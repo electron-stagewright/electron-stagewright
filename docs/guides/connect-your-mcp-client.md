@@ -23,6 +23,22 @@ that launch the server; everything else is the client's standard MCP configurati
 - The Electron app you want to drive (the server launches or attaches to it; you do not embed
   anything in the app).
 
+## Fast path: `electron-stagewright init`
+
+Run `init` from your Electron project directory to auto-detect the app entry, fetch a missing
+Electron binary without polluting stdout, run `doctor`, and print or write your client's MCP config
+(`claude-code`, `cursor`, `codex`, `vscode`, or `claude-desktop`):
+
+```sh
+pnpm exec electron-stagewright init --client claude-code --app-root "$PWD" --write
+```
+
+Omit `--write` to preview the exact JSON or TOML snippet without modifying disk, pass `--json` for
+machine-readable output, or pass `--skip-electron-install` when Electron is already provisioned.
+With `--app-root` configured, `electron_launch {}` auto-detects the built Electron entry inside the
+project (`package.json` `main`, `.vite/build/main.js`, `out/main/index.js`, `dist-electron/main.js`,
+or `dist/main.js`).
+
 ## Pick how the client launches the server
 
 The client needs a `command` and `args` that start the stdio server. Prefer a pinned, project-local

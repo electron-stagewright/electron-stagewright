@@ -49,11 +49,18 @@ Requires **Node.js 26.13.1 or newer** (`node -v`); on Linux the server also need
 Electron runtime. For a private setup in the current project, keep the server local to that project
 and pin the release-tested package set.
 
-Before configuring an MCP host, prepare the same package set once in a terminal. Electron downloads
-its binary the first time something loads it, not during install, and that download prints a
-progress line to stdout; inside an MCP session the line would land in the protocol stream. Fetch the
-binary with Electron's `install-electron` bin, then run `doctor`, which reports `"ok": true` and
-exits 0 when every required check passes:
+Before configuring an MCP host, prepare the same package set once in a terminal — or let
+`electron-stagewright init` detect your project entry, provision Electron cleanly (keeping stdout
+clean for MCP), run `doctor`, and write your host config:
+
+```bash
+# One-command onboarding for Claude Code, Cursor, Codex, VS Code, or Claude Desktop:
+npx -y --prefix ~/ --package @electron-stagewright/core@0.10.0 \
+  --package playwright@1.63.0 --package electron@42.11.10 \
+  electron-stagewright init --client claude-code --app-root "$PWD" --write
+```
+
+Or run the explicit manual steps:
 
 ```bash
 npx -y --prefix ~/ --package @electron-stagewright/core@0.10.0 \
@@ -66,8 +73,12 @@ npx -y --prefix ~/ --package @electron-stagewright/core@0.10.0 \
 claude mcp add electron-stagewright -- \
   npx -y --prefix ~/ --package @electron-stagewright/core@0.10.0 \
   --package playwright@1.63.0 --package electron@42.11.10 \
-  electron-stagewright --tool-profile essential
+  electron-stagewright --tool-profile essential --app-root "$PWD"
 ```
+
+When `--app-root` is set, calling `electron_launch({})` with no `main` auto-detects the project's
+built Electron entry (`package.json` `main`, `.vite/build/main.js`, `out/main/index.js`,
+`dist-electron/main.js`, or `dist/main.js`) and uses the project's Electron binary when present.
 
 `claude mcp list` should then show the server as connected (or run `/mcp` inside a session), and
 its tools appear as `mcp__electron-stagewright__electron_launch` and so on. Keep the `--package`
