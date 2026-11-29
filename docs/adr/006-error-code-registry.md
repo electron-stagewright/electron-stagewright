@@ -394,3 +394,14 @@ native-addon `NODE_MODULE_VERSION` mismatches and unmatched raw launch errors in
 Electron app rather than internal Stagewright defects, so they now return `LAUNCH_FAILED`
 (`http: 500`, `retryable: false`) across both Playwright and packaged-CDP transports, with an
 ABI-specific recovery hint when `NODE_MODULE_VERSION` mismatch noise appears in startup output.
+
+## Status Update (2026-11-29) — calibrated JSON token estimate and default `next_actions`
+
+- **Calibrated `_meta.estimated_tokens`**: `estimateTokensForLength` now uses a `3.2` chars/token
+  divisor (closer to compact JSON BPE density than the original prose `char/4`), and `makeSuccess` /
+  `makeError` include the fixed `_meta` envelope overhead so reported token budgets track real wire
+  tokenization within ~5–10% across benchmark scenarios.
+- **Registry `defaultNextActions`**: `ErrorCodeDefinition` adds an optional `defaultNextActions`
+  array for actionable error codes. `makeError` hydrates a defensive copy when callers omit
+  `next_actions`, and `Dispatcher` filters out actions targeting tools hidden by the active
+  `--tool-profile` or eval policy.

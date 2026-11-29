@@ -296,12 +296,20 @@ export async function buildMissError(
     sessionId: cx.meta.session_id,
     hint: cx.nameHint,
   })
+  const trimmedHint = cx.nameHint?.trim().slice(0, 60)
+  const candidateRole = similar[0]?.role.trim()
+  const findAction =
+    trimmedHint !== undefined && trimmedHint.length > 0
+      ? `electron_find({ name_contains: ${JSON.stringify(trimmedHint)} })`
+      : candidateRole !== undefined && candidateRole.length > 0
+        ? `electron_find({ role: ${JSON.stringify(candidateRole)} })`
+        : 'electron_find({ interactive: true })'
   return makeError(code, {
     ...cx.meta,
     message: cx.message,
     hint: missHint(code, hadSnapshot),
     ...(similar.length > 0 ? { similar_refs: similar } : {}),
-    next_actions: ['electron_snapshot()', 'electron_find({ role: "button" })'],
+    next_actions: ['electron_snapshot()', findAction],
   })
 }
 

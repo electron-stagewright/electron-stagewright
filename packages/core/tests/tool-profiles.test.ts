@@ -101,6 +101,15 @@ describe('core tool profiles', () => {
       code: 'BAD_ARGUMENT',
       error: expect.stringContaining('--allow-eval=renderer'),
     })
+
+    // Default next_actions must omit tools hidden by the active profile (e.g. electron_discover_running).
+    const notRunning = (await server.dispatcher.dispatch('electron_snapshot', {})) as {
+      ok: false
+      code: string
+      next_actions?: readonly string[]
+    }
+    expect(notRunning.code).toBe('NOT_RUNNING')
+    expect(notRunning.next_actions).toEqual(['electron_launch({ main: "<path-to-main.js>" })'])
   })
 
   it('never hints a sideways swap that drops tools the active profile supplies', () => {

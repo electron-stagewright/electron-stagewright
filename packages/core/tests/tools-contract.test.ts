@@ -68,5 +68,29 @@ describe('default tool surface contract', () => {
     for (const entry of manifest) {
       expect(entry.inputJsonSchema['type'], entry.name).toBe('object')
     }
+    const byName = new Map(manifest.map((entry) => [entry.name, entry.inputJsonSchema]))
+    // Defaulted input fields must stay optional in emitted input JSON Schema (io: 'input').
+    const waitSelectorSchema = byName.get('electron_wait_for_selector') as {
+      required?: string[]
+      properties?: Record<string, { default?: unknown }>
+    }
+    expect(waitSelectorSchema.required ?? []).not.toContain('state')
+    expect(waitSelectorSchema.properties?.['state']?.default).toBe('visible')
+
+    const screenshotSchema = byName.get('electron_screenshot') as {
+      required?: string[]
+      properties?: Record<string, { default?: unknown }>
+    }
+    expect(screenshotSchema.required ?? []).not.toContain('format')
+    expect(screenshotSchema.required ?? []).not.toContain('waitForFrame')
+    expect(screenshotSchema.properties?.['format']?.default).toBe('png')
+    expect(screenshotSchema.properties?.['waitForFrame']?.default).toBe(true)
+
+    for (const toolName of ['electron_wait_for_state', 'electron_expect_state']) {
+      const schema = byName.get(toolName) as {
+        properties?: Record<string, { description?: string }>
+      }
+      expect(schema.properties?.['state']?.description?.length ?? 0, toolName).toBeGreaterThan(0)
+    }
   })
 })

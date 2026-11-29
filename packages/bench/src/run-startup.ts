@@ -152,19 +152,19 @@ function parseRunCount(
 
 /** Reject unknown, duplicate, missing, and unbounded options before any startup side effect. */
 export function parseStartupArguments(argv: readonly string[]): ParsedStartupArguments {
-  if (argv.includes('--help') || argv.includes('-h')) {
-    return { command: 'help', coldRuns: 1, warmRuns: 3, directRuns: 3 }
-  }
-
+  const args = argv[0] === '--' ? argv.slice(1) : argv
   const values = new Map<string, string>()
   const valueFlags = new Set(['--cold-runs', '--warm-runs', '--direct-runs', '--json'])
-  for (let index = 0; index < argv.length; index += 1) {
-    const argument = argv[index]
+  for (let index = 0; index < args.length; index += 1) {
+    const argument = args[index]
     if (argument === undefined) continue
+    if (argument === '--help' || argument === '-h') {
+      return { command: 'help', coldRuns: 1, warmRuns: 3, directRuns: 3 }
+    }
     if (!argument.startsWith('--')) throw new Error(`Unexpected argument: ${argument}`)
     if (!valueFlags.has(argument)) throw new Error(`Unknown option: ${argument}`)
     if (values.has(argument)) throw new Error(`${argument} may be specified only once`)
-    const value = argv[index + 1]
+    const value = args[index + 1]
     if (value === undefined || value.startsWith('--')) {
       throw new Error(`${argument} expects a value`)
     }

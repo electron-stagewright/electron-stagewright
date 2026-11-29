@@ -82,45 +82,71 @@ export type SuccessResponse<T extends object = Record<string, never>> = T & {
 export type ToolResponse<T extends object = Record<string, never>> =
   ErrorResponse | SuccessResponse<T>
 
+/** Approximate chars-per-token divisor for compact JSON MCP envelopes. */
+const CHARS_PER_TOKEN = 3.2
+/** Fixed JSON overhead of `,"_meta":{"estimated_tokens":999,"elapsed_ms":999}` without session_id. */
+const META_BASE_OVERHEAD_CHARS =
+  JSON.stringify({ _meta: { estimated_tokens: 999, elapsed_ms: 999 } }).length - 2 + 1
+/** Extra overhead for `,"session_id":""` when `_meta.session_id` is present. */
+const META_SESSION_KEY_OVERHEAD_CHARS = ',"session_id":""'.length
+
 /**
- * Token estimate for a serialized payload of `length` UTF-16 code units — the
- * char/4 heuristic {@link estimateTokens} applies. Exposed so callers that track
- * exact serialized lengths (e.g. diff budget truncation) stay in lockstep with it.
+ * Token estimate for a serialized payload of `length` UTF-16 code units — calibrated
+ * for approximate BPE density on compact JSON MCP payloads (`~3.2` chars/token).
  *
  * @returns Estimated token count, minimum 1 for a non-empty payload, 0 for an empty one.
  */
 export function estimateTokensForLength(length: number): number {
-  if (length <= 0) return 0
-  return Math.max(1, Math.ceil(length / 4))
+  if (!Number.isFinite(length) || length <= 0) return 0
+  return Math.max(1, Math.ceil(length / CHARS_PER_TOKEN))
+}
+
+function safeStringify(payload: unknown): string {
+  const seen = new WeakSet<object>()
+  const result = JSON.stringify(payload, (_key, value: unknown) => {
+    if (typeof value === 'bigint') return value.toString()
+    if (typeof value === 'symbol') return value.toString()
+    if (value !== null && typeof value === 'object') {
+      if (seen.has(value)) return '[Circular]'
+      seen.add(value)
+    }
+    return value
+  })
+  if (result !== undefined) return result
+  try {
+    return String(payload)
+  } catch {
+    return '[unprintable]'
+  }
+}
+
+function serializedLength(payload: unknown): number {
+  if (payload === null || payload === undefined) return 0
+  if (typeof payload === 'string') return payload.length
+  try {
+    const stringified = JSON.stringify(payload)
+    if (stringified !== undefined) return stringified.length
+  } catch {
+    // Fall through to cycle/BigInt-safe serializer.
+  }
+  return safeStringify(payload).length
 }
 
 /**
- * Char/4 token estimate. The heuristic is within ~10-20% on English prose for
- * GPT-class and Claude-class tokenizers. Floor at 1 so tiny payloads never report
- * a 0-token cost (which would be misleading for budget tracking).
+ * Calibrated token estimate for JSON/text payloads (`~3.2` chars/token). Floor at 1 so
+ * tiny payloads never report a 0-token cost.
  *
  * @returns Estimated token count, minimum 1 for non-empty payloads, 0 for null/undefined.
  */
 export function estimateTokens(payload: unknown): number {
-  if (payload === null || payload === undefined) {
-    return 0
-  }
-  let text: string
-  try {
-    if (typeof payload === 'string') {
-      text = payload
-    } else {
-      // JSON.stringify returns `undefined` (not a throw) for Symbol, functions, and
-      // some other unrepresentable values — fall back to String() in that case so
-      // the heuristic still produces a sensible non-zero result.
-      const stringified = JSON.stringify(payload)
-      text = stringified ?? String(payload)
-    }
-  } catch {
-    // Circular references and BigInt throw; fall back to String() for those too.
-    text = String(payload)
-  }
-  return estimateTokensForLength(text.length)
+  return estimateTokensForLength(serializedLength(payload))
+}
+
+function estimateEnvelopeTokens(payload: unknown, sessionId: string | undefined): number {
+  const metaOverhead =
+    META_BASE_OVERHEAD_CHARS +
+    (sessionId !== undefined ? META_SESSION_KEY_OVERHEAD_CHARS + sessionId.length : 0)
+  return estimateTokensForLength(serializedLength(payload) + metaOverhead)
 }
 
 /**
@@ -187,9 +213,10 @@ function buildErrorEnvelope(
   const hint = opts.hint ?? def.hint
   const sessionId = opts.session_id ?? getSessionId()
 
-  // Build the response body so we can measure its own estimated_tokens. We compute
-  // tokens on the payload-shaped object (without the _meta field) so the meta does
-  // not chase itself.
+  const rawNextActions = opts.next_actions ?? def.defaultNextActions
+  const nextActions = rawNextActions !== undefined ? [...rawNextActions] : undefined
+
+  // Build the response body so we can measure its own estimated_tokens including `_meta` overhead.
   const payloadForTokens: Record<string, unknown> = {
     ok: false,
     error: message,
@@ -198,14 +225,15 @@ function buildErrorEnvelope(
     retryable: def.retryable,
     http: def.http,
   }
-  if (opts.next_actions !== undefined) payloadForTokens['next_actions'] = opts.next_actions
+  if (nextActions !== undefined) payloadForTokens['next_actions'] = nextActions
   if (opts.similar_refs !== undefined) payloadForTokens['similar_refs'] = opts.similar_refs
   if (opts.details !== undefined) payloadForTokens['details'] = opts.details
 
+  const estimated_tokens = estimateEnvelopeTokens(payloadForTokens, sessionId)
   const meta: ResponseMeta =
     sessionId !== undefined
-      ? { estimated_tokens: estimateTokens(payloadForTokens), elapsed_ms, session_id: sessionId }
-      : { estimated_tokens: estimateTokens(payloadForTokens), elapsed_ms }
+      ? { estimated_tokens, elapsed_ms, session_id: sessionId }
+      : { estimated_tokens, elapsed_ms }
 
   const base = {
     ok: false as const,
@@ -221,7 +249,7 @@ function buildErrorEnvelope(
   // so we conditionally extend the object rather than always including the keys.
   return {
     ...base,
-    ...(opts.next_actions !== undefined ? { next_actions: opts.next_actions } : {}),
+    ...(nextActions !== undefined ? { next_actions: nextActions } : {}),
     ...(opts.similar_refs !== undefined ? { similar_refs: opts.similar_refs } : {}),
     ...(opts.details !== undefined ? { details: opts.details } : {}),
   } satisfies ErrorResponse
@@ -283,10 +311,11 @@ export function makeSuccess<T extends object>(
   const sessionId = opts.session_id ?? getSessionId()
 
   const payloadForTokens = { ...data, ok: true }
+  const estimated_tokens = estimateEnvelopeTokens(payloadForTokens, sessionId)
   const meta: ResponseMeta =
     sessionId !== undefined
-      ? { estimated_tokens: estimateTokens(payloadForTokens), elapsed_ms, session_id: sessionId }
-      : { estimated_tokens: estimateTokens(payloadForTokens), elapsed_ms }
+      ? { estimated_tokens, elapsed_ms, session_id: sessionId }
+      : { estimated_tokens, elapsed_ms }
 
   return {
     ...data,
