@@ -80,8 +80,9 @@ describe('storage plugin', () => {
     const sessionId = await launch(server)
 
     expect(
-      await server.dispatcher.dispatch('storage_set_cookie', {
+      await server.dispatcher.dispatch('storage_cookies', {
         sessionId,
+        action: 'set',
         name: 'auth',
         value: 'super-secret-token',
         url: 'https://app.example.com',
@@ -99,8 +100,9 @@ describe('storage plugin', () => {
     const server = await open(session)
     const sessionId = await launch(server)
 
-    await server.dispatcher.dispatch('storage_set_cookie', {
+    await server.dispatcher.dispatch('storage_cookies', {
       sessionId,
+      action: 'set',
       name: 'auth',
       value: 'tok',
       domain: 'app.example.com',
@@ -115,8 +117,9 @@ describe('storage plugin', () => {
     const server = await open(session)
     const sessionId = await launch(server)
 
-    await server.dispatcher.dispatch('storage_set_cookie', {
+    await server.dispatcher.dispatch('storage_cookies', {
       sessionId,
+      action: 'set',
       name: 'auth',
       value: 'tok',
       url: 'https://app.example.com/admin',
@@ -184,7 +187,11 @@ describe('storage plugin', () => {
     })
     expect(session.getCookieCalls).toEqual([{ urls: ['https://app.example.com'], name: 'auth' }])
 
-    await server.dispatcher.dispatch('storage_clear_cookies', { sessionId, name: 'auth' })
+    await server.dispatcher.dispatch('storage_cookies', {
+      sessionId,
+      action: 'clear',
+      name: 'auth',
+    })
     expect(session.clearCookieCalls).toEqual([{ name: 'auth' }])
   })
 
@@ -192,7 +199,9 @@ describe('storage plugin', () => {
     const session = new FakeSession()
     const server = await open(session)
     const sessionId = await launch(server)
-    expect(await server.dispatcher.dispatch('storage_clear_cookies', { sessionId })).toMatchObject({
+    expect(
+      await server.dispatcher.dispatch('storage_cookies', { sessionId, action: 'clear' }),
+    ).toMatchObject({
       ok: true,
       cleared: 'all',
     })
@@ -238,9 +247,9 @@ describe('storage plugin', () => {
     })
     const sessionId = await launch(server)
     for (const [tool, args] of [
-      ['storage_cookies', {}],
-      ['storage_set_cookie', { name: 'a', value: 'b', url: 'https://x.example' }],
-      ['storage_clear_cookies', {}],
+      ['storage_cookies', { action: 'list' }],
+      ['storage_cookies', { action: 'set', name: 'a', value: 'b', url: 'https://x.example' }],
+      ['storage_cookies', { action: 'clear' }],
       ['storage_snapshot', {}],
     ] as const) {
       expect(await server.dispatcher.dispatch(tool, { sessionId, ...args })).toMatchObject({
@@ -250,48 +259,88 @@ describe('storage plugin', () => {
     }
   })
 
-  it('rejects a set_cookie with neither url nor domain as BAD_ARGUMENT', async () => {
+  it('rejects bad cookie action arguments as BAD_ARGUMENT', async () => {
     const session = new FakeSession()
     const server = await open(session)
     const sessionId = await launch(server)
     expect(
-      await server.dispatcher.dispatch('storage_set_cookie', {
+      await server.dispatcher.dispatch('storage_cookies', {
         sessionId,
+        action: 'set',
         name: 'auth',
         value: 'x',
       }),
     ).toMatchObject({ ok: false, code: 'BAD_ARGUMENT' })
+    expect(
+      await server.dispatcher.dispatch('storage_cookies', {
+        sessionId,
+        action: 'set',
+        url: 'https://app.example.com',
+      }),
+    ).toMatchObject({ ok: false, code: 'BAD_ARGUMENT' })
+    expect(
+      await server.dispatcher.dispatch('storage_cookies', {
+        sessionId,
+        action: 'list',
+        value: 'unexpected',
+      }),
+    ).toMatchObject({ ok: false, code: 'BAD_ARGUMENT' })
+    expect(
+      await server.dispatcher.dispatch('storage_cookies', {
+        sessionId,
+        action: 'clear',
+        domain: 'app.example.com',
+      }),
+    ).toMatchObject({ ok: false, code: 'BAD_ARGUMENT' })
+    expect(
+      await server.dispatcher.dispatch('storage_cookies', {
+        sessionId,
+        action: 'set',
+        name: 'auth',
+        value: 'x',
+        url: 'https://app.example.com',
+        domain: 'app.example.com',
+      }),
+    ).toMatchObject({ ok: false, code: 'BAD_ARGUMENT' })
+    expect(
+      await server.dispatcher.dispatch('storage_cookies', {
+        sessionId,
+        action: 'set',
+        name: 'auth',
+        value: 'x',
+        url: 'https://app.example.com',
+        sameSite: 'None',
+        secure: false,
+      }),
+    ).toMatchObject({ ok: false, code: 'BAD_ARGUMENT' })
+    expect(
+      await server.dispatcher.dispatch('storage_cookies', {
+        sessionId,
+        action: 'set',
+        name: 'auth',
+        value: 'x',
+        url: '',
+      }),
+    ).toMatchObject({ ok: false, code: 'BAD_ARGUMENT' })
     // Nothing reached the seam.
     expect(session.setCookieCalls).toEqual([])
+    expect(session.getCookieCalls).toEqual([])
+    expect(session.clearCookieCalls).toEqual([])
   })
 })
 
 const RENDERER_ON: EvalPolicy = { main: false, renderer: true }
 
 describe('storage plugin — per-key web storage (no-eval seam)', () => {
-  const PER_KEY_TOOLS = [
-    'storage_local_get',
-    'storage_local_set',
-    'storage_local_remove',
-    'storage_local_keys',
-    'storage_local_clear',
-    'storage_session_get',
-    'storage_session_set',
-    'storage_session_remove',
-    'storage_session_keys',
-    'storage_session_clear',
-  ]
-
-  it('registers the per-key tools without renderer eval and marks none eval gated', async () => {
+  it('registers storage_kv without renderer eval and marks it not eval gated', async () => {
     const server = await open(new FakeSession()) // no allowEval
     const manifest = server.dispatcher.listManifest()
-    for (const name of PER_KEY_TOOLS) {
-      const entry = manifest.find((e) => e.name === name)
-      expect(entry).toBeDefined()
-      expect(entry).not.toMatchObject({ requiresEvalFlag: true })
-    }
+    const entry = manifest.find((e) => e.name === 'storage_kv')
+    expect(entry).toBeDefined()
+    expect(entry).not.toMatchObject({ requiresEvalFlag: true })
     // IndexedDB still runs renderer JS and stays hidden without the eval grant.
-    expect(manifest.map((e) => e.name)).not.toContain('storage_idb_get')
+    expect(manifest.map((e) => e.name)).not.toContain('storage_idb_read')
+    expect(manifest.map((e) => e.name)).not.toContain('storage_idb_write')
   })
 
   it('reads a localStorage key through the seam and surfaces the origin', async () => {
@@ -299,7 +348,12 @@ describe('storage plugin — per-key web storage (no-eval seam)', () => {
     const server = await open(session)
     const sessionId = await launch(server)
     expect(
-      await server.dispatcher.dispatch('storage_local_get', { sessionId, key: 'cart' }),
+      await server.dispatcher.dispatch('storage_kv', {
+        sessionId,
+        scope: 'local',
+        action: 'get',
+        key: 'cart',
+      }),
     ).toMatchObject({
       ok: true,
       scope: 'local',
@@ -314,7 +368,12 @@ describe('storage plugin — per-key web storage (no-eval seam)', () => {
     const server = await open(webStorageSession())
     const sessionId = await launch(server)
     expect(
-      await server.dispatcher.dispatch('storage_local_get', { sessionId, key: 'nope' }),
+      await server.dispatcher.dispatch('storage_kv', {
+        sessionId,
+        scope: 'local',
+        action: 'get',
+        key: 'nope',
+      }),
     ).toMatchObject({ ok: true, value: null })
   })
 
@@ -323,7 +382,12 @@ describe('storage plugin — per-key web storage (no-eval seam)', () => {
     const server = await open(session)
     const sessionId = await launch(server)
     expect(
-      await server.dispatcher.dispatch('storage_local_get', { sessionId, keys: ['a', 'z', 'b'] }),
+      await server.dispatcher.dispatch('storage_kv', {
+        sessionId,
+        scope: 'local',
+        action: 'get',
+        keys: ['a', 'z', 'b'],
+      }),
     ).toMatchObject({
       ok: true,
       scope: 'local',
@@ -336,18 +400,26 @@ describe('storage plugin — per-key web storage (no-eval seam)', () => {
     expect(session.webStorageCalls).toHaveLength(1)
   })
 
-  it('rejects a get with neither key nor keys, and with both, as BAD_ARGUMENT', async () => {
+  it('rejects invalid kv argument combinations as BAD_ARGUMENT', async () => {
     const session = webStorageSession()
     const server = await open(session)
     const sessionId = await launch(server)
-    expect(await server.dispatcher.dispatch('storage_local_get', { sessionId })).toMatchObject({
-      ok: false,
-      code: 'BAD_ARGUMENT',
-    })
-    expect(
-      await server.dispatcher.dispatch('storage_local_get', { sessionId, key: 'a', keys: ['b'] }),
-    ).toMatchObject({ ok: false, code: 'BAD_ARGUMENT' })
-    expect(session.webStorageCalls).toEqual([]) // schema rejected before the seam
+    for (const args of [
+      { scope: 'local', action: 'get' },
+      { scope: 'local', action: 'get', key: 'a', keys: ['b'] },
+      { scope: 'local', action: 'get', key: 'a', value: 'v' },
+      { scope: 'local', action: 'set', key: 'a' },
+      { scope: 'local', action: 'set', value: 'v' },
+      { scope: 'local', action: 'remove' },
+      { scope: 'local', action: 'keys', key: 'a' },
+      { scope: 'local', action: 'clear', value: 'v' },
+    ]) {
+      expect(await server.dispatcher.dispatch('storage_kv', { sessionId, ...args })).toMatchObject({
+        ok: false,
+        code: 'BAD_ARGUMENT',
+      })
+    }
+    expect(session.webStorageCalls).toEqual([])
   })
 
   it('sets, lists, removes, and clears localStorage through the seam', async () => {
@@ -356,7 +428,13 @@ describe('storage plugin — per-key web storage (no-eval seam)', () => {
     const sessionId = await launch(server)
 
     expect(
-      await server.dispatcher.dispatch('storage_local_set', { sessionId, key: 'k', value: 'v' }),
+      await server.dispatcher.dispatch('storage_kv', {
+        sessionId,
+        scope: 'local',
+        action: 'set',
+        key: 'k',
+        value: 'v',
+      }),
     ).toMatchObject({ ok: true, scope: 'local', set: 'k' })
     expect(session.webStorageCalls.at(-1)).toEqual({
       area: 'local',
@@ -365,26 +443,71 @@ describe('storage plugin — per-key web storage (no-eval seam)', () => {
       value: 'v',
     })
     expect(
-      await server.dispatcher.dispatch('storage_local_get', { sessionId, key: 'k' }),
+      await server.dispatcher.dispatch('storage_kv', {
+        sessionId,
+        scope: 'local',
+        action: 'get',
+        key: 'k',
+      }),
     ).toMatchObject({ value: 'v' })
-    expect(await server.dispatcher.dispatch('storage_local_keys', { sessionId })).toMatchObject({
+    expect(
+      await server.dispatcher.dispatch('storage_kv', {
+        sessionId,
+        scope: 'local',
+        action: 'keys',
+      }),
+    ).toMatchObject({
       ok: true,
       count: 1,
       keys: ['k'],
     })
     expect(
-      await server.dispatcher.dispatch('storage_local_remove', { sessionId, key: 'k' }),
+      await server.dispatcher.dispatch('storage_kv', {
+        sessionId,
+        scope: 'local',
+        action: 'remove',
+        key: 'k',
+      }),
     ).toMatchObject({ ok: true, removed: 'k' })
     expect(
-      await server.dispatcher.dispatch('storage_local_get', { sessionId, key: 'k' }),
+      await server.dispatcher.dispatch('storage_kv', {
+        sessionId,
+        scope: 'local',
+        action: 'get',
+        key: 'k',
+      }),
     ).toMatchObject({ value: null })
-    await server.dispatcher.dispatch('storage_local_set', { sessionId, key: 'a', value: '1' })
-    await server.dispatcher.dispatch('storage_local_set', { sessionId, key: 'b', value: '2' })
-    expect(await server.dispatcher.dispatch('storage_local_clear', { sessionId })).toMatchObject({
+    await server.dispatcher.dispatch('storage_kv', {
+      sessionId,
+      scope: 'local',
+      action: 'set',
+      key: 'a',
+      value: '1',
+    })
+    await server.dispatcher.dispatch('storage_kv', {
+      sessionId,
+      scope: 'local',
+      action: 'set',
+      key: 'b',
+      value: '2',
+    })
+    expect(
+      await server.dispatcher.dispatch('storage_kv', {
+        sessionId,
+        scope: 'local',
+        action: 'clear',
+      }),
+    ).toMatchObject({
       ok: true,
       cleared: true,
     })
-    expect(await server.dispatcher.dispatch('storage_local_keys', { sessionId })).toMatchObject({
+    expect(
+      await server.dispatcher.dispatch('storage_kv', {
+        sessionId,
+        scope: 'local',
+        action: 'keys',
+      }),
+    ).toMatchObject({
       count: 0,
     })
   })
@@ -393,16 +516,37 @@ describe('storage plugin — per-key web storage (no-eval seam)', () => {
     const server = await open(webStorageSession())
     const sessionId = await launch(server)
     expect(
-      await server.dispatcher.dispatch('storage_local_set', { sessionId, key: '', value: 'blank' }),
+      await server.dispatcher.dispatch('storage_kv', {
+        sessionId,
+        scope: 'local',
+        action: 'set',
+        key: '',
+        value: 'blank',
+      }),
     ).toMatchObject({ ok: true, set: '' })
     expect(
-      await server.dispatcher.dispatch('storage_local_get', { sessionId, key: '' }),
+      await server.dispatcher.dispatch('storage_kv', {
+        sessionId,
+        scope: 'local',
+        action: 'get',
+        key: '',
+      }),
     ).toMatchObject({ ok: true, value: 'blank' })
     expect(
-      await server.dispatcher.dispatch('storage_local_remove', { sessionId, key: '' }),
+      await server.dispatcher.dispatch('storage_kv', {
+        sessionId,
+        scope: 'local',
+        action: 'remove',
+        key: '',
+      }),
     ).toMatchObject({ ok: true, removed: '' })
     expect(
-      await server.dispatcher.dispatch('storage_local_get', { sessionId, key: '' }),
+      await server.dispatcher.dispatch('storage_kv', {
+        sessionId,
+        scope: 'local',
+        action: 'get',
+        key: '',
+      }),
     ).toMatchObject({ ok: true, value: null })
   })
 
@@ -411,7 +555,12 @@ describe('storage plugin — per-key web storage (no-eval seam)', () => {
     const server = await open(session)
     const sessionId = await launch(server)
     expect(
-      await server.dispatcher.dispatch('storage_session_get', { sessionId, key: 'k' }),
+      await server.dispatcher.dispatch('storage_kv', {
+        sessionId,
+        scope: 'session',
+        action: 'get',
+        key: 'k',
+      }),
     ).toMatchObject({ ok: true, scope: 'session', value: 'S' })
     expect(session.webStorageCalls[0]).toEqual({ area: 'session', op: 'items' })
   })
@@ -423,7 +572,12 @@ describe('storage plugin — per-key web storage (no-eval seam)', () => {
     })
     const sessionId = await launch(server)
     expect(
-      await server.dispatcher.dispatch('storage_local_get', { sessionId, key: 'k' }),
+      await server.dispatcher.dispatch('storage_kv', {
+        sessionId,
+        scope: 'local',
+        action: 'get',
+        key: 'k',
+      }),
     ).toMatchObject({ ok: false, code: 'storage.UNSUPPORTED' })
     expect(session.webStorageCalls).toEqual([])
   })
@@ -436,8 +590,10 @@ describe('storage plugin — per-key web storage (no-eval seam)', () => {
     )
     const server = await open(session)
     const sessionId = await launch(server)
-    const res = (await server.dispatcher.dispatch('storage_local_set', {
+    const res = (await server.dispatcher.dispatch('storage_kv', {
       sessionId,
+      scope: 'local',
+      action: 'set',
       key: 'k',
       value: 'v',
     })) as { ok: boolean; code?: string; error?: string }
@@ -450,7 +606,13 @@ describe('storage plugin — per-key web storage (no-eval seam)', () => {
     session.webStorageError = new StagewrightError('SESSION_DISCONNECTED', 'app exited')
     const server = await open(session)
     const sessionId = await launch(server)
-    expect(await server.dispatcher.dispatch('storage_local_keys', { sessionId })).toMatchObject({
+    expect(
+      await server.dispatcher.dispatch('storage_kv', {
+        sessionId,
+        scope: 'local',
+        action: 'keys',
+      }),
+    ).toMatchObject({
       ok: false,
       code: 'SESSION_DISCONNECTED',
     })
@@ -464,7 +626,13 @@ describe('storage plugin — per-key web storage (no-eval seam)', () => {
     const server = await open(session)
     const sessionId = await launch(server)
     await expect(
-      server.dispatcher.dispatch('storage_local_set', { sessionId, key: 'k', value: 'v' }),
+      server.dispatcher.dispatch('storage_kv', {
+        sessionId,
+        scope: 'local',
+        action: 'set',
+        key: 'k',
+        value: 'v',
+      }),
     ).resolves.toMatchObject({ ok: false, code: 'storage.ACCESS_FAILED' })
   })
 
@@ -473,7 +641,11 @@ describe('storage plugin — per-key web storage (no-eval seam)', () => {
     session.webStorageError = new Error('Target page, context or browser has been closed')
     const server = await open(session)
     const sessionId = await launch(server)
-    const res = await server.dispatcher.dispatch('storage_local_keys', { sessionId })
+    const res = await server.dispatcher.dispatch('storage_kv', {
+      sessionId,
+      scope: 'local',
+      action: 'keys',
+    })
     expect(res).toMatchObject({ ok: false })
     expect(res).not.toMatchObject({ code: 'storage.ACCESS_FAILED' })
   })
@@ -484,19 +656,24 @@ describe('storage plugin — per-key web storage (no-eval seam)', () => {
     const server = await open(session)
     const sessionId = await launch(server)
     expect(
-      await server.dispatcher.dispatch('storage_local_get', { sessionId, key: 'k' }),
+      await server.dispatcher.dispatch('storage_kv', {
+        sessionId,
+        scope: 'local',
+        action: 'get',
+        key: 'k',
+      }),
     ).toMatchObject({ ok: false, code: 'storage.ACCESS_FAILED' })
   })
 
   it('returns wire-serialisable per-key payloads (no round-trip loss)', async () => {
     const server = await open(webStorageSession({ local: { a: '1', b: '2' } }))
     const sessionId = await launch(server)
-    for (const [tool, args] of [
-      ['storage_local_get', { key: 'a' }],
-      ['storage_local_get', { keys: ['a', 'z'] }],
-      ['storage_local_keys', {}],
+    for (const args of [
+      { scope: 'local', action: 'get', key: 'a' },
+      { scope: 'local', action: 'get', keys: ['a', 'z'] },
+      { scope: 'local', action: 'keys' },
     ] as const) {
-      const res = await server.dispatcher.dispatch(tool, { sessionId, ...args })
+      const res = await server.dispatcher.dispatch('storage_kv', { sessionId, ...args })
       expect(JSON.parse(JSON.stringify(res))).toEqual(res)
     }
   })
@@ -567,39 +744,40 @@ describe('storage plugin — IndexedDB (renderer-eval gated)', () => {
   it('hides the IndexedDB tools unless renderer eval is permitted (registration gate)', async () => {
     const off = await open(new FakeSession())
     const offNames = off.dispatcher.listManifest().map((e) => e.name)
-    expect(offNames).not.toContain('storage_idb_get')
+    expect(offNames).not.toContain('storage_idb_read')
+    expect(offNames).not.toContain('storage_idb_write')
 
     const on = await open(new FakeSession(), { allowEval: RENDERER_ON })
     const onNames = on.dispatcher.listManifest().map((e) => e.name)
-    for (const t of [
-      'storage_idb_schema',
-      'storage_idb_get',
-      'storage_idb_keys',
-      'storage_idb_count',
-      'storage_idb_set',
-      'storage_idb_delete',
-      'storage_idb_clear',
-    ]) {
+    for (const t of ['storage_idb_read', 'storage_idb_write']) {
       expect(onNames).toContain(t)
     }
   })
 
   it('marks the IndexedDB tools renderer-eval gated in the manifest', async () => {
     const server = await open(new FakeSession(), { allowEval: RENDERER_ON })
-    const entry = server.dispatcher.listManifest().find((e) => e.name === 'storage_idb_set')
-    expect(entry).toMatchObject({ requiresEvalFlag: true, evalTarget: 'renderer' })
+    for (const name of ['storage_idb_read', 'storage_idb_write']) {
+      const entry = server.dispatcher.listManifest().find((e) => e.name === name)
+      expect(entry).toMatchObject({ requiresEvalFlag: true, evalTarget: 'renderer' })
+    }
   })
 
   it('lists databases (schema, no database) and stores (schema, with database)', async () => {
     const { session, calls } = idbSession()
     const server = await open(session, { allowEval: RENDERER_ON })
     const sessionId = await launch(server)
-    expect(await server.dispatcher.dispatch('storage_idb_schema', { sessionId })).toMatchObject({
+    expect(
+      await server.dispatcher.dispatch('storage_idb_read', { sessionId, action: 'schema' }),
+    ).toMatchObject({
       ok: true,
       databases: [{ name: 'appdb', version: 1 }],
     })
     expect(
-      await server.dispatcher.dispatch('storage_idb_schema', { sessionId, database: 'appdb' }),
+      await server.dispatcher.dispatch('storage_idb_read', {
+        sessionId,
+        action: 'schema',
+        database: 'appdb',
+      }),
     ).toMatchObject({
       ok: true,
       database: 'appdb',
@@ -608,16 +786,102 @@ describe('storage plugin — IndexedDB (renderer-eval gated)', () => {
     expect(calls.map((c) => c.op)).toEqual(['schema', 'schema'])
   })
 
-  it('rejects an empty schema database name before the renderer', async () => {
+  it('rejects invalid idb read/write arguments before the renderer', async () => {
     const { session, calls } = idbSession()
     const server = await open(session, { allowEval: RENDERER_ON })
     const sessionId = await launch(server)
     expect(
-      await server.dispatcher.dispatch('storage_idb_schema', { sessionId, database: '' }),
-    ).toMatchObject({
-      ok: false,
-      code: 'BAD_ARGUMENT',
-    })
+      await server.dispatcher.dispatch('storage_idb_read', {
+        sessionId,
+        action: 'schema',
+        database: '',
+      }),
+    ).toMatchObject({ ok: false, code: 'BAD_ARGUMENT' })
+    expect(
+      await server.dispatcher.dispatch('storage_idb_read', {
+        sessionId,
+        action: 'schema',
+        store: 'docs',
+      }),
+    ).toMatchObject({ ok: false, code: 'BAD_ARGUMENT' })
+    expect(
+      await server.dispatcher.dispatch('storage_idb_read', {
+        sessionId,
+        action: 'get',
+        database: 'appdb',
+      }),
+    ).toMatchObject({ ok: false, code: 'BAD_ARGUMENT' })
+    expect(
+      await server.dispatcher.dispatch('storage_idb_read', {
+        sessionId,
+        action: 'count',
+        database: 'appdb',
+        store: 'docs',
+        limit: 5,
+      }),
+    ).toMatchObject({ ok: false, code: 'BAD_ARGUMENT' })
+    expect(
+      await server.dispatcher.dispatch('storage_idb_write', {
+        sessionId,
+        action: 'set',
+        database: 'appdb',
+        store: 'docs',
+      }),
+    ).toMatchObject({ ok: false, code: 'BAD_ARGUMENT' })
+    expect(
+      await server.dispatcher.dispatch('storage_idb_write', {
+        sessionId,
+        action: 'delete',
+        database: 'appdb',
+        store: 'docs',
+      }),
+    ).toMatchObject({ ok: false, code: 'BAD_ARGUMENT' })
+    expect(
+      await server.dispatcher.dispatch('storage_idb_write', {
+        sessionId,
+        action: 'clear',
+        database: 'appdb',
+        store: 'docs',
+        key: 'a',
+      }),
+    ).toMatchObject({ ok: false, code: 'BAD_ARGUMENT' })
+    expect(
+      await server.dispatcher.dispatch('storage_idb_read', {
+        sessionId,
+        action: 'get',
+        database: 'appdb',
+        store: 'docs',
+        range: {},
+      }),
+    ).toMatchObject({ ok: false, code: 'BAD_ARGUMENT' })
+    expect(
+      await server.dispatcher.dispatch('storage_idb_read', {
+        sessionId,
+        action: 'get',
+        database: 'appdb',
+        store: 'docs',
+        range: { lowerOpen: true },
+      }),
+    ).toMatchObject({ ok: false, code: 'BAD_ARGUMENT' })
+    expect(
+      await server.dispatcher.dispatch('storage_idb_read', {
+        sessionId,
+        action: 'get',
+        database: 'appdb',
+        store: 'docs',
+        key: 'a',
+        limit: 10,
+      }),
+    ).toMatchObject({ ok: false, code: 'BAD_ARGUMENT' })
+    expect(
+      await server.dispatcher.dispatch('storage_idb_read', {
+        sessionId,
+        action: 'get',
+        database: 'appdb',
+        store: 'docs',
+        index: '',
+      }),
+    ).toMatchObject({ ok: false, code: 'BAD_ARGUMENT' })
     expect(calls).toEqual([])
   })
 
@@ -626,8 +890,9 @@ describe('storage plugin — IndexedDB (renderer-eval gated)', () => {
     const server = await open(session, { allowEval: RENDERER_ON })
     const sessionId = await launch(server)
     expect(
-      await server.dispatcher.dispatch('storage_idb_get', {
+      await server.dispatcher.dispatch('storage_idb_read', {
         sessionId,
+        action: 'get',
         database: 'appdb',
         store: 'docs',
         key: 'a',
@@ -641,8 +906,9 @@ describe('storage plugin — IndexedDB (renderer-eval gated)', () => {
     const server = await open(session, { allowEval: RENDERER_ON })
     const sessionId = await launch(server)
     expect(
-      await server.dispatcher.dispatch('storage_idb_get', {
+      await server.dispatcher.dispatch('storage_idb_read', {
         sessionId,
+        action: 'get',
         database: 'appdb',
         store: 'docs',
       }),
@@ -653,8 +919,9 @@ describe('storage plugin — IndexedDB (renderer-eval gated)', () => {
     const { session, calls } = idbSession()
     const server = await open(session, { allowEval: RENDERER_ON })
     const sessionId = await launch(server)
-    await server.dispatcher.dispatch('storage_idb_get', {
+    await server.dispatcher.dispatch('storage_idb_read', {
       sessionId,
+      action: 'get',
       database: 'appdb',
       store: 'docs',
       index: 'byKind',
@@ -672,15 +939,16 @@ describe('storage plugin — IndexedDB (renderer-eval gated)', () => {
     const server = await open(session, { allowEval: RENDERER_ON })
     const sessionId = await launch(server)
     expect(
-      await server.dispatcher.dispatch('storage_idb_get', {
+      await server.dispatcher.dispatch('storage_idb_read', {
         sessionId,
+        action: 'get',
         database: 'appdb',
         store: 'docs',
         key: 'a',
         range: { lower: 'a' },
       }),
     ).toMatchObject({ ok: false, code: 'BAD_ARGUMENT' })
-    expect(calls).toEqual([]) // schema rejected before the seam
+    expect(calls).toEqual([])
   })
 
   it('lists keys and counts records', async () => {
@@ -688,15 +956,17 @@ describe('storage plugin — IndexedDB (renderer-eval gated)', () => {
     const server = await open(session, { allowEval: RENDERER_ON })
     const sessionId = await launch(server)
     expect(
-      await server.dispatcher.dispatch('storage_idb_keys', {
+      await server.dispatcher.dispatch('storage_idb_read', {
         sessionId,
+        action: 'keys',
         database: 'appdb',
         store: 'docs',
       }),
     ).toMatchObject({ ok: true, count: 2, keys: ['a', 'b'], truncated: false })
     expect(
-      await server.dispatcher.dispatch('storage_idb_count', {
+      await server.dispatcher.dispatch('storage_idb_read', {
         sessionId,
+        action: 'count',
         database: 'appdb',
         store: 'docs',
       }),
@@ -708,8 +978,9 @@ describe('storage plugin — IndexedDB (renderer-eval gated)', () => {
     const server = await open(session, { allowEval: RENDERER_ON })
     const sessionId = await launch(server)
     expect(
-      await server.dispatcher.dispatch('storage_idb_set', {
+      await server.dispatcher.dispatch('storage_idb_write', {
         sessionId,
+        action: 'set',
         database: 'appdb',
         store: 'docs',
         value: { id: 'z', title: 'Zeta' },
@@ -723,16 +994,18 @@ describe('storage plugin — IndexedDB (renderer-eval gated)', () => {
     const server = await open(session, { allowEval: RENDERER_ON })
     const sessionId = await launch(server)
     expect(
-      await server.dispatcher.dispatch('storage_idb_delete', {
+      await server.dispatcher.dispatch('storage_idb_write', {
         sessionId,
+        action: 'delete',
         database: 'appdb',
         store: 'docs',
         key: 'a',
       }),
     ).toMatchObject({ ok: true, deleted: 'a' })
     expect(
-      await server.dispatcher.dispatch('storage_idb_clear', {
+      await server.dispatcher.dispatch('storage_idb_write', {
         sessionId,
+        action: 'clear',
         database: 'appdb',
         store: 'docs',
       }),
@@ -748,8 +1021,9 @@ describe('storage plugin — IndexedDB (renderer-eval gated)', () => {
     const server = await open(session, { allowEval: RENDERER_ON })
     const sessionId = await launch(server)
     expect(
-      await server.dispatcher.dispatch('storage_idb_get', {
+      await server.dispatcher.dispatch('storage_idb_read', {
         sessionId,
+        action: 'get',
         database: 'ghost',
         store: 'docs',
         key: 'a',
@@ -764,8 +1038,9 @@ describe('storage plugin — IndexedDB (renderer-eval gated)', () => {
     const server2 = await open(s2, { allowEval: RENDERER_ON })
     const sid2 = await launch(server2)
     expect(
-      await server2.dispatcher.dispatch('storage_idb_get', {
+      await server2.dispatcher.dispatch('storage_idb_read', {
         sessionId: sid2,
+        action: 'get',
         database: 'appdb',
         store: 'ghost',
         key: 'a',
@@ -782,8 +1057,9 @@ describe('storage plugin — IndexedDB (renderer-eval gated)', () => {
     const server = await open(session, { allowEval: RENDERER_ON })
     const sessionId = await launch(server)
     expect(
-      await server.dispatcher.dispatch('storage_idb_clear', {
+      await server.dispatcher.dispatch('storage_idb_write', {
         sessionId,
+        action: 'clear',
         database: 'appdb',
         store: 'docs',
       }),
@@ -793,8 +1069,9 @@ describe('storage plugin — IndexedDB (renderer-eval gated)', () => {
     const server2 = await open(malformed, { allowEval: RENDERER_ON })
     const sid2 = await launch(server2)
     expect(
-      await server2.dispatcher.dispatch('storage_idb_count', {
+      await server2.dispatcher.dispatch('storage_idb_read', {
         sessionId: sid2,
+        action: 'count',
         database: 'appdb',
         store: 'docs',
       }),
@@ -806,8 +1083,9 @@ describe('storage plugin — IndexedDB (renderer-eval gated)', () => {
     const server3 = await open(malformedSuccess, { allowEval: RENDERER_ON })
     const sid3 = await launch(server3)
     expect(
-      await server3.dispatcher.dispatch('storage_idb_get', {
+      await server3.dispatcher.dispatch('storage_idb_read', {
         sessionId: sid3,
+        action: 'get',
         database: 'appdb',
         store: 'docs',
         key: 'a',
@@ -823,8 +1101,9 @@ describe('storage plugin — IndexedDB (renderer-eval gated)', () => {
     }))
     const server = await open(session, { allowEval: RENDERER_ON })
     const sessionId = await launch(server)
-    const res = (await server.dispatcher.dispatch('storage_idb_set', {
+    const res = (await server.dispatcher.dispatch('storage_idb_write', {
       sessionId,
+      action: 'set',
       database: 'appdb',
       store: 'blobs',
       value: { x: 1 },
@@ -841,8 +1120,9 @@ describe('storage plugin — IndexedDB (renderer-eval gated)', () => {
     })
     const sessionId = await launch(server)
     expect(
-      await server.dispatcher.dispatch('storage_idb_count', {
+      await server.dispatcher.dispatch('storage_idb_read', {
         sessionId,
+        action: 'count',
         database: 'appdb',
         store: 'docs',
       }),
@@ -854,8 +1134,9 @@ describe('storage plugin — IndexedDB (renderer-eval gated)', () => {
     const shown = await open(session, { allowEval: RENDERER_ON })
     const sid = await launch(shown)
     expect(
-      await shown.dispatcher.dispatch('storage_idb_get', {
+      await shown.dispatcher.dispatch('storage_idb_read', {
         sessionId: sid,
+        action: 'get',
         database: 'appdb',
         store: 'docs',
         key: 'a',
@@ -866,16 +1147,18 @@ describe('storage plugin — IndexedDB (renderer-eval gated)', () => {
     const redacted = await open(s2, { allowEval: RENDERER_ON, redactValues: true })
     const sid2 = await launch(redacted)
     expect(
-      await redacted.dispatcher.dispatch('storage_idb_get', {
+      await redacted.dispatcher.dispatch('storage_idb_read', {
         sessionId: sid2,
+        action: 'get',
         database: 'appdb',
         store: 'docs',
         key: 'a',
       }),
     ).toMatchObject({ record: { key: 'a', value: '[redacted]' } })
     // A multi-record read redacts each value too.
-    const all = (await redacted.dispatcher.dispatch('storage_idb_get', {
+    const all = (await redacted.dispatcher.dispatch('storage_idb_read', {
       sessionId: sid2,
+      action: 'get',
       database: 'appdb',
       store: 'docs',
     })) as unknown as { records: Array<{ value: unknown }> }
@@ -886,12 +1169,12 @@ describe('storage plugin — IndexedDB (renderer-eval gated)', () => {
     const { session } = idbSession()
     const server = await open(session, { allowEval: RENDERER_ON })
     const sessionId = await launch(server)
-    for (const [tool, args] of [
-      ['storage_idb_schema', {}],
-      ['storage_idb_get', { database: 'appdb', store: 'docs', key: 'a' }],
-      ['storage_idb_keys', { database: 'appdb', store: 'docs' }],
+    for (const args of [
+      { action: 'schema' },
+      { action: 'get', database: 'appdb', store: 'docs', key: 'a' },
+      { action: 'keys', database: 'appdb', store: 'docs' },
     ] as const) {
-      const res = await server.dispatcher.dispatch(tool, { sessionId, ...args })
+      const res = await server.dispatcher.dispatch('storage_idb_read', { sessionId, ...args })
       expect(JSON.parse(JSON.stringify(res))).toEqual(res)
     }
   })

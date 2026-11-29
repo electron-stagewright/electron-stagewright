@@ -7,9 +7,8 @@
  *
  * Like the network plugin, the tools ride a dedicated TRANSPORT SEAM (install / set / advance / resume),
  * not eval, so this plugin is NOT `--allow-eval` gated. It IS gated on the transport's `canControlClock`
- * capability (`clock.UNSUPPORTED` otherwise). Tools (namespaced by the loader): `clock_install`,
- * `clock_set_time`, `clock_set_system_time`, `clock_advance`, `clock_run_for`, `clock_pause`,
- * `clock_resume`, `clock_status`.
+ * capability (`clock.UNSUPPORTED` otherwise). Tools (namespaced by the loader): `clock_control`,
+ * `clock_advance`, `clock_status`.
  *
  * Clock control ALTERS app behaviour (it changes what time the app sees and fires its timers), so it is
  * bounded the same way as the other modify-capable plugins: the `canControlClock` capability and the
@@ -20,6 +19,7 @@
 
 import {
   defineTool,
+  makeError,
   makePluginError,
   makeSuccess,
   readPackageVersion,
@@ -80,15 +80,20 @@ interface ClockState {
 /** Build a fresh clock plugin whose session state belongs to one server instance. */
 export function createClockPlugin(): StagewrightPlugin {
   const clocks = new Map<string, ClockState>()
+  let disposed = false
   const sessionCleanup = createSessionCleanup(
     (sessionId) => clocks.delete(sessionId),
-    () => clocks.clear(),
+    () => {
+      disposed = true
+      clocks.clear()
+    },
   )
 
   /** The envelope meta a plugin tool threads into `makeSuccess` / `makePluginError`. */
   interface PluginMeta {
     readonly startedAt: number
     readonly now: () => number
+    readonly session_id?: string
   }
 
   /**
@@ -110,6 +115,7 @@ export function createClockPlugin(): StagewrightPlugin {
       () =>
         makePluginError('clock.UNSUPPORTED', {
           ...meta,
+          session_id: managed.id,
           message:
             'This session’s transport cannot control the clock; use the default Playwright launch transport.',
         }),
@@ -122,11 +128,12 @@ export function createClockPlugin(): StagewrightPlugin {
     return { session: managed.session, sessionId: managed.id }
   }
 
-  /** The NOT_INSTALLED envelope for a set/advance/resume call before a clock was installed. */
+  /** The NOT_INSTALLED envelope for a control/advance call before a clock was installed. */
   function notInstalled(sessionId: string, meta: PluginMeta): ToolResult {
     return makePluginError('clock.NOT_INSTALLED', {
       ...meta,
-      message: `No fake clock is installed on session ${sessionId}; call clock_install first.`,
+      session_id: sessionId,
+      message: `No fake clock is installed on session ${sessionId}; call clock_control({ action: "install" }) first.`,
       details: { sessionId },
     })
   }
@@ -145,152 +152,132 @@ export function createClockPlugin(): StagewrightPlugin {
 
   const sessionField = sessionIdField
 
-  const installTool: AnyToolDefinition = defineTool({
-    name: 'install',
-    title: 'Install a fake clock',
+  const controlTool: AnyToolDefinition = defineTool({
+    name: 'control',
+    title: 'Control the fake clock lifecycle',
     description: [
-      'Install a fake clock over the renderer’s Date / setTimeout / setInterval, optionally starting at',
-      '`time` (epoch ms or ISO-8601). Required before any other clock tool. Re-installing replaces the',
-      'fake clock. Returns: { ok, installed, time? }. Errors: clock.UNSUPPORTED (transport cannot control',
-      'the clock), NOT_RUNNING.',
+      'Install or change the renderer fake clock mode: action="install" (optional start `time`, required',
+      'before other clock ops), "set_fixed" (freeze at `time`), "set_system" (set `time` and keep running),',
+      '"pause" (fast-forward to `time` and hold), or "resume" (restore real wall-clock time).',
+      'Returns: { ok, installed?, fixed?, systemTime?, pausedAt?, resumed?, time? }.',
+      'Errors: clock.NOT_INSTALLED (post-install actions), clock.UNSUPPORTED, NOT_RUNNING, BAD_ARGUMENT.',
     ].join(' '),
     inputSchema: z.object({
+      action: z
+        .enum(['install', 'set_fixed', 'set_system', 'pause', 'resume'])
+        .describe('Clock lifecycle action.'),
       time: timeSchema
         .optional()
-        .describe('Optional start instant; omit to install at the current time.'),
+        .describe(
+          'Target instant (optional for install; required for set_fixed/set_system/pause).',
+        ),
       ...sessionField,
     }),
     operationType: 'command',
     handler: async (args, ctx) => {
-      const meta = { startedAt: ctx.startedAt, now: ctx.now }
-      const guard = requireClock(ctx, args.sessionId, meta)
-      if ('error' in guard) return guard.error
-      await guard.session.installClock(args.time !== undefined ? { time: args.time } : {})
-      clocks.set(
-        guard.sessionId,
-        args.time !== undefined ? { mode: 'installed', time: args.time } : { mode: 'installed' },
-      )
-      return makeSuccess(
-        { installed: true, ...(args.time !== undefined ? { time: args.time } : {}) },
-        meta,
-      )
-    },
-  })
+      const meta: PluginMeta = { startedAt: ctx.startedAt, now: ctx.now }
+      const errMeta: PluginMeta = {
+        ...meta,
+        ...(args.sessionId !== undefined ? { session_id: args.sessionId } : {}),
+      }
+      ctx.signal?.throwIfAborted()
 
-  const setTimeTool: AnyToolDefinition = defineTool({
-    name: 'set_time',
-    title: 'Freeze the clock at a fixed time',
-    description: [
-      'Pin the clock to `time` (a frozen instant): Date.now() returns it and timers do NOT auto-fire — use',
-      'clock_advance to fire them. Returns: { ok, fixed }. Errors: clock.NOT_INSTALLED (call clock_install',
-      'first), clock.UNSUPPORTED, NOT_RUNNING.',
-    ].join(' '),
-    inputSchema: z.object({ time: timeSchema, ...sessionField }),
-    operationType: 'command',
-    handler: async (args, ctx) => {
-      const meta = { startedAt: ctx.startedAt, now: ctx.now }
-      const guard = requireInstalled(ctx, args.sessionId, meta)
-      if ('error' in guard) return guard.error
-      await guard.session.setFixedTime(args.time)
-      clocks.set(guard.sessionId, { mode: 'fixed', time: args.time })
-      return makeSuccess({ fixed: args.time }, meta)
-    },
-  })
+      const setClockState = (sessionId: string, state: ClockState): void => {
+        if (!disposed && ctx.sessions.has(sessionId)) clocks.set(sessionId, state)
+      }
 
-  const setSystemTimeTool: AnyToolDefinition = defineTool({
-    name: 'set_system_time',
-    title: 'Set the clock and let it keep running',
-    description: [
-      'Set the clock to `time` and let it keep running from there (timers fire as wall-clock time advances',
-      'them), unlike the frozen clock_set_time. Returns: { ok, systemTime }. Errors: clock.NOT_INSTALLED,',
-      'clock.UNSUPPORTED, NOT_RUNNING.',
-    ].join(' '),
-    inputSchema: z.object({ time: timeSchema, ...sessionField }),
-    operationType: 'command',
-    handler: async (args, ctx) => {
-      const meta = { startedAt: ctx.startedAt, now: ctx.now }
-      const guard = requireInstalled(ctx, args.sessionId, meta)
-      if ('error' in guard) return guard.error
-      await guard.session.setSystemTime(args.time)
-      clocks.set(guard.sessionId, { mode: 'system', time: args.time })
-      return makeSuccess({ systemTime: args.time }, meta)
+      switch (args.action) {
+        case 'install': {
+          const guard = requireClock(ctx, args.sessionId, meta)
+          if ('error' in guard) return guard.error
+          const sessionMeta: PluginMeta = { ...meta, session_id: guard.sessionId }
+          await guard.session.installClock(args.time !== undefined ? { time: args.time } : {})
+          setClockState(
+            guard.sessionId,
+            args.time !== undefined
+              ? { mode: 'installed', time: args.time }
+              : { mode: 'installed' },
+          )
+          return makeSuccess(
+            { installed: true, ...(args.time !== undefined ? { time: args.time } : {}) },
+            sessionMeta,
+          )
+        }
+        case 'set_fixed':
+        case 'set_system':
+        case 'pause': {
+          const { time } = args
+          if (time === undefined) {
+            return makeError('BAD_ARGUMENT', {
+              ...errMeta,
+              message: `clock_control action "${args.action}" requires time.`,
+            })
+          }
+          const guard = requireInstalled(ctx, args.sessionId, meta)
+          if ('error' in guard) return guard.error
+          const sessionMeta: PluginMeta = { ...meta, session_id: guard.sessionId }
+          if (args.action === 'set_fixed') {
+            await guard.session.setFixedTime(time)
+            setClockState(guard.sessionId, { mode: 'fixed', time })
+            return makeSuccess({ fixed: time }, sessionMeta)
+          }
+          if (args.action === 'set_system') {
+            await guard.session.setSystemTime(time)
+            setClockState(guard.sessionId, { mode: 'system', time })
+            return makeSuccess({ systemTime: time }, sessionMeta)
+          }
+          await guard.session.pauseClockAt(time)
+          setClockState(guard.sessionId, { mode: 'paused', time })
+          return makeSuccess({ pausedAt: time }, sessionMeta)
+        }
+        case 'resume': {
+          if (args.time !== undefined) {
+            return makeError('BAD_ARGUMENT', {
+              ...errMeta,
+              message: 'clock_control action "resume" does not accept time.',
+            })
+          }
+          const guard = requireInstalled(ctx, args.sessionId, meta)
+          if ('error' in guard) return guard.error
+          const sessionMeta: PluginMeta = { ...meta, session_id: guard.sessionId }
+          await guard.session.resumeClock()
+          setClockState(guard.sessionId, { mode: 'running' })
+          return makeSuccess({ resumed: true }, sessionMeta)
+        }
+      }
     },
   })
 
   const advanceTool: AnyToolDefinition = defineTool({
     name: 'advance',
-    title: 'Jump the clock forward',
+    title: 'Advance the fake clock',
     description: [
-      'Jump the clock forward by `ms`, firing every timer due in that window in order, then stopping at the',
-      'destination. The deterministic way to trigger time-based UI without real waiting. Returns:',
-      '{ ok, advancedMs }. Errors: clock.NOT_INSTALLED, clock.UNSUPPORTED, NOT_RUNNING.',
-    ].join(' '),
-    inputSchema: z.object({ ms: msSchema, ...sessionField }),
-    operationType: 'command',
-    handler: async (args, ctx) => {
-      const meta = { startedAt: ctx.startedAt, now: ctx.now }
-      const guard = requireInstalled(ctx, args.sessionId, meta)
-      if ('error' in guard) return guard.error
-      await guard.session.advanceClock(args.ms)
-      return makeSuccess({ advancedMs: args.ms }, meta)
-    },
-  })
-
-  const runForTool: AnyToolDefinition = defineTool({
-    name: 'run_for',
-    title: 'Tick the clock forward',
-    description: [
-      'Tick the clock forward by `ms`, firing timers at each interval as they come due and simulating the',
-      'passage of time between them — unlike clock_advance, which fires the due timers and jumps straight',
-      'to the destination. Use for tight timer loops that re-schedule. Returns: { ok, ranForMs }. Errors:',
-      'clock.NOT_INSTALLED, clock.UNSUPPORTED, NOT_RUNNING.',
-    ].join(' '),
-    inputSchema: z.object({ ms: msSchema, ...sessionField }),
-    operationType: 'command',
-    handler: async (args, ctx) => {
-      const meta = { startedAt: ctx.startedAt, now: ctx.now }
-      const guard = requireInstalled(ctx, args.sessionId, meta)
-      if ('error' in guard) return guard.error
-      await guard.session.runClockFor(args.ms)
-      return makeSuccess({ ranForMs: args.ms }, meta)
-    },
-  })
-
-  const pauseTool: AnyToolDefinition = defineTool({
-    name: 'pause',
-    title: 'Fast-forward to a time and hold',
-    description: [
-      'Fast-forward to `time` firing the timers due up to it, then HOLD there (a frozen pause at a future',
-      'instant). Returns: { ok, pausedAt }. Errors: clock.NOT_INSTALLED, clock.UNSUPPORTED, NOT_RUNNING.',
-    ].join(' '),
-    inputSchema: z.object({ time: timeSchema, ...sessionField }),
-    operationType: 'command',
-    handler: async (args, ctx) => {
-      const meta = { startedAt: ctx.startedAt, now: ctx.now }
-      const guard = requireInstalled(ctx, args.sessionId, meta)
-      if ('error' in guard) return guard.error
-      await guard.session.pauseClockAt(args.time)
-      clocks.set(guard.sessionId, { mode: 'paused', time: args.time })
-      return makeSuccess({ pausedAt: args.time }, meta)
-    },
-  })
-
-  const resumeTool: AnyToolDefinition = defineTool({
-    name: 'resume',
-    title: 'Resume the real clock',
-    description: [
-      'Resume the real clock (timers advance with real wall-clock time again). Returns: { ok, resumed }.',
+      'Move the fake clock forward by `ms`. mode="fast_forward" (default) fires due timers and jumps to',
+      'the destination; mode="run_for" ticks through intermediate intervals for re-scheduling timer loops.',
+      'Returns: { ok, advancedMs } (fast_forward) or { ok, ranForMs } (run_for).',
       'Errors: clock.NOT_INSTALLED, clock.UNSUPPORTED, NOT_RUNNING.',
     ].join(' '),
-    inputSchema: z.object({ ...sessionField }),
+    inputSchema: z.object({
+      ms: msSchema,
+      mode: z
+        .enum(['fast_forward', 'run_for'])
+        .optional()
+        .describe('Advance mode: "fast_forward" (default) or "run_for" (step intervals).'),
+      ...sessionField,
+    }),
     operationType: 'command',
     handler: async (args, ctx) => {
-      const meta = { startedAt: ctx.startedAt, now: ctx.now }
+      const meta: PluginMeta = { startedAt: ctx.startedAt, now: ctx.now }
+      ctx.signal?.throwIfAborted()
       const guard = requireInstalled(ctx, args.sessionId, meta)
       if ('error' in guard) return guard.error
-      await guard.session.resumeClock()
-      clocks.set(guard.sessionId, { mode: 'running' })
-      return makeSuccess({ resumed: true }, meta)
+      const sessionMeta: PluginMeta = { ...meta, session_id: guard.sessionId }
+      if (args.mode === 'run_for') {
+        await guard.session.runClockFor(args.ms)
+        return makeSuccess({ ranForMs: args.ms }, sessionMeta)
+      }
+      await guard.session.advanceClock(args.ms)
+      return makeSuccess({ advancedMs: args.ms }, sessionMeta)
     },
   })
 
@@ -298,32 +285,30 @@ export function createClockPlugin(): StagewrightPlugin {
     name: 'status',
     title: 'Report the clock state',
     description: [
-      'Report whether a fake clock is installed on the session and its last applied mode/time, so an agent',
-      'can branch. Returns: { ok, installed, mode?, time? }. Errors: clock.UNSUPPORTED, NOT_RUNNING.',
+      'Report whether a fake clock is installed on the session and its last applied mode',
+      '("installed" | "fixed" | "system" | "paused" | "running") and configured anchor `time`.',
+      'Returns: { ok, installed, mode?, time? }. Errors: clock.UNSUPPORTED, NOT_RUNNING.',
     ].join(' '),
     inputSchema: z.object({ ...sessionField }),
     operationType: 'query',
     handler: async (args, ctx) => {
-      const meta = { startedAt: ctx.startedAt, now: ctx.now }
+      const meta: PluginMeta = { startedAt: ctx.startedAt, now: ctx.now }
       const guard = requireClock(ctx, args.sessionId, meta)
       if ('error' in guard) return guard.error
+      const sessionMeta: PluginMeta = { ...meta, session_id: guard.sessionId }
       const state = clocks.get(guard.sessionId)
-      if (state === undefined) return makeSuccess({ installed: false }, meta)
+      if (state === undefined) return makeSuccess({ installed: false }, sessionMeta)
       return makeSuccess(
         {
           installed: true,
           mode: state.mode,
           ...(state.time !== undefined ? { time: state.time } : {}),
         },
-        meta,
+        sessionMeta,
       )
     },
   })
 
-  /**
-   * The clock plugin. Load with `--plugin @electron-stagewright/plugin-clock` (NO eval flag — it does not
-   * run app JS) or `createServer({ plugins: [clockPlugin] })`. No configuration.
-   */
   return {
     name: CLOCK_NAMESPACE,
     version: CLOCK_PLUGIN_VERSION,
@@ -338,19 +323,10 @@ export function createClockPlugin(): StagewrightPlugin {
       NOT_INSTALLED: {
         http: 409,
         retryable: false,
-        hint: 'No fake clock is installed on this session; call clock_install first.',
+        hint: 'No fake clock is installed on this session; call clock_control({ action: "install" }) first.',
       },
     },
-    tools: [
-      installTool,
-      setTimeTool,
-      setSystemTimeTool,
-      advanceTool,
-      runForTool,
-      pauseTool,
-      resumeTool,
-      statusTool,
-    ],
+    tools: [controlTool, advanceTool, statusTool],
     setup: (_config, context) => {
       sessionCleanup.setup(context)
     },

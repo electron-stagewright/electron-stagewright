@@ -101,7 +101,7 @@ describe('storage benchmark scenarios', () => {
     )
     await expect(keys.run(keysDriver)).resolves.toBeUndefined()
     expect(keysDriver.metrics.toolCalls).toBe(2)
-    expect(keysToolNames).toEqual(['electron_expect_text', 'storage_idb_keys'])
+    expect(keysToolNames).toEqual(['electron_expect_text', 'storage_idb_read'])
 
     const targetedToolNames: string[] = []
     const targetedDriver = driver(
@@ -114,7 +114,7 @@ describe('storage benchmark scenarios', () => {
     )
     await expect(targeted.run(targetedDriver)).resolves.toBeUndefined()
     expect(targetedDriver.metrics.toolCalls).toBe(2)
-    expect(targetedToolNames).toEqual(['electron_expect_text', 'storage_idb_get'])
+    expect(targetedToolNames).toEqual(['electron_expect_text', 'storage_idb_read'])
   })
 
   it('rejects a targeted IndexedDB response that does not prove the known record exists', async () => {

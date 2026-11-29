@@ -51,10 +51,18 @@ describe('clock plugin', () => {
     const sessionId = await launch(server)
 
     expect(
-      await server.dispatcher.dispatch('clock_install', { sessionId, time: 1000 }),
+      await server.dispatcher.dispatch('clock_control', {
+        sessionId,
+        action: 'install',
+        time: 1000,
+      }),
     ).toMatchObject({ ok: true, installed: true, time: 1000 })
     expect(
-      await server.dispatcher.dispatch('clock_set_time', { sessionId, time: 2000 }),
+      await server.dispatcher.dispatch('clock_control', {
+        sessionId,
+        action: 'set_fixed',
+        time: 2000,
+      }),
     ).toMatchObject({
       ok: true,
       fixed: 2000,
@@ -65,22 +73,36 @@ describe('clock plugin', () => {
       ok: true,
       advancedMs: 5000,
     })
-    expect(await server.dispatcher.dispatch('clock_run_for', { sessionId, ms: 250 })).toMatchObject(
-      {
-        ok: true,
-        ranForMs: 250,
-      },
-    )
     expect(
-      await server.dispatcher.dispatch('clock_pause', { sessionId, time: 9000 }),
+      await server.dispatcher.dispatch('clock_advance', {
+        sessionId,
+        ms: 250,
+        mode: 'run_for',
+      }),
+    ).toMatchObject({
+      ok: true,
+      ranForMs: 250,
+    })
+    expect(
+      await server.dispatcher.dispatch('clock_control', {
+        sessionId,
+        action: 'pause',
+        time: 9000,
+      }),
     ).toMatchObject({
       ok: true,
       pausedAt: 9000,
     })
     expect(
-      await server.dispatcher.dispatch('clock_set_system_time', { sessionId, time: 3000 }),
+      await server.dispatcher.dispatch('clock_control', {
+        sessionId,
+        action: 'set_system',
+        time: 3000,
+      }),
     ).toMatchObject({ ok: true, systemTime: 3000 })
-    expect(await server.dispatcher.dispatch('clock_resume', { sessionId })).toMatchObject({
+    expect(
+      await server.dispatcher.dispatch('clock_control', { sessionId, action: 'resume' }),
+    ).toMatchObject({
       ok: true,
       resumed: true,
     })
@@ -100,32 +122,32 @@ describe('clock plugin', () => {
     const session = new FakeSession()
     const server = await open(session)
     const sessionId = await launch(server)
-    expect(await server.dispatcher.dispatch('clock_install', { sessionId })).toMatchObject({
+    expect(
+      await server.dispatcher.dispatch('clock_control', { sessionId, action: 'install' }),
+    ).toMatchObject({
       ok: true,
       installed: true,
     })
     expect(session.clockCalls).toEqual([{ method: 'installClock' }])
   })
 
-  it('rejects every post-install tool before an install with clock.NOT_INSTALLED', async () => {
+  it('rejects every post-install op before an install with clock.NOT_INSTALLED', async () => {
     const session = new FakeSession()
     const server = await open(session)
     const sessionId = await launch(server)
-    // Every tool that calls requireInstalled — not just a sample — must refuse before clock_install.
     for (const [tool, args] of [
-      ['clock_set_time', { time: 1 }],
-      ['clock_set_system_time', { time: 1 }],
+      ['clock_control', { action: 'set_fixed', time: 1 }],
+      ['clock_control', { action: 'set_system', time: 1 }],
+      ['clock_control', { action: 'pause', time: 1 }],
+      ['clock_control', { action: 'resume' }],
       ['clock_advance', { ms: 1 }],
-      ['clock_run_for', { ms: 1 }],
-      ['clock_pause', { time: 1 }],
-      ['clock_resume', {}],
+      ['clock_advance', { ms: 1, mode: 'run_for' }],
     ] as const) {
       expect(await server.dispatcher.dispatch(tool, { sessionId, ...args })).toMatchObject({
         ok: false,
         code: 'clock.NOT_INSTALLED',
       })
     }
-    // Nothing reached the seam.
     expect(session.clockCalls).toEqual([])
   })
 
@@ -134,7 +156,9 @@ describe('clock plugin', () => {
       capabilities: fullCapabilities({ canControlClock: false }),
     })
     const sessionId = await launch(server)
-    expect(await server.dispatcher.dispatch('clock_install', { sessionId })).toMatchObject({
+    expect(
+      await server.dispatcher.dispatch('clock_control', { sessionId, action: 'install' }),
+    ).toMatchObject({
       ok: false,
       code: 'clock.UNSUPPORTED',
     })
@@ -144,20 +168,38 @@ describe('clock plugin', () => {
     const session = new FakeSession()
     const server = await open(session)
     const sessionId = await launch(server)
-    // negative ms -> zod nonnegative -> BAD_ARGUMENT.
-    await server.dispatcher.dispatch('clock_install', { sessionId })
+    await server.dispatcher.dispatch('clock_control', { sessionId, action: 'install' })
     expect(await server.dispatcher.dispatch('clock_advance', { sessionId, ms: -1 })).toMatchObject({
       ok: false,
       code: 'BAD_ARGUMENT',
     })
-    // missing required time on set_time.
-    expect(await server.dispatcher.dispatch('clock_set_time', { sessionId })).toMatchObject({
+    // Missing required time for set_fixed, set_system, and pause.
+    for (const action of ['set_fixed', 'set_system', 'pause'] as const) {
+      expect(
+        await server.dispatcher.dispatch('clock_control', { sessionId, action }),
+      ).toMatchObject({
+        ok: false,
+        code: 'BAD_ARGUMENT',
+      })
+    }
+    // Resume does not accept time.
+    expect(
+      await server.dispatcher.dispatch('clock_control', {
+        sessionId,
+        action: 'resume',
+        time: 1000,
+      }),
+    ).toMatchObject({
       ok: false,
       code: 'BAD_ARGUMENT',
     })
-    // invalid date-time strings are rejected by the schema, not deferred to the transport.
+    // Invalid date-time strings are rejected by the schema, not deferred to the transport.
     expect(
-      await server.dispatcher.dispatch('clock_set_time', { sessionId, time: 'not-a-date' }),
+      await server.dispatcher.dispatch('clock_control', {
+        sessionId,
+        action: 'set_fixed',
+        time: 'not-a-date',
+      }),
     ).toMatchObject({
       ok: false,
       code: 'BAD_ARGUMENT',
@@ -173,8 +215,16 @@ describe('clock plugin', () => {
       ok: true,
       installed: false,
     })
-    await server.dispatcher.dispatch('clock_install', { sessionId, time: 1000 })
-    await server.dispatcher.dispatch('clock_set_time', { sessionId, time: 2000 })
+    await server.dispatcher.dispatch('clock_control', {
+      sessionId,
+      action: 'install',
+      time: 1000,
+    })
+    await server.dispatcher.dispatch('clock_control', {
+      sessionId,
+      action: 'set_fixed',
+      time: 2000,
+    })
     expect(await server.dispatcher.dispatch('clock_status', { sessionId })).toMatchObject({
       ok: true,
       installed: true,
@@ -190,7 +240,11 @@ describe('clock plugin', () => {
     await launch(first)
     await launch(second)
 
-    await first.dispatcher.dispatch('clock_install', { sessionId: id, time: 1000 })
+    await first.dispatcher.dispatch('clock_control', {
+      sessionId: id,
+      action: 'install',
+      time: 1000,
+    })
     expect(await first.dispatcher.dispatch('clock_status', { sessionId: id })).toMatchObject({
       ok: true,
       installed: true,
@@ -222,7 +276,7 @@ describe('clock plugin', () => {
         ok: true,
         installed: false,
       })
-      await server.dispatcher.dispatch('clock_install', { sessionId: id })
+      await server.dispatcher.dispatch('clock_control', { sessionId: id, action: 'install' })
       expect(
         await server.dispatcher.dispatch('electron_stop', { sessionId: id, force: true }),
       ).toMatchObject({

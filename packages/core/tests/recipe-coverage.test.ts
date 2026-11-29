@@ -50,8 +50,8 @@ describe('verify recipe coverage', () => {
       expect.arrayContaining([
         'electron_reload',
         'electron_console_logs',
-        'native_file_dialog_arm',
-        'storage_local_set',
+        'native_file_dialog',
+        'storage_kv',
       ]),
     )
     const core = new Set(DEFAULT_TOOLS.map((tool) => tool.name))
@@ -61,9 +61,7 @@ describe('verify recipe coverage', () => {
   })
 
   it('ignores snake_case words whose prefix is only an inherited object key', () => {
-    expect(recipeToolNames('`constructor_options` and `storage_local_set`')).toEqual([
-      'storage_local_set',
-    ])
+    expect(recipeToolNames('`constructor_options` and `storage_kv`')).toEqual(['storage_kv'])
   })
 
   it('stays silent when every recipe tool is registered', () => {
@@ -76,7 +74,7 @@ describe('verify recipe coverage', () => {
       'essential',
       DEFAULT_TOOLS,
     )
-    expect(note).toContain('(storage_local_set, electron_reload)')
+    expect(note).toContain('(storage_kv, electron_reload)')
     expect(note).toContain('--tool-profile testing --plugin storage;')
     expect(note).not.toContain('native-ui')
   })
@@ -98,7 +96,7 @@ describe('verify recipe coverage', () => {
 
   it.each([
     { missing: ['electron_reload'], instruction: 'Skip those steps.' },
-    { missing: ['electron_reload', 'storage_local_set'], instruction: '--plugin storage;' },
+    { missing: ['electron_reload', 'storage_kv'], instruction: '--plugin storage;' },
   ])(
     'leaves the profile out for a caller-supplied tool set missing $missing',
     ({ missing, instruction }) => {
@@ -156,11 +154,28 @@ describe('verify recipe coverage', () => {
   it('points a direct call to an unloaded first-party plugin tool at its flag', async () => {
     const server = await createServer({ logger: NOOP_LOGGER })
     try {
-      const res = (await server.dispatcher.dispatch('native_file_dialog_arm', {})) as ErrorResponse
+      const res = (await server.dispatcher.dispatch('native_file_dialog', {})) as ErrorResponse
       expect(res).toMatchObject({ ok: false, code: 'BAD_ARGUMENT' })
       expect(res.next_actions).toEqual([
-        'Ask the operator to restart the server with --plugin native to enable native_file_dialog_arm.',
+        'Ask the operator to restart the server with --plugin native to enable native_file_dialog.',
       ])
+    } finally {
+      await server.close()
+    }
+  })
+
+  it('gives a migration hint for a consolidated plugin tool when its plugin is loaded', async () => {
+    const server = await createServer({ logger: NOOP_LOGGER, plugins: [storagePlugin] })
+    try {
+      const res = (await server.dispatcher.dispatch('storage_local_set', {})) as ErrorResponse
+      expect(res).toMatchObject({ ok: false, code: 'BAD_ARGUMENT' })
+      expect(res.error).toContain('storage_kv')
+      expect(res.next_actions?.[0]).toContain('storage_kv')
+
+      const evalGated = (await server.dispatcher.dispatch('storage_idb_get', {})) as ErrorResponse
+      expect(evalGated).toMatchObject({ ok: false, code: 'BAD_ARGUMENT' })
+      expect(evalGated.error).toContain('storage_idb_read')
+      expect(evalGated.next_actions?.[0]).toContain('--allow-eval')
     } finally {
       await server.close()
     }

@@ -73,12 +73,18 @@ describe('clock plugin smoke (real Electron)', () => {
       if (typeof sessionId !== 'string') throw new Error('launch returned no session id')
 
       // Install + freeze the clock at a known instant.
-      expect(await server.dispatcher.dispatch('clock_install', { sessionId })).toMatchObject({
+      expect(
+        await server.dispatcher.dispatch('clock_control', { sessionId, action: 'install' }),
+      ).toMatchObject({
         ok: true,
         installed: true,
       })
       expect(
-        await server.dispatcher.dispatch('clock_set_time', { sessionId, time: FROZEN_MS }),
+        await server.dispatcher.dispatch('clock_control', {
+          sessionId,
+          action: 'set_fixed',
+          time: FROZEN_MS,
+        }),
       ).toMatchObject({ ok: true })
 
       // Read the (now frozen) clock from the page and assert Date.now() is pinned.

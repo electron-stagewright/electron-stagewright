@@ -112,8 +112,11 @@ describe('trace plugin (in-process)', () => {
       await server.dispatcher.dispatch('demo_echo', { value: 'b' })
       // Live token report is aggregated while calls stream to the partial artifact. trace_* calls
       // are not counted.
-      expect(await server.dispatcher.dispatch('trace_tokens', {})).toMatchObject({
+      expect(
+        await server.dispatcher.dispatch('trace_status', { includeTokens: true }),
+      ).toMatchObject({
         ok: true,
+        recording: true,
         calls: 2,
       })
 
@@ -127,8 +130,11 @@ describe('trace plugin (in-process)', () => {
       expect(calls).toHaveLength(2)
       expect(calls.every((c) => c.tool === 'demo_echo')).toBe(true)
 
-      expect(await server.dispatcher.dispatch('trace_tokens', { path: file })).toMatchObject({
+      expect(
+        await server.dispatcher.dispatch('trace_status', { path: file, includeTokens: true }),
+      ).toMatchObject({
         ok: true,
+        path: file,
         calls: 2,
       })
     } finally {
@@ -136,7 +142,7 @@ describe('trace plugin (in-process)', () => {
     }
   })
 
-  it('rejects a second start, a stop with no trace, and tokens for a missing artifact', async () => {
+  it('rejects a second start, a stop with no trace, and status for a missing/invalid artifact', async () => {
     const server = await createServer({ plugins: [tracePlugin], tools: [demoTool] })
     try {
       expect(await server.dispatcher.dispatch('trace_stop', {})).toMatchObject({
@@ -149,11 +155,16 @@ describe('trace plugin (in-process)', () => {
         code: 'trace.ALREADY_RECORDING',
       })
       expect(
-        await server.dispatcher.dispatch('trace_tokens', { path: '/no/such/trace-xyz.jsonl' }),
+        await server.dispatcher.dispatch('trace_status', {
+          path: '/no/such/trace-xyz.jsonl',
+          includeTokens: true,
+        }),
       ).toMatchObject({ ok: false, code: 'trace.ARTIFACT_NOT_FOUND' })
       const invalid = await tmpFile()
       await writeFile(invalid, '{"kind":"meta"}\nnot-json\n', 'utf8')
-      expect(await server.dispatcher.dispatch('trace_tokens', { path: invalid })).toMatchObject({
+      expect(
+        await server.dispatcher.dispatch('trace_status', { path: invalid, includeTokens: true }),
+      ).toMatchObject({
         ok: false,
         code: 'trace.ARTIFACT_INVALID',
       })
@@ -197,7 +208,9 @@ describe('trace plugin (in-process)', () => {
         records: 1,
         overflowed: true,
       })
-      expect(await server.dispatcher.dispatch('trace_tokens', { path: file })).toMatchObject({
+      expect(
+        await server.dispatcher.dispatch('trace_status', { path: file, includeTokens: true }),
+      ).toMatchObject({
         ok: true,
         calls: 1,
         overflowed: true,
@@ -289,7 +302,7 @@ describe('trace plugin (in-process)', () => {
 })
 
 describe('trace plugin budget (in-process)', () => {
-  it('reports budget status live (status/tokens/budget) and persists it to the artifact', async () => {
+  it('reports budget status live and persists it to the artifact', async () => {
     const file = await tmpFile()
     const server = await createServer({ plugins: [tracePlugin], tools: [demoTool] })
     try {
@@ -297,21 +310,31 @@ describe('trace plugin budget (in-process)', () => {
       await server.dispatcher.dispatch('demo_echo', { value: 'hello world' })
       expect(await server.dispatcher.dispatch('trace_status', {})).toMatchObject({
         ok: true,
+        recording: true,
         budget: { budget_tokens: 1, over_budget: true },
       })
-      expect(await server.dispatcher.dispatch('trace_budget', {})).toMatchObject({
+      expect(
+        await server.dispatcher.dispatch('trace_status', { includeTokens: true }),
+      ).toMatchObject({
         ok: true,
         recording: true,
-        budget: { over_budget: true },
-      })
-      expect(await server.dispatcher.dispatch('trace_tokens', {})).toMatchObject({
-        ok: true,
+        calls: 1,
         budget: { over_budget: true },
       })
       await server.dispatcher.dispatch('trace_stop', {})
-      // The artifact carries the budget so an offline token report stays budget-aware.
-      expect(await server.dispatcher.dispatch('trace_tokens', { path: file })).toMatchObject({
+      // Artifact status works both without and with includeTokens.
+      expect(await server.dispatcher.dispatch('trace_status', { path: file })).toMatchObject({
         ok: true,
+        recording: false,
+        records: 1,
+        budget: { budget_tokens: 1, over_budget: true },
+      })
+      expect(
+        await server.dispatcher.dispatch('trace_status', { path: file, includeTokens: true }),
+      ).toMatchObject({
+        ok: true,
+        recording: false,
+        calls: 1,
         budget: { budget_tokens: 1, over_budget: true },
       })
     } finally {
@@ -575,7 +598,7 @@ describe('trace plugin (over the MCP protocol)', () => {
     const { client } = connection
     try {
       const tools = (await client.listTools()).tools.map((t) => t.name)
-      expect(tools).toEqual(expect.arrayContaining(['trace_start', 'trace_stop', 'trace_tokens']))
+      expect(tools).toEqual(expect.arrayContaining(['trace_start', 'trace_stop', 'trace_status']))
 
       await client.callTool({ name: 'trace_start', arguments: { path: file } })
       await client.callTool({ name: 'demo_echo', arguments: { value: 'x' } })

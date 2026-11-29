@@ -78,9 +78,8 @@ export type TraceRecord = TraceMetaRecord | TraceHeaderRecord | TraceCallRecord 
 export const DEFAULT_WARN_THRESHOLD = 0.8
 
 /**
- * Token-budget status, surfaced (nested under `budget`) on `trace_status` / `trace_tokens` /
- * `trace_stop` / `trace_budget` whenever a recording or artifact carries a budget. All counts are
- * estimated tokens (char/4, per ADR-006), so the budget inherits that approximation.
+ * Token-budget status, surfaced (nested under `budget`) on `trace_status` / `trace_stop` whenever
+ * a recording or artifact carries a budget. All counts are estimated tokens (per ADR-006).
  */
 export interface BudgetStatus {
   readonly budget_tokens: number
@@ -506,7 +505,7 @@ export class Recorder {
   }
 }
 
-/** Aggregated token usage over a trace's call records (backs `trace_tokens`). */
+/** Aggregated token usage over a trace's call records (surfaced by `trace_status` with `includeTokens`). */
 export interface TokensReport {
   readonly total_estimated_tokens: number
   readonly calls: number

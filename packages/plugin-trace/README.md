@@ -4,10 +4,10 @@ Record a driving session to a portable artifact, see where the token budget went
 budget, and replay the session against a fresh app instance. The first session-observing plugin
 (ADR-009, built on the ADR-004 plugin contract): between `trace_start` and `trace_stop` it
 subscribes to the server's dispatch-observer seam and captures every tool call — input, output
-envelope, timing, and token estimate — to a crash-recoverable JSONL artifact, then `trace_tokens` summarises the cost
-and `trace_replay` re-dispatches the calls. Give a recording a `budgetTokens` to track spend
-live, and `enforce` to block over-budget calls. `trace_view` renders a recorded trace to a
-self-contained HTML report you can open in any browser, offline.
+envelope, timing, and token estimate — to a crash-recoverable JSONL artifact, then `trace_status`
+(`includeTokens: true`) summarises the cost and `trace_replay` re-dispatches the calls. Give a
+recording a `budgetTokens` to track spend live, and `enforce` to block over-budget calls. `trace_view`
+renders a recorded trace to a self-contained HTML report you can open in any browser, offline.
 
 ## Load it
 
@@ -46,13 +46,10 @@ The loader namespaces each tool under the plugin name `trace`:
   plugin's own `trace_*` calls are not recorded (and never blocked by enforcement).
 - **`trace_stop`** — flush the artifact, append its completion footer, atomically publish the
   final path, and return `{ path, records, total_estimated_tokens, overflowed, budget? }`.
-- **`trace_tokens`** `{ path? }` — summarise token usage: total, per-tool totals, largest
-  individual responses, whether the trace overflowed, and budget status (when budgeted). With no
-  path it reports the live recording; otherwise reads a written artifact.
-- **`trace_status`** — `{ recording, path?, records?, overflowed?, budget? }`.
-- **`trace_budget`** — a cheap poll for the live recording's budget: `{ recording, path?,
-budget? }`, where `budget` is `{ budget_tokens, spent, remaining, over_budget, near_budget,
-warn_threshold }`. For an agent to self-limit mid-session without the full token breakdown.
+- **`trace_status`** `{ path?, includeTokens? }` — report recording status, path, record count,
+  overflow flag, and live/artifact `budget` (`{ budget_tokens, spent, remaining, over_budget,
+near_budget, warn_threshold }`). Pass `includeTokens: true` (or `path` for an existing artifact)
+  to include `total_estimated_tokens`, `calls`, `by_tool`, and `largest` directly in the response.
 - **`trace_replay`** `{ path, dryRun?, stopOnError?, include?, exclude?, maxCalls? }` — replay a
   written artifact by re-dispatching its calls, remap recorded session ids to the fresh replayed
   session, and report `{ replayed, matched, diverged, skipped, dry_run, calls }`. Divergence is
@@ -107,16 +104,16 @@ The tools advertise success/error output schemas and always include structured c
 ## Token budget
 
 Pass `budgetTokens` to `trace_start` (or set the `budgetTokens` config default) to track an
-estimated-token budget. `trace_status`, `trace_tokens`, `trace_budget`, and `trace_stop` then carry
-a `budget` object: `{ budget_tokens, spent, remaining, over_budget, near_budget, warn_threshold }`.
+estimated-token budget. `trace_status` and `trace_stop` then carry a `budget` object:
+`{ budget_tokens, spent, remaining, over_budget, near_budget, warn_threshold }`.
 `spent` is exact even when the record cap overflows (`maxRecords`) — dropped calls still count.
 
-By default the budget is advisory: an agent polls `trace_budget` and self-limits. Set `enforce:true`
+By default the budget is advisory: an agent polls `trace_status` and self-limits. Set `enforce:true`
 (or the `enforceBudget` config) to additionally BLOCK calls once over budget — the dispatcher vetoes
 each subsequent non-`trace_*` call with `trace.BUDGET_EXCEEDED` (carrying `next_actions`). The trace
 plugin's own tools are never blocked, so an over-budget agent can always call `trace_stop` to
 recover. The call that tips the budget over still runs (its cost is unknown until it does);
-everything after it is blocked. Token counts are estimates (char/4, per the core error registry).
+everything after it is blocked. Token counts are estimates (per the core error registry).
 
 ## Artifact format
 
@@ -125,7 +122,7 @@ has a monotonic `seq`; `trace_stop` appends a `footer` (`complete:true`, call co
 and exact budget spend) and atomically renames the file to `<path>`. The observer path only adds
 redacted records to a bounded queue, so dispatches do not wait for disk I/O. If the process stops
 unexpectedly, the `.partial` file remains readable with `complete:false` (and a possibly
-interrupted final line is ignored); `trace_tokens`, `trace_replay`, and `trace_view` accept it for
+interrupted final line is ignored); `trace_status`, `trace_replay`, and `trace_view` accept it for
 recovery. Existing version-1 `meta`/`call` artifacts remain readable through a separate legacy
 reader.
 
@@ -170,9 +167,11 @@ dynamic keys, no tool names or control flow. A matrix runs one spec per value se
       "expect": { "ok": true }
     },
     {
-      "tool": "storage_local_set",
+      "tool": "storage_kv",
       "args": {
         "sessionId": "$stagewright.session.1",
+        "scope": "local",
+        "action": "set",
         "key": "language",
         "value": { "$param": "language" }
       },
@@ -191,7 +190,7 @@ dynamic keys, no tool names or control flow. A matrix runs one spec per value se
 }
 ```
 
-`storage_local_set` comes from the storage plugin, so the run loads it:
+`storage_kv` comes from the storage plugin, so the run loads it:
 
 ```sh
 electron-stagewright-replay settings.replay.json \

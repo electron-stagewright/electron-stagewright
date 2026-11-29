@@ -113,8 +113,9 @@ trace_view { "path": "/abs/traces/<artifact>.jsonl" }
   publishes the final artifact; a partial is readable for crash recovery. Optional `budgetTokens`
   and `enforce` turn the trace into a live token budget: advisory by default, vetoing over-budget
   calls when enforced.
-- **`trace_status`** / **`trace_tokens`** / **`trace_budget`** — is it recording, where, how many
-  records; per-tool token totals and the largest responses; a cheap budget poll.
+- **`trace_status`** — reports whether recording is active, its path, record count, and live/artifact
+  token budget; pass `includeTokens: true` (with optional `path` for an existing artifact) for
+  per-tool token totals and the largest responses.
 - **`trace_stop`** flushes, adds a completion footer, atomically publishes the artifact, and
   returns its path plus a token report.
 - **`trace_view`** renders the artifact to a single self-contained HTML file — summary cards, a

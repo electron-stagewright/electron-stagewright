@@ -75,8 +75,9 @@ describe('native-ui plugin smoke (real Electron)', () => {
       expect(view?.type).toBe('submenu')
 
       // The checkbox keeps its checked state + accelerator.
-      const dark = (await server.dispatcher.dispatch('native_menu_item', {
+      const dark = (await server.dispatcher.dispatch('native_menu', {
         sessionId,
+        action: 'item',
         path: ['View', 'Dark Mode'],
       })) as unknown as ItemEnvelope
       expect(dark.found).toBe(true)
@@ -85,15 +86,17 @@ describe('native-ui plugin smoke (real Electron)', () => {
       expect(dark.item?.accelerator).toContain('D')
 
       // The disabled item reports enabled:false.
-      const frozen = (await server.dispatcher.dispatch('native_menu_item', {
+      const frozen = (await server.dispatcher.dispatch('native_menu', {
         sessionId,
+        action: 'item',
         path: ['View', 'Frozen'],
       })) as unknown as ItemEnvelope
       expect(frozen.item?.enabled).toBe(false)
 
       // Role-based items (no explicit label) are findable by role.
-      const quit = (await server.dispatcher.dispatch('native_menu_item', {
+      const quit = (await server.dispatcher.dispatch('native_menu', {
         sessionId,
+        action: 'item',
         path: ['Help', 'quit'],
       })) as unknown as ItemEnvelope
       expect(quit.found).toBe(true)
@@ -101,8 +104,9 @@ describe('native-ui plugin smoke (real Electron)', () => {
 
       // Invoking File > Mark fires its handler, which writes a sentinel into the page — proving the
       // handler actually ran, not just that invoked:true came back.
-      const marked = (await server.dispatcher.dispatch('native_menu_invoke', {
+      const marked = (await server.dispatcher.dispatch('native_menu', {
         sessionId,
+        action: 'invoke',
         path: ['File', 'Mark'],
       })) as unknown as InvokeEnvelope
       expect(marked.invoked).toBe(true)
@@ -114,8 +118,9 @@ describe('native-ui plugin smoke (real Electron)', () => {
       expect(sentinel.ok).toBe(true)
 
       // A built-in role item cannot be invoked programmatically — it refuses with reason 'role'.
-      const roleInvoke = (await server.dispatcher.dispatch('native_menu_invoke', {
+      const roleInvoke = (await server.dispatcher.dispatch('native_menu', {
         sessionId,
+        action: 'invoke',
         path: ['Help', 'quit'],
       })) as unknown as InvokeEnvelope
       expect(roleInvoke.invoked).toBe(false)
@@ -124,8 +129,9 @@ describe('native-ui plugin smoke (real Electron)', () => {
       // An item with no click option still carries Electron's default click wrapper — validate against
       // REAL Electron that the app-defined-click heuristic reports no_handler, not a false invoked:true
       // (the heuristic is otherwise only exercised against the fake menu in the unit tests).
-      const inertInvoke = (await server.dispatcher.dispatch('native_menu_invoke', {
+      const inertInvoke = (await server.dispatcher.dispatch('native_menu', {
         sessionId,
+        action: 'invoke',
         path: ['File', 'Inert'],
       })) as unknown as InvokeEnvelope
       expect(inertInvoke.invoked).toBe(false)
@@ -137,17 +143,20 @@ describe('native-ui plugin smoke (real Electron)', () => {
       // app.whenReady, before this arm) is ALSO captured and tagged beforeArm — the t=0 retrofit.
       expect(
         (
-          (await server.dispatcher.dispatch('native_notifications_start', {
+          (await server.dispatcher.dispatch('native_notifications', {
             sessionId,
+            action: 'start',
           })) as { ok?: boolean }
         ).ok,
       ).toBe(true)
-      await server.dispatcher.dispatch('native_menu_invoke', {
+      await server.dispatcher.dispatch('native_menu', {
         sessionId,
+        action: 'invoke',
         path: ['File', 'Notify'],
       })
-      const captured = (await server.dispatcher.dispatch('native_notifications_stop', {
+      const captured = (await server.dispatcher.dispatch('native_notifications', {
         sessionId,
+        action: 'stop',
       })) as unknown as {
         count: number
         notifications: Array<{ title: string; body?: string; beforeArm?: boolean }>
@@ -162,7 +171,7 @@ describe('native-ui plugin smoke (real Electron)', () => {
 
       // The tray was created at STARTUP, before any agent could arm — proving launch-time
       // instrumentation (instrumentNative) catches the t=0 setup that an after-launch hook would miss.
-      const trays = (await server.dispatcher.dispatch('native_trays', {
+      const trays = (await server.dispatcher.dispatch('native_tray', {
         sessionId,
       })) as unknown as {
         ok: boolean
@@ -175,9 +184,10 @@ describe('native-ui plugin smoke (real Electron)', () => {
       expect(trays.trays[0]?.menu?.items.some((i) => i.label === 'Tray Action')).toBe(true)
 
       // Firing the tray's click event runs the app's own tray.on('click') handler, which writes a sentinel
-      // into the page — proving native_tray_invoke reaches the real tray handler (the act half of trays).
-      const trayInvoked = (await server.dispatcher.dispatch('native_tray_invoke', {
+      // into the page — proving native_tray invoke reaches the real tray handler (the act half of trays).
+      const trayInvoked = (await server.dispatcher.dispatch('native_tray', {
         sessionId,
+        action: 'invoke',
         id: 0,
         event: 'click',
       })) as unknown as { ok: boolean; emitted: boolean }
@@ -191,8 +201,9 @@ describe('native-ui plugin smoke (real Electron)', () => {
       expect(traySentinel.ok).toBe(true)
 
       // Firing an event the tray has no handler for is reported, not faked as a successful fire.
-      const noListener = (await server.dispatcher.dispatch('native_tray_invoke', {
+      const noListener = (await server.dispatcher.dispatch('native_tray', {
         sessionId,
+        action: 'invoke',
         id: 0,
         event: 'double-click',
       })) as unknown as { emitted: boolean; reason?: string }
@@ -201,7 +212,11 @@ describe('native-ui plugin smoke (real Electron)', () => {
 
       // On an instrumented session the file-dialog hook predates the app's main.
       expect(
-        await server.dispatcher.dispatch('native_file_dialog_arm', { sessionId, responses: [] }),
+        await server.dispatcher.dispatch('native_file_dialog', {
+          sessionId,
+          action: 'arm',
+          responses: [],
+        }),
       ).toMatchObject({ ok: true, hooked: 'launch' })
 
       expect((await server.dispatcher.dispatch('electron_stop', { sessionId })).ok).toBe(true)
@@ -228,7 +243,8 @@ describe('native-ui plugin smoke (real Electron)', () => {
         server.dispatcher.dispatch(tool, { sessionId, ...args })
 
       expect(
-        await dispatch('native_file_dialog_arm', {
+        await dispatch('native_file_dialog', {
+          action: 'arm',
           responses: [
             { kind: 'open', paths: [picked] },
             { kind: 'save', path: saved },
@@ -252,7 +268,7 @@ describe('native-ui plugin smoke (real Electron)', () => {
         await dispatch('electron_expect_text', { selector: '#picked', contains: 'CANCELLED' }),
       ).toMatchObject({ ok: true })
 
-      expect(await dispatch('native_file_dialog_events')).toMatchObject({
+      expect(await dispatch('native_file_dialog', { action: 'events' })).toMatchObject({
         ok: true,
         armed: true,
         pending: 0,
@@ -280,12 +296,13 @@ describe('native-ui plugin smoke (real Electron)', () => {
       })
 
       expect(
-        await dispatch('native_file_dialog_arm', {
+        await dispatch('native_file_dialog', {
+          action: 'arm',
           responses: [{ kind: 'save', path: 'relative/export.csv' }],
         }),
       ).toMatchObject({ ok: false, code: 'ABSOLUTE_PATH_REQUIRED' })
 
-      expect(await dispatch('native_file_dialog_disarm')).toMatchObject({
+      expect(await dispatch('native_file_dialog', { action: 'disarm' })).toMatchObject({
         ok: true,
         armed: false,
         count: 3,

@@ -150,8 +150,9 @@ and returns a deterministic, per-server snapshot:
       "state": "enabled",
       "tools": [
         { "name": "storage_cookies", "state": "enabled" },
+        { "name": "storage_kv", "state": "enabled" },
         {
-          "name": "storage_local_get",
+          "name": "storage_idb_read",
           "state": "disabled",
           "disabledReason": { "kind": "eval_policy_disabled", "target": "renderer" }
         }
