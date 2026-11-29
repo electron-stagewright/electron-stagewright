@@ -11,7 +11,7 @@
  */
 
 import { realpathSync } from 'node:fs'
-import { readFile } from 'node:fs/promises'
+import { mkdir, readFile } from 'node:fs/promises'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 
@@ -27,6 +27,8 @@ import {
   type ToolResult,
 } from '@electron-stagewright/core'
 
+import { renderPlaywrightSpec } from './codegen.js'
+import { writeFileSafely } from './safe-write.js'
 import {
   ReplayParameterError,
   parseReplaySpec,
@@ -68,6 +70,8 @@ export interface ReplayCliOptions {
   readonly paramsFile?: string
   /** `--param-env name=ENV_VAR`: parameters read from the environment, e.g. secrets. */
   readonly paramEnv?: Readonly<Record<string, string>>
+  /** `--emit-playwright <out.spec.ts>`: generate a Playwright Test spec instead of executing. */
+  readonly emitPlaywright?: string
 }
 
 export interface ReplayCliReport {
@@ -84,6 +88,13 @@ export interface ReplayCliReport {
   readonly steps?: readonly ReplaySpecOutcome[]
   /** The values a parameterized spec ran with; sensitive ones are redacted. */
   readonly parameters?: Readonly<Record<string, unknown>>
+  /** Populated when `--emit-playwright` generates a `.spec.ts` file without executing. */
+  readonly playwright_spec?: {
+    readonly path: string
+    readonly translated_steps: number
+    readonly commented_steps: number
+    readonly unsupported_tools: readonly string[]
+  }
   readonly error?: {
     readonly code: 'MALFORMED_SPEC' | 'INVALID_PARAMETERS' | 'INFRASTRUCTURE'
     readonly message: string
@@ -104,6 +115,8 @@ interface ReplayServer {
 
 export interface ReplayCliDependencies {
   readonly readFile: (path: string, encoding: BufferEncoding) => Promise<string>
+  readonly writeFile?: (path: string, content: string, encoding: BufferEncoding) => Promise<void>
+  readonly mkdir?: (path: string, options: { recursive: true }) => Promise<string | undefined>
   readonly importPlugin: (spec: string) => Promise<StagewrightPlugin>
   readonly createServer: (options: CreateServerOptions) => Promise<ReplayServer>
   /** Environment for `--param-env`; defaults to `process.env`. */
@@ -214,6 +227,7 @@ export function parseReplayCliArgs(argv: readonly string[]): ReplayCliOptions {
   const parameters: Record<string, string> = {}
   const paramEnv: Record<string, string> = {}
   let paramsFile: string | undefined
+  let emitPlaywright: string | undefined
 
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index]
@@ -289,6 +303,14 @@ export function parseReplayCliArgs(argv: readonly string[]): ReplayCliOptions {
       index += 1
       continue
     }
+    if (arg === '--emit-playwright') {
+      if (emitPlaywright !== undefined) {
+        throw new Error('--emit-playwright may be specified only once')
+      }
+      emitPlaywright = requireValue(argv, index, arg)
+      index += 1
+      continue
+    }
     if (arg === '--plugin-config') {
       const [name, config] = parsePluginConfig(requireValue(argv, index, arg))
       pluginConfigs[name] = config
@@ -301,6 +323,20 @@ export function parseReplayCliArgs(argv: readonly string[]): ReplayCliOptions {
   }
 
   if (specPath === undefined) throw new Error('Expected one replay specification path')
+  if (emitPlaywright !== undefined) {
+    if (
+      Object.keys(parameters).length > 0 ||
+      Object.keys(paramEnv).length > 0 ||
+      paramsFile !== undefined
+    ) {
+      throw new Error(
+        '--emit-playwright cannot be combined with --param, --param-env, or --params-file',
+      )
+    }
+    if (pluginSpecs.length > 0 || Object.keys(pluginConfigs).length > 0) {
+      throw new Error('--emit-playwright cannot be combined with --plugin or --plugin-config')
+    }
+  }
   return {
     command: 'run',
     specPath,
@@ -314,6 +350,7 @@ export function parseReplayCliArgs(argv: readonly string[]): ReplayCliOptions {
     ...(Object.keys(parameters).length > 0 ? { parameters } : {}),
     ...(Object.keys(paramEnv).length > 0 ? { paramEnv } : {}),
     ...(paramsFile !== undefined ? { paramsFile } : {}),
+    ...(emitPlaywright !== undefined ? { emitPlaywright } : {}),
     pluginSpecs,
     pluginConfigs,
   }
@@ -326,6 +363,7 @@ export function formatReplayCliHelp(): string {
     '',
     'Options:',
     '  --json                           Write one machine-readable JSON report.',
+    '  --emit-playwright <out.spec.ts>  Generate a @playwright/test Electron spec without running.',
     '  --include <tool[,tool]>          Run only named tools (required session creators stay).',
     '  --exclude <tool[,tool]>          Skip named tools.',
     '  --plugin <name|path>             Load a plugin used by the specification; repeatable.',
@@ -430,6 +468,10 @@ function formatHumanReport(report: ReplayCliReport): string {
   if (report.error !== undefined) {
     return `FAIL [${report.error.code}] ${report.error.message}`
   }
+  if (report.playwright_spec !== undefined) {
+    const { path: outPath, translated_steps, commented_steps } = report.playwright_spec
+    return `PASS emitted Playwright spec ${outPath} (${translated_steps} translated, ${commented_steps} commented)`
+  }
   const summary = report.summary
   if (summary === undefined) return 'FAIL [INFRASTRUCTURE] report has no summary'
   const lines = [
@@ -503,6 +545,65 @@ export async function runReplayCli(
     )
     emit(options, report, io)
     return { exitCode: REPLAY_EXIT_CODES.MALFORMED_SPEC, report }
+  }
+
+  if (options.emitPlaywright !== undefined) {
+    const outPath = path.resolve(options.emitPlaywright)
+    if (outPath === source) {
+      const report = errorReport(
+        source,
+        REPLAY_EXIT_CODES.INFRASTRUCTURE,
+        'INFRASTRUCTURE',
+        `Refusing to overwrite input replay specification: ${outPath}`,
+      )
+      emit(options, report, io)
+      return { exitCode: REPLAY_EXIT_CODES.INFRASTRUCTURE, report }
+    }
+    const includeSet = options.include === undefined ? undefined : new Set(options.include)
+    const excludeSet = options.exclude === undefined ? undefined : new Set(options.exclude)
+    const filteredSteps = spec.steps.filter((step) => {
+      if (step.tool === 'electron_launch') return true
+      if (includeSet !== undefined && !includeSet.has(step.tool)) return false
+      if (excludeSet !== undefined && excludeSet.has(step.tool)) return false
+      return true
+    })
+    const filteredSpec = { ...spec, steps: filteredSteps }
+    const rendered = renderPlaywrightSpec(filteredSpec, {
+      testName: path.basename(source).replace(/\.replay\.json$|\.json$/i, ''),
+    })
+    try {
+      if (deps.writeFile !== undefined) {
+        const mkdirFn = deps.mkdir ?? mkdir
+        await mkdirFn(path.dirname(outPath), { recursive: true })
+        await deps.writeFile(outPath, rendered.code, 'utf8')
+      } else {
+        await writeFileSafely(outPath, rendered.code)
+      }
+    } catch (error) {
+      const report = errorReport(
+        source,
+        REPLAY_EXIT_CODES.INFRASTRUCTURE,
+        'INFRASTRUCTURE',
+        `Could not write Playwright spec: ${asErrorMessage(error)}`,
+      )
+      emit(options, report, io)
+      return { exitCode: REPLAY_EXIT_CODES.INFRASTRUCTURE, report }
+    }
+    const report: ReplayCliReport = {
+      format: 'stagewright-replay-report',
+      version: 1,
+      source,
+      passed: true,
+      exit_code: REPLAY_EXIT_CODES.SUCCESS,
+      playwright_spec: {
+        path: outPath,
+        translated_steps: rendered.translatedSteps,
+        commented_steps: rendered.commentedSteps,
+        unsupported_tools: rendered.unsupportedTools,
+      },
+    }
+    emit(options, report, io)
+    return { exitCode: REPLAY_EXIT_CODES.SUCCESS, report }
   }
 
   let prepared: PreparedReplaySpec

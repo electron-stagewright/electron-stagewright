@@ -2,8 +2,17 @@ import { randomUUID } from 'node:crypto'
 import { ResourceTemplate, type McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { McpError } from '@modelcontextprotocol/sdk/types.js'
 
-export type ArtifactMimeType =
-  'image/png' | 'image/jpeg' | 'application/x-ndjson' | 'application/json' | 'text/html'
+/** Supported artifact MIME types (`text/typescript` is used for MCP Playwright spec exports). */
+export const ARTIFACT_MIME_TYPES = [
+  'image/png',
+  'image/jpeg',
+  'application/x-ndjson',
+  'application/json',
+  'text/html',
+  'text/typescript',
+] as const
+
+export type ArtifactMimeType = (typeof ARTIFACT_MIME_TYPES)[number]
 
 /** An immutable, server-local snapshot; the URI never encodes a filesystem path. */
 export interface ArtifactDescriptor {
@@ -24,13 +33,7 @@ export interface ArtifactPublisher {
   publish(bytes: Uint8Array, mimeType: ArtifactMimeType, name: string): ArtifactPublication
 }
 
-const MIME_TYPES = new Set<string>([
-  'image/png',
-  'image/jpeg',
-  'application/x-ndjson',
-  'application/json',
-  'text/html',
-])
+const MIME_TYPES = new Set<string>(ARTIFACT_MIME_TYPES)
 const TTL_MS = 15 * 60_000
 const MAX_TOTAL_BYTES = 32 * 1024 * 1024
 const MAX_ARTIFACTS = 32

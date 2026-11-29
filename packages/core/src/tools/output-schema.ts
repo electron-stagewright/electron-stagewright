@@ -60,6 +60,7 @@ export const artifactOutputFields = {
         'application/x-ndjson',
         'application/json',
         'text/html',
+        'text/typescript',
       ]),
       size: z.number().int().nonnegative(),
       expires_at: z.string(),
