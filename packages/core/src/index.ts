@@ -77,3 +77,4 @@ export * from './manifest/index.js'
  */
 export * from './runtime/detect-app-entry.js'
 export * from './init.js'
+export * from './cli-driver.js'

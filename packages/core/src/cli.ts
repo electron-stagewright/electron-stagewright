@@ -65,6 +65,14 @@
 import { realpathSync } from 'node:fs'
 import { pathToFileURL } from 'node:url'
 
+import {
+  formatCallHelp,
+  formatExecHelp,
+  parseCallArgs,
+  parseExecArgs,
+  runCallCommand,
+  runExecCommand,
+} from './cli-driver.js'
 import { runDoctorChecks } from './doctor.js'
 import { StagewrightError } from './errors/registry.js'
 import { formatInitHelp, formatInitReport, parseInitArgs, runInit } from './init.js'
@@ -97,7 +105,8 @@ export function cliFailureExitCode(error: unknown): number {
   return error instanceof CliUsageError ? 2 : 1
 }
 
-export type CliCommand = 'serve' | 'help' | 'version' | 'doctor' | 'production' | 'init'
+export type CliCommand =
+  'serve' | 'help' | 'version' | 'doctor' | 'production' | 'init' | 'call' | 'exec'
 
 export interface CliOptions {
   readonly command: CliCommand
@@ -112,6 +121,8 @@ export interface CliOptions {
   readonly operationTimeoutMs?: number
   readonly productionArgs?: readonly string[]
   readonly initArgs?: readonly string[]
+  readonly callArgs?: readonly string[]
+  readonly execArgs?: readonly string[]
 }
 
 const VALUE_FLAGS = new Set([
@@ -247,6 +258,30 @@ export function parseCliArgs(argv: readonly string[]): CliOptions {
       initArgs: argv.slice(1),
     }
   }
+  if (argv[0] === 'call') {
+    return {
+      command: 'call',
+      doctorJson: false,
+      demo: false,
+      allowEval: { main: false, renderer: false },
+      toolProfile: DEFAULT_TOOL_PROFILE,
+      pluginSpecs: [],
+      pluginConfigs: {},
+      callArgs: argv.slice(1),
+    }
+  }
+  if (argv[0] === 'exec') {
+    return {
+      command: 'exec',
+      doctorJson: false,
+      demo: false,
+      allowEval: { main: false, renderer: false },
+      toolProfile: DEFAULT_TOOL_PROFILE,
+      pluginSpecs: [],
+      pluginConfigs: {},
+      execArgs: argv.slice(1),
+    }
+  }
 
   let command: CliCommand = 'serve'
   let start = 0
@@ -365,6 +400,8 @@ export function formatCliHelp(): string {
   return [
     'Usage: electron-stagewright [options]',
     '       electron-stagewright init [--client <client>] [--app-root <path>] [--profile <profile>] [--plugin <spec>] [--write] [--config-path <path>] [--skip-electron-install] [--json]',
+    '       electron-stagewright call <tool> [args-json] [--args-file <path|->] [options]',
+    '       electron-stagewright exec <script.json|-> [--continue-on-error] [options]',
     '       electron-stagewright doctor [--json] [options]',
     '       electron-stagewright production validate --app <path> [--json]',
     '',
@@ -458,6 +495,52 @@ async function main(): Promise<void> {
         process.stdout.write(formatInitReport(report))
       }
       if (!report.ok) process.exitCode = 1
+      return
+    } catch (err) {
+      if (wantsJson) {
+        const message = err instanceof Error ? err.message : String(err)
+        process.stdout.write(`${JSON.stringify({ ok: false, error: message })}\n`)
+        process.exitCode = cliFailureExitCode(err)
+        return
+      }
+      throw err
+    }
+  }
+  if (options.command === 'call') {
+    const rawCallArgs = options.callArgs ?? []
+    const wantsJson = rawCallArgs.includes('--json')
+    try {
+      const callOptions = parseCallArgs(rawCallArgs)
+      if (callOptions.help) {
+        process.stdout.write(`${formatCallHelp()}\n`)
+        return
+      }
+      const { exitCode, result } = await runCallCommand(callOptions)
+      process.stdout.write(`${JSON.stringify(result)}\n`)
+      process.exitCode = exitCode
+      return
+    } catch (err) {
+      if (wantsJson) {
+        const message = err instanceof Error ? err.message : String(err)
+        process.stdout.write(`${JSON.stringify({ ok: false, error: message })}\n`)
+        process.exitCode = cliFailureExitCode(err)
+        return
+      }
+      throw err
+    }
+  }
+  if (options.command === 'exec') {
+    const rawExecArgs = options.execArgs ?? []
+    const wantsJson = rawExecArgs.includes('--json')
+    try {
+      const execOptions = parseExecArgs(rawExecArgs)
+      if (execOptions.help) {
+        process.stdout.write(`${formatExecHelp()}\n`)
+        return
+      }
+      const { exitCode, report } = await runExecCommand(execOptions)
+      process.stdout.write(`${JSON.stringify(report)}\n`)
+      process.exitCode = exitCode
       return
     } catch (err) {
       if (wantsJson) {

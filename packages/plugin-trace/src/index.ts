@@ -43,6 +43,9 @@ import {
 } from '@electron-stagewright/core/plugin-sdk'
 import { z } from 'zod'
 
+import { renderPlaywrightSpec } from './codegen.js'
+import { writeFileSafely } from './safe-write.js'
+
 import {
   Recorder,
   readTrace,
@@ -640,27 +643,27 @@ export function createTracePlugin(): StagewrightPlugin {
 
   const promoteTool: AnyToolDefinition = defineTool({
     name: 'promote',
-    title: 'Promote a trace to a replay specification',
+    title: 'Promote a trace to a replay spec or Playwright test',
     description: [
-      'Convert a diagnostic JSONL trace into a compact, reviewable stagewright-replay v1 spec.',
-      'The promoted spec keeps tool args plus explicit ok checkpoints, replaces recorded session',
-      'ids with stable placeholders, keeps any required session creator, and applies named args.*',
-      'redactions BEFORE writing. Use it as',
-      'the starting point for committed regression checks; add result matchers intentionally rather',
-      'than treating every raw response as a brittle oracle. parameters turns recorded values into',
-      'declared parameters of a v2 spec: every argument exactly equal to a parameter value becomes',
-      '{ "$param": name }, with that value as the default (none when sensitive). Returns: { ok, path,',
-      'source, steps, parameters? } (parameters counts the values each one replaced).',
-      'Portable results also include expiring artifact metadata and an MCP resource_link.',
-      'Errors: trace.ARTIFACT_NOT_FOUND, trace.ARTIFACT_INVALID, trace.ARTIFACT_WRITE_FAILED,',
-      'BAD_ARGUMENT (a parameter value that matches no argument or breaks its own constraints).',
+      'Convert a JSONL trace into a stagewright-replay spec (format: "replay", default) or a',
+      'runnable @playwright/test Electron spec (format: "playwright"). Keeps tool args and ok',
+      'checkpoints, normalizes session ids, applies args.* redactions before writing, and supports',
+      'v2 parameters. Returns: { ok, path, source, steps, format?, translated_steps?,',
+      'commented_steps?, unsupported_tools?, parameters? } plus artifact metadata/resource_link.',
+      'Errors: trace.ARTIFACT_NOT_FOUND, trace.ARTIFACT_INVALID, trace.ARTIFACT_WRITE_FAILED, BAD_ARGUMENT.',
     ].join(' '),
     inputSchema: z.object({
       path: z.string().describe('Source trace artifact (JSONL).'),
       out: z
         .string()
         .optional()
-        .describe('Output replay-spec JSON path. Defaults beside the trace with .replay.json.'),
+        .describe(
+          'Output path. Defaults beside the trace with .replay.json (or .spec.ts for playwright).',
+        ),
+      format: z
+        .enum(['replay', 'playwright'])
+        .optional()
+        .describe('Output format: "replay" (default) or "playwright" (@playwright/test .spec.ts).'),
       redactions: z
         .array(z.string())
         .optional()
@@ -693,6 +696,10 @@ export function createTracePlugin(): StagewrightPlugin {
       path: z.string(),
       source: z.string(),
       steps: z.number().int().nonnegative(),
+      format: z.enum(['replay', 'playwright']).optional(),
+      translated_steps: z.number().int().nonnegative().optional(),
+      commented_steps: z.number().int().nonnegative().optional(),
+      unsupported_tools: z.array(z.string()).optional(),
       parameters: z.record(z.string(), z.number().int().nonnegative()).optional(),
       ...artifactOutputFields,
     }),
@@ -702,12 +709,14 @@ export function createTracePlugin(): StagewrightPlugin {
       const target = path.resolve(args.path)
       const loaded = await loadTrace(target, meta)
       if ('error' in loaded) return loaded.error
+      const format = args.format ?? 'replay'
+      const defaultExt = format === 'playwright' ? '.spec.ts' : '.replay.json'
       const out =
         args.out !== undefined
           ? path.resolve(args.out)
           : target.endsWith('.jsonl')
-            ? `${target.slice(0, -'.jsonl'.length)}.replay.json`
-            : `${target}.replay.json`
+            ? `${target.slice(0, -'.jsonl'.length)}${defaultExt}`
+            : `${target}${defaultExt}`
       const parameters: Record<string, NonNullable<PromoteTraceOptions['parameters']>[string]> = {}
       for (const [name, { value, ...rest }] of Object.entries(args.parameters ?? {})) {
         const definition = replayParameterSchema.safeParse(rest)
@@ -733,14 +742,22 @@ export function createTracePlugin(): StagewrightPlugin {
       }
       const spec = promoted.spec
       ctx.signal?.throwIfAborted()
-      const serialized = serializeReplaySpec(spec)
+      const playwrightResult =
+        format === 'playwright'
+          ? renderPlaywrightSpec(spec, {
+              testName: path.basename(target).replace(/\.jsonl$/i, ''),
+            })
+          : undefined
+      const serialized =
+        playwrightResult !== undefined ? playwrightResult.code : serializeReplaySpec(spec)
+      const mimeType = format === 'playwright' ? 'text/typescript' : 'application/json'
+      const artifactName = format === 'playwright' ? 'trace.spec.ts' : 'replay.json'
       try {
-        await mkdir(path.dirname(out), { recursive: true })
-        await writeFile(out, serialized, 'utf8')
+        await writeFileSafely(out, serialized)
       } catch (err) {
         return makePluginError('trace.ARTIFACT_WRITE_FAILED', {
           ...meta,
-          message: `Could not write the replay specification to ${out}: ${err instanceof Error ? err.message : String(err)}.`,
+          message: `Could not write the ${format === 'playwright' ? 'Playwright spec' : 'replay specification'} to ${out}: ${err instanceof Error ? err.message : String(err)}.`,
           details: { path: out },
         })
       }
@@ -750,8 +767,16 @@ export function createTracePlugin(): StagewrightPlugin {
           path: out,
           source: target,
           steps: spec.steps.length,
+          ...(playwrightResult !== undefined
+            ? {
+                format: 'playwright' as const,
+                translated_steps: playwrightResult.translatedSteps,
+                commented_steps: playwrightResult.commentedSteps,
+                unsupported_tools: [...playwrightResult.unsupportedTools],
+              }
+            : {}),
           ...(Object.keys(parameters).length > 0 ? { parameters: promoted.replaced } : {}),
-          ...ctx.artifacts?.publish(Buffer.from(serialized), 'application/json', 'replay.json'),
+          ...ctx.artifacts?.publish(Buffer.from(serialized), mimeType, artifactName),
         },
         meta,
       )
@@ -892,3 +917,5 @@ export type {
 } from './spec.js'
 export { renderTraceHtml, escapeHtml } from './viewer.js'
 export type { RenderOptions } from './viewer.js'
+export { renderPlaywrightSpec, emitPlaywrightSpec } from './codegen.js'
+export type { PlaywrightCodegenOptions, PlaywrightCodegenResult } from './codegen.js'
