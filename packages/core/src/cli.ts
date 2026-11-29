@@ -75,7 +75,7 @@ import {
   inspectServerConfiguration,
 } from './server/configuration.js'
 import { MAX_OPERATION_TIMEOUT_MS } from './server/dispatcher.js'
-import { StderrLogger } from './server/logger.js'
+import { StderrLogger, type Logger } from './server/logger.js'
 import { isToolProfile, type ToolProfile } from './tools/index.js'
 import { VERSION } from './version.js'
 
@@ -453,24 +453,16 @@ async function main(): Promise<void> {
   const configured = await createConfiguredServer(options, logger)
   const { server } = configured
 
-  let shuttingDown = false
-  const shutdown = (reason: string): void => {
-    if (shuttingDown) return
-    shuttingDown = true
-    logger.info('Shutting down', { reason })
-    server.close().catch((err: unknown) => {
-      logger.error('Error during shutdown', {
-        error: err instanceof Error ? err.message : String(err),
-      })
-    })
-  }
-  process.on('SIGINT', () => shutdown('SIGINT'))
-  process.on('SIGTERM', () => shutdown('SIGTERM'))
-  // connectStdio closes the server itself when the host closes stdin; a launched app would
-  // otherwise hold the event loop open, so exit once teardown settles, whatever triggered it.
-  void server.closed.then(
-    () => process.exit(0),
-    () => process.exit(1),
+  const shutdownController = createCliShutdownController(server, logger, (code) =>
+    process.exit(code),
+  )
+  process.on('SIGINT', () => shutdownController.shutdown('SIGINT'))
+  process.on('SIGTERM', () => shutdownController.shutdown('SIGTERM'))
+  process.on('uncaughtException', (err) =>
+    shutdownController.onFatalError('uncaughtException', err),
+  )
+  process.on('unhandledRejection', (reason) =>
+    shutdownController.onFatalError('unhandledRejection', reason),
   )
 
   await server.connectStdio()
@@ -480,6 +472,85 @@ async function main(): Promise<void> {
     plugins: configured.pluginNames.length,
     demo,
   })
+}
+
+/** Hard ceiling for fatal-error teardown before forcing process exit. */
+export const FATAL_SHUTDOWN_BUDGET_MS = 10_000
+
+function formatErrorSafely(err: unknown): string {
+  if (err instanceof Error) return err.stack ?? err.message
+  try {
+    return String(err)
+  } catch {
+    return '[unprintable error]'
+  }
+}
+
+/**
+ * Coordinates graceful signal shutdown and bounded fatal-error shutdown for the CLI process.
+ * A second fatal fault or a wedged teardown forces an immediate exit(1) so stdio never hangs.
+ */
+export function createCliShutdownController(
+  server: { readonly close: () => Promise<void>; readonly closed: Promise<void> },
+  logger: Logger,
+  exit: (code: number) => void,
+  opts?: { readonly fatalBudgetMs?: number },
+): {
+  readonly shutdown: (reason: string) => void
+  readonly onFatalError: (kind: string, err: unknown) => void
+} {
+  let shuttingDown = false
+  let fatalShutdown = false
+  let exited = false
+  let watchdog: ReturnType<typeof setTimeout> | undefined
+  const fatalBudgetMs = opts?.fatalBudgetMs ?? FATAL_SHUTDOWN_BUDGET_MS
+
+  const finish = (code: number): void => {
+    if (exited) return
+    exited = true
+    if (watchdog !== undefined) {
+      clearTimeout(watchdog)
+      watchdog = undefined
+    }
+    exit(code)
+  }
+
+  const shutdown = (reason: string): void => {
+    if (shuttingDown) return
+    shuttingDown = true
+    logger.info('Shutting down', { reason })
+    server.close().catch((err: unknown) => {
+      logger.error('Error during shutdown', {
+        error: err instanceof Error ? err.message : formatErrorSafely(err),
+      })
+    })
+  }
+
+  const onFatalError = (kind: string, err: unknown): void => {
+    logger.error(`Unhandled ${kind}; shutting down`, {
+      error: formatErrorSafely(err),
+    })
+    if (fatalShutdown) {
+      finish(1)
+      return
+    }
+    fatalShutdown = true
+    watchdog = setTimeout(() => {
+      logger.error('Fatal shutdown timed out; forcing exit', { kind, budgetMs: fatalBudgetMs })
+      finish(1)
+    }, fatalBudgetMs)
+    watchdog.unref?.()
+    shutdown(kind)
+  }
+
+  // connectStdio closes the server itself when the host closes stdin; a launched app would
+  // otherwise hold the event loop open, so exit once teardown settles, whatever triggered it.
+  void server.closed.then(
+    () => finish(fatalShutdown ? 1 : 0),
+    () => finish(1),
+  )
+
+  return { shutdown, onFatalError }
 }
 
 /**

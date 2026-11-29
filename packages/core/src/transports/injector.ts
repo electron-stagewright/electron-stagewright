@@ -272,6 +272,7 @@ interface InjectorSessionDeps {
 class InjectorSession implements TransportSession {
   public readonly id: string
   public readonly transport: TransportId = TRANSPORT_ID
+  public readonly ownsProcess = false
   public readonly ipc: IpcChannel = { transport: TRANSPORT_ID }
   public readonly console: ConsoleStream = { transport: TRANSPORT_ID }
 

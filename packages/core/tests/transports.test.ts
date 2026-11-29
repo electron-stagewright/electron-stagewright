@@ -53,6 +53,7 @@ import {
 const FAKE_SESSION: TransportSession = {
   id: 'fake-session',
   transport: 'playwright-electron',
+  ownsProcess: true,
   ipc: { transport: 'playwright-electron' },
   console: { transport: 'playwright-electron' },
   evaluate: async <T = unknown>() => undefined as T,
@@ -876,7 +877,7 @@ describe('PlaywrightElectronTransport', () => {
       })
 
       const launching = transport.launch({ appPath: '/abs/main.js' })
-      const settled = expect(launching).rejects.toMatchObject({ code: 'INTERNAL_ERROR' })
+      const settled = expect(launching).rejects.toMatchObject({ code: 'LAUNCH_FAILED' })
       await vi.advanceTimersByTimeAsync(15_000)
       await settled
 

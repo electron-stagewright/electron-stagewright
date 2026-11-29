@@ -834,9 +834,9 @@ describe('diagnoseLaunchError', () => {
     expect(diagnoseLaunchError(original)).toBe(original)
   })
 
-  it('reclassifies generic internal launch wrappers when their message is recognizable', () => {
+  it('reclassifies generic launch wrappers when their message is recognizable', () => {
     const err = new StagewrightError(
-      'INTERNAL_ERROR',
+      'LAUNCH_FAILED',
       'Playwright launch failed: app.requestSingleInstanceLock failed',
       { transport: 'playwright-electron' },
     )
@@ -859,9 +859,9 @@ describe('diagnoseLaunchError', () => {
     expect(diagnoseLaunchError(new Error('ENOENT: no such file')).code).toBe('FILE_NOT_FOUND')
   })
 
-  it('keeps a native-addon ABI mismatch internal despite missing-file noise in the log', () => {
+  it('maps a native-addon ABI mismatch to LAUNCH_FAILED despite missing-file noise in the log', () => {
     const err = new StagewrightError(
-      'INTERNAL_ERROR',
+      'LAUNCH_FAILED',
       [
         'Playwright launch failed: Process failed to launch!',
         '[err] ERROR: The system cannot find the file specified. (0x2)',
@@ -871,12 +871,36 @@ describe('diagnoseLaunchError', () => {
       { transport: 'playwright-electron' },
     )
     const diagnosed = diagnoseLaunchError(err)
-    expect(diagnosed.code).toBe('INTERNAL_ERROR')
+    expect(diagnosed.code).toBe('LAUNCH_FAILED')
     expect(diagnosed.message).toContain('NODE_MODULE_VERSION 145')
-    expect(diagnosed.details).toEqual({ transport: 'playwright-electron' })
+    expect(diagnosed.hint).toContain('ABI')
+    expect(diagnosed.details).toEqual({
+      transport: 'playwright-electron',
+      addonAbi: 145,
+      runtimeAbi: 146,
+    })
+    // Re-running diagnosis on an already-diagnosed ABI mismatch is idempotent.
+    expect(diagnoseLaunchError(diagnosed)).toBe(diagnosed)
   })
 
-  it('defaults to INTERNAL_ERROR', () => {
-    expect(diagnoseLaunchError(new Error('something weird')).code).toBe('INTERNAL_ERROR')
+  it('preserves LAUNCH_FAILED errors that already carry a custom hint or stderr_tail', () => {
+    const withHint = new StagewrightError(
+      'LAUNCH_FAILED',
+      'Packaged app failed: ENOENT noise',
+      { transport: 'cdp' },
+      'Custom recovery hint.',
+    )
+    expect(diagnoseLaunchError(withHint)).toBe(withHint)
+
+    const withStderr = new StagewrightError(
+      'LAUNCH_FAILED',
+      'Packaged executable exited before exposing a driveable renderer: cannot find resource',
+      { transport: 'cdp', stderr_tail: 'cannot find resource' },
+    )
+    expect(diagnoseLaunchError(withStderr)).toBe(withStderr)
+  })
+
+  it('defaults to LAUNCH_FAILED', () => {
+    expect(diagnoseLaunchError(new Error('something weird')).code).toBe('LAUNCH_FAILED')
   })
 })

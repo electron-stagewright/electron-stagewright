@@ -11,7 +11,7 @@
  * @module
  */
 
-import { StagewrightError } from '../../errors/registry.js'
+import { ERROR_CODES, StagewrightError } from '../../errors/registry.js'
 
 /** Regex patterns that map a raw launch error message onto a registered code. */
 const PATTERNS: readonly {
@@ -32,24 +32,59 @@ const PATTERNS: readonly {
  */
 const ABI_MISMATCH = /NODE_MODULE_VERSION|compiled against a different Node\.js version/i
 
+function safeMessage(err: unknown): string {
+  if (err instanceof Error) return err.message
+  try {
+    return String(err)
+  } catch {
+    return '[unprintable error]'
+  }
+}
+
+function prefixLaunchFailed(message: string): string {
+  return message.startsWith('Launch failed: ') ? message : `Launch failed: ${message}`
+}
+
 /**
  * Convert an error thrown by `ITransport.launch` into a {@link StagewrightError}
  * with a registered code. Classified `StagewrightError`s pass through; raw
- * errors and generic internal wrappers are classified by message, defaulting to
- * `INTERNAL_ERROR`.
+ * errors and generic wrappers are classified by message, defaulting to
+ * `LAUNCH_FAILED`.
  */
 export function diagnoseLaunchError(err: unknown): StagewrightError {
-  if (err instanceof StagewrightError && err.code !== 'INTERNAL_ERROR') return err
-  const message = err instanceof Error ? err.message : String(err)
+  if (err instanceof StagewrightError) {
+    if (err.code !== 'INTERNAL_ERROR' && err.code !== 'LAUNCH_FAILED') return err
+    // Preserve already-diagnosed LAUNCH_FAILED errors that carry a specific hint or stderr tail.
+    if (
+      err.code === 'LAUNCH_FAILED' &&
+      ((err.hint !== undefined && err.hint !== ERROR_CODES.LAUNCH_FAILED.hint) ||
+        err.details?.['stderr_tail'] !== undefined)
+    ) {
+      return err
+    }
+  }
+  const message = safeMessage(err)
   const details = err instanceof StagewrightError ? err.details : undefined
   if (ABI_MISMATCH.test(message)) {
-    return new StagewrightError('INTERNAL_ERROR', `Launch failed: ${message}`, details)
+    const abiVersions = [...message.matchAll(/NODE_MODULE_VERSION\s+(\d+)/gi)].map((m) =>
+      Number(m[1]),
+    )
+    const abiDetails =
+      abiVersions.length >= 2
+        ? { ...details, addonAbi: abiVersions[0], runtimeAbi: abiVersions[1] }
+        : details
+    return new StagewrightError(
+      'LAUNCH_FAILED',
+      prefixLaunchFailed(message),
+      abiDetails,
+      'A native addon was compiled for a different Electron ABI. Relaunch with runtime: "project" (with appRoot set to the project) or rebuild native modules for the server Electron version.',
+    )
   }
   for (const { test, code } of PATTERNS) {
     if (test.test(message)) {
-      return new StagewrightError(code, `Launch failed: ${message}`, details)
+      return new StagewrightError(code, prefixLaunchFailed(message), details)
     }
   }
   if (err instanceof StagewrightError) return err
-  return new StagewrightError('INTERNAL_ERROR', `Launch failed: ${message}`)
+  return new StagewrightError('LAUNCH_FAILED', prefixLaunchFailed(message))
 }

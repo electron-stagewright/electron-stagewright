@@ -568,6 +568,7 @@ function isMissingElectronRuntime(message: string): boolean {
 class PlaywrightSession implements TransportSession {
   public readonly id: string
   public readonly transport: TransportId = TRANSPORT_ID
+  public readonly ownsProcess = true
   public readonly ipc: IpcChannel = { transport: TRANSPORT_ID }
   public readonly console: ConsoleStream = { transport: TRANSPORT_ID }
 
@@ -2481,35 +2482,42 @@ class PlaywrightSession implements TransportSession {
   async stopGracefully(opts: StopOptions): Promise<StopResult> {
     if (this.disposed) return { escalated: false }
     this.disposed = true
-    // Remove the launch shim temp dir exactly once (idempotent; no-op when not instrumented). Awaited —
-    // a temp-dir rm is fast and best-effort (never rejects), so it cannot wedge the bounded shutdown.
-    await removeShimDir(this.shimDir)
     const app = this.app
     this.app = null
-    if (app === null) return { escalated: false }
+    try {
+      if (app === null) return { escalated: false }
 
-    if (opts.force === true) {
-      await killProcess(app, this.killTree)
-      // A broken Playwright handle can leave close() pending even after SIGKILL.
-      await timedOut(
-        app.close().catch(() => {}),
-        POST_KILL_SETTLE_MS,
-      )
-      return { escalated: true }
-    }
+      if (opts.force === true) {
+        await killProcess(app, this.killTree)
+        // A broken Playwright handle can leave close() pending even after SIGKILL.
+        await timedOut(
+          app.close().catch(() => {}),
+          POST_KILL_SETTLE_MS,
+        )
+        return { escalated: true }
+      }
 
-    return {
-      escalated: await closeWithinBudget(
-        app,
-        opts.timeoutMs ?? STOP_GRACEFUL_BUDGET_MS,
-        this.killTree,
-      ),
+      return {
+        escalated: await closeWithinBudget(
+          app,
+          opts.timeoutMs ?? STOP_GRACEFUL_BUDGET_MS,
+          this.killTree,
+        ),
+      }
+    } finally {
+      // Remove the launch shim after the app exits so Windows does not hold open file handles.
+      await removeShimDir(this.shimDir)
     }
   }
 
   async forceKill(): Promise<void> {
     await this.stopGracefully({ force: true })
   }
+}
+
+function isLaunchTimeoutError(cause: unknown, message: string): boolean {
+  if (cause instanceof Error && cause.name === 'TimeoutError') return true
+  return /timed?\s?out|timeout\s+\d+\s*ms|timeout\s+exceeded/i.test(message)
 }
 
 function escapeRegex(value: string): string {
@@ -2522,14 +2530,16 @@ export class PlaywrightElectronTransport implements ITransport {
   private readonly windowRecoveryBudgetMs: number | undefined
   private readonly platform: NodeJS.Platform
   private readonly killTree: KillProcessTree
+  private readonly spawnsRealProcesses: boolean
 
   constructor(opts: PlaywrightElectronTransportOptions = {}) {
     this.loadElectron = opts.loadElectron ?? loadPlaywrightElectron
     this.windowRecoveryBudgetMs = opts.windowRecoveryBudgetMs
     this.platform = opts.platform ?? process.platform
+    this.spawnsRealProcesses = opts.loadElectron === undefined
     // An injected loader yields a fake app whose pid must never reach a real kill.
     this.killTree =
-      opts.killProcessTree ?? (opts.loadElectron === undefined ? killProcessTree : noProcessTree)
+      opts.killProcessTree ?? (this.spawnsRealProcesses ? killProcessTree : noProcessTree)
   }
 
   public readonly capabilities: TransportCapabilities = {
@@ -2601,9 +2611,9 @@ export class PlaywrightElectronTransport implements ITransport {
           { appPath: opts.appPath ?? '' },
         )
       }
-      const isTimeout = /timeout/i.test(message)
+      const isTimeout = isLaunchTimeoutError(cause, message)
       throw new StagewrightError(
-        isTimeout ? 'LAUNCH_TIMEOUT' : 'INTERNAL_ERROR',
+        isTimeout ? 'LAUNCH_TIMEOUT' : 'LAUNCH_FAILED',
         `Playwright launch failed: ${message}`,
         { transport: TRANSPORT_ID, appPath: opts.appPath ?? opts.executablePath ?? '' },
       )
@@ -2615,12 +2625,15 @@ export class PlaywrightElectronTransport implements ITransport {
       )
     } catch (cause) {
       // A failed launch can leave the app half-open, and Playwright's close() can then hang.
-      await closeWithinBudget(app, STOP_GRACEFUL_BUDGET_MS, this.killTree)
-      await removeShimDir(shimDir)
+      try {
+        await closeWithinBudget(app, STOP_GRACEFUL_BUDGET_MS, this.killTree).catch(() => {})
+      } finally {
+        await removeShimDir(shimDir)
+      }
       const message = cause instanceof Error ? cause.message : String(cause)
-      const isTimeout = /timeout/i.test(message)
+      const isTimeout = isLaunchTimeoutError(cause, message)
       throw new StagewrightError(
-        isTimeout ? 'LAUNCH_TIMEOUT' : 'INTERNAL_ERROR',
+        isTimeout ? 'LAUNCH_TIMEOUT' : 'LAUNCH_FAILED',
         `Playwright did not report an initial window: ${message}`,
         { transport: TRANSPORT_ID, appPath: opts.appPath ?? opts.executablePath ?? '' },
       )
