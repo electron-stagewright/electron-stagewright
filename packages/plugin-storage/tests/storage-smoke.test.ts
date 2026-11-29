@@ -349,7 +349,7 @@ describe('storage plugin smoke without eval (real Electron)', () => {
   it.skipIf(!RUN_E2E)(
     'switches a language through localStorage and a reload on the launch transport',
     async () => {
-      const server = await createServer({ plugins: [storagePlugin] })
+      const server = await createServer({ toolProfile: 'testing', plugins: [storagePlugin] })
       closers.push(() => server.close())
       const launched = (await server.dispatcher.dispatch('electron_launch', {
         main: FIXTURE_MAIN,
@@ -397,7 +397,7 @@ describe('storage plugin smoke without eval (real Electron)', () => {
           }
         })
       })
-      const server = await createServer({ plugins: [storagePlugin] })
+      const server = await createServer({ toolProfile: 'testing', plugins: [storagePlugin] })
       closers.push(() => server.close())
       const attached = (await server.dispatcher.dispatch('electron_attach', {
         cdpUrl,

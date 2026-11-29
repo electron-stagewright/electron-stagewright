@@ -37,6 +37,7 @@ describe('visual plugin (real Electron)', () => {
       const root = await mkdtemp(path.join(tmpdir(), 'stagewright-visual-smoke-'))
       directories.add(root)
       const server = await createServer({
+        toolProfile: 'testing',
         plugins: [visualPlugin],
         pluginConfigs: {
           visual: {
