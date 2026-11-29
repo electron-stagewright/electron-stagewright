@@ -24,7 +24,7 @@ import type { ArtifactPublisher } from '../resources/artifacts.js'
 import type { Logger } from '../server/logger.js'
 import type { SessionManager } from '../server/session-manager.js'
 import type { SnapshotStore } from '../server/snapshot-store.js'
-import type { ServerStatusReader } from '../server/status.js'
+import type { ServerStatusReader } from '../server/status-types.js'
 import type { TransportRegistry } from '../server/transport-registry.js'
 
 /**
