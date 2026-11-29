@@ -13,7 +13,7 @@ import { createRequire } from 'node:module'
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { promisify } from 'node:util'
 
-import { isWithinRoot } from '../tools/app-root.js'
+import { isLexicallyWithinRoot, isWithinRoot } from '../tools/app-root.js'
 
 const execFile = promisify(execFileCallback)
 
@@ -111,7 +111,10 @@ export async function resolveElectronExecutableFromPackageManifest(
   if (
     executableRelativePath.length === 0 ||
     isAbsolute(executableRelativePath) ||
-    !isWithinRoot(distributionDirectory, join(distributionDirectory, executableRelativePath))
+    !isLexicallyWithinRoot(
+      distributionDirectory,
+      join(distributionDirectory, executableRelativePath),
+    )
   ) {
     throw new Error('Electron does not name an executable inside its dist directory.')
   }

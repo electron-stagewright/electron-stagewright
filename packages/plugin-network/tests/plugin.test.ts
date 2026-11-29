@@ -217,13 +217,24 @@ describe('network plugin (redaction, simulated capture)', () => {
     url: 'https://app.test/api/me',
     requestHeaders: {
       authorization: 'Bearer secret',
+      'proxy-authorization': 'Basic proxy',
       'x-api-key': 'k',
+      'x-auth-token': 't',
+      'x-csrf-token': 'c',
+      'x-xsrf-token': 'x',
+      'x-access-token': 'a',
+      'x-amz-security-token': 'amz',
+      'x-goog-api-key': 'goog',
+      'x-custom-secret': 'custom',
       accept: 'application/json',
     },
-    responseHeaders: { 'set-cookie': 'sid=abc', 'content-type': 'application/json' },
+    responseHeaders: {
+      'set-cookie': 'sid=abc',
+      'content-type': 'application/json',
+    },
   })
 
-  it('redacts authorization, cookie, and set-cookie by default', async () => {
+  it('redacts default auth and cookie headers by default', async () => {
     const session = new FakeSession()
     const server = await open(session)
     const sessionId = await launch(server)
@@ -236,10 +247,21 @@ describe('network plugin (redaction, simulated capture)', () => {
         {
           requestHeaders: {
             authorization: '[redacted]',
-            'x-api-key': 'k',
+            'proxy-authorization': '[redacted]',
+            'x-api-key': '[redacted]',
+            'x-auth-token': '[redacted]',
+            'x-csrf-token': '[redacted]',
+            'x-xsrf-token': '[redacted]',
+            'x-access-token': '[redacted]',
+            'x-amz-security-token': '[redacted]',
+            'x-goog-api-key': '[redacted]',
+            'x-custom-secret': 'custom',
             accept: 'application/json',
           },
-          responseHeaders: { 'set-cookie': '[redacted]', 'content-type': 'application/json' },
+          responseHeaders: {
+            'set-cookie': '[redacted]',
+            'content-type': 'application/json',
+          },
         },
       ],
     })
@@ -247,7 +269,7 @@ describe('network plugin (redaction, simulated capture)', () => {
 
   it('redacts extra named headers from redactHeaders', async () => {
     const session = new FakeSession()
-    const server = await open(session, { networkConfig: { redactHeaders: ['x-api-key'] } })
+    const server = await open(session, { networkConfig: { redactHeaders: ['x-custom-secret'] } })
     const sessionId = await launch(server)
     await server.dispatcher.dispatch('network_capture_start', { sessionId, urls: ['/api/'] })
     session.emitNetwork(secretEvent)
@@ -256,7 +278,7 @@ describe('network plugin (redaction, simulated capture)', () => {
       ok: true,
       events: [
         {
-          requestHeaders: { authorization: '[redacted]', 'x-api-key': '[redacted]' },
+          requestHeaders: { authorization: '[redacted]', 'x-custom-secret': '[redacted]' },
         },
       ],
     })

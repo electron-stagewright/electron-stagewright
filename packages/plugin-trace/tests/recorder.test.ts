@@ -30,11 +30,12 @@ afterEach(async () => {
 function record(
   tool: string,
   estimatedTokens: number,
-  opts: { ok?: boolean; args?: unknown } = {},
+  opts: { ok?: boolean; args?: unknown; result?: ToolResult } = {},
 ): DispatchRecord {
   const ok = opts.ok ?? true
-  const result = (
-    ok
+  const result =
+    opts.result ??
+    ((ok
       ? { ok: true, _meta: { estimated_tokens: estimatedTokens, elapsed_ms: 0 } }
       : {
           ok: false,
@@ -44,8 +45,7 @@ function record(
           retryable: false,
           http: 400,
           _meta: { estimated_tokens: estimatedTokens, elapsed_ms: 0 },
-        }
-  ) as ToolResult
+        }) as ToolResult)
   return { tool, args: opts.args ?? {}, result, startedAt: 0, finishedAt: 5 }
 }
 
@@ -199,6 +199,65 @@ describe('Recorder v2', () => {
       name: 'ok',
       nested: { token: '[redacted]', keep: 1 },
     })
+  })
+
+  it('redacts secure-default keys case-insensitively in both args and results by default, with opt-out', async () => {
+    const file = await tmpFile()
+    const recorder = await startedRecorder(file, { redact: ['customSecret'] })
+    recorder.record(
+      record('storage_cookies', 1, {
+        args: { Password: 'pw', CUSTOMSECRET: 'x', okArg: 'visible' },
+        result: {
+          ok: true,
+          cookies: [
+            {
+              name: 'sid',
+              Cookie: 'raw-cookie',
+              accessToken: 'tok',
+              client_secret: 'cs',
+              safe: 'yes',
+            },
+          ],
+          headers: { Authorization: 'Bearer abc', 'Set-Cookie': 's=1' },
+          _meta: { estimated_tokens: 1, elapsed_ms: 1 },
+        } as unknown as DispatchRecord['result'],
+      }),
+    )
+    await recorder.stop()
+    const { calls } = await readTrace(file)
+    expect(calls[0]?.args).toEqual({
+      Password: '[redacted]',
+      CUSTOMSECRET: '[redacted]',
+      okArg: 'visible',
+    })
+    expect(calls[0]?.result).toMatchObject({
+      ok: true,
+      cookies: [
+        {
+          name: 'sid',
+          Cookie: '[redacted]',
+          accessToken: '[redacted]',
+          client_secret: '[redacted]',
+          safe: 'yes',
+        },
+      ],
+      headers: { Authorization: '[redacted]', 'Set-Cookie': '[redacted]' },
+    })
+
+    const optOutFile = await tmpFile()
+    const optOut = new Recorder({
+      path: optOutFile,
+      maxRecords: 10,
+      redact: [],
+      redactSecureDefaults: false,
+      coreVersion: '0.0.0',
+      startedAt: 1,
+    })
+    await optOut.start()
+    optOut.record(record('demo', 1, { args: { password: 'plain' } }))
+    await optOut.stop()
+    const { calls: optOutCalls } = await readTrace(optOutFile)
+    expect(optOutCalls[0]?.args).toEqual({ password: 'plain' })
   })
 
   it('preserves an own key literally named __proto__ instead of dropping it', async () => {

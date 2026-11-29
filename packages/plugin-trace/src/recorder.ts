@@ -117,7 +117,31 @@ export interface TraceSummary {
   readonly budget?: BudgetStatus
 }
 
-/** Replace any property whose key is in `keys` with `'[redacted]'`, recursively. */
+/** Sensitive property names redacted by default when `redactSecureDefaults` is enabled. */
+export const SECURE_DEFAULT_REDACT = [
+  'password',
+  'passwd',
+  'token',
+  'secret',
+  'authorization',
+  'cookie',
+  'set-cookie',
+  'api_key',
+  'x-api-key',
+  'access_token',
+  'refresh_token',
+  'id_token',
+  'client_secret',
+  'private_key',
+  'jwt',
+  'credentials',
+] as const
+
+function normalizeRedactKey(key: string): string {
+  return key.toLowerCase().replace(/[-_]/g, '')
+}
+
+/** Replace any property whose normalized key is in `keys` with `'[redacted]'`, recursively. */
 function redactValue(value: unknown, keys: ReadonlySet<string>): unknown {
   if (keys.size === 0) return value
   if (Array.isArray(value)) return value.map((item) => redactValue(item, keys))
@@ -126,7 +150,7 @@ function redactValue(value: unknown, keys: ReadonlySet<string>): unknown {
     // Object.prototype setter and silently dropping the evidence.
     const out: Record<string, unknown> = Object.create(null) as Record<string, unknown>
     for (const [key, val] of Object.entries(value)) {
-      out[key] = keys.has(key) ? '[redacted]' : redactValue(val, keys)
+      out[key] = keys.has(normalizeRedactKey(key)) ? '[redacted]' : redactValue(val, keys)
     }
     return out
   }
@@ -141,8 +165,10 @@ export interface RecorderOptions {
   readonly path: string
   /** Maximum persisted call records; later calls are dropped and `overflowed` is set. */
   readonly maxRecords: number
-  /** Argument property names to redact before recording. */
+  /** Property names to redact (case-insensitive) in both args and results before recording. */
   readonly redact: readonly string[]
+  /** Also redact {@link SECURE_DEFAULT_REDACT} keys by default. Default true. */
+  readonly redactSecureDefaults?: boolean
   /** Core version stamped into the header. */
   readonly coreVersion: string
   /** Epoch-ms the recording started. */
@@ -201,7 +227,9 @@ export class Recorder {
     this.path = opts.path
     this.partialPath = `${opts.path}.partial`
     this.#maxRecords = opts.maxRecords
-    this.#redact = new Set(opts.redact)
+    const redactKeys =
+      opts.redactSecureDefaults === false ? opts.redact : [...SECURE_DEFAULT_REDACT, ...opts.redact]
+    this.#redact = new Set(redactKeys.map(normalizeRedactKey))
     this.#coreVersion = opts.coreVersion
     this.#startedAt = opts.startedAt
     if (opts.budget !== undefined) this.#budget = opts.budget
@@ -296,7 +324,7 @@ export class Recorder {
       elapsed_ms: Math.max(0, rec.finishedAt - rec.startedAt),
       estimated_tokens: tokens,
       args: redactValue(rec.args, this.#redact),
-      result: rec.result,
+      result: redactValue(rec.result, this.#redact),
     }
     this.#records += 1
     this.#totalTokens += tokens

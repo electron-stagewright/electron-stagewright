@@ -6,7 +6,7 @@
  */
 
 import { createHash } from 'node:crypto'
-import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, realpath, rm, symlink } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 
@@ -259,6 +259,70 @@ describe('electron_screenshot', () => {
       path: string
     }
     expect(path.dirname(res.path)).toBe(serverDir)
+  })
+
+  it('confines explicit path and dir to --app-root (and --screenshot-dir when set), blocking symlink escapes', async () => {
+    const base = await mkdtemp(path.join(tmpdir(), 'sw-shot-confine-'))
+    created.push(base)
+    const appRoot = path.join(base, 'app')
+    const shotRoot = path.join(base, 'shots')
+    const outside = path.join(base, 'outside')
+    await mkdir(appRoot)
+    await mkdir(shotRoot)
+    await mkdir(outside)
+    const escapeLink = path.join(appRoot, 'escape')
+    const danglingEscape = path.join(appRoot, 'dangling.png')
+    await symlink(outside, escapeLink, 'dir')
+    await symlink(path.join(outside, 'created-via-dangling.png'), danglingEscape, 'file')
+
+    const sessions = new SessionManager()
+    sessions.register(
+      new FakeTransport(),
+      new FakeSession({
+        id: 'sess',
+        screenshotResult: pngBuffer(10, 10),
+        windows: [ACTIVE_WINDOW],
+      }),
+    )
+    const dispatcher = new Dispatcher({
+      sessions,
+      snapshots: new SnapshotStore(),
+      appRoot,
+      screenshotDir: shotRoot,
+    })
+    dispatcher.registerAll(OBSERVE_TOOLS)
+
+    const outsidePath = await dispatcher.dispatch('electron_screenshot', {
+      path: path.join(outside, 'pwn.png'),
+    })
+    expect(outsidePath).toMatchObject({ ok: false, code: 'BAD_ARGUMENT' })
+
+    const outsideDir = await dispatcher.dispatch('electron_screenshot', { dir: outside })
+    expect(outsideDir).toMatchObject({ ok: false, code: 'BAD_ARGUMENT' })
+
+    const viaSymlink = await dispatcher.dispatch('electron_screenshot', {
+      path: path.join(escapeLink, 'pwn.png'),
+    })
+    expect(viaSymlink).toMatchObject({ ok: false, code: 'BAD_ARGUMENT' })
+
+    const viaDangling = await dispatcher.dispatch('electron_screenshot', {
+      path: danglingEscape,
+    })
+    expect(viaDangling).toMatchObject({ ok: false, code: 'BAD_ARGUMENT' })
+
+    const inShotDir = (await dispatcher.dispatch('electron_screenshot', {
+      path: path.join(shotRoot, 'ok.png'),
+    })) as SuccessResponse & { path: string }
+    expect(inShotDir).toMatchObject({
+      ok: true,
+      path: path.join(await realpath(shotRoot), 'ok.png'),
+    })
+
+    const inAppRoot = (await dispatcher.dispatch('electron_screenshot', {
+      dir: appRoot,
+    })) as SuccessResponse & { path: string }
+    expect(inAppRoot.ok).toBe(true)
+    expect(path.dirname(inAppRoot.path)).toBe(await realpath(appRoot))
   })
 
   it('uses the configured screenshot directory through a testing-profile server', async () => {

@@ -8,7 +8,7 @@
  */
 
 import { createHash, randomUUID } from 'node:crypto'
-import { access, mkdir, writeFile } from 'node:fs/promises'
+import { access, lstat, mkdir, rename, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 
@@ -22,6 +22,7 @@ import type {
   WindowRef,
 } from '../../transports/index.js'
 import { artifactOutputFields } from '../output-schema.js'
+import { resolveWithinRoots } from '../app-root.js'
 import { refField, selectorField, sessionIdField } from '../schema.js'
 import { loadInjectedWalker, runProbe } from '../snapshot/inject.js'
 import {
@@ -289,6 +290,33 @@ export function makeScreenshotTool(deps: ScreenshotToolDeps = {}): AnyToolDefini
           details: { path: args.path, dir: args.dir },
         })
       }
+      const allowedRoots =
+        ctx.appRoot !== undefined
+          ? ctx.screenshotDir !== undefined
+            ? [ctx.appRoot, ctx.screenshotDir]
+            : [ctx.appRoot]
+          : undefined
+      let confinedExplicitTarget: string | undefined
+      if (allowedRoots !== undefined) {
+        const explicitTarget = args.path ?? args.dir
+        if (explicitTarget !== undefined) {
+          confinedExplicitTarget = resolveWithinRoots(allowedRoots, explicitTarget)
+          if (confinedExplicitTarget === undefined) {
+            const label = args.path !== undefined ? 'path' : 'dir'
+            return makeError('BAD_ARGUMENT', {
+              ...meta,
+              message: `Screenshot ${label} must resolve within the configured --app-root (${ctx.appRoot})${
+                ctx.screenshotDir !== undefined ? ` or --screenshot-dir (${ctx.screenshotDir})` : ''
+              }; "${explicitTarget}" is outside it.`,
+              details: {
+                app_root: ctx.appRoot,
+                ...(ctx.screenshotDir !== undefined ? { screenshot_dir: ctx.screenshotDir } : {}),
+                [label]: explicitTarget,
+              },
+            })
+          }
+        }
+      }
       if (args.quality !== undefined && format !== 'jpeg') {
         return makeError('BAD_ARGUMENT', {
           ...meta,
@@ -423,16 +451,50 @@ export function makeScreenshotTool(deps: ScreenshotToolDeps = {}): AnyToolDefini
       // the server-configured default dir (--screenshot-dir) > the OS temp dir. Preferring
       // dir/screenshotDir over the temp dir gives agents a stable artifact location.
       const ext = format === 'jpeg' ? 'jpg' : 'png'
-      const baseDir = args.dir ?? ctx.screenshotDir ?? tmpdir()
-      const outPath = args.path ?? path.join(baseDir, `stagewright-${randomUUID()}.${ext}`)
+      const baseDir =
+        args.dir !== undefined
+          ? (confinedExplicitTarget ?? args.dir)
+          : (ctx.screenshotDir ?? tmpdir())
+      let outPath =
+        args.path !== undefined
+          ? (confinedExplicitTarget ?? args.path)
+          : path.join(baseDir, `stagewright-${randomUUID()}.${ext}`)
+      if (allowedRoots !== undefined && (args.path !== undefined || args.dir !== undefined)) {
+        // Re-verify right before writing to narrow symlink TOCTOU while capture was in flight.
+        const verified = resolveWithinRoots(allowedRoots, outPath)
+        if (verified === undefined) {
+          return makeError('BAD_ARGUMENT', {
+            ...meta,
+            message: `Screenshot destination escaped the configured confinement root before write.`,
+            details: { app_root: ctx.appRoot, path: outPath },
+          })
+        }
+        outPath = verified
+        const existing = await lstat(outPath).catch(() => undefined)
+        if (existing?.isSymbolicLink()) {
+          return makeError('BAD_ARGUMENT', {
+            ...meta,
+            message: `Screenshot destination cannot overwrite a symbolic link under --app-root.`,
+            details: { app_root: ctx.appRoot, path: outPath },
+          })
+        }
+      }
       const overwrote =
         args.path !== undefined &&
         (await access(outPath).then(
           () => true,
           () => false,
         ))
-      await mkdir(path.dirname(outPath), { recursive: true })
-      await writeFile(outPath, buffer)
+      const outDir = path.dirname(outPath)
+      await mkdir(outDir, { recursive: true })
+      const tempPath = path.join(outDir, `.stagewright-tmp-${randomUUID()}.${ext}`)
+      try {
+        await writeFile(tempPath, buffer)
+        await rename(tempPath, outPath)
+      } catch (err) {
+        await rm(tempPath, { force: true }).catch(() => undefined)
+        throw err
+      }
       ctx.signal?.throwIfAborted()
 
       const contentSha256 = createHash('sha256').update(buffer).digest('hex')
