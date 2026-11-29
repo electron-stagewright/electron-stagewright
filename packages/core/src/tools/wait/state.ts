@@ -66,13 +66,10 @@ export function makeWaitForStateTool(deps: WaitForStateDeps = {}): AnyToolDefini
     name: 'electron_wait_for_state',
     title: 'Wait for an element state',
     description: [
-      'Wait until the element identified by ref or selector matches the given state flags',
-      '(any of visible, enabled, disabled, checked, selected, expanded, pressed, focused, readonly, required,',
-      'invalid, busy), evaluated atomically. Returns: { ok, session_id, matched, state }.',
-      'Errors: WAIT_TIMEOUT (state not reached within timeoutMs — details.last_state shows the last',
-      'observed state; retryable), REF_NOT_FOUND (stale ref; carries similar_refs),',
-      'TRANSPORT_UNSUPPORTED, NOT_RUNNING, BAD_ARGUMENT (invalid selector, no state flags, or',
-      'ref+selector both/neither).',
+      'Wait until ref or selector atomically matches all given state flags (visible, enabled, disabled,',
+      'checked, selected, expanded, pressed, focused, readonly, required, invalid, busy).',
+      'Returns: { ok, session_id, matched, state }.',
+      'Errors: WAIT_TIMEOUT (last_state; retryable), REF_NOT_FOUND (similar_refs), TRANSPORT_UNSUPPORTED, NOT_RUNNING, BAD_ARGUMENT.',
     ].join(' '),
     inputSchema: z.object({
       ref: refField,

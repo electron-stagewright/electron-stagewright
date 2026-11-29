@@ -17,16 +17,16 @@ and walks a realistic flow:
 
 1. `electron_launch` → `electron_snapshot` — start and read the UI.
 2. Auth gate, **failure first**: wrong credentials → `electron_expect_text` asserts the
-   rejection. Then the correct password → `electron_expect_visible` waits for the
-   dashboard to be revealed.
+   rejection. Then the correct password → `electron_expect_state` (`{ visible: true }`) waits
+   for the dashboard to be revealed.
 3. **Multi-tenant context**: the store chosen at login is asserted on the dashboard
    banner with `electron_expect_text` — proving the context carried through.
 4. Dense form: `electron_type` / `electron_select_option` fill the line-item fields and
    `electron_click` (Add, by ref) appends a row — done twice.
 5. **Table scanning**: `electron_expect_count` (selector mode, `#sales-body tr`) asserts
    the row count, and `electron_expect_text` reads a specific cell back.
-6. Derived total: `electron_expect_text` asserts the concrete value and
-   `electron_assert_pattern` asserts the money format.
+6. Derived total: `electron_expect_text` asserts the concrete value and (with `timeoutMs: 0`
+   and `regex`) validates the money format.
 7. `electron_screenshot` + `electron_console_logs` — capture pixels and console output.
 8. `electron_stop` — always, even on failure.
 

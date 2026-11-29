@@ -224,10 +224,11 @@ describe('clock plugin', () => {
       })
       await server.dispatcher.dispatch('clock_install', { sessionId: id })
       expect(
-        await server.dispatcher.dispatch('electron_force_kill', { sessionId: id }),
+        await server.dispatcher.dispatch('electron_stop', { sessionId: id, force: true }),
       ).toMatchObject({
         ok: true,
-        killed: true,
+        stopped: true,
+        forced: true,
       })
       if (cycle < 99) {
         const replacement = new FakeSession({ id })

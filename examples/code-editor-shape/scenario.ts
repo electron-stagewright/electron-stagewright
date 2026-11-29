@@ -94,7 +94,10 @@ async function findRef(
 }
 
 async function main(): Promise<void> {
-  const transport = new StdioClientTransport({ command: 'node', args: [CLI_PATH] })
+  const transport = new StdioClientTransport({
+    command: 'node',
+    args: [CLI_PATH, '--tool-profile', 'testing'],
+  })
   const client = new Client({ name: 'code-editor-shape-scenario', version: '0.0.0' })
   await client.connect(transport)
 
@@ -163,10 +166,11 @@ async function main(): Promise<void> {
     log('Started the runtime; expect_text waited out the async status until it ran.')
 
     // 5. One-shot pattern assertion on the settled runtime status.
-    await call(client, 'electron_assert_pattern', {
+    await call(client, 'electron_expect_text', {
       sessionId,
       selector: '#runtime-status',
-      matches_regex: '^Runtime: running$',
+      regex: '^Runtime: running$',
+      timeoutMs: 0,
     })
     log('Runtime status matches the expected pattern.')
 

@@ -123,7 +123,11 @@ async function findRef(
  */
 async function greetingScenario(client: Client, rt: RoundTrips, sessionId: string): Promise<void> {
   // Wait for the app to mount before the first read (frameworks mount asynchronously).
-  await call(client, rt, 'electron_expect_visible', { sessionId, selector: '#status' })
+  await call(client, rt, 'electron_expect_state', {
+    sessionId,
+    selector: '#status',
+    state: { visible: true },
+  })
   await call(client, rt, 'electron_snapshot', { sessionId })
   // Exactly one "Greet" button exists in the contract — assert it by accessibility role.
   await call(client, rt, 'electron_expect_count', {
@@ -179,7 +183,7 @@ export async function runFixture(fixture: FrameworkFixture): Promise<ScenarioRes
   const rt: RoundTrips = { n: 0 }
   const transport = new StdioClientTransport({
     command: process.execPath,
-    args: [CLI_PATH],
+    args: [CLI_PATH, '--tool-profile', 'testing'],
     env: runtimeEnvironment(),
   })
   const client = new Client({ name: `framework-matrix-${fixture.name}`, version: '0.0.0' })

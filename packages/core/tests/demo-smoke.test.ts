@@ -107,7 +107,7 @@ describe('packaged demo smoke (real Electron)', () => {
       ).resolves.toMatchObject({ ok: true })
       const inspector = await waitForInspector(dispatcher, sessionId)
       await expect(
-        dispatcher.dispatch('electron_switch_window', { sessionId, targetId: inspector.id }),
+        dispatcher.dispatch('electron_switch_window', { sessionId, windowId: inspector.id }),
       ).resolves.toMatchObject({ ok: true, active_window_id: inspector.id })
       await expect(
         dispatcher.dispatch('electron_expect_text', {

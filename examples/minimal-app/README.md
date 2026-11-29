@@ -18,8 +18,8 @@ stdio and walks a realistic flow:
 5. A token-economy contrast: verifying the result the primitive way
    (`get_text` → `wait_for_state` → `get_text`) is several round-trips; one
    `electron_expect_text` does the read + compare + retry server-side in a single call.
-6. `electron_assert_pattern` + `electron_expect_state` — a one-shot regex check and
-   a composite state assertion.
+6. `electron_expect_text` (`timeoutMs: 0`, `regex`) + `electron_expect_state` — a one-shot
+   regex check and a composite state assertion.
 7. `electron_screenshot` + `electron_console_logs` — capture pixels and console output.
 8. `electron_stop` — always, even on failure.
 

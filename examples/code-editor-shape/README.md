@@ -27,7 +27,7 @@ and walks a realistic flow:
 5. Runtime sandbox: `electron_click` Start, then `electron_expect_text` for "running".
    The status only settles after an async delay (an IPC-like round-trip), so
    `expect_text` **polls until it settles** — a single read would see "starting...".
-6. `electron_assert_pattern` — a one-shot regex check on the settled status.
+6. `electron_expect_text` (`timeoutMs: 0`, `regex`) — a one-shot regex check on the settled status.
 7. `electron_screenshot` + `electron_console_logs` — capture pixels and console output.
 8. `electron_stop` — always, even on failure.
 

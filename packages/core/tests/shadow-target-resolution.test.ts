@@ -137,8 +137,8 @@ describe.each<Mode>(['open', 'nested', 'closed-registration', 'closed-hook'])(
           ['electron_wait_for_state', { state: { disabled: false } }],
           ['electron_expect_state', { state: { disabled: false } }],
           ['electron_expect_text', { equals: 'Name' }],
+          ['electron_expect_text', { attribute: 'title', equals: 'Person' }],
           ['electron_expect_value', { equals: 'Ada' }],
-          ['electron_assert_pattern', { equals: 'Name' }],
         ]
         for (const [name, args] of checks) {
           expect(

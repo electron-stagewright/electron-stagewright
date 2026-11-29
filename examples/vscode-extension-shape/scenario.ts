@@ -94,7 +94,10 @@ async function findRef(
 }
 
 async function main(): Promise<void> {
-  const transport = new StdioClientTransport({ command: 'node', args: [CLI_PATH] })
+  const transport = new StdioClientTransport({
+    command: 'node',
+    args: [CLI_PATH, '--tool-profile', 'testing'],
+  })
   const client = new Client({ name: 'vscode-extension-shape-scenario', version: '0.0.0' })
   await client.connect(transport)
 
@@ -150,7 +153,7 @@ async function main(): Promise<void> {
 
     // 5. Drive the command palette with real keystrokes: Ctrl+Shift+P opens it, then
     //    per-character typing fills it, then Enter runs the command.
-    await call(client, 'electron_press_sequence', { sessionId, keys: ['Control+Shift+P'] })
+    await call(client, 'electron_key', { sessionId, keys: ['Control+Shift+P'] })
     await call(client, 'electron_keyboard_type', { sessionId, text: 'Run Greeting' })
     await call(client, 'electron_key', { sessionId, key: 'Enter' })
     await call(client, 'electron_expect_text', {
@@ -161,10 +164,11 @@ async function main(): Promise<void> {
     log('Command palette ran "Run Greeting" via the keyboard; status bar updated.')
 
     // 6. One-shot pattern assertion on the status bar.
-    await call(client, 'electron_assert_pattern', {
+    await call(client, 'electron_expect_text', {
       sessionId,
       selector: '#statusbar',
-      matches_regex: '^Ran: .+$',
+      regex: '^Ran: .+$',
+      timeoutMs: 0,
     })
     log('Status bar matches the expected command pattern.')
 

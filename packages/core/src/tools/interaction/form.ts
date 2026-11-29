@@ -1,6 +1,6 @@
 /**
  * Form interaction tools: `electron_select_option`, `electron_check`,
- * `electron_uncheck`, `electron_set_files`.
+ * and `electron_set_files`.
  *
  * `set_files` validates its paths in-process (the MCP server host is where the
  * paths live): each must be absolute and exist, with a sanity cap on count and
@@ -96,54 +96,46 @@ export const selectOptionTool: AnyToolDefinition = defineTool({
     }),
 })
 
-/** `electron_check` — check a checkbox / radio. */
+/** `electron_check` — check a checkbox/radio or uncheck a checkbox. */
 export const checkTool: AnyToolDefinition = defineTool({
   name: 'electron_check',
-  title: 'Check a checkbox or radio',
+  title: 'Check or uncheck a checkbox',
   description: [
-    'Check the checkbox/radio identified by ref or selector (no-op if already checked).',
-    'Options: force, timeoutMs. Returns: { ok, session_id, target, checked: true }.',
-    'Errors: REF_NOT_FOUND / SELECTOR_NO_MATCH (carries similar_refs), ELEMENT_NOT_VISIBLE (retryable),',
+    'Check a checkbox/radio (checked: true, default) or uncheck a checkbox (checked: false);',
+    'no-op if already in that state (radios cannot be unchecked). Options: force, timeoutMs.',
+    'Returns: { ok, session_id, target, checked }.',
+    'Errors: REF_NOT_FOUND / SELECTOR_NO_MATCH (similar_refs), ELEMENT_NOT_VISIBLE (retryable),',
     'ELEMENT_DISABLED, NOT_RUNNING, BAD_ARGUMENT.',
   ].join(' '),
   inputSchema: z.object({
     ref: refField,
     selector: selectorField,
+    checked: z
+      .boolean()
+      .optional()
+      .describe('Target state: true to check (default), false to uncheck a checkbox.'),
     force: forceField,
     timeoutMs: timeoutField,
     sessionId: sessionIdField,
   }),
   operationType: 'command',
-  handler: (args, ctx) =>
-    runTargetedInteraction(ctx, args, async (session, selector, opts) => {
-      await session.setChecked(selector, true, opts)
-      return { target: selector, checked: true }
-    }),
-})
-
-/** `electron_uncheck` — uncheck a checkbox / radio. */
-export const uncheckTool: AnyToolDefinition = defineTool({
-  name: 'electron_uncheck',
-  title: 'Uncheck a checkbox',
-  description: [
-    'Uncheck the checkbox identified by ref or selector (no-op if already unchecked).',
-    'Options: force, timeoutMs. Returns: { ok, session_id, target, checked: false }.',
-    'Errors: REF_NOT_FOUND / SELECTOR_NO_MATCH (carries similar_refs), ELEMENT_NOT_VISIBLE (retryable),',
-    'ELEMENT_DISABLED, NOT_RUNNING, BAD_ARGUMENT.',
-  ].join(' '),
-  inputSchema: z.object({
-    ref: refField,
-    selector: selectorField,
-    force: forceField,
-    timeoutMs: timeoutField,
-    sessionId: sessionIdField,
-  }),
-  operationType: 'command',
-  handler: (args, ctx) =>
-    runTargetedInteraction(ctx, args, async (session, selector, opts) => {
-      await session.setChecked(selector, false, opts)
-      return { target: selector, checked: false }
-    }),
+  handler: (args, ctx) => {
+    const checked = args.checked ?? true
+    return runTargetedInteraction(ctx, args, async (session, selector, opts) => {
+      try {
+        await session.setChecked(selector, checked, opts)
+      } catch (err) {
+        if (!checked && err instanceof Error && /cannot uncheck radio/i.test(err.message)) {
+          throw new StagewrightError(
+            'BAD_ARGUMENT',
+            'Radio buttons cannot be unchecked; use checked: true on another radio in the group.',
+          )
+        }
+        throw err
+      }
+      return { target: selector, checked }
+    })
+  },
 })
 
 /** `electron_set_files` — set the files of a file input (absolute paths). */

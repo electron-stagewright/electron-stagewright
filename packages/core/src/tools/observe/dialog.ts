@@ -51,18 +51,11 @@ function toPerType(p: {
 }
 
 const DESCRIPTION = [
-  'Arm the auto-responder for native JS dialogs (alert/confirm/prompt/beforeunload) and read which',
-  'dialogs fired. Dialogs block the renderer, so the policy is applied automatically the instant one',
-  'appears. Arming args (all optional): action (accept|dismiss — the default for every dialog),',
-  'perType (per-kind overrides, e.g. {"confirm":"accept","beforeunload":"dismiss"}, falls back to action),',
-  'promptText (text submitted to prompt() when it is accepted), oneShot (apply to exactly the next dialog,',
-  'then revert to dismiss). With NO arming args the call is inspect-only and leaves the policy unchanged.',
-  'Read args (all optional): type (one or more kinds to include), since (epoch ms), limit (max events,',
-  'default 50, max 200 — most recent kept), clear (flush the whole buffer after reading).',
-  'Until armed, the default policy is dismiss, so dialogs never hang the app.',
-  'Returns: { ok, session_id, policy, entries: [{ type, message, action, defaultValue?, promptText?, timestamp, windowId? }], count, overflowed }.',
-  'overflowed counts dropped events across the whole buffer, not just the returned (type/since/limit-filtered) subset.',
-  'Errors: NOT_RUNNING, BAD_ARGUMENT (promptText without an accepting prompt policy, or oneShot without a policy to arm).',
+  'Arm the auto-responder for native JS dialogs (alert/confirm/prompt/beforeunload; default dismiss)',
+  'and/or read observed dialogs. Pass action/perType/promptText/oneShot to arm; omit them to inspect.',
+  'Read filters: type, since, limit (default 50, max 200), clear.',
+  'Returns: { ok, session_id, policy, entries, count, overflowed }.',
+  'Errors: NOT_RUNNING, BAD_ARGUMENT (promptText without accepting prompt, or oneShot without a policy).',
 ].join(' ')
 
 /** `electron_dialog_handler` — arm the dialog auto-responder and read observed dialogs. */

@@ -1,6 +1,6 @@
 /**
  * Unit tests for the session-operating lifecycle tools: windows_list,
- * switch_window, detach, stop, and force_kill.
+ * switch_window, detach, and stop (graceful and forced).
  */
 
 import { describe, expect, it } from 'vitest'
@@ -11,7 +11,6 @@ import { Dispatcher } from '../src/server/dispatcher.js'
 import { SessionManager } from '../src/server/session-manager.js'
 import {
   detachTool,
-  forceKillTool,
   stopTool,
   switchWindowTool,
   windowsListTool,
@@ -28,7 +27,7 @@ function setup(windows: readonly WindowDescriptor[] = [WIN0, WIN1]) {
   const session = new FakeSession({ id: 'sess', windows })
   sessions.register(transport, session)
   const dispatcher = new Dispatcher({ sessions })
-  dispatcher.registerAll([windowsListTool, switchWindowTool, detachTool, stopTool, forceKillTool])
+  dispatcher.registerAll([windowsListTool, switchWindowTool, detachTool, stopTool])
   return { sessions, transport, session, dispatcher }
 }
 
@@ -50,14 +49,14 @@ describe('electron_windows_list', () => {
 describe('electron_switch_window', () => {
   it('selects the requested active window for following implicit operations', async () => {
     const { dispatcher, session } = setup()
-    const res = await dispatcher.dispatch('electron_switch_window', { index: 0 })
+    const res = await dispatcher.dispatch('electron_switch_window', { windowIndex: 0 })
     expect(res).toMatchObject({ ok: true, active: WIN0, active_window_id: 'w0' })
     expect(session.activateWindowCalls).toEqual([{ kind: 'id', id: 'w0' }])
   })
 
   it('switches from the default window to a non-default target', async () => {
     const { dispatcher, session } = setup()
-    const res = await dispatcher.dispatch('electron_switch_window', { targetId: 'w1' })
+    const res = await dispatcher.dispatch('electron_switch_window', { windowId: 'w1' })
     expect(res).toMatchObject({
       ok: true,
       active: { id: 'w1', focused: true },
@@ -66,12 +65,12 @@ describe('electron_switch_window', () => {
     expect(session.activateWindowCalls).toEqual([{ kind: 'id', id: 'w1' }])
   })
 
-  it('applies targetId before windowTitle and index', async () => {
+  it('applies windowId before windowTitle and windowIndex', async () => {
     const { dispatcher } = setup()
     const res = await dispatcher.dispatch('electron_switch_window', {
-      targetId: 'w0',
+      windowId: 'w0',
       windowTitle: 'Prefs',
-      index: 1,
+      windowIndex: 1,
     })
     expect(res).toMatchObject({ ok: true, active: WIN0 })
   })
@@ -89,8 +88,21 @@ describe('electron_switch_window', () => {
 
   it('returns REF_NOT_FOUND when no window matches', async () => {
     const { dispatcher } = setup()
-    const res = await dispatcher.dispatch('electron_switch_window', { targetId: 'nope' })
+    const res = await dispatcher.dispatch('electron_switch_window', { windowId: 'nope' })
     expect((res as ErrorResponse).code).toBe('REF_NOT_FOUND')
+  })
+
+  it('rejects legacy targetId/index keys with BAD_ARGUMENT instead of silently falling through', async () => {
+    const { dispatcher, session } = setup()
+    const byTargetId = (await dispatcher.dispatch('electron_switch_window', {
+      targetId: 'w1',
+    })) as ErrorResponse
+    expect(byTargetId.code).toBe('BAD_ARGUMENT')
+    const byIndex = (await dispatcher.dispatch('electron_switch_window', {
+      index: 1,
+    })) as ErrorResponse
+    expect(byIndex.code).toBe('BAD_ARGUMENT')
+    expect(session.activateWindowCalls).toEqual([])
   })
 })
 
@@ -124,22 +136,29 @@ describe('electron_detach', () => {
   })
 })
 
-describe('electron_stop / electron_force_kill', () => {
+describe('electron_stop', () => {
   it('stop gracefully removes the session', async () => {
     const { sessions, transport, session, dispatcher } = setup()
     const res = await dispatcher.dispatch('electron_stop', {})
-    expect(res).toMatchObject({ ok: true, stopped: true })
+    expect(res).toMatchObject({ ok: true, stopped: true, forced: false })
     expect(transport.stopCount).toBe(1)
     expect(session.disposeCount).toBe(1)
     expect(sessions.size).toBe(0)
   })
 
-  it('force_kill removes the session via forceKill', async () => {
+  it('stop with force: true removes the session via forceKill', async () => {
     const { sessions, transport, dispatcher } = setup()
-    const res = await dispatcher.dispatch('electron_force_kill', {})
-    expect(res).toMatchObject({ ok: true, killed: true })
+    const res = await dispatcher.dispatch('electron_stop', { force: true })
+    expect(res).toMatchObject({ ok: true, stopped: true, forced: true })
     expect(transport.forceKillCount).toBe(1)
     expect(sessions.size).toBe(0)
+  })
+
+  it('rejects force: true combined with timeoutMs', async () => {
+    const { sessions, dispatcher } = setup()
+    const res = await dispatcher.dispatch('electron_stop', { force: true, timeoutMs: 5000 })
+    expect((res as ErrorResponse).code).toBe('BAD_ARGUMENT')
+    expect(sessions.size).toBe(1)
   })
 
   it('stop on a fresh manager returns NOT_RUNNING', async () => {

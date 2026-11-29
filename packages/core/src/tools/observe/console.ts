@@ -27,13 +27,10 @@ const MAX_LIMIT = 1000
 const MAX_MATCH_INPUT_CHARS = 20_000
 
 const DESCRIPTION = [
-  'Read the captured renderer console output for the session, newest-relevant entries last.',
-  'Filters (all optional, ANDed): type (one or more of log/info/warning/error/debug/...),',
-  'match (a regular expression the text must match), since (epoch ms — only entries at/after it),',
-  'limit (max entries, default 200, max 1000 — the most recent are kept).',
+  'Read captured renderer console entries (newest last). Filters: type, match (regex), since (epoch ms),',
+  'limit (default 200, max 1000).',
   'Returns: { ok, session_id, entries: [{ type, text, timestamp, windowId?, location? }], count, overflowed }.',
-  'overflowed is the number of older entries the buffer dropped. Errors: NOT_RUNNING,',
-  'BAD_ARGUMENT (invalid regex, or multiple sessions).',
+  'Errors: NOT_RUNNING, BAD_ARGUMENT.',
 ].join(' ')
 
 /** `electron_console_logs` — filtered read of the session console buffer. */

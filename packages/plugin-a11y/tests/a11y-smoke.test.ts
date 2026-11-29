@@ -27,7 +27,11 @@ describe('a11y plugin (real Electron)', () => {
   it.skipIf(!RUN_E2E)(
     'audits selected root and frame surfaces, caches the engine, and maps selector failures',
     async () => {
-      const server = await createServer({ plugins: [a11yPlugin], logger: NOOP_LOGGER })
+      const server = await createServer({
+        toolProfile: 'testing',
+        plugins: [a11yPlugin],
+        logger: NOOP_LOGGER,
+      })
       servers.add(server)
       const launched = (await server.dispatcher.dispatch('electron_launch', {
         main: FIXTURE_MAIN,

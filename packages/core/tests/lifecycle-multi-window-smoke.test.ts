@@ -73,7 +73,7 @@ describe('multi-window lifecycle smoke (real Electron)', () => {
       if (preferences === undefined) throw new Error('fixture preferences window was not listed')
 
       await expect(
-        dispatcher.dispatch('electron_switch_window', { sessionId, targetId: preferences.id }),
+        dispatcher.dispatch('electron_switch_window', { sessionId, windowId: preferences.id }),
       ).resolves.toMatchObject({ ok: true, active_window_id: preferences.id })
       const preferencesSnapshot = (await dispatcher.dispatch('electron_snapshot', {
         sessionId,

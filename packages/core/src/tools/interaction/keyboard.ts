@@ -1,13 +1,12 @@
 /**
- * Keyboard / text-entry interaction tools: `electron_type` (set a value),
- * `electron_keyboard_type` (real per-character keystrokes), `electron_key`
- * (a single key / chord), `electron_press_sequence` (an ordered list of keys),
- * and `electron_clear_input`.
+ * Keyboard / text-entry interaction tools: `electron_type` (set/clear a value),
+ * `electron_keyboard_type` (real per-character keystrokes), `electron_type_into_editor`
+ * (focus-and-type for code editors), and `electron_key` (single key/chord or sequence).
  *
  * `type` vs `keyboard_type`: `type` sets `.value` and fires one input event (fast,
- * the common case); `keyboard_type` emits a real keystroke per character, for
- * inputs with per-keystroke handlers (autocompletes, search boxes). Code editors
- * whose hidden hosts swallow text should use `electron_type_into_editor`.
+ * the common case; pass `text: ""` to clear); `keyboard_type` emits a real keystroke
+ * per character, for inputs with per-keystroke handlers (autocompletes, search boxes).
+ * Code editors whose hidden hosts swallow text should use `electron_type_into_editor`.
  *
  * @module
  */
@@ -17,6 +16,7 @@ import process from 'node:process'
 import { z } from 'zod'
 
 import { TARGET_RESOLVER_FN } from '../../snapshot/resolve-target.js'
+import { makeError } from '../../errors/envelope.js'
 import { StagewrightError } from '../../errors/registry.js'
 import type { PressOptions, TransportSession } from '../../transports/index.js'
 import { loadInjectedWalker, runProbe } from '../snapshot/inject.js'
@@ -232,22 +232,24 @@ async function assertEditorChanged(
   }
 }
 
-/** `electron_type` — set the value of an input/textarea (fires one input event). */
+/** `electron_type` — set or clear the value of an input/textarea (fires one input event). */
 export const typeTool: AnyToolDefinition = defineTool({
   name: 'electron_type',
   title: 'Type text into an input',
   description: [
-    'Set the value of the input/textarea identified by ref or selector (fires an input event).',
-    'For a code editor (Monaco / EditContext, CodeMirror) use electron_type_into_editor — setting',
-    '.value on an editor host does not update its model. Options: force, timeoutMs.',
-    'Returns: { ok, session_id, target }. Errors: REF_NOT_FOUND / SELECTOR_NO_MATCH (carries similar_refs),',
-    'ELEMENT_NOT_VISIBLE (retryable), ELEMENT_DISABLED, TYPE_NO_EFFECT (value did not change — wrong target),',
-    'NOT_RUNNING, BAD_ARGUMENT.',
+    'Set the value of an input/textarea (ref or selector; pass text: "" to clear).',
+    'For code editors (Monaco/CodeMirror), use electron_type_into_editor (--tool-profile testing|full).',
+    'Options: force, timeoutMs. Returns: { ok, session_id, target }.',
+    'Errors: REF_NOT_FOUND / SELECTOR_NO_MATCH (similar_refs), ELEMENT_NOT_VISIBLE (retryable),',
+    'ELEMENT_DISABLED, TYPE_NO_EFFECT, NOT_RUNNING, BAD_ARGUMENT.',
   ].join(' '),
   inputSchema: z.object({
     ref: refField,
     selector: selectorField,
-    text: z.string().max(MAX_TYPE_TEXT_LENGTH).describe('The text to set as the element value.'),
+    text: z
+      .string()
+      .max(MAX_TYPE_TEXT_LENGTH)
+      .describe('Text to set as the element value; pass "" to clear.'),
     force: forceField,
     timeoutMs: timeoutField,
     sessionId: sessionIdField,
@@ -267,17 +269,12 @@ export function makeKeyboardTypeTool(deps: KeyboardToolDeps = {}): AnyToolDefini
     name: 'electron_keyboard_type',
     title: 'Type text as real keystrokes',
     description: [
-      'Type text as real per-character keystrokes (fires keydown/keypress/input/keyup per char), unlike',
-      'electron_type which sets the value directly. Focuses ref/selector first when given; otherwise types',
-      'into the active element. For a code editor (Monaco / EditContext), the reliable path is',
-      "electron_type_into_editor (it clicks the editor content area, e.g. '.monaco-editor .view-lines',",
-      'then types into the focused editor) — do NOT target the hidden textarea, which modern editors',
-      'ignore. force:true focuses an offscreen/aria-hidden input but a swallowed keystroke returns',
-      'TYPE_NO_EFFECT. Options: force, timeoutMs, waitForFocusMs, requireEditable.',
-      'Returns: { ok, session_id, typed, focused: { role, name, editable } | null } (where the keys went).',
-      'Errors: SELECTOR_NO_MATCH / REF_NOT_FOUND (carries similar_refs), ELEMENT_NOT_VISIBLE (retryable),',
-      'TYPE_NO_EFFECT (typing changed nothing — use electron_type_into_editor), NO_FOCUSED_EDITABLE,',
-      'NOT_RUNNING, BAD_ARGUMENT.',
+      'Type real per-character keystrokes into ref/selector or the active element. For code editors',
+      '(Monaco/EditContext), use electron_type_into_editor instead of hidden textareas.',
+      'Options: force, timeoutMs, waitForFocusMs, requireEditable.',
+      'Returns: { ok, session_id, typed, focused: { role, name, editable } | null }.',
+      'Errors: SELECTOR_NO_MATCH / REF_NOT_FOUND (similar_refs), ELEMENT_NOT_VISIBLE (retryable),',
+      'TYPE_NO_EFFECT, NO_FOCUSED_EDITABLE, NOT_RUNNING, BAD_ARGUMENT.',
     ].join(' '),
     inputSchema: z.object({
       ref: refField,
@@ -319,18 +316,12 @@ export const typeIntoEditorTool: AnyToolDefinition = defineTool({
   name: 'electron_type_into_editor',
   title: 'Type into a code editor',
   description: [
-    'Type into a code editor (Monaco / EditContext, CodeMirror, contenteditable) the reliable way:',
-    "click the editor's content area identified by ref or selector (e.g. '.monaco-editor .view-lines'),",
-    'then type the text into the now-focused editor as real keystrokes. Use this instead of typing into',
-    "an editor's hidden textarea, which modern EditContext editors ignore (returns TYPE_NO_EFFECT).",
-    'Pass replace:true to REPLACE the editor contents: after the focusing click it selects all',
-    '(Meta/Control+A, platform-aware) and types over the selection — no second click that would',
-    'collapse the selection; with empty text it clears the editor (select-all + Delete).',
-    'Editor auto-pairing caveat: real keystrokes trigger auto-closing of quotes/brackets, so typed',
-    "source can gain debris like a trailing }') — type pairing-safe fragments, or use replace:true",
-    'and include the full intended contents.',
+    'Click a code editor content area (ref/selector, e.g. ".monaco-editor .view-lines") and type real',
+    'keystrokes into the focused editor (Monaco/EditContext, CodeMirror, contenteditable). Pass replace: true',
+    'to select-all before typing (or clear when text is ""). Caveat: real keystrokes trigger editor',
+    'auto-pairing of quotes/brackets, so type pairing-safe fragments or pass replace: true with full text.',
     'Returns: { ok, session_id, target, typed, replaced }. Errors: REF_NOT_FOUND / SELECTOR_NO_MATCH',
-    '(carries similar_refs), ELEMENT_NOT_VISIBLE (retryable), TYPE_NO_EFFECT, NOT_RUNNING, BAD_ARGUMENT.',
+    '(similar_refs), ELEMENT_NOT_VISIBLE (retryable), TYPE_NO_EFFECT, NOT_RUNNING, BAD_ARGUMENT.',
   ].join(' '),
   inputSchema: z.object({
     ref: refField,
@@ -376,118 +367,76 @@ export const typeIntoEditorTool: AnyToolDefinition = defineTool({
     }),
 })
 
-/** Build `electron_key` — press a single key or chord, optionally focusing a target first. */
+/** Build `electron_key` — press a single key/chord or an ordered sequence of keys. */
 export function makeKeyTool(deps: KeyboardToolDeps = {}): AnyToolDefinition {
   const loadBundle = deps.loadBundle ?? loadInjectedWalker
   return defineTool({
     name: 'electron_key',
-    title: 'Press a key or chord',
+    title: 'Press a key, chord, or sequence',
     description: [
-      "Press a key or chord (e.g. 'Enter', 'Control+A', 'ArrowDown'). Focuses ref/selector first when given;",
-      'otherwise presses against the active element. For editors, click the visible content area first;',
-      'reserve force:true for offscreen inputs that truly accept focus. Options: force, timeoutMs,',
-      'waitForFocusMs, requireEditable. Returns: { ok, session_id, key, focused }.',
-      'Errors: SELECTOR_NO_MATCH / REF_NOT_FOUND (carries similar_refs), ELEMENT_NOT_VISIBLE (retryable),',
-      'NO_FOCUSED_EDITABLE, NOT_RUNNING, BAD_ARGUMENT (ref+selector both).',
+      "Press one key/chord (`key`, e.g. 'Enter', 'Control+A') or an ordered list (`keys`, e.g.",
+      "['Control+A', 'Delete']). Focuses ref/selector first when given; otherwise presses against the",
+      'active element. Options: force, timeoutMs, waitForFocusMs, requireEditable (checked before first key).',
+      'Returns: { ok, session_id, key?, keys?, focused }.',
+      'Errors: SELECTOR_NO_MATCH / REF_NOT_FOUND (similar_refs), ELEMENT_NOT_VISIBLE (retryable),',
+      'NO_FOCUSED_EDITABLE, NOT_RUNNING, BAD_ARGUMENT (key+keys both/neither or ref+selector both).',
     ].join(' '),
     inputSchema: z.object({
       ref: refField,
       selector: selectorField,
-      key: z.string().describe("Key or chord, e.g. 'Enter' or 'Control+A'."),
+      key: z
+        .string()
+        .min(1)
+        .optional()
+        .describe(
+          "Single key or chord, e.g. 'Enter' or 'Control+A'. Mutually exclusive with keys.",
+        ),
+      keys: z
+        .array(z.string().min(1))
+        .min(1)
+        .max(MAX_KEY_SEQUENCE)
+        .optional()
+        .describe('Ordered keys/chords to press. Mutually exclusive with key.'),
       force: forceField,
       timeoutMs: timeoutField,
       ...focusOptionFields,
       sessionId: sessionIdField,
     }),
     operationType: 'command',
-    handler: (args, ctx) =>
-      runInteraction(ctx, args, async (session) => {
+    handler: async (args, ctx) => {
+      if ((args.key === undefined) === (args.keys === undefined)) {
+        return makeError('BAD_ARGUMENT', {
+          message: 'Provide exactly one of key or keys.',
+          startedAt: ctx.startedAt,
+          now: ctx.now,
+          ...(args.sessionId !== undefined ? { session_id: args.sessionId } : {}),
+        })
+      }
+      return runInteraction(ctx, args, async (session) => {
         const opts = pressOptionsFor(args)
         const focused = await resolveKeyFocus(ctx, session, loadBundle(), opts.selector, args)
-        ctx.signal?.throwIfAborted()
-        await session.press(args.key, opts)
-        return { key: args.key, focused }
-      }),
+        if (args.key !== undefined) {
+          ctx.signal?.throwIfAborted()
+          await session.press(args.key, opts)
+          return { key: args.key, focused }
+        }
+        const keys = args.keys as readonly string[]
+        // When forcing focus on an offscreen selector, focus once on the first key so
+        // transient popups opened mid-sequence keep focus, while preserving timeoutMs.
+        const focusOncePerSequence = opts.selector !== undefined && opts.force === true
+        const followUpOpts: PressOptions =
+          opts.timeoutMs !== undefined ? { timeoutMs: opts.timeoutMs } : {}
+        let pressed = 0
+        for (const key of keys) {
+          ctx.signal?.throwIfAborted()
+          await session.press(key, focusOncePerSequence && pressed > 0 ? followUpOpts : opts)
+          pressed += 1
+        }
+        return { keys, focused }
+      })
+    },
   })
 }
 
 /** `electron_key` with the default bundle loader. */
 export const keyTool: AnyToolDefinition = makeKeyTool()
-
-/** Build `electron_press_sequence` — press an ordered list of keys, in order. */
-export function makePressSequenceTool(deps: KeyboardToolDeps = {}): AnyToolDefinition {
-  const loadBundle = deps.loadBundle ?? loadInjectedWalker
-  return defineTool({
-    name: 'electron_press_sequence',
-    title: 'Press a sequence of keys',
-    description: [
-      "Press each key in `keys`, in order (e.g. ['Control+A', 'Delete', 'Enter']). Focuses ref/selector",
-      'first when given. For editors, click the visible content area first; reserve force:true for',
-      'offscreen inputs that truly accept focus.',
-      'Options: force, timeoutMs, waitForFocusMs, requireEditable (checked before the first key).',
-      'Returns: { ok, session_id, keys, focused }.',
-      'Errors: SELECTOR_NO_MATCH / REF_NOT_FOUND (carries similar_refs), ELEMENT_NOT_VISIBLE (retryable),',
-      'NO_FOCUSED_EDITABLE, NOT_RUNNING, BAD_ARGUMENT (empty keys or ref+selector both).',
-    ].join(' '),
-    inputSchema: z.object({
-      ref: refField,
-      selector: selectorField,
-      keys: z
-        .array(z.string())
-        .min(1)
-        .max(MAX_KEY_SEQUENCE)
-        .describe('Ordered keys/chords to press.'),
-      force: forceField,
-      timeoutMs: timeoutField,
-      ...focusOptionFields,
-      sessionId: sessionIdField,
-    }),
-    operationType: 'command',
-    handler: (args, ctx) =>
-      runInteraction(ctx, args, async (session) => {
-        const opts = pressOptionsFor(args)
-        const focused = await resolveKeyFocus(ctx, session, loadBundle(), opts.selector, args)
-        // When forcing focus on an offscreen selector, focus ONCE via the first
-        // key, then press the rest against the active element. Re-focusing the selector
-        // between keys would fight editors that move focus to a transient popup mid-sequence
-        // (e.g. an autocomplete list opened by the first key). Non-force sequences keep their
-        // per-key page.press(selector) behaviour unchanged.
-        const focusOncePerSequence = opts.selector !== undefined && opts.force === true
-        let pressed = 0
-        for (const key of args.keys) {
-          ctx.signal?.throwIfAborted()
-          await session.press(key, focusOncePerSequence && pressed > 0 ? {} : opts)
-          pressed += 1
-        }
-        return { keys: args.keys, focused }
-      }),
-  })
-}
-
-/** `electron_press_sequence` with the default bundle loader. */
-export const pressSequenceTool: AnyToolDefinition = makePressSequenceTool()
-
-/** `electron_clear_input` — clear the value of an input/textarea. */
-export const clearInputTool: AnyToolDefinition = defineTool({
-  name: 'electron_clear_input',
-  title: 'Clear an input',
-  description: [
-    'Clear the value of the input/textarea identified by ref or selector (sets it to empty).',
-    'Options: force, timeoutMs. Returns: { ok, session_id, target, cleared }.',
-    'Errors: REF_NOT_FOUND / SELECTOR_NO_MATCH (carries similar_refs), ELEMENT_NOT_VISIBLE (retryable),',
-    'ELEMENT_DISABLED, NOT_RUNNING, BAD_ARGUMENT.',
-  ].join(' '),
-  inputSchema: z.object({
-    ref: refField,
-    selector: selectorField,
-    force: forceField,
-    timeoutMs: timeoutField,
-    sessionId: sessionIdField,
-  }),
-  operationType: 'command',
-  handler: (args, ctx) =>
-    runTargetedInteraction(ctx, args, async (session, selector, opts) => {
-      await session.fill(selector, '', opts)
-      return { target: selector, cleared: true }
-    }),
-})

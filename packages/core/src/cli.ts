@@ -42,9 +42,8 @@
  * - `--operation-timeout-ms <n>` — backstop timeout for a single tool dispatch (ADR-011); a
  *   handler that does not settle within it returns a retryable OPERATION_TIMEOUT instead of
  *   hanging the agent on a frozen app. Default 120000; `0` disables it.
- * - `--tool-profile <profile>` — choose an explicit core tool surface: `essential`, `testing`,
- *   `debug`, or `full` (the compatibility default). Eval and explicitly loaded plugins compose
- *   independently.
+ * - `--tool-profile <profile>` — choose an explicit core tool surface: `essential` (default),
+ *   `testing`, `debug`, or `full`. Eval and explicitly loaded plugins compose independently.
  * - `--demo` — resolve the separately installed `@electron-stagewright/demo` package and make its
  *   Electron main entry the default for `electron_launch {}`. The normal server never loads it.
  *
@@ -76,7 +75,7 @@ import {
 } from './server/configuration.js'
 import { MAX_OPERATION_TIMEOUT_MS } from './server/dispatcher.js'
 import { StderrLogger, type Logger } from './server/logger.js'
-import { isToolProfile, type ToolProfile } from './tools/index.js'
+import { DEFAULT_TOOL_PROFILE, isToolProfile, type ToolProfile } from './tools/index.js'
 import { VERSION } from './version.js'
 
 export { CliUsageError }
@@ -206,7 +205,7 @@ export function parseCliArgs(argv: readonly string[]): CliOptions {
       doctorJson: false,
       demo: false,
       allowEval: { main: false, renderer: false },
-      toolProfile: 'full',
+      toolProfile: DEFAULT_TOOL_PROFILE,
       pluginSpecs: [],
       pluginConfigs: {},
     }
@@ -217,7 +216,7 @@ export function parseCliArgs(argv: readonly string[]): CliOptions {
       doctorJson: false,
       demo: false,
       allowEval: { main: false, renderer: false },
-      toolProfile: 'full',
+      toolProfile: DEFAULT_TOOL_PROFILE,
       pluginSpecs: [],
       pluginConfigs: {},
     }
@@ -228,7 +227,7 @@ export function parseCliArgs(argv: readonly string[]): CliOptions {
       doctorJson: false,
       demo: false,
       allowEval: { main: false, renderer: false },
-      toolProfile: 'full',
+      toolProfile: DEFAULT_TOOL_PROFILE,
       pluginSpecs: [],
       pluginConfigs: {},
       productionArgs: argv.slice(1),
@@ -246,7 +245,7 @@ export function parseCliArgs(argv: readonly string[]): CliOptions {
   let appRoot: string | undefined
   let operationTimeoutRaw: string | undefined
   let toolProfileRaw: string | undefined
-  let toolProfile: ToolProfile = 'full'
+  let toolProfile: ToolProfile = DEFAULT_TOOL_PROFILE
   let allowEval: EvalPolicy = { main: false, renderer: false }
   let doctorJson = false
   let demo = false
@@ -359,7 +358,7 @@ export function formatCliHelp(): string {
     '  --app-root <path>                 Confine launch and file paths to this root.',
     '  --screenshot-dir <path>           Default screenshot output directory.',
     '  --operation-timeout-ms <n>        Dispatch timeout in milliseconds (0 disables).',
-    '  --tool-profile <profile>          Core tools: essential, testing, debug, or full.',
+    '  --tool-profile <profile>          Core tools: essential (default), testing, debug, or full.',
     '  --demo                            Default electron_launch to the packaged demo app.',
     '  --plugin <name|path>              Load a plugin (first-party short names supported).',
     '  --plugin-config <name>=<json>     Supply a plugin configuration.',

@@ -81,14 +81,10 @@ export function makeExpectCountTool(deps: ExpectCountDeps = {}): AnyToolDefiniti
     name: 'electron_expect_count',
     title: 'Expect a match count',
     description: [
-      'Assert how many elements match, polling until the count satisfies the predicate or timeoutMs',
-      'elapses. Target EITHER by selector (counts querySelectorAll; visible:true counts visible only,',
-      'visible:false counts hidden only) OR',
-      'by accessibility role/name filters (role, name_contains, name_exact, visible, enabled, interactive).',
-      'Provide at least one of equals, min, max. Returns: { ok, session_id, matched, actual }.',
-      'Errors: EXPECTATION_FAILED (count predicate not met within timeoutMs — details carry expected + actual;',
-      'retryable), TRANSPORT_UNSUPPORTED, NOT_RUNNING, BAD_ARGUMENT (no count predicate, or selector mixed',
-      'with role filters).',
+      'Assert element match count satisfies equals/min/max, polling until timeoutMs.',
+      'Target by CSS selector (+ optional visible filter) OR accessibility filters (role, name_contains, name_exact, visible, enabled, interactive).',
+      'Returns: { ok, session_id, matched, actual }.',
+      'Errors: EXPECTATION_FAILED (expected + actual; retryable), TRANSPORT_UNSUPPORTED, NOT_RUNNING, BAD_ARGUMENT.',
     ].join(' '),
     inputSchema: z.object({
       selector: z

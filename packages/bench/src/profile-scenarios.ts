@@ -40,7 +40,10 @@ export const PROFILE_SCENARIOS: readonly Scenario[] = [
       expectOk(await call(driver, 'electron_snapshot'), 'initial snapshot')
       const input = await findRef(driver, 'textbox', 'Your name')
       expectOk(await call(driver, 'electron_get_state', { ref: input }), 'input state')
-      expectOk(await call(driver, 'electron_expect_visible', { ref: input }), 'input visible')
+      expectOk(
+        await call(driver, 'electron_expect_state', { ref: input, state: { visible: true } }),
+        'input visible',
+      )
     },
   },
   {
@@ -86,7 +89,7 @@ export const PROFILE_SCENARIOS: readonly Scenario[] = [
     description: 'Fill then clear the input and assert an empty value.',
     run: async (driver) => {
       expectOk(await call(driver, 'electron_type', { selector: '#name', text: NAME }), 'type name')
-      expectOk(await call(driver, 'electron_clear_input', { selector: '#name' }), 'clear name')
+      expectOk(await call(driver, 'electron_type', { selector: '#name', text: '' }), 'clear name')
       expectOk(
         await call(driver, 'electron_expect_value', { selector: '#name', equals: '' }),
         'assert empty value',
@@ -121,8 +124,11 @@ export const PROFILE_SCENARIOS: readonly Scenario[] = [
     description: 'Find a later list item and scroll it into view before asserting visibility.',
     run: async (driver) => {
       const item = await findRef(driver, 'button', 'Item 24')
-      expectOk(await call(driver, 'electron_scroll_into_view', { ref: item }), 'scroll item')
-      expectOk(await call(driver, 'electron_expect_visible', { ref: item }), 'item visible')
+      expectOk(await call(driver, 'electron_scroll', { ref: item }), 'scroll item')
+      expectOk(
+        await call(driver, 'electron_expect_state', { ref: item, state: { visible: true } }),
+        'item visible',
+      )
     },
   },
   {
@@ -132,7 +138,10 @@ export const PROFILE_SCENARIOS: readonly Scenario[] = [
       const load = await findRef(driver, 'button', 'Load details')
       expectOk(await call(driver, 'electron_click', { ref: load }), 'click load')
       expectOk(
-        await call(driver, 'electron_expect_visible', { selector: '#late' }),
+        await call(driver, 'electron_expect_state', {
+          selector: '#late',
+          state: { visible: true },
+        }),
         'wait for details',
       )
     },

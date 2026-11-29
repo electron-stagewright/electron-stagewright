@@ -1,6 +1,6 @@
 /**
- * Unit tests for focus-aware keyboard input: `electron_keyboard_type`, `electron_key` and
- * `electron_press_sequence` report where the keys went (`focused`), can wait for an editable
+ * Unit tests for focus-aware keyboard input: `electron_keyboard_type` and `electron_key`
+ * (single key or sequence) report where the keys went (`focused`), can wait for an editable
  * element to take focus (`waitForFocusMs`), and can refuse to type into nothing
  * (`requireEditable` → `NO_FOCUSED_EDITABLE`).
  */
@@ -11,11 +11,7 @@ import { type ErrorResponse, type SuccessResponse } from '../src/errors/envelope
 import { Dispatcher } from '../src/server/dispatcher.js'
 import { SessionManager } from '../src/server/session-manager.js'
 import { SnapshotStore } from '../src/server/snapshot-store.js'
-import {
-  makeKeyboardTypeTool,
-  makeKeyTool,
-  makePressSequenceTool,
-} from '../src/tools/interaction/keyboard.js'
+import { makeKeyboardTypeTool, makeKeyTool } from '../src/tools/interaction/keyboard.js'
 import { FakeSession, FakeTransport, type FakeEvaluate } from './helpers/fake-transport.js'
 
 const deps = { loadBundle: () => 'BUNDLE' }
@@ -27,11 +23,7 @@ function setup(evaluate: FakeEvaluate) {
   const session = new FakeSession({ id: 'sess', evaluate })
   sessions.register(new FakeTransport(), session)
   const dispatcher = new Dispatcher({ sessions, snapshots: new SnapshotStore() })
-  dispatcher.registerAll([
-    makeKeyboardTypeTool(deps),
-    makeKeyTool(deps),
-    makePressSequenceTool(deps),
-  ])
+  dispatcher.registerAll([makeKeyboardTypeTool(deps), makeKeyTool(deps)])
   return { dispatcher, session }
 }
 
@@ -78,7 +70,7 @@ describe('focus reporting', () => {
   it('describes the target, not the previous focus, when a selector is given', async () => {
     const probe = focusSequence([INPUT])
     const { dispatcher } = setup(probe.evaluate)
-    await dispatcher.dispatch('electron_press_sequence', {
+    await dispatcher.dispatch('electron_key', {
       selector: '#search',
       keys: ['ArrowDown', 'Enter'],
     })
@@ -183,7 +175,7 @@ describe('requireEditable', () => {
   it('fails when nothing has focus', async () => {
     const { dispatcher } = setup(focusSequence([{ found: false }]).evaluate)
     await expect(
-      dispatcher.dispatch('electron_press_sequence', { keys: ['a'], requireEditable: true }),
+      dispatcher.dispatch('electron_key', { keys: ['a'], requireEditable: true }),
     ).resolves.toMatchObject({ code: 'NO_FOCUSED_EDITABLE', details: { focused: null } })
   })
 

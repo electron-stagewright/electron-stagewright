@@ -75,9 +75,19 @@ describe('core tool profiles', () => {
     }
   })
 
-  it('includes screenshot evidence in testing without widening essential', () => {
-    expect(safeNames('testing')).toContain('electron_screenshot')
-    expect(safeNames('essential')).not.toContain('electron_screenshot')
+  it('includes attach, window management, screenshot, console logs, and dialog handling in essential', () => {
+    const essential = safeNames('essential')
+    for (const name of [
+      'electron_attach',
+      'electron_detach',
+      'electron_windows_list',
+      'electron_switch_window',
+      'electron_screenshot',
+      'electron_console_logs',
+      'electron_dialog_handler',
+    ]) {
+      expect(essential, name).toContain(name)
+    }
   })
 
   it('keeps eval definitions orthogonal to every profile', () => {
@@ -90,8 +100,8 @@ describe('core tool profiles', () => {
     const server = await createServer({ toolProfile: 'essential' })
     closers.push(() => server.close())
 
-    expect(server.dispatcher.has('electron_screenshot')).toBe(false)
-    await expect(server.dispatcher.dispatch('electron_screenshot', {})).resolves.toMatchObject({
+    expect(server.dispatcher.has('electron_hover')).toBe(false)
+    await expect(server.dispatcher.dispatch('electron_hover', {})).resolves.toMatchObject({
       ok: false,
       code: 'BAD_ARGUMENT',
       next_actions: [expect.stringContaining('--tool-profile testing')],
@@ -110,12 +120,24 @@ describe('core tool profiles', () => {
     }
     expect(notRunning.code).toBe('NOT_RUNNING')
     expect(notRunning.next_actions).toEqual(['electron_launch({ main: "<path-to-main.js>" })'])
+
+    // Consolidated tools return an actionable migration hint rather than a bare unknown-tool error.
+    await expect(server.dispatcher.dispatch('electron_force_kill', {})).resolves.toMatchObject({
+      ok: false,
+      code: 'BAD_ARGUMENT',
+      next_actions: [expect.stringContaining('electron_stop({ force: true })')],
+    })
+    await expect(server.dispatcher.dispatch('electron_expect_visible', {})).resolves.toMatchObject({
+      ok: false,
+      code: 'BAD_ARGUMENT',
+      next_actions: [expect.stringContaining('electron_expect_state')],
+    })
   })
 
   it('never hints a sideways swap that drops tools the active profile supplies', () => {
-    expect(
-      excludedCoreToolProfileHints(DEFAULT_TOOLS, 'testing').get('electron_console_logs'),
-    ).toBe('full')
+    expect(excludedCoreToolProfileHints(DEFAULT_TOOLS, 'testing').get('electron_inject')).toBe(
+      'full',
+    )
     expect(excludedCoreToolProfileHints(DEFAULT_TOOLS, 'debug').get('electron_keyboard_type')).toBe(
       'full',
     )
@@ -139,16 +161,16 @@ describe('core tool profiles', () => {
     )
   })
 
-  it('preserves full as the default and rejects a silent custom-tools collision', async () => {
+  it('defaults to essential and rejects a silent custom-tools collision', async () => {
     const defaultServer = await createServer()
-    const fullServer = await createServer({ toolProfile: 'full' })
+    const essentialServer = await createServer({ toolProfile: 'essential' })
     closers.push(
       () => defaultServer.close(),
-      () => fullServer.close(),
+      () => essentialServer.close(),
     )
 
     expect(defaultServer.dispatcher.list().map((tool) => tool.name)).toEqual(
-      fullServer.dispatcher.list().map((tool) => tool.name),
+      essentialServer.dispatcher.list().map((tool) => tool.name),
     )
     await expect(createServer({ tools: [], toolProfile: 'essential' })).rejects.toThrow(
       /mutually exclusive/,

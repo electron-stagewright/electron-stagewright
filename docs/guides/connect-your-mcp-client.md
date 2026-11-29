@@ -396,10 +396,10 @@ Append flags to `args` (after the package/CLI). The common ones:
   `electron_eval_renderer`), which are **off by default**. Grant the narrowest target with
   `--allow-eval=renderer` or `--allow-eval=main`. Read the [security model](./security-model.md)
   before enabling it.
-- `--tool-profile essential` starts with the focused launch/snapshot/interact/assert core surface.
-  `testing` adds broader test-driving tools and screenshot evidence capture, `debug` adds attach and
-  diagnostics, and `full` remains the compatibility default. This flag does not enable eval or load
-  plugins.
+- `--tool-profile essential` (the default) starts with the focused launch/attach, window, snapshot,
+  interact, assert, screenshot, console-log, and dialog core surface. `testing` adds broader
+  test-driving tools, `debug` adds inspector injection and discovery diagnostics, and `full` exposes
+  the complete core catalog. This flag does not enable eval or load plugins.
 - `--screenshot-dir <dir>` sets a stable location for captured screenshots.
 - `--app-root <dir>` confines launch/file paths to a project you control. It also makes a
   `main` launch use the Electron installed in that root, so the target app runs on its own
@@ -421,16 +421,15 @@ Append flags to `args` (after the package/CLI). The common ones:
   too. Then call `electron_plugins` to see exactly which namespaced tools are enabled and which gate
   (if any) keeps a tool hidden. See [Load, configure, and diagnose plugins](./plugins.md).
 
-| Profile     | Intended surface                              | `electron_screenshot` |
-| ----------- | --------------------------------------------- | --------------------- |
-| `essential` | Focused launch, inspect, interact, and assert | No                    |
-| `testing`   | Broader test driving with screenshot evidence | Yes                   |
-| `debug`     | Attach, inspect, and diagnostics              | Yes                   |
-| `full`      | Complete compatibility surface                | Yes                   |
+| Profile     | Intended surface                                                          | `electron_screenshot` |
+| ----------- | ------------------------------------------------------------------------- | --------------------- |
+| `essential` | Default launch/attach, window, inspect, interact, assert, and evidence    | Yes                   |
+| `testing`   | Broader test driving (surfaces, drag/drop, editor typing, extended reads) | Yes                   |
+| `debug`     | Inspector injection, port discovery, and diagnostics                      | Yes                   |
+| `full`      | Complete core catalog                                                     | Yes                   |
 
-`--screenshot-dir` supplies the default output directory when the selected profile exposes
-`electron_screenshot`; use `testing`, `debug`, or `full` when stable screenshot artifacts are part
-of the workflow.
+`--screenshot-dir` supplies the default output directory for `electron_screenshot` across every
+profile.
 
 With `npx`, server flags follow the `electron-stagewright` bin name:
 

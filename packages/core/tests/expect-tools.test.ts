@@ -296,27 +296,18 @@ describe('electron_expect_value', () => {
   })
 })
 
-describe('electron_expect_visible', () => {
-  it('matches when the element is visible', async () => {
-    const { dispatcher } = setup({ evaluate: canned({ satisfied: true, state: 'visible' }) })
-    const res = (await dispatcher.dispatch('electron_expect_visible', {
+describe('electron_expect_state', () => {
+  it('matches visibility through state: { visible: true }', async () => {
+    const { dispatcher } = setup({
+      evaluate: canned({ satisfied: true, state: { visible: true } }),
+    })
+    const res = (await dispatcher.dispatch('electron_expect_state', {
       selector: '#btn',
+      state: { visible: true },
     })) as SuccessResponse & { matched: boolean }
     expect(res.matched).toBe(true)
   })
 
-  it('fails with EXPECTATION_FAILED when never visible', async () => {
-    const { dispatcher } = setup({ evaluate: canned({ satisfied: false, state: 'visible' }) })
-    const res = (await dispatcher.dispatch('electron_expect_visible', {
-      selector: '#btn',
-      timeoutMs: 0,
-    })) as ErrorResponse & { details?: { expected?: string } }
-    expect(res.code).toBe('EXPECTATION_FAILED')
-    expect(res.details?.expected).toBe('visible')
-  })
-})
-
-describe('electron_expect_state', () => {
   it('matches a composite state and echoes the observed state', async () => {
     const state = { visible: true, enabled: true, disabled: false }
     const { dispatcher } = setup({ evaluate: canned({ satisfied: true, state }) })
@@ -587,7 +578,7 @@ describe('electron_expect_url', () => {
     expect(res).toMatchObject({ matched: true, actual: 'app://x/settings' })
   })
 
-  it('rejects when neither contains nor matches is given', async () => {
+  it('rejects when neither contains nor regex is given', async () => {
     const { dispatcher } = setup()
     const res = (await dispatcher.dispatch('electron_expect_url', {})) as ErrorResponse
     expect(res.code).toBe('BAD_ARGUMENT')
@@ -597,28 +588,28 @@ describe('electron_expect_url', () => {
     const { dispatcher } = setup()
     const res = (await dispatcher.dispatch('electron_expect_url', {
       contains: 'a',
-      matches: 'b',
+      regex: 'b',
     })) as ErrorResponse
     expect(res.code).toBe('BAD_ARGUMENT')
   })
+
+  it('rejects legacy matches key with BAD_ARGUMENT', async () => {
+    const { dispatcher } = setup()
+    const res = (await dispatcher.dispatch('electron_expect_url', {
+      matches: '^app://',
+    })) as ErrorResponse
+    expect(res.code).toBe('BAD_ARGUMENT')
+    expect(res.error).toContain('matches')
+  })
 })
 
-describe('electron_assert_pattern', () => {
-  it('validates element text in one shot', async () => {
-    const { dispatcher } = setup({ evaluate: canned({ satisfied: true, actual: 'OK' }) })
-    const res = (await dispatcher.dispatch('electron_assert_pattern', {
-      selector: '#status',
-      contains: 'OK',
-    })) as SuccessResponse & { matched: boolean; actual: string }
-    expect(res).toMatchObject({ matched: true, actual: 'OK' })
-  })
-
-  it('does not emit progress for its zero-duration one-shot check', async () => {
+describe('electron_expect_text (one-shot & attribute mode)', () => {
+  it('does not emit progress for a zero-duration one-shot check', async () => {
     const { dispatcher } = setup({ evaluate: canned({ satisfied: true, actual: 'OK' }) })
     const { reporter, updates } = recordingProgress()
     const res = await dispatcher.dispatch(
-      'electron_assert_pattern',
-      { selector: '#status', contains: 'OK' },
+      'electron_expect_text',
+      { selector: '#status', contains: 'OK', timeoutMs: 0 },
       { progress: reporter },
     )
 
@@ -626,31 +617,29 @@ describe('electron_assert_pattern', () => {
     expect(updates).toEqual([])
   })
 
-  it('validates an attribute against a regex', async () => {
-    const { dispatcher } = setup({ evaluate: canned({ satisfied: true, actual: '1234' }) })
-    const res = (await dispatcher.dispatch('electron_assert_pattern', {
+  it('validates a named attribute against a regex', async () => {
+    let seenArg: { source?: unknown; attribute?: unknown } | undefined
+    const { dispatcher } = setup({
+      evaluate: async (_target, body, arg) => {
+        if (typeof body === 'string' && body.includes('__swMatchString')) {
+          seenArg = arg as { source?: unknown; attribute?: unknown }
+        }
+        return { satisfied: true, actual: '1234' }
+      },
+    })
+    const res = (await dispatcher.dispatch('electron_expect_text', {
       selector: '#code',
-      attribute: 'value',
-      matches_regex: '^\\d{4}$',
+      attribute: 'data-code',
+      regex: '^\\d{4}$',
+      timeoutMs: 0,
     })) as SuccessResponse & { matched: boolean }
     expect(res.matched).toBe(true)
+    expect(seenArg).toMatchObject({ source: 'attribute', attribute: 'data-code' })
   })
 
-  it('fails with EXPECTATION_FAILED when the element is present but the value mismatches', async () => {
-    const { dispatcher } = setup({ evaluate: canned({ satisfied: false, actual: 'nope' }) })
-    const res = (await dispatcher.dispatch('electron_assert_pattern', {
-      selector: '#status',
-      equals: 'OK',
-    })) as ErrorResponse
-    expect(res.code).toBe('EXPECTATION_FAILED')
-  })
-
-  it('reports SELECTOR_NO_MATCH (one-shot precondition) when the element is absent', async () => {
+  it('reports SELECTOR_NO_MATCH on one-shot timeoutMs: 0 when the element is absent', async () => {
     let seenArg: { missAsError?: unknown; timeoutMs?: unknown } | undefined
     const { dispatcher } = setup({
-      // The assert body carries the string matcher; the similar_refs walk (mocked
-      // WALK body) does not — route so only the assert arg is captured and the
-      // walk gets a benign snapshot.
       evaluate: async (_target, body, arg) => {
         if (typeof body === 'string' && body.includes('__swMatchString')) {
           seenArg = arg as { missAsError?: unknown; timeoutMs?: unknown }
@@ -659,23 +648,14 @@ describe('electron_assert_pattern', () => {
         return { entries: [] }
       },
     })
-    const res = (await dispatcher.dispatch('electron_assert_pattern', {
+    const res = (await dispatcher.dispatch('electron_expect_text', {
       selector: '#missing',
       contains: 'x',
+      timeoutMs: 0,
     })) as ErrorResponse
     expect(res.code).toBe('SELECTOR_NO_MATCH')
-    // assert_pattern is one-shot and flags a missing element as a precondition failure.
     expect(seenArg?.missAsError).toBe(true)
     expect(seenArg?.timeoutMs).toBe(0)
-  })
-
-  it('rejects an invalid regex', async () => {
-    const { dispatcher } = setup()
-    const res = (await dispatcher.dispatch('electron_assert_pattern', {
-      selector: '#x',
-      matches_regex: '(',
-    })) as ErrorResponse
-    expect(res.code).toBe('BAD_ARGUMENT')
   })
 })
 
@@ -768,46 +748,16 @@ describe('regex flags (safe allowlist i/m/s/u, stateful g/y rejected)', () => {
     expect(res.code).toBe('BAD_ARGUMENT')
   })
 
-  it('assert_pattern accepts a safe flag with matches_regex', async () => {
-    const { dispatcher } = setup({ evaluate: canned({ satisfied: true, actual: 'ABC' }) })
-    const res = (await dispatcher.dispatch('electron_assert_pattern', {
-      selector: '#x',
-      matches_regex: '^abc$',
-      flags: 'i',
-    })) as SuccessResponse & { matched: boolean }
-    expect(res.matched).toBe(true)
-  })
-
-  it('assert_pattern rejects flags without matches_regex', async () => {
-    const { dispatcher } = setup()
-    const res = (await dispatcher.dispatch('electron_assert_pattern', {
-      selector: '#x',
-      contains: 'abc',
-      flags: 'i',
-    })) as ErrorResponse
-    expect(res.code).toBe('BAD_ARGUMENT')
-  })
-
-  it('assert_pattern rejects a stateful flag', async () => {
-    const { dispatcher } = setup()
-    const res = (await dispatcher.dispatch('electron_assert_pattern', {
-      selector: '#x',
-      matches_regex: 'abc',
-      flags: 'g',
-    })) as ErrorResponse
-    expect(res.code).toBe('BAD_ARGUMENT')
-  })
-
-  it('expect_url accepts a safe flag with matches', async () => {
+  it('expect_url accepts a safe flag with regex', async () => {
     const { dispatcher } = setup({ evaluate: canned({ satisfied: true, actual: 'APP://X' }) })
     const res = (await dispatcher.dispatch('electron_expect_url', {
-      matches: '^app://x$',
+      regex: '^app://x$',
       flags: 'i',
     })) as SuccessResponse & { matched: boolean }
     expect(res.matched).toBe(true)
   })
 
-  it('expect_url rejects flags without matches', async () => {
+  it('expect_url rejects flags without regex', async () => {
     const { dispatcher } = setup()
     const res = (await dispatcher.dispatch('electron_expect_url', {
       contains: 'app',
@@ -819,7 +769,7 @@ describe('regex flags (safe allowlist i/m/s/u, stateful g/y rejected)', () => {
   it('expect_url rejects a stateful flag', async () => {
     const { dispatcher } = setup()
     const res = (await dispatcher.dispatch('electron_expect_url', {
-      matches: 'app',
+      regex: 'app',
       flags: 'y',
     })) as ErrorResponse
     expect(res.code).toBe('BAD_ARGUMENT')

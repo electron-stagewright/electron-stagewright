@@ -301,7 +301,7 @@ export const SCENARIOS: ReadonlyArray<Scenario> = [
   {
     name: 'error-recovery',
     description:
-      'A read errors (SELECTOR_NO_MATCH) before the element exists; expect_visible + re-read recover.',
+      'A read errors (SELECTOR_NO_MATCH) before the element exists; expect_state + re-read recover.',
     run: async (driver) => {
       expectOk(await call(driver, 'electron_snapshot'), 'error-recovery baseline snapshot')
       // Read #late BEFORE triggering its load: the element does not exist yet, so this is
@@ -314,7 +314,10 @@ export const SCENARIOS: ReadonlyArray<Scenario> = [
       const loadRef = await findRef(driver, 'button', 'Load details')
       expectOk(await call(driver, 'electron_click', { ref: loadRef }), 'load details click')
       expectOk(
-        await call(driver, 'electron_expect_visible', { selector: '#late' }),
+        await call(driver, 'electron_expect_state', {
+          selector: '#late',
+          state: { visible: true },
+        }),
         'wait for late details',
       )
       const recovered = await call(driver, 'electron_get_text', { selector: '#late' })
