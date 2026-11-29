@@ -349,6 +349,250 @@ describe('renderPlaywrightSpec', () => {
     expect(result.code).toContain('const param_user_id')
     expect(result.code).toContain('const param_USER_ID')
   })
+
+  it('covers hover, keyboard_type, key, set_files, scroll, reload, window size, switch window, wait, value/attribute/count/url/screenshot, and typed params', () => {
+    const spec: ReplaySpec = {
+      format: REPLAY_SPEC_FORMAT,
+      version: 2,
+      normalizers: ['session_id', 'timestamps', 'absolute_paths'],
+      redactions: [],
+      parameters: {
+        retryCount: { type: 'integer', default: 2 },
+        ratio: { type: 'number' },
+        enabled: { type: 'boolean', default: true },
+        strictFlag: { type: 'boolean' },
+      },
+      steps: [
+        {
+          tool: 'electron_launch',
+          args: { main: '/app/main.js', executablePath: '/bin/electron' },
+          captureSession: '$stagewright.session.1',
+          expect: { ok: true },
+        },
+        {
+          tool: 'electron_hover',
+          args: {
+            sessionId: '$stagewright.session.1',
+            selector: '#menu',
+            force: true,
+            timeoutMs: 500,
+          },
+          expect: { ok: true },
+        },
+        {
+          tool: 'electron_keyboard_type',
+          args: { sessionId: '$stagewright.session.1', selector: '#search', text: 'abc' },
+          expect: { ok: true },
+        },
+        {
+          tool: 'electron_key',
+          args: { sessionId: '$stagewright.session.1', selector: '#search', key: 'Enter' },
+          expect: { ok: true },
+        },
+        {
+          tool: 'electron_key',
+          args: { sessionId: '$stagewright.session.1', keys: ['ArrowDown', 'Enter'] },
+          expect: { ok: true },
+        },
+        {
+          tool: 'electron_set_files',
+          args: {
+            sessionId: '$stagewright.session.1',
+            selector: 'input[type=file]',
+            paths: ['/tmp/a.txt'],
+          },
+          expect: { ok: true },
+        },
+        {
+          tool: 'electron_scroll',
+          args: { sessionId: '$stagewright.session.1', selector: '#list', deltaX: 0, deltaY: 200 },
+          expect: { ok: true },
+        },
+        {
+          tool: 'electron_reload',
+          args: { sessionId: '$stagewright.session.1' },
+          expect: { ok: true },
+        },
+        {
+          tool: 'electron_set_window_size',
+          args: { sessionId: '$stagewright.session.1', width: 1280, height: 800 },
+          expect: { ok: true },
+        },
+        {
+          tool: 'electron_switch_window',
+          args: { sessionId: '$stagewright.session.1', index: 1 },
+          expect: { ok: true },
+        },
+        {
+          tool: 'electron_wait',
+          args: { sessionId: '$stagewright.session.1', ms: 100 },
+          expect: { ok: true },
+        },
+        {
+          tool: 'electron_wait_for_selector',
+          args: {
+            sessionId: '$stagewright.session.1',
+            selector: '#ready',
+            state: 'visible',
+            timeoutMs: 2000,
+          },
+          expect: { ok: true },
+        },
+        {
+          tool: 'electron_expect_text',
+          args: {
+            sessionId: '$stagewright.session.1',
+            selector: '#btn',
+            attribute: 'aria-label',
+            equals: 'Save',
+          },
+          expect: { ok: true },
+        },
+        {
+          tool: 'electron_expect_text',
+          args: {
+            sessionId: '$stagewright.session.1',
+            selector: '#btn',
+            attribute: 'data-state',
+            contains: 'ok',
+          },
+          expect: { ok: true },
+        },
+        {
+          tool: 'electron_expect_value',
+          args: {
+            sessionId: '$stagewright.session.1',
+            selector: '#qty',
+            equals: { $param: 'retryCount' },
+          },
+          expect: { ok: true },
+        },
+        {
+          tool: 'electron_expect_value',
+          args: {
+            sessionId: '$stagewright.session.1',
+            selector: '#ratio',
+            contains: { $param: 'ratio' },
+          },
+          expect: { ok: true },
+        },
+        {
+          tool: 'electron_expect_value',
+          args: {
+            sessionId: '$stagewright.session.1',
+            selector: '#flag',
+            regex: { $param: 'enabled' },
+          },
+          expect: { ok: true },
+        },
+        {
+          tool: 'electron_expect_text',
+          args: {
+            sessionId: '$stagewright.session.1',
+            selector: '#strict',
+            not_equals: { $param: 'strictFlag' },
+          },
+          expect: { ok: true },
+        },
+        {
+          tool: 'electron_expect_url',
+          args: { sessionId: '$stagewright.session.1', equals: 'app://main/home' },
+          expect: { ok: true },
+        },
+        {
+          tool: 'electron_expect_url',
+          args: { sessionId: '$stagewright.session.1', contains: '/home' },
+          expect: { ok: true },
+        },
+        {
+          tool: 'electron_expect_state',
+          args: {
+            sessionId: '$stagewright.session.1',
+            selector: '#item',
+            state: { focused: true, editable: false, attached: true, selected: false },
+          },
+          expect: { ok: true },
+        },
+        {
+          tool: 'electron_expect_count',
+          args: { sessionId: '$stagewright.session.1', selector: '.card', min: 1, max: 5 },
+          expect: { ok: true },
+        },
+        {
+          tool: 'electron_expect_count',
+          args: { sessionId: '$stagewright.session.1', selector: '.tag', min: 2 },
+          expect: { ok: true },
+        },
+        {
+          tool: 'electron_expect_count',
+          args: { sessionId: '$stagewright.session.1', selector: '.err', max: 0 },
+          expect: { ok: true },
+        },
+        {
+          tool: 'electron_screenshot',
+          args: { sessionId: '$stagewright.session.1', path: '/tmp/shot.png', fullPage: true },
+          expect: { ok: true },
+        },
+      ],
+    }
+
+    const result = renderPlaywrightSpec(spec)
+    expect(result.translatedSteps).toBe(25)
+    expect(result.commentedSteps).toBe(0)
+    expect(result.code).toContain('.hover({ force: true, timeout: 500 })')
+    expect(result.code).toContain('.keyboard.type("abc")')
+    expect(result.code).toContain('.keyboard.press("ArrowDown")')
+    expect(result.code).toContain('.setInputFiles(["/tmp/a.txt"])')
+    expect(result.code).toContain('.scrollIntoViewIfNeeded()')
+    expect(result.code).toContain('.mouse.wheel(0, 200)')
+    expect(result.code).toContain('.reload()')
+    expect(result.code).toContain('.setViewportSize({ width: 1280, height: 800 })')
+    expect(result.code).toContain('Expected Electron window at index 1')
+    expect(result.code).toContain('.waitForTimeout(100)')
+    expect(result.code).toContain('.waitFor({ state: "visible", timeout: 2000 })')
+    expect(result.code).toContain('.toHaveAttribute("aria-label", "Save")')
+    expect(result.code).toContain('.toHaveURL("app://main/home")')
+    expect(result.code).toContain('return c >= 1 && c <= 5')
+    expect(result.code).toContain('.screenshot({ path: "/tmp/shot.png", fullPage: true })')
+    expect(result.code).toContain('!Number.isInteger(param_retryCount)')
+  })
+
+  it('omits unused page binding for launch-only specs and rejects invalid tool args cleanly', () => {
+    const spec = makeSpec([
+      {
+        tool: 'electron_launch',
+        args: { main: '/app/main.js' },
+        captureSession: '$stagewright.session.1',
+        expect: { ok: true },
+      },
+      {
+        tool: 'electron_click',
+        args: { sessionId: '$stagewright.session.1', selector: '#x', button: 'invalid' },
+        expect: { ok: true },
+      },
+      {
+        tool: 'electron_wait_for_selector',
+        args: { sessionId: '$stagewright.session.1', selector: '#x', state: 'invalid' },
+        expect: { ok: true },
+      },
+      {
+        tool: 'electron_expect_url',
+        args: { sessionId: '$stagewright.session.1', regex: '[unclosed' },
+        expect: { ok: true },
+      },
+      {
+        tool: 'electron_stop',
+        args: { sessionId: '$stagewright.session.1' },
+        expect: { ok: true },
+      },
+    ])
+
+    const result = renderPlaywrightSpec(spec)
+    expect(result.translatedSteps).toBe(2)
+    expect(result.commentedSteps).toBe(3)
+    expect(result.code).not.toContain('let page:')
+    expect(result.code).not.toContain('firstWindow()')
+  })
 })
 
 describe('replay CLI --emit-playwright and trace_promote format: playwright', () => {

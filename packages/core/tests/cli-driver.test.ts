@@ -121,6 +121,45 @@ describe('cli-driver argument parsing', () => {
 
     const dashFile = parseExecArgs(['--', '-flow.json'])
     expect(dashFile.scriptPath).toBe('-flow.json')
+
+    const fullFlags = parseCallArgs([
+      'electron_status',
+      '--demo',
+      '--screenshot-dir',
+      '/tmp/shots',
+      '--operation-timeout-ms',
+      '5000',
+      '--plugin',
+      'trace,ipc',
+      '--plugin-config',
+      'trace={"maxRecords":10}',
+      '--allow-eval',
+      '--json',
+    ])
+    expect(fullFlags.demo).toBe(true)
+    expect(fullFlags.screenshotDir).toBe('/tmp/shots')
+    expect(fullFlags.operationTimeoutMs).toBe(5000)
+    expect(fullFlags.pluginSpecs).toEqual(['trace', 'ipc'])
+    expect(fullFlags.pluginConfigs['trace']).toEqual({ maxRecords: 10 })
+    expect(fullFlags.allowEval).toEqual({ main: true, renderer: true })
+
+    expect(() => parseCallArgs(['electron_status', '--unknown'])).toThrow(CliUsageError)
+    expect(() => parseCallArgs(['electron_status', '--tool-profile', 'bogus'])).toThrow(
+      CliUsageError,
+    )
+    expect(() => parseCallArgs(['electron_status', '--operation-timeout-ms', '-1'])).toThrow(
+      CliUsageError,
+    )
+    expect(() => parseCallArgs(['electron_status', '--allow-eval=bogus'])).toThrow(CliUsageError)
+    expect(() => parseCallArgs(['electron_status', '--plugin-config', 'bad'])).toThrow(
+      CliUsageError,
+    )
+    expect(() => parseCallArgs(['electron_status', '--plugin-config', 'a={bad}'])).toThrow(
+      CliUsageError,
+    )
+    expect(() => parseExecArgs(['flow.json', '--stop-on-error', '--unknown'])).toThrow(
+      CliUsageError,
+    )
   })
 })
 
@@ -271,5 +310,36 @@ describe('runExecCommand', () => {
     expect(contRes.report.failed).toBe(1)
     expect(contRes.report.skipped).toBe(0)
     expect(s2.close).toHaveBeenCalledTimes(1)
+  })
+
+  it('records unexpected dispatch throws in exec report and rejects directory input files', async () => {
+    const dir = await makeTempDir()
+    const close = vi.fn(async () => {})
+    const res = await runExecCommand(parseExecArgs(['-']), {
+      logger: NOOP_LOGGER,
+      readStdin: async () => JSON.stringify([{ tool: 'electron_status' }]),
+      createServer: async () => ({
+        dispatcher: {
+          dispatch: async () => {
+            throw new Error('unexpected crash')
+          },
+        },
+        close,
+      }),
+    })
+    expect(res.exitCode).toBe(1)
+    expect(res.report.failed).toBe(1)
+    expect(res.report.steps[0]?.ok).toBe(false)
+    expect(close).toHaveBeenCalledTimes(1)
+
+    await expect(
+      runExecCommand(parseExecArgs([dir]), {
+        logger: NOOP_LOGGER,
+        createServer: async () => ({
+          dispatcher: { dispatch: async () => okResult({}) },
+          close: async () => {},
+        }),
+      }),
+    ).rejects.toThrow(CliUsageError)
   })
 })
