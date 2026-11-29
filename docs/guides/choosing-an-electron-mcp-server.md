@@ -5,19 +5,22 @@ The useful choice is therefore about the workflow you need to prove, the trust b
 accept, and the recovery information your agent needs when a run does not go as planned — not a
 single tool-count or latency score.
 
-This guide compares the public surfaces that were reviewed on **2026-07-15**. Projects change;
+This guide compares the public surfaces that were reviewed on **2026-11-29**. Projects change;
 follow the linked primary documentation before making a production decision.
 
 ## The practical choices
 
-| If your primary need is…                                                     | Start by evaluating…                                                                | Why                                                                                                                                                                                        |
-| ---------------------------------------------------------------------------- | ----------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| A compact, single-session Playwright driver for a built Electron entry point | [electron-driver](https://github.com/mesomya/electron-driver)                       | Its public v0.3.0 README describes a 38-tool, Playwright `_electron` server with one owned session, selector-oriented interaction, screenshots, console capture, and main/renderer eval.   |
-| CDP-oriented automation and a configurable security-level model              | [laststance/electron-mcp-server](https://github.com/laststance/electron-mcp-server) | Its v2 README describes CDP integration, approximately 40 granular `electron_*` tools, and `STRICT` through `DEVELOPMENT` security profiles.                                               |
-| Agentic UX testing that must inspect, assert, recover, and leave evidence    | Electron Stagewright                                                                | It combines stable snapshot refs, retrying `electron_expect_*` assertions, structured recovery envelopes, multi-session lifecycle control, trace/replay, and explicit first-party plugins. |
+| If your primary need is…                                                               | Start by evaluating…                                                                | Why                                                                                                                                                                                                                                                                                                                                          |
+| -------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| A compact, single-session Playwright driver for a built Electron entry point           | [electron-driver](https://github.com/mesomya/electron-driver)                       | Its public v0.3.1 README describes a 38-tool Playwright `_electron` server with one owned session, selector-oriented interaction, screenshots, console capture, and main/renderer eval.                                                                                                                                                      |
+| CDP-oriented automation and a configurable security-level model                        | [laststance/electron-mcp-server](https://github.com/laststance/electron-mcp-server) | Its v2.0.1 README describes CDP integration, granular `electron_*` tools, and `STRICT` through `DEVELOPMENT` security profiles.                                                                                                                                                                                                              |
+| Browser-first MCP automation (or CDP attach to an exposed renderer)                    | [Playwright MCP](https://github.com/microsoft/playwright-mcp)                       | Microsoft's official browser MCP server provides accessibility snapshots and can attach to a remote CDP endpoint, but [does not add `_electron` launch or main-process support](https://github.com/microsoft/playwright-mcp/pull/1291).                                                                                                      |
+| Low-context CLI-first browser automation (standalone CLI, not an MCP server)           | [agent-browser](https://github.com/vercel-labs/agent-browser)                       | A persistent-daemon CLI built for shell-native agents without loading an MCP tool manifest. It can attach to a renderer over CDP, but does not manage Electron launch, main-process IPC, native menus/tray, or packaged-artifact checks.                                                                                                     |
+| Deep Chromium DevTools inspection over CDP                                             | [Chrome DevTools MCP](https://github.com/ChromeDevTools/chrome-devtools-mcp)        | Official DevTools-first server for inspecting network, performance traces, and DOM via CDP (including an Electron renderer exposed with `--remote-debugging-port`), without Electron launch, main-process IPC, or packaged-build validation.                                                                                                 |
+| Agentic UX testing for Electron that must inspect, assert, recover, and leave evidence | Electron Stagewright                                                                | Combines stable snapshot refs, retrying `electron_expect_*` assertions, structured recovery envelopes, multi-session launch/attach/inject, CLI `call`/`exec`, and explicit plugins (including `@playwright/test` export via `plugin-trace`). Trade-off: heavier setup than a bare CDP attach if you only need quick renderer DOM inspection. |
 
 None of these rows is a claim that one project is universally better. The right answer depends on
-your Electron app, the host agent, and the workflow you need to make repeatable.
+your app, the host agent, and the workflow you need to make repeatable.
 
 ## Choose Electron Stagewright when
 
@@ -46,6 +49,14 @@ It is healthy to keep the surrounding ecosystem in the evaluation set.
 - Start with **laststance** when its CDP-centric workflow and its environment-configured security
   levels match your operating model. Read its current security documentation before assuming a
   profile gives the same guarantees as this project's explicit eval and plugin gates.
+- Start with **Playwright MCP**, **agent-browser**, or **Chrome DevTools MCP** when you are
+  automating a standard web app or only need CDP attachment to an already-running renderer without
+  main-process, native-UI, or packaged-build coverage. If you want a shell-first workflow for
+  Electron without loading an MCP tool manifest, compare Electron Stagewright's
+  [`call` and `exec` CLI driver](./cli-driver.md) (single-shot `call` closes its session on exit;
+  `exec <script>` keeps one session across steps) alongside MCP mode, and enable
+  `@electron-stagewright/plugin-trace` when you want to export recorded traces as `@playwright/test`
+  specs.
 
 Use a disposable test app and the same host configuration for every candidate. A successful
 installation is not evidence that the server can prove your real workflow.
