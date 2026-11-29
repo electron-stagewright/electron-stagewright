@@ -8,9 +8,10 @@
  * the first session-observing plugin: it adds tools AND watches the whole run, without the core
  * depending on it.
  *
- * Tools (namespaced by the loader): `trace_start`, `trace_stop`, `trace_tokens`, `trace_status`,
- * `trace_budget`, `trace_replay`, `trace_view` (render a trace to a self-contained HTML report),
- * and `trace_promote` (turn a diagnostic trace into a reviewable replay specification).
+ * Tools (namespaced by the loader): `trace_start`, `trace_stop`, `trace_status` (includes
+ * live/artifact budget and optional token summary), `trace_replay`, `trace_view` (render a trace
+ * to a self-contained HTML report), and `trace_promote` (turn a diagnostic trace into a reviewable
+ * replay specification).
  *
  * PRIVACY: a trace captures tool inputs/outputs, which may include typed text or eval payloads.
  * It is opt-in (only records between start/stop) and writes to an operator-chosen path — the
@@ -171,7 +172,7 @@ export function createTracePlugin(): StagewrightPlugin {
    * Read a trace artifact at `target`, or return the appropriate plugin-error envelope so a bad path
    * is classified identically wherever it is loaded: a missing file → `trace.ARTIFACT_NOT_FOUND`,
    * any other read/parse failure (e.g. malformed JSONL) → `trace.ARTIFACT_INVALID`. Shared by
-   * `trace_tokens` and `trace_replay`.
+   * `trace_status` and `trace_replay`.
    */
   async function loadTrace(
     target: string,
@@ -221,8 +222,8 @@ export function createTracePlugin(): StagewrightPlugin {
       'adds a completion footer and atomically publishes path. Optional path (exact file) or dir',
       '(generated filename);',
       'defaults to the configured dir or the OS temp dir. The trace plugin’s own tools are not',
-      'recorded. Set budgetTokens to track an estimated-token budget (reported by trace_status /',
-      'trace_tokens / trace_budget); set enforce:true to additionally BLOCK over-budget tool calls',
+      'recorded. Set budgetTokens to track an estimated-token budget (reported by trace_status);',
+      'set enforce:true to additionally BLOCK over-budget tool calls',
       'with trace.BUDGET_EXCEEDED. Returns: { ok, recording, path, budget? }. Errors:',
       'trace.ALREADY_RECORDING (a trace is already active; call trace_stop first; not retryable).',
     ].join(' '),
@@ -392,28 +393,82 @@ export function createTracePlugin(): StagewrightPlugin {
       }),
   })
 
-  const tokensTool: AnyToolDefinition = defineTool({
-    name: 'tokens',
-    title: 'Report trace token usage',
+  const statusTool: AnyToolDefinition = defineTool({
+    name: 'status',
+    title: 'Report trace status, budget, and token usage',
     description: [
-      'Summarise estimated token usage from a trace: total, per-tool totals, and the largest',
-      'individual responses. With no path it reports the live recording (if one is active);',
-      'otherwise pass path to a written artifact. Returns: { ok, path, total_estimated_tokens,',
-      'calls, overflowed, by_tool, largest, budget? }. Errors: trace.NOT_RECORDING (no path and no',
-      'active trace), trace.ARTIFACT_NOT_FOUND (no artifact at path), trace.ARTIFACT_INVALID (bad JSONL).',
+      'Report live recording status, streamed record count, and token budget ({ ok, recording, path?,',
+      'records?, overflowed?, budget? }). Pass includeTokens: true for per-tool and largest-response',
+      'token breakdowns on the live trace or on a written artifact at `path`.',
+      'Needs no app. Errors: trace.NOT_RECORDING (includeTokens: true with no active trace and no path),',
+      'trace.ARTIFACT_NOT_FOUND, trace.ARTIFACT_INVALID, BAD_ARGUMENT.',
     ].join(' '),
     inputSchema: z.object({
       path: z
         .string()
+        .trim()
+        .min(1)
+        .refine((value) => !value.includes('\0'), 'Path must not contain NUL bytes')
         .optional()
-        .describe('Path to a written trace artifact. Omit to use the live recording.'),
+        .describe('Path to a written trace artifact. Omit for live recording status.'),
+      includeTokens: z
+        .boolean()
+        .optional()
+        .describe('Include per-tool and largest-response token breakdown. Default false.'),
     }),
     operationType: 'query',
     handler: async (args, ctx) => {
       const meta = { startedAt: ctx.startedAt, now: ctx.now }
-      // No explicit path: aggregate the live stream without retaining every recorded call, so an
-      // agent can inspect its budget mid-session while the partial artifact keeps growing.
-      if (args.path === undefined) {
+      ctx.signal?.throwIfAborted()
+      if (args.path !== undefined) {
+        const target = path.resolve(args.path)
+        if (active !== undefined && target === path.resolve(active.recorder.path)) {
+          const budget = active.recorder.budgetStatus()
+          return makeSuccess(
+            args.includeTokens === true
+              ? {
+                  recording: true,
+                  path: active.recorder.path,
+                  records: active.recorder.count,
+                  ...active.recorder.tokenReport(),
+                }
+              : {
+                  recording: true,
+                  path: active.recorder.path,
+                  records: active.recorder.count,
+                  overflowed: active.recorder.overflowed,
+                  ...(budget !== undefined ? { budget } : {}),
+                },
+            meta,
+          )
+        }
+        const loaded = await loadTrace(target, meta)
+        if ('error' in loaded) return loaded.error
+        const overflowed = traceOverflowed(loaded.parsed)
+        const budget = artifactBudgetStatus(loaded.parsed)
+        if (args.includeTokens === true) {
+          return makeSuccess(
+            {
+              recording: active !== undefined,
+              path: target,
+              records: loaded.parsed.calls.length,
+              ...summarizeTrace(loaded.parsed.calls, 10, overflowed, budget),
+            },
+            meta,
+          )
+        }
+        return makeSuccess(
+          {
+            recording: active !== undefined,
+            path: target,
+            records: loaded.parsed.calls.length,
+            overflowed,
+            ...(budget !== undefined ? { budget } : {}),
+          },
+          meta,
+        )
+      }
+      if (args.includeTokens === true) {
         if (active === undefined) {
           return makePluginError('trace.NOT_RECORDING', {
             ...meta,
@@ -422,42 +477,14 @@ export function createTracePlugin(): StagewrightPlugin {
         }
         return makeSuccess(
           {
+            recording: true,
             path: active.recorder.path,
+            records: active.recorder.count,
             ...active.recorder.tokenReport(),
           },
           meta,
         )
       }
-      const target = path.resolve(args.path)
-      const loaded = await loadTrace(target, meta)
-      if ('error' in loaded) return loaded.error
-      return makeSuccess(
-        {
-          path: target,
-          ...summarizeTrace(
-            loaded.parsed.calls,
-            10,
-            traceOverflowed(loaded.parsed),
-            artifactBudgetStatus(loaded.parsed),
-          ),
-        },
-        meta,
-      )
-    },
-  })
-
-  const statusTool: AnyToolDefinition = defineTool({
-    name: 'status',
-    title: 'Report trace recording status',
-    description: [
-      'Report whether a trace is currently recording and, if so, its path + streamed record count',
-      '(and budget status when the recording has a token budget).',
-      'Needs no app. Returns: { ok, recording, path?, records?, overflowed?, budget? }. Errors: none.',
-    ].join(' '),
-    inputSchema: z.object({}),
-    operationType: 'query',
-    handler: async (_args, ctx) => {
-      const meta = { startedAt: ctx.startedAt, now: ctx.now }
       if (active === undefined) return makeSuccess({ recording: false }, meta)
       const budget = active.recorder.budgetStatus()
       return makeSuccess(
@@ -466,33 +493,6 @@ export function createTracePlugin(): StagewrightPlugin {
           path: active.recorder.path,
           records: active.recorder.count,
           overflowed: active.recorder.overflowed,
-          ...(budget !== undefined ? { budget } : {}),
-        },
-        meta,
-      )
-    },
-  })
-
-  const budgetTool: AnyToolDefinition = defineTool({
-    name: 'budget',
-    title: 'Report the trace token budget',
-    description: [
-      'Report the live recording’s token budget without the full token breakdown — a cheap poll for',
-      'an agent to self-limit mid-session. Needs no app. Returns: { ok, recording, path?, budget? }',
-      'where budget is { budget_tokens, spent, remaining, over_budget, near_budget, warn_threshold }.',
-      'budget is absent when the recording has no budget; recording is false when none is active.',
-      'Errors: none.',
-    ].join(' '),
-    inputSchema: z.object({}),
-    operationType: 'query',
-    handler: async (_args, ctx) => {
-      const meta = { startedAt: ctx.startedAt, now: ctx.now }
-      if (active === undefined) return makeSuccess({ recording: false }, meta)
-      const budget = active.recorder.budgetStatus()
-      return makeSuccess(
-        {
-          recording: true,
-          path: active.recorder.path,
           ...(budget !== undefined ? { budget } : {}),
         },
         meta,
@@ -801,16 +801,7 @@ export function createTracePlugin(): StagewrightPlugin {
         hint: 'The recording’s token budget is exhausted; call trace_stop or start a new trace with a higher budgetTokens.',
       },
     },
-    tools: [
-      startTool,
-      stopTool,
-      tokensTool,
-      statusTool,
-      budgetTool,
-      replayTool,
-      viewTool,
-      promoteTool,
-    ],
+    tools: [startTool, stopTool, statusTool, replayTool, viewTool, promoteTool],
     setup: (raw) => {
       config.set(raw as TraceConfig)
     },

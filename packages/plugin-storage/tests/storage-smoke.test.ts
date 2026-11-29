@@ -99,7 +99,7 @@ describe('storage plugin smoke (real Electron)', () => {
         state: 'enabled',
         effectiveConfig: { redactValues: false, revealValues: false },
       })
-      expect(storageInfo?.tools).toContainEqual({ name: 'storage_local_get', state: 'enabled' })
+      expect(storageInfo?.tools).toContainEqual({ name: 'storage_kv', state: 'enabled' })
 
       const launched = (await server.dispatcher.dispatch('electron_launch', {
         main: FIXTURE_MAIN,
@@ -118,8 +118,9 @@ describe('storage plugin smoke (real Electron)', () => {
 
       // Seed a non-httpOnly cookie for the origin.
       expect(
-        await server.dispatcher.dispatch('storage_set_cookie', {
+        await server.dispatcher.dispatch('storage_cookies', {
           sessionId,
+          action: 'set',
           name: 'session',
           value: 'tok-123',
           url: origin,
@@ -153,7 +154,11 @@ describe('storage plugin smoke (real Electron)', () => {
 
       // Clearing by name removes it.
       expect(
-        await server.dispatcher.dispatch('storage_clear_cookies', { sessionId, name: 'session' }),
+        await server.dispatcher.dispatch('storage_cookies', {
+          sessionId,
+          action: 'clear',
+          name: 'session',
+        }),
       ).toMatchObject({ ok: true, cleared: 'session' })
       const after = (await server.dispatcher.dispatch('storage_cookies', {
         sessionId,
@@ -164,41 +169,72 @@ describe('storage plugin smoke (real Electron)', () => {
       // --- Per-key Web Storage (no-eval seam) ---
 
       // The page seeded localStorage.cart on load; the per-key read sees it and reports the origin.
-      const cart = (await server.dispatcher.dispatch('storage_local_get', {
+      const cart = (await server.dispatcher.dispatch('storage_kv', {
         sessionId,
+        scope: 'local',
+        action: 'get',
         key: 'cart',
       })) as unknown as Envelope & { value: string | null; origin: string }
       expect(cart).toMatchObject({ ok: true, value: '3-items', origin })
 
       // Set, read back, then remove a fresh localStorage key.
       expect(
-        await server.dispatcher.dispatch('storage_local_set', {
+        await server.dispatcher.dispatch('storage_kv', {
           sessionId,
+          scope: 'local',
+          action: 'set',
           key: 'flag',
           value: 'on',
         }),
       ).toMatchObject({ ok: true, set: 'flag' })
       expect(
-        await server.dispatcher.dispatch('storage_local_get', { sessionId, key: 'flag' }),
+        await server.dispatcher.dispatch('storage_kv', {
+          sessionId,
+          scope: 'local',
+          action: 'get',
+          key: 'flag',
+        }),
       ).toMatchObject({ ok: true, value: 'on' })
       expect(
-        await server.dispatcher.dispatch('storage_local_remove', { sessionId, key: 'flag' }),
+        await server.dispatcher.dispatch('storage_kv', {
+          sessionId,
+          scope: 'local',
+          action: 'remove',
+          key: 'flag',
+        }),
       ).toMatchObject({ ok: true, removed: 'flag' })
       expect(
-        await server.dispatcher.dispatch('storage_local_get', { sessionId, key: 'flag' }),
+        await server.dispatcher.dispatch('storage_kv', {
+          sessionId,
+          scope: 'local',
+          action: 'get',
+          key: 'flag',
+        }),
       ).toMatchObject({ ok: true, value: null })
 
       // sessionStorage is a separate area: a key set there is invisible to localStorage.
-      await server.dispatcher.dispatch('storage_session_set', {
+      await server.dispatcher.dispatch('storage_kv', {
         sessionId,
+        scope: 'session',
+        action: 'set',
         key: 'tab',
         value: '42',
       })
       expect(
-        await server.dispatcher.dispatch('storage_session_get', { sessionId, key: 'tab' }),
+        await server.dispatcher.dispatch('storage_kv', {
+          sessionId,
+          scope: 'session',
+          action: 'get',
+          key: 'tab',
+        }),
       ).toMatchObject({ ok: true, scope: 'session', value: '42' })
       expect(
-        await server.dispatcher.dispatch('storage_local_get', { sessionId, key: 'tab' }),
+        await server.dispatcher.dispatch('storage_kv', {
+          sessionId,
+          scope: 'local',
+          action: 'get',
+          key: 'tab',
+        }),
       ).toMatchObject({ ok: true, value: null })
 
       // --- IndexedDB (renderer-eval) ---
@@ -211,15 +247,17 @@ describe('storage plugin smoke (real Electron)', () => {
       })
 
       // The fixture seeded appdb/docs with one record; schema + get see it.
-      const schema = (await server.dispatcher.dispatch('storage_idb_schema', {
+      const schema = (await server.dispatcher.dispatch('storage_idb_read', {
         sessionId,
+        action: 'schema',
         database: 'appdb',
       })) as unknown as Envelope & { stores: ReadonlyArray<{ name: string; keyPath: unknown }> }
       expect(schema.stores.some((s) => s.name === 'docs' && s.keyPath === 'id')).toBe(true)
 
       expect(
-        await server.dispatcher.dispatch('storage_idb_get', {
+        await server.dispatcher.dispatch('storage_idb_read', {
           sessionId,
+          action: 'get',
           database: 'appdb',
           store: 'docs',
           key: 'seed',
@@ -228,32 +266,36 @@ describe('storage plugin smoke (real Electron)', () => {
 
       // Write round-trip: set a new record, read it back (proves the async transaction committed), delete it.
       expect(
-        await server.dispatcher.dispatch('storage_idb_set', {
+        await server.dispatcher.dispatch('storage_idb_write', {
           sessionId,
+          action: 'set',
           database: 'appdb',
           store: 'docs',
           value: { id: 'new', title: 'Written by the agent' },
         }),
       ).toMatchObject({ ok: true, key: 'new' })
       expect(
-        await server.dispatcher.dispatch('storage_idb_get', {
+        await server.dispatcher.dispatch('storage_idb_read', {
           sessionId,
+          action: 'get',
           database: 'appdb',
           store: 'docs',
           key: 'new',
         }),
       ).toMatchObject({ ok: true, record: { value: { title: 'Written by the agent' } } })
       expect(
-        await server.dispatcher.dispatch('storage_idb_delete', {
+        await server.dispatcher.dispatch('storage_idb_write', {
           sessionId,
+          action: 'delete',
           database: 'appdb',
           store: 'docs',
           key: 'new',
         }),
       ).toMatchObject({ ok: true, deleted: 'new' })
       expect(
-        await server.dispatcher.dispatch('storage_idb_get', {
+        await server.dispatcher.dispatch('storage_idb_read', {
           sessionId,
+          action: 'get',
           database: 'appdb',
           store: 'docs',
           key: 'new',
@@ -268,13 +310,19 @@ describe('storage plugin smoke (real Electron)', () => {
 
 /** Set a language through the no-eval seam, reload, and check the page renders it. */
 async function checkLanguageSwitch(server: Server, sessionId: string): Promise<void> {
-  // No eval grant: the per-key tools are registered anyway, and IndexedDB is not.
+  // No eval grant: the per-key tool is registered anyway, and IndexedDB is not.
   const names = server.dispatcher.listManifest().map((entry) => entry.name)
-  expect(names).toContain('storage_local_set')
-  expect(names).not.toContain('storage_idb_get')
+  expect(names).toContain('storage_kv')
+  expect(names).not.toContain('storage_idb_read')
 
   expect(
-    await server.dispatcher.dispatch('storage_local_set', { sessionId, key: 'lang', value: 'es' }),
+    await server.dispatcher.dispatch('storage_kv', {
+      sessionId,
+      scope: 'local',
+      action: 'set',
+      key: 'lang',
+      value: 'es',
+    }),
   ).toMatchObject({ ok: true, set: 'lang' })
   expect(
     await server.dispatcher.dispatch('electron_reload', { sessionId, waitForSelector: '#lang' }),
@@ -287,7 +335,12 @@ async function checkLanguageSwitch(server: Server, sessionId: string): Promise<v
     }),
   ).toMatchObject({ ok: true })
   expect(
-    await server.dispatcher.dispatch('storage_local_get', { sessionId, keys: ['lang', 'cart'] }),
+    await server.dispatcher.dispatch('storage_kv', {
+      sessionId,
+      scope: 'local',
+      action: 'get',
+      keys: ['lang', 'cart'],
+    }),
   ).toMatchObject({
     ok: true,
     items: [
@@ -295,15 +348,39 @@ async function checkLanguageSwitch(server: Server, sessionId: string): Promise<v
       { key: 'cart', value: '3-items' },
     ],
   })
-  await server.dispatcher.dispatch('storage_session_set', { sessionId, key: 'tab', value: '1' })
-  expect(await server.dispatcher.dispatch('storage_session_keys', { sessionId })).toMatchObject({
+  await server.dispatcher.dispatch('storage_kv', {
+    sessionId,
+    scope: 'session',
+    action: 'set',
+    key: 'tab',
+    value: '1',
+  })
+  expect(
+    await server.dispatcher.dispatch('storage_kv', {
+      sessionId,
+      scope: 'session',
+      action: 'keys',
+    }),
+  ).toMatchObject({
     ok: true,
     keys: ['tab'],
   })
-  expect(await server.dispatcher.dispatch('storage_local_clear', { sessionId })).toMatchObject({
+  expect(
+    await server.dispatcher.dispatch('storage_kv', {
+      sessionId,
+      scope: 'local',
+      action: 'clear',
+    }),
+  ).toMatchObject({
     ok: true,
   })
-  expect(await server.dispatcher.dispatch('storage_local_keys', { sessionId })).toMatchObject({
+  expect(
+    await server.dispatcher.dispatch('storage_kv', {
+      sessionId,
+      scope: 'local',
+      action: 'keys',
+    }),
+  ).toMatchObject({
     count: 0,
   })
 }
@@ -327,17 +404,30 @@ async function checkFrameStorage(server: Server, sessionId: string): Promise<voi
   ).surfaces.find((s) => s.kind !== 'frame')
   await server.dispatcher.dispatch('electron_switch_surface', { sessionId, surfaceId: child?.id })
   // The child wrote its own cart on load, in its own origin.
-  const read = (await server.dispatcher.dispatch('storage_local_get', {
+  const read = (await server.dispatcher.dispatch('storage_kv', {
     sessionId,
+    scope: 'local',
+    action: 'get',
     key: 'cart',
   })) as unknown as Envelope & { origin: string; value: string | null }
   expect(read).toMatchObject({ ok: true, value: '3-items' })
   expect(read.origin).toMatch(/^http:\/\/localhost:\d+$/)
-  await server.dispatcher.dispatch('storage_local_set', { sessionId, key: 'where', value: 'child' })
+  await server.dispatcher.dispatch('storage_kv', {
+    sessionId,
+    scope: 'local',
+    action: 'set',
+    key: 'where',
+    value: 'child',
+  })
 
   await server.dispatcher.dispatch('electron_switch_surface', { sessionId, surfaceId: root?.id })
   expect(
-    await server.dispatcher.dispatch('storage_local_get', { sessionId, key: 'where' }),
+    await server.dispatcher.dispatch('storage_kv', {
+      sessionId,
+      scope: 'local',
+      action: 'get',
+      key: 'where',
+    }),
   ).toMatchObject({
     ok: true,
     origin: expect.stringMatching(/^http:\/\/127\.0\.0\.1:/),

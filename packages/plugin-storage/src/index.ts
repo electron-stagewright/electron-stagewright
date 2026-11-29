@@ -34,6 +34,7 @@
 
 import {
   defineTool,
+  makeError,
   makePluginError,
   makeSuccess,
   readPackageVersion,
@@ -103,6 +104,7 @@ export function createStoragePlugin(): StagewrightPlugin {
   interface PluginMeta {
     readonly startedAt: number
     readonly now: () => number
+    readonly session_id?: string
   }
 
   /** Replace a cookie's value with `[redacted]` unless `revealValues` is on (the secret-surface bound). */
@@ -131,6 +133,7 @@ export function createStoragePlugin(): StagewrightPlugin {
       () =>
         makePluginError('storage.UNSUPPORTED', {
           ...meta,
+          session_id: managed.id,
           message:
             'This session’s transport cannot access storage; use the default Playwright launch transport or a CDP attach session.',
         }),
@@ -159,111 +162,135 @@ export function createStoragePlugin(): StagewrightPlugin {
 
   const cookiesTool: AnyToolDefinition = defineTool({
     name: 'cookies',
-    title: 'Read the app cookies',
+    title: 'Read, set, or clear cookies',
     description: [
-      'Return the app’s cookies, optionally narrowed by `url` (cookies that apply to it) and/or `name`.',
-      'Cookie VALUES are redacted by default (a value can be an auth token); set the plugin’s revealValues',
-      'config to capture them. Returns: { ok, count, cookies }. Errors: storage.UNSUPPORTED (transport',
-      'cannot access storage), NOT_RUNNING.',
+      'Manage app cookies (no eval). action="list" (default) returns cookies filtered by optional url/name',
+      'with values redacted by default (configure revealValues to inspect); action="set" writes one cookie',
+      '(requires name, value, and url or domain); action="clear" clears all or filtered cookies.',
+      'Returns: { ok, count, cookies } (list) | { ok, set } (set) | { ok, cleared } (clear).',
+      'Errors: storage.UNSUPPORTED, NOT_RUNNING, BAD_ARGUMENT.',
     ].join(' '),
     inputSchema: z.object({
-      url: z.string().optional().describe('Only cookies that apply to this URL.'),
-      name: z.string().optional().describe('Only the cookie with this exact name.'),
+      action: z
+        .enum(['list', 'set', 'clear'])
+        .optional()
+        .describe('Cookie operation: "list" (default), "set", or "clear".'),
+      url: z
+        .string()
+        .min(1)
+        .optional()
+        .describe('Cookie URL filter (list/clear) or target URL (set).'),
+      name: z
+        .string()
+        .min(1)
+        .optional()
+        .describe('Cookie name filter (list/clear) or name to set.'),
+      value: z.string().optional().describe('Cookie value (action="set" only).'),
+      domain: z
+        .string()
+        .min(1)
+        .optional()
+        .describe('Cookie domain (action="set", alternative to url).'),
+      path: z.string().min(1).optional().describe('Cookie path (action="set", default "/").'),
+      expires: z
+        .number()
+        .finite()
+        .optional()
+        .describe('Expiry in epoch SECONDS (action="set"; omit for session cookie).'),
+      httpOnly: z.boolean().optional(),
+      secure: z.boolean().optional(),
+      sameSite: z.enum(['Strict', 'Lax', 'None']).optional(),
       ...sessionField,
     }),
-    operationType: 'query',
-    handler: async (args, ctx) => {
-      const meta = { startedAt: ctx.startedAt, now: ctx.now }
-      const guard = requireStorage(ctx, args.sessionId, meta)
-      if ('error' in guard) return guard.error
-      const cookies = redactCookies(await guard.session.getCookies(toCookieFilter(args)))
-      return makeSuccess({ count: cookies.length, cookies }, meta)
-    },
-  })
-
-  const setCookieTool: AnyToolDefinition = defineTool({
-    name: 'set_cookie',
-    title: 'Set a cookie',
-    description: [
-      'Add or overwrite one cookie to seed app state (e.g. an auth token before a flow). Provide a `url`',
-      'OR a `domain` (one is required). Returns: { ok, set }. Errors: storage.UNSUPPORTED, NOT_RUNNING,',
-      'BAD_ARGUMENT (neither url nor domain).',
-    ].join(' '),
-    inputSchema: z
-      .object({
-        name: z.string().min(1).describe('Cookie name.'),
-        value: z.string().describe('Cookie value (the agent’s own data; not redacted on write).'),
-        url: z
-          .string()
-          .optional()
-          .describe('A URL the cookie applies to (set this OR domain+path).'),
-        domain: z
-          .string()
-          .optional()
-          .describe('Cookie domain, e.g. app.example.com (set this OR url).'),
-        path: z.string().optional().describe('Cookie path (default /).'),
-        expires: z
-          .number()
-          .optional()
-          .describe('Expiry in epoch SECONDS; omit for a session cookie.'),
-        httpOnly: z.boolean().optional(),
-        secure: z.boolean().optional(),
-        sameSite: z.enum(['Strict', 'Lax', 'None']).optional(),
-        ...sessionField,
-      })
-      .refine((v) => v.url !== undefined || v.domain !== undefined, {
-        message: 'set_cookie requires a url or a domain.',
-      }),
     operationType: 'command',
     handler: async (args, ctx) => {
-      const meta = { startedAt: ctx.startedAt, now: ctx.now }
+      const meta: PluginMeta = { startedAt: ctx.startedAt, now: ctx.now }
+      const errMeta: PluginMeta = {
+        ...meta,
+        ...(args.sessionId !== undefined ? { session_id: args.sessionId } : {}),
+      }
+      const action = args.action ?? 'list'
+      const hasSetOnlyField =
+        args.value !== undefined ||
+        args.domain !== undefined ||
+        args.path !== undefined ||
+        args.expires !== undefined ||
+        args.httpOnly !== undefined ||
+        args.secure !== undefined ||
+        args.sameSite !== undefined
+      if (action !== 'set') {
+        if (hasSetOnlyField) {
+          return makeError('BAD_ARGUMENT', {
+            ...errMeta,
+            message: `storage_cookies action "${action}" does not accept write fields (value/domain/path/expires/httpOnly/secure/sameSite).`,
+          })
+        }
+        const guard = requireStorage(ctx, args.sessionId, meta)
+        if ('error' in guard) return guard.error
+        const sessionMeta: PluginMeta = { ...meta, session_id: guard.sessionId }
+        if (action === 'list') {
+          const cookies = redactCookies(await guard.session.getCookies(toCookieFilter(args)))
+          return makeSuccess({ count: cookies.length, cookies }, sessionMeta)
+        }
+        await guard.session.clearCookies(toCookieFilter(args))
+        return makeSuccess(
+          {
+            cleared:
+              args.name !== undefined ? args.name : args.url !== undefined ? args.url : 'all',
+          },
+          sessionMeta,
+        )
+      }
+      const { name, value } = args
+      if (name === undefined) {
+        return makeError('BAD_ARGUMENT', {
+          ...errMeta,
+          message: 'storage_cookies action "set" requires a non-empty name.',
+        })
+      }
+      if (value === undefined) {
+        return makeError('BAD_ARGUMENT', {
+          ...errMeta,
+          message: 'storage_cookies action "set" requires value.',
+        })
+      }
+      if (args.url === undefined && args.domain === undefined) {
+        return makeError('BAD_ARGUMENT', {
+          ...errMeta,
+          message: 'storage_cookies action "set" requires a url or a domain.',
+        })
+      }
+      if (args.url !== undefined && (args.domain !== undefined || args.path !== undefined)) {
+        return makeError('BAD_ARGUMENT', {
+          ...errMeta,
+          message: 'storage_cookies action "set" accepts either url OR domain/path, not both.',
+        })
+      }
+      if (args.sameSite === 'None' && args.secure === false) {
+        return makeError('BAD_ARGUMENT', {
+          ...errMeta,
+          message: 'storage_cookies action "set" with sameSite "None" cannot set secure: false.',
+        })
+      }
       const guard = requireStorage(ctx, args.sessionId, meta)
       if ('error' in guard) return guard.error
-      // Playwright's addCookies requires a url OR a domain+path PAIR; a domain-seeded cookie without a
-      // path would fail there (CDP defaults it). Apply the documented `/` default so a domain-without-url
-      // cookie works identically on both transports.
-      const path =
+      const sessionMeta: PluginMeta = { ...meta, session_id: guard.sessionId }
+      // Playwright's addCookies requires a url OR a domain+path pair; default path to "/".
+      const cookiePath =
         args.path ?? (args.url === undefined && args.domain !== undefined ? '/' : undefined)
       const cookie: StorageCookie = {
-        name: args.name,
-        value: args.value,
+        name,
+        value,
         ...(args.url !== undefined ? { url: args.url } : {}),
         ...(args.domain !== undefined ? { domain: args.domain } : {}),
-        ...(path !== undefined ? { path } : {}),
+        ...(cookiePath !== undefined ? { path: cookiePath } : {}),
         ...(args.expires !== undefined ? { expires: args.expires } : {}),
         ...(args.httpOnly !== undefined ? { httpOnly: args.httpOnly } : {}),
         ...(args.secure !== undefined ? { secure: args.secure } : {}),
         ...(args.sameSite !== undefined ? { sameSite: args.sameSite } : {}),
       }
       await guard.session.setCookie(cookie)
-      return makeSuccess({ set: args.name }, meta)
-    },
-  })
-
-  const clearCookiesTool: AnyToolDefinition = defineTool({
-    name: 'clear_cookies',
-    title: 'Clear cookies',
-    description: [
-      'Clear cookies — all of them, or only those matching `url` and/or `name`. Idempotent. Returns:',
-      '{ ok, cleared }. Errors: storage.UNSUPPORTED, NOT_RUNNING.',
-    ].join(' '),
-    inputSchema: z.object({
-      url: z.string().optional().describe('Only clear cookies that apply to this URL.'),
-      name: z.string().optional().describe('Only clear the cookie with this exact name.'),
-      ...sessionField,
-    }),
-    operationType: 'command',
-    handler: async (args, ctx) => {
-      const meta = { startedAt: ctx.startedAt, now: ctx.now }
-      const guard = requireStorage(ctx, args.sessionId, meta)
-      if ('error' in guard) return guard.error
-      await guard.session.clearCookies(toCookieFilter(args))
-      return makeSuccess(
-        {
-          cleared: args.name !== undefined ? args.name : args.url !== undefined ? args.url : 'all',
-        },
-        meta,
-      )
+      return makeSuccess({ set: cookie.name }, sessionMeta)
     },
   })
 
@@ -279,22 +306,19 @@ export function createStoragePlugin(): StagewrightPlugin {
     inputSchema: z.object({ ...sessionField }),
     operationType: 'query',
     handler: async (args, ctx) => {
-      const meta = { startedAt: ctx.startedAt, now: ctx.now }
+      const meta: PluginMeta = { startedAt: ctx.startedAt, now: ctx.now }
       const guard = requireStorage(ctx, args.sessionId, meta)
       if ('error' in guard) return guard.error
+      const sessionMeta: PluginMeta = { ...meta, session_id: guard.sessionId }
       const snapshot: StorageSnapshot = await guard.session.storageSnapshot()
       return makeSuccess(
         { cookies: redactCookies(snapshot.cookies), origins: snapshot.origins },
-        meta,
+        sessionMeta,
       )
     },
   })
 
-  // --- Per-key Web Storage (localStorage / sessionStorage) — no-eval storage seam ---
-  //
-  // The transport reads and writes the active surface's storage through the browser's DOMStorage
-  // protocol, not page JavaScript, so these tools need `canAccessStorage` like the cookie tools, not
-  // renderer eval (ADR-018 Status Update).
+  // Per-key Web Storage rides the browser's DOMStorage protocol (no page JS, no eval gate).
 
   /**
    * Run one {@link WebStorageRequest} through the storage seam. A failed DOMStorage command (quota
@@ -348,11 +372,6 @@ export function createStoragePlugin(): StagewrightPlugin {
     return { origin: run.result.origin, items: new Map(run.result.entries ?? []) }
   }
 
-  /** Human label for a scope, used in tool titles/descriptions. */
-  function scopeNoun(scope: StorageScope): string {
-    return scope === 'session' ? 'sessionStorage' : 'localStorage'
-  }
-
   /**
    * Resolve the session + assert renderer eval is permitted (policy) AND supported (capability), for the
    * IndexedDB tools. Returns the session, or the plugin-error envelope to return instead. The policy
@@ -369,6 +388,7 @@ export function createStoragePlugin(): StagewrightPlugin {
       return {
         error: makePluginError('storage.EVAL_REQUIRED', {
           ...meta,
+          ...(sessionId !== undefined ? { session_id: sessionId } : {}),
           message:
             'This storage tool runs renderer JS (IndexedDB); start the server with --allow-eval=renderer (or bare --allow-eval) to enable it.',
         }),
@@ -381,6 +401,7 @@ export function createStoragePlugin(): StagewrightPlugin {
       () =>
         makePluginError('storage.UNSUPPORTED', {
           ...meta,
+          session_id: managed.id,
           message:
             'This session’s transport cannot evaluate in the renderer; use the default Playwright launch transport or a CDP attach session.',
         }),
@@ -395,178 +416,185 @@ export function createStoragePlugin(): StagewrightPlugin {
 
   const evalGated = { requiresEvalFlag: true, evalTarget: 'renderer' } as const
 
-  /**
-   * Build the five per-key tools for one Web Storage scope (`local` or `session`). One factory keeps the
-   * localStorage and sessionStorage tools byte-identical in behaviour, differing only in which store they
-   * target. Short names become `storage_<scope>_<op>` after the loader namespaces them.
-   */
-  function makeWebStorageTools(scope: StorageScope): AnyToolDefinition[] {
-    const noun = scopeNoun(scope)
-    const getTool: AnyToolDefinition = defineTool({
-      name: `${scope}_get`,
-      title: `Read a ${noun} item`,
-      description: [
-        `Read one ${noun} value by \`key\`, or several at once with \`keys\`, for the active page's origin`,
-        'without running page JS. Provide exactly one of `key` / `keys`. A missing key returns',
-        `\`value: null\` (distinct from an empty string). Values are returned VERBATIM (not redacted) —`,
-        `treat as sensitive if the app stores tokens in ${noun}.`,
-        'Returns: { ok, scope, origin, key, value } or { ok, scope, origin, items }. Errors:',
-        'storage.UNSUPPORTED, storage.ACCESS_FAILED, NOT_RUNNING.',
-      ].join(' '),
-      inputSchema: z
-        .object({
-          key: z.string().optional().describe('A single key to read.'),
-          keys: z.array(z.string()).optional().describe('Several keys to read in one round-trip.'),
-          ...sessionField,
-        })
-        .refine((v) => (v.key === undefined) !== (v.keys === undefined), {
-          message: 'Provide exactly one of key or keys.',
-        }),
-      operationType: 'query',
-      handler: async (args, ctx) => {
-        const meta = { startedAt: ctx.startedAt, now: ctx.now }
-        const guard = requireStorage(ctx, args.sessionId, meta)
-        if ('error' in guard) return guard.error
-        const read = await readItems(guard.session, scope, meta)
-        if ('error' in read) return read.error
-        const valueOf = (key: string): string | null => read.items.get(key) ?? null
-        if (args.keys !== undefined) {
-          return makeSuccess(
-            {
-              scope,
-              origin: read.origin,
-              items: args.keys.map((key) => ({ key, value: valueOf(key) })),
-            },
-            meta,
-          )
+  const kvTool: AnyToolDefinition = defineTool({
+    name: 'kv',
+    title: 'Read or mutate localStorage / sessionStorage',
+    description: [
+      'Read or write Web Storage (`scope`: "local" | "session") without running page JS (no eval).',
+      'action="get" reads `key` or `keys` (missing -> null, verbatim); action="set" writes `key` + `value`;',
+      'action="remove" deletes `key`; action="keys" lists all keys; action="clear" clears the area.',
+      'Returns: { ok, scope, origin, key?, value?, items?, set?, removed?, count?, keys?, cleared? }.',
+      'Errors: storage.UNSUPPORTED, storage.ACCESS_FAILED, NOT_RUNNING, BAD_ARGUMENT.',
+    ].join(' '),
+    inputSchema: z.object({
+      scope: z.enum(['local', 'session']).describe('Web Storage area: "local" or "session".'),
+      action: z
+        .enum(['get', 'set', 'remove', 'keys', 'clear'])
+        .describe('Storage operation: "get", "set", "remove", "keys", or "clear".'),
+      key: z.string().optional().describe('Single key (get/set/remove).'),
+      keys: z
+        .array(z.string())
+        .min(1)
+        .optional()
+        .describe('Multiple keys to read in one round-trip (get).'),
+      value: z.string().optional().describe('String value to store (set).'),
+      ...sessionField,
+    }),
+    operationType: 'command',
+    handler: async (args, ctx) => {
+      const meta: PluginMeta = { startedAt: ctx.startedAt, now: ctx.now }
+      const errMeta: PluginMeta = {
+        ...meta,
+        ...(args.sessionId !== undefined ? { session_id: args.sessionId } : {}),
+      }
+      const scope: StorageScope = args.scope
+      switch (args.action) {
+        case 'get': {
+          if ((args.key === undefined) === (args.keys === undefined)) {
+            return makeError('BAD_ARGUMENT', {
+              ...errMeta,
+              message: 'storage_kv action "get" requires exactly one of key or keys.',
+            })
+          }
+          if (args.value !== undefined) {
+            return makeError('BAD_ARGUMENT', {
+              ...errMeta,
+              message: 'storage_kv action "get" does not accept value.',
+            })
+          }
+          const guard = requireStorage(ctx, args.sessionId, meta)
+          if ('error' in guard) return guard.error
+          const sessionMeta: PluginMeta = { ...meta, session_id: guard.sessionId }
+          const read = await readItems(guard.session, scope, sessionMeta)
+          if ('error' in read) return read.error
+          const valueOf = (key: string): string | null => read.items.get(key) ?? null
+          if (args.keys !== undefined) {
+            return makeSuccess(
+              {
+                scope,
+                origin: read.origin,
+                items: args.keys.map((key) => ({ key, value: valueOf(key) })),
+              },
+              sessionMeta,
+            )
+          }
+          const key = args.key
+          if (key === undefined) {
+            return makeError('BAD_ARGUMENT', {
+              ...errMeta,
+              message: 'storage_kv action "get" requires key or keys.',
+            })
+          }
+          return makeSuccess({ scope, origin: read.origin, key, value: valueOf(key) }, sessionMeta)
         }
-        const key = args.key ?? ''
-        return makeSuccess({ scope, origin: read.origin, key, value: valueOf(key) }, meta)
-      },
-    })
+        case 'set': {
+          const { key, value } = args
+          if (key === undefined || value === undefined) {
+            return makeError('BAD_ARGUMENT', {
+              ...errMeta,
+              message: 'storage_kv action "set" requires both key and value.',
+            })
+          }
+          if (args.keys !== undefined) {
+            return makeError('BAD_ARGUMENT', {
+              ...errMeta,
+              message: 'storage_kv action "set" does not accept keys.',
+            })
+          }
+          const guard = requireStorage(ctx, args.sessionId, meta)
+          if ('error' in guard) return guard.error
+          const sessionMeta: PluginMeta = { ...meta, session_id: guard.sessionId }
+          const run = await runWebStorage(
+            guard.session,
+            { area: scope, op: 'set', key, value },
+            sessionMeta,
+          )
+          if ('error' in run) return run.error
+          return makeSuccess({ scope, origin: run.result.origin, set: key }, sessionMeta)
+        }
+        case 'remove': {
+          const { key } = args
+          if (key === undefined) {
+            return makeError('BAD_ARGUMENT', {
+              ...errMeta,
+              message: 'storage_kv action "remove" requires key.',
+            })
+          }
+          if (args.keys !== undefined || args.value !== undefined) {
+            return makeError('BAD_ARGUMENT', {
+              ...errMeta,
+              message: 'storage_kv action "remove" does not accept keys or value.',
+            })
+          }
+          const guard = requireStorage(ctx, args.sessionId, meta)
+          if ('error' in guard) return guard.error
+          const sessionMeta: PluginMeta = { ...meta, session_id: guard.sessionId }
+          const run = await runWebStorage(
+            guard.session,
+            { area: scope, op: 'remove', key },
+            sessionMeta,
+          )
+          if ('error' in run) return run.error
+          return makeSuccess({ scope, origin: run.result.origin, removed: key }, sessionMeta)
+        }
+        case 'keys':
+        case 'clear': {
+          if (args.key !== undefined || args.keys !== undefined || args.value !== undefined) {
+            return makeError('BAD_ARGUMENT', {
+              ...errMeta,
+              message: `storage_kv action "${args.action}" does not accept key, keys, or value.`,
+            })
+          }
+          const guard = requireStorage(ctx, args.sessionId, meta)
+          if ('error' in guard) return guard.error
+          const sessionMeta: PluginMeta = { ...meta, session_id: guard.sessionId }
+          if (args.action === 'keys') {
+            const read = await readItems(guard.session, scope, sessionMeta)
+            if ('error' in read) return read.error
+            const keys = [...read.items.keys()]
+            return makeSuccess(
+              { scope, origin: read.origin, count: keys.length, keys },
+              sessionMeta,
+            )
+          }
+          const run = await runWebStorage(guard.session, { area: scope, op: 'clear' }, sessionMeta)
+          if ('error' in run) return run.error
+          return makeSuccess({ scope, origin: run.result.origin, cleared: true }, sessionMeta)
+        }
+      }
+    },
+  })
 
-    const setTool: AnyToolDefinition = defineTool({
-      name: `${scope}_set`,
-      title: `Set a ${noun} item`,
-      description: [
-        `Add or overwrite one ${noun} key with a string value (seed app state such as a language,`,
-        'theme or feature flag without app code or eval; reload with electron_reload to apply it).',
-        'Returns: { ok, scope, origin, set }. Errors: storage.UNSUPPORTED, storage.ACCESS_FAILED (e.g.',
-        'quota exceeded), NOT_RUNNING.',
-      ].join(' '),
-      inputSchema: z.object({
-        key: z.string().describe('The key to set.'),
-        value: z.string().describe('The value (stored verbatim; Web Storage holds strings).'),
-        ...sessionField,
-      }),
-      operationType: 'command',
-      handler: async (args, ctx) => {
-        const meta = { startedAt: ctx.startedAt, now: ctx.now }
-        const guard = requireStorage(ctx, args.sessionId, meta)
-        if ('error' in guard) return guard.error
-        const run = await runWebStorage(
-          guard.session,
-          { area: scope, op: 'set', key: args.key, value: args.value },
-          meta,
-        )
-        if ('error' in run) return run.error
-        return makeSuccess({ scope, origin: run.result.origin, set: args.key }, meta)
-      },
-    })
-
-    const removeTool: AnyToolDefinition = defineTool({
-      name: `${scope}_remove`,
-      title: `Remove a ${noun} item`,
-      description: [
-        `Remove one ${noun} key. Idempotent (removing an absent key still succeeds). Returns:`,
-        '{ ok, scope, origin, removed }. Errors: storage.UNSUPPORTED, storage.ACCESS_FAILED, NOT_RUNNING.',
-      ].join(' '),
-      inputSchema: z.object({
-        key: z.string().describe('The key to remove.'),
-        ...sessionField,
-      }),
-      operationType: 'command',
-      handler: async (args, ctx) => {
-        const meta = { startedAt: ctx.startedAt, now: ctx.now }
-        const guard = requireStorage(ctx, args.sessionId, meta)
-        if ('error' in guard) return guard.error
-        const run = await runWebStorage(
-          guard.session,
-          { area: scope, op: 'remove', key: args.key },
-          meta,
-        )
-        if ('error' in run) return run.error
-        return makeSuccess({ scope, origin: run.result.origin, removed: args.key }, meta)
-      },
-    })
-
-    const keysTool: AnyToolDefinition = defineTool({
-      name: `${scope}_keys`,
-      title: `List ${noun} keys`,
-      description: [
-        `List every key in ${noun} (no values — cheap discovery before a targeted read). Returns:`,
-        '{ ok, scope, origin, count, keys }. Errors: storage.UNSUPPORTED, storage.ACCESS_FAILED,',
-        'NOT_RUNNING.',
-      ].join(' '),
-      inputSchema: z.object({ ...sessionField }),
-      operationType: 'query',
-      handler: async (args, ctx) => {
-        const meta = { startedAt: ctx.startedAt, now: ctx.now }
-        const guard = requireStorage(ctx, args.sessionId, meta)
-        if ('error' in guard) return guard.error
-        const read = await readItems(guard.session, scope, meta)
-        if ('error' in read) return read.error
-        const keys = [...read.items.keys()]
-        return makeSuccess({ scope, origin: read.origin, count: keys.length, keys }, meta)
-      },
-    })
-
-    const clearTool: AnyToolDefinition = defineTool({
-      name: `${scope}_clear`,
-      title: `Clear ${noun}`,
-      description: [
-        `Clear all of ${noun} for the active origin. Idempotent. Returns: { ok, scope, origin, cleared }.`,
-        'Errors: storage.UNSUPPORTED, storage.ACCESS_FAILED, NOT_RUNNING.',
-      ].join(' '),
-      inputSchema: z.object({ ...sessionField }),
-      operationType: 'command',
-      handler: async (args, ctx) => {
-        const meta = { startedAt: ctx.startedAt, now: ctx.now }
-        const guard = requireStorage(ctx, args.sessionId, meta)
-        if ('error' in guard) return guard.error
-        const run = await runWebStorage(guard.session, { area: scope, op: 'clear' }, meta)
-        if ('error' in run) return run.error
-        return makeSuccess({ scope, origin: run.result.origin, cleared: true }, meta)
-      },
-    })
-
-    return [getTool, setTool, removeTool, keysTool, clearTool]
-  }
-
-  const webStorageTools: AnyToolDefinition[] = [
-    ...makeWebStorageTools('local'),
-    ...makeWebStorageTools('session'),
-  ]
-
-  // --- IndexedDB (existing databases / stores only) — renderer-eval gated ---
-  //
-  // The last storage surface ADR-018 deferred. Like the per-key Web Storage tools, these run renderer JS
-  // (the async `INDEXEDDB_BODY`), so they carry `evalGated` (hidden unless renderer eval is permitted) and
-  // re-assert via `requireRendererEval`. Scope is bounded to EXISTING databases/stores — the body opens
-  // without a version (never creating/upgrading) and refuses a missing database/store (`storage.NOT_FOUND`).
+  // IndexedDB runs a fixed renderer body (eval-gated) and never creates/upgrades schemas.
 
   /**
    * Run one {@link IdbRequest} in the renderer via the fixed {@link INDEXEDDB_BODY}, returning the
-   * validated success or the plugin-error envelope. Maps the body's failure reasons: `database_not_found`
-   * / `store_not_found` → `storage.NOT_FOUND` (actionable: a wrong name); everything else (a transaction
-   * fault, `key_required`, a malformed/absent result) → `storage.ACCESS_FAILED`.
+   * validated success or the plugin-error envelope. Maps missing database/store/index to
+   * `storage.NOT_FOUND` and renderer/transaction faults to `storage.ACCESS_FAILED`.
    */
   async function runIndexedDb(
     session: TransportSession,
     req: IdbRequest,
     meta: PluginMeta,
   ): Promise<{ result: Extract<IdbResult, { ok: true }> } | { error: ToolResult }> {
-    const result = await session.evaluate<unknown>('renderer', INDEXEDDB_BODY, req)
+    let result: unknown
+    try {
+      result = await session.evaluate<unknown>('renderer', INDEXEDDB_BODY, req)
+    } catch (err) {
+      if (
+        err instanceof StagewrightError &&
+        err.code !== 'INTERNAL_ERROR' &&
+        err.code !== 'EVAL_RUNTIME_ERROR'
+      ) {
+        throw err
+      }
+      return {
+        error: makePluginError('storage.ACCESS_FAILED', {
+          ...meta,
+          message: `IndexedDB access failed: ${err instanceof Error ? err.message : String(err)}`,
+        }),
+      }
+    }
     if (result === null || typeof result !== 'object' || !('ok' in result)) {
       return {
         error: makePluginError('storage.ACCESS_FAILED', {
@@ -594,6 +622,14 @@ export function createStoragePlugin(): StagewrightPlugin {
           }),
         }
       }
+      if (reason === 'index_not_found') {
+        return {
+          error: makePluginError('storage.NOT_FOUND', {
+            ...meta,
+            message: `No index named "${req.index ?? ''}" on object store "${req.store ?? ''}".`,
+          }),
+        }
+      }
       const message =
         reason === 'key_required'
           ? 'This object store uses out-of-line keys; provide a key for the write.'
@@ -608,7 +644,7 @@ export function createStoragePlugin(): StagewrightPlugin {
         }),
       }
     }
-    return { result: raw as Extract<IdbResult, { ok: true }> }
+    return { result: raw }
   }
 
   /**
@@ -718,30 +754,52 @@ export function createStoragePlugin(): StagewrightPlugin {
       case 'count':
         return isFiniteNumber(result.count)
       case 'set':
-        return hasOwn(result, 'key')
+        return hasOwn(result, 'key') && result.key !== undefined && result.key !== null
       case 'delete':
-        return hasOwn(result, 'deleted')
+        return hasOwn(result, 'deleted') && result.deleted !== undefined
       case 'clear':
         return result.cleared === true
     }
     return false
   }
 
-  /** Replace a record's value with `[redacted]` when the `redactValues` config is on (the opt-in secret bound). */
-  function redactRecord<T extends { value: unknown }>(record: T): T {
-    return config.current.redactValues ? { ...record, value: '[redacted]' } : record
+  /** Replace a record's value with `[redacted]` when the `redactValues` config is on. */
+  function redactRecord(record: { readonly key: unknown; readonly value: unknown }): {
+    readonly key: unknown
+    readonly value: unknown
+  } {
+    return config.current.redactValues
+      ? { key: record.key, value: '[redacted]' }
+      : { key: record.key, value: record.value }
   }
 
-  /** A JSON key (string / number / composite array) the agent can name a record by. */
-  const idbKeySchema = z.union([z.string(), z.number(), z.array(z.union([z.string(), z.number()]))])
+  /** A JSON key (string / finite number / composite array) the agent can name a record by. */
+  const idbKeySchema = z.union([
+    z.string(),
+    z.number().finite(),
+    z.array(z.union([z.string(), z.number().finite()])),
+  ])
 
   /** A key range for the multi-record read / keys / count ops. */
-  const idbRangeSchema = z.object({
-    lower: idbKeySchema.optional(),
-    upper: idbKeySchema.optional(),
-    lowerOpen: z.boolean().optional(),
-    upperOpen: z.boolean().optional(),
-  })
+  const idbRangeSchema = z
+    .object({
+      lower: idbKeySchema.optional(),
+      upper: idbKeySchema.optional(),
+      lowerOpen: z.boolean().optional(),
+      upperOpen: z.boolean().optional(),
+    })
+    .refine(
+      (range) => range.lower !== undefined || range.upper !== undefined,
+      'range requires at least one of lower or upper.',
+    )
+    .refine(
+      (range) => range.lowerOpen === undefined || range.lower !== undefined,
+      'lowerOpen requires lower.',
+    )
+    .refine(
+      (range) => range.upperOpen === undefined || range.upper !== undefined,
+      'upperOpen requires upper.',
+    )
 
   const idbStoreField = {
     database: z.string().min(1).describe('The IndexedDB database name (must already exist).'),
@@ -752,310 +810,318 @@ export function createStoragePlugin(): StagewrightPlugin {
     ...sessionField,
   }
 
-  const idbSchemaTool: AnyToolDefinition = defineTool({
-    name: 'idb_schema',
-    title: 'List IndexedDB databases or stores',
+  const MAX_IDB_LIMIT = 10_000
+  const DEFAULT_IDB_LIMIT = 1000
+
+  const idbReadTool: AnyToolDefinition = defineTool({
+    name: 'idb_read',
+    title: 'Inspect or read IndexedDB',
     description: [
-      'Discover IndexedDB structure: with no `database`, list the app’s databases ({ name, version });',
-      'with a `database`, list its object stores ({ name, keyPath, autoIncrement, indexes }). Returns:',
-      '{ ok, origin, databases } or { ok, origin, database, stores }. Errors: storage.EVAL_REQUIRED,',
-      'storage.UNSUPPORTED, storage.NOT_FOUND (named database absent), storage.ACCESS_FAILED, NOT_RUNNING.',
+      'Read existing IndexedDB databases/stores (requires --allow-eval=renderer; never creates schemas).',
+      'action="schema" lists databases (or stores when `database` is set); action="get" reads one record',
+      'by `key`, a `range`, or all (capped by `limit`, default 1000; verbatim unless redactValues is on);',
+      'action="keys" lists primary/index keys; action="count" counts matching records.',
+      'Returns: { ok, origin, databases? | stores? | record? | records? | keys? | count?, truncated? }.',
+      'Errors: storage.EVAL_REQUIRED, storage.UNSUPPORTED, storage.NOT_FOUND, storage.ACCESS_FAILED, NOT_RUNNING, BAD_ARGUMENT.',
     ].join(' '),
     inputSchema: z.object({
+      action: z
+        .enum(['schema', 'get', 'keys', 'count'])
+        .describe('Read operation: "schema", "get", "keys", or "count".'),
       database: z
         .string()
         .min(1)
         .optional()
-        .describe('Omit to list databases; give a name to list its stores.'),
+        .describe(
+          'Existing IndexedDB database name (optional for schema; required for get/keys/count).',
+        ),
+      store: z
+        .string()
+        .min(1)
+        .optional()
+        .describe('Existing object store name (required for get/keys/count; omitted for schema).'),
+      key: idbKeySchema
+        .optional()
+        .describe('Single key to read (action="get" only; mutually exclusive with range/limit).'),
+      index: z.string().min(1).optional().describe('Store index name (get/keys/count).'),
+      range: idbRangeSchema.optional().describe('Key range filter (get/keys/count).'),
+      limit: z
+        .number()
+        .int()
+        .positive()
+        .max(MAX_IDB_LIMIT)
+        .optional()
+        .describe('Max entries for get/keys (default 1000, max 10000).'),
       ...sessionField,
     }),
     operationType: 'query',
     ...evalGated,
     handler: async (args, ctx) => {
-      const meta = { startedAt: ctx.startedAt, now: ctx.now }
-      const guard = requireRendererEval(ctx, args.sessionId, meta)
-      if ('error' in guard) return guard.error
-      const run = await runIndexedDb(
-        guard.session,
-        { op: 'schema', ...(args.database !== undefined ? { database: args.database } : {}) },
-        meta,
-      )
-      if ('error' in run) return run.error
-      if (args.database === undefined) {
+      const meta: PluginMeta = { startedAt: ctx.startedAt, now: ctx.now }
+      const errMeta: PluginMeta = {
+        ...meta,
+        ...(args.sessionId !== undefined ? { session_id: args.sessionId } : {}),
+      }
+      if (!ctx.allowEvalRenderer) {
+        return makePluginError('storage.EVAL_REQUIRED', {
+          ...errMeta,
+          message:
+            'This storage tool runs renderer JS (IndexedDB); start the server with --allow-eval=renderer (or bare --allow-eval) to enable it.',
+        })
+      }
+      if (args.action === 'schema') {
+        if (
+          args.store !== undefined ||
+          args.key !== undefined ||
+          args.index !== undefined ||
+          args.range !== undefined ||
+          args.limit !== undefined
+        ) {
+          return makeError('BAD_ARGUMENT', {
+            ...errMeta,
+            message: 'storage_idb_read action "schema" only accepts optional database.',
+          })
+        }
+        const guard = requireRendererEval(ctx, args.sessionId, meta)
+        if ('error' in guard) return guard.error
+        const sessionMeta: PluginMeta = { ...meta, session_id: guard.sessionId }
+        const run = await runIndexedDb(
+          guard.session,
+          { op: 'schema', ...(args.database !== undefined ? { database: args.database } : {}) },
+          sessionMeta,
+        )
+        if ('error' in run) return run.error
+        if (args.database === undefined) {
+          return makeSuccess(
+            { origin: run.result.origin, databases: run.result.databases ?? [] },
+            sessionMeta,
+          )
+        }
         return makeSuccess(
-          { origin: run.result.origin, databases: run.result.databases ?? [] },
-          meta,
+          { origin: run.result.origin, database: args.database, stores: run.result.stores ?? [] },
+          sessionMeta,
         )
       }
-      return makeSuccess(
-        { origin: run.result.origin, database: args.database, stores: run.result.stores ?? [] },
-        meta,
-      )
-    },
-  })
 
-  const idbGetTool: AnyToolDefinition = defineTool({
-    name: 'idb_get',
-    title: 'Read IndexedDB records',
-    description: [
-      'Read from an object store: one record by `key`, a `range` of records, or all records (bounded by',
-      '`limit`, default 1000, with a `truncated` flag). Use `index` to read via a store index instead of',
-      'the primary key. Values are returned VERBATIM (configure redactValues to mask them). Provide at most',
-      'one of `key` / `range`. Returns: { ok, origin, record } or { ok, origin, records, truncated }.',
-      'Errors: storage.EVAL_REQUIRED, storage.UNSUPPORTED, storage.NOT_FOUND, storage.ACCESS_FAILED,',
-      'NOT_RUNNING.',
-    ].join(' '),
-    inputSchema: z
-      .object({
-        key: idbKeySchema
-          .optional()
-          .describe('Read the single record with this primary (or index) key.'),
-        index: z
-          .string()
-          .optional()
-          .describe('Read via this store index instead of the primary key.'),
-        range: idbRangeSchema.optional().describe('Read records whose key falls in this range.'),
-        limit: z
-          .number()
-          .int()
-          .positive()
-          .optional()
-          .describe('Max records for a range/all read (default 1000).'),
-        ...idbStoreField,
-      })
-      .refine((v) => !(v.key !== undefined && v.range !== undefined), {
-        message: 'Provide at most one of key or range.',
-      }),
-    operationType: 'query',
-    ...evalGated,
-    handler: async (args, ctx) => {
-      const meta = { startedAt: ctx.startedAt, now: ctx.now }
+      const { database, store } = args
+      if (database === undefined || store === undefined) {
+        return makeError('BAD_ARGUMENT', {
+          ...errMeta,
+          message: `storage_idb_read action "${args.action}" requires both database and store.`,
+        })
+      }
+      if (args.action !== 'get' && args.key !== undefined) {
+        return makeError('BAD_ARGUMENT', {
+          ...errMeta,
+          message: `storage_idb_read action "${args.action}" does not accept key.`,
+        })
+      }
+      if (args.action === 'get' && args.key !== undefined && args.range !== undefined) {
+        return makeError('BAD_ARGUMENT', {
+          ...errMeta,
+          message: 'Provide at most one of key or range.',
+        })
+      }
+      if (args.action === 'get' && args.key !== undefined && args.limit !== undefined) {
+        return makeError('BAD_ARGUMENT', {
+          ...errMeta,
+          message: 'limit cannot be combined with single-key get.',
+        })
+      }
+      if (args.action === 'count' && args.limit !== undefined) {
+        return makeError('BAD_ARGUMENT', {
+          ...errMeta,
+          message: 'storage_idb_read action "count" does not accept limit.',
+        })
+      }
+
       const guard = requireRendererEval(ctx, args.sessionId, meta)
       if ('error' in guard) return guard.error
-      const req: IdbRequest = {
-        op: 'get',
-        database: args.database,
-        store: args.store,
-        ...(args.key !== undefined ? { key: args.key } : {}),
-        ...(args.index !== undefined ? { index: args.index } : {}),
-        ...(args.range !== undefined ? { range: args.range } : {}),
-        ...(args.limit !== undefined ? { limit: args.limit } : {}),
-      }
-      const run = await runIndexedDb(guard.session, req, meta)
-      if ('error' in run) return run.error
-      if (args.key !== undefined) {
-        const record = run.result.record ?? null
-        return makeSuccess(
-          { origin: run.result.origin, record: record === null ? null : redactRecord(record) },
-          meta,
-        )
-      }
-      const records = (run.result.records ?? []).map(redactRecord)
-      return makeSuccess(
-        { origin: run.result.origin, records, truncated: run.result.truncated ?? false },
-        meta,
-      )
-    },
-  })
+      const sessionMeta: PluginMeta = { ...meta, session_id: guard.sessionId }
+      const cap = args.limit ?? DEFAULT_IDB_LIMIT
 
-  const idbKeysTool: AnyToolDefinition = defineTool({
-    name: 'idb_keys',
-    title: 'List IndexedDB keys',
-    description: [
-      'List the primary keys in an object store (no values — cheap discovery), optionally narrowed by an',
-      '`index` and/or a key `range`, bounded by `limit` (default 1000, with a `truncated` flag). Returns:',
-      '{ ok, origin, count, keys, truncated }. Errors: storage.EVAL_REQUIRED, storage.UNSUPPORTED,',
-      'storage.NOT_FOUND, storage.ACCESS_FAILED, NOT_RUNNING.',
-    ].join(' '),
-    inputSchema: z.object({
-      index: z
-        .string()
-        .optional()
-        .describe('List keys via this store index instead of the primary key.'),
-      range: idbRangeSchema.optional().describe('Only keys in this range.'),
-      limit: z.number().int().positive().optional().describe('Max keys (default 1000).'),
-      ...idbStoreField,
-    }),
-    operationType: 'query',
-    ...evalGated,
-    handler: async (args, ctx) => {
-      const meta = { startedAt: ctx.startedAt, now: ctx.now }
-      const guard = requireRendererEval(ctx, args.sessionId, meta)
-      if ('error' in guard) return guard.error
-      const run = await runIndexedDb(
-        guard.session,
-        {
-          op: 'keys',
-          database: args.database,
-          store: args.store,
+      if (args.action === 'get') {
+        const req: IdbRequest = {
+          op: 'get',
+          database,
+          store,
+          ...(args.key !== undefined ? { key: args.key } : {}),
           ...(args.index !== undefined ? { index: args.index } : {}),
           ...(args.range !== undefined ? { range: args.range } : {}),
           ...(args.limit !== undefined ? { limit: args.limit } : {}),
-        },
-        meta,
-      )
-      if ('error' in run) return run.error
-      const keys = run.result.keys ?? []
-      return makeSuccess(
-        {
-          origin: run.result.origin,
-          count: keys.length,
-          keys,
-          truncated: run.result.truncated ?? false,
-        },
-        meta,
-      )
-    },
-  })
-
-  const idbCountTool: AnyToolDefinition = defineTool({
-    name: 'idb_count',
-    title: 'Count IndexedDB records',
-    description: [
-      'Count records in an object store (cheaper than reading them), optionally narrowed by an `index`',
-      'and/or a key `range`. Returns: { ok, origin, count }. Errors: storage.EVAL_REQUIRED,',
-      'storage.UNSUPPORTED, storage.NOT_FOUND, storage.ACCESS_FAILED, NOT_RUNNING.',
-    ].join(' '),
-    inputSchema: z.object({
-      index: z.string().optional().describe('Count via this store index.'),
-      range: idbRangeSchema.optional().describe('Only records in this range.'),
-      ...idbStoreField,
-    }),
-    operationType: 'query',
-    ...evalGated,
-    handler: async (args, ctx) => {
-      const meta = { startedAt: ctx.startedAt, now: ctx.now }
-      const guard = requireRendererEval(ctx, args.sessionId, meta)
-      if ('error' in guard) return guard.error
+        }
+        const run = await runIndexedDb(guard.session, req, sessionMeta)
+        if ('error' in run) return run.error
+        if (args.key !== undefined) {
+          const record = run.result.record ?? null
+          return makeSuccess(
+            { origin: run.result.origin, record: record === null ? null : redactRecord(record) },
+            sessionMeta,
+          )
+        }
+        const rawRecords = run.result.records ?? []
+        const records = rawRecords.slice(0, cap).map(redactRecord)
+        return makeSuccess(
+          {
+            origin: run.result.origin,
+            records,
+            truncated: (run.result.truncated ?? false) || rawRecords.length > cap,
+          },
+          sessionMeta,
+        )
+      }
+      if (args.action === 'keys') {
+        const run = await runIndexedDb(
+          guard.session,
+          {
+            op: 'keys',
+            database,
+            store,
+            ...(args.index !== undefined ? { index: args.index } : {}),
+            ...(args.range !== undefined ? { range: args.range } : {}),
+            ...(args.limit !== undefined ? { limit: args.limit } : {}),
+          },
+          sessionMeta,
+        )
+        if ('error' in run) return run.error
+        const rawKeys = run.result.keys ?? []
+        const keys = rawKeys.slice(0, cap)
+        return makeSuccess(
+          {
+            origin: run.result.origin,
+            count: keys.length,
+            keys,
+            truncated: (run.result.truncated ?? false) || rawKeys.length > cap,
+          },
+          sessionMeta,
+        )
+      }
       const run = await runIndexedDb(
         guard.session,
         {
           op: 'count',
-          database: args.database,
-          store: args.store,
+          database,
+          store,
           ...(args.index !== undefined ? { index: args.index } : {}),
           ...(args.range !== undefined ? { range: args.range } : {}),
         },
-        meta,
+        sessionMeta,
       )
       if ('error' in run) return run.error
-      return makeSuccess({ origin: run.result.origin, count: run.result.count ?? 0 }, meta)
+      return makeSuccess({ origin: run.result.origin, count: run.result.count ?? 0 }, sessionMeta)
     },
   })
 
-  const idbSetTool: AnyToolDefinition = defineTool({
-    name: 'idb_set',
-    title: 'Put an IndexedDB record',
+  const idbWriteTool: AnyToolDefinition = defineTool({
+    name: 'idb_write',
+    title: 'Write, delete, or clear IndexedDB records',
     description: [
-      'Add or overwrite one record in an existing object store (seed app state). Omit `key` for a store',
-      'with an in-line key path or autoIncrement; provide `key` for an out-of-line-key store. Returns:',
-      '{ ok, origin, key } (the effective key). Errors: storage.EVAL_REQUIRED, storage.UNSUPPORTED,',
-      'storage.NOT_FOUND, storage.ACCESS_FAILED (incl. a missing required key), NOT_RUNNING.',
+      'Mutate records in an existing IndexedDB object store (requires --allow-eval=renderer; never creates',
+      'schemas). action="set" puts `value` (optional explicit `key` for out-of-line stores); action="delete"',
+      'removes one record by `key`; action="clear" empties the store.',
+      'Returns: { ok, origin, key? | deleted? | cleared? }.',
+      'Errors: storage.EVAL_REQUIRED, storage.UNSUPPORTED, storage.NOT_FOUND, storage.ACCESS_FAILED, NOT_RUNNING, BAD_ARGUMENT.',
     ].join(' '),
     inputSchema: z.object({
-      value: z
-        .unknown()
-        .describe('The record value (any JSON; structured-clone superset is not supported).'),
+      action: z
+        .enum(['set', 'delete', 'clear'])
+        .describe('Write operation: "set", "delete", or "clear".'),
+      ...idbStoreField,
       key: idbKeySchema
         .optional()
-        .describe('Explicit key — required only for out-of-line-key stores.'),
-      ...idbStoreField,
+        .describe('Primary key (required for delete; optional for set; omitted for clear).'),
+      value: z.unknown().optional().describe('JSON record value (required for action="set").'),
     }),
     operationType: 'command',
     ...evalGated,
     handler: async (args, ctx) => {
-      const meta = { startedAt: ctx.startedAt, now: ctx.now }
-      const guard = requireRendererEval(ctx, args.sessionId, meta)
-      if ('error' in guard) return guard.error
-      const run = await runIndexedDb(
-        guard.session,
-        {
-          op: 'set',
-          database: args.database,
-          store: args.store,
-          value: args.value,
-          ...(args.key !== undefined ? { key: args.key } : {}),
-        },
-        meta,
-      )
-      if ('error' in run) return run.error
-      return makeSuccess({ origin: run.result.origin, key: run.result.key ?? null }, meta)
+      const meta: PluginMeta = { startedAt: ctx.startedAt, now: ctx.now }
+      const errMeta: PluginMeta = {
+        ...meta,
+        ...(args.sessionId !== undefined ? { session_id: args.sessionId } : {}),
+      }
+      if (!ctx.allowEvalRenderer) {
+        return makePluginError('storage.EVAL_REQUIRED', {
+          ...errMeta,
+          message:
+            'This storage tool runs renderer JS (IndexedDB); start the server with --allow-eval=renderer (or bare --allow-eval) to enable it.',
+        })
+      }
+      switch (args.action) {
+        case 'set': {
+          if (args.value === undefined) {
+            return makeError('BAD_ARGUMENT', {
+              ...errMeta,
+              message: 'storage_idb_write action "set" requires value.',
+            })
+          }
+          const guard = requireRendererEval(ctx, args.sessionId, meta)
+          if ('error' in guard) return guard.error
+          const sessionMeta: PluginMeta = { ...meta, session_id: guard.sessionId }
+          const run = await runIndexedDb(
+            guard.session,
+            {
+              op: 'set',
+              database: args.database,
+              store: args.store,
+              value: args.value,
+              ...(args.key !== undefined ? { key: args.key } : {}),
+            },
+            sessionMeta,
+          )
+          if ('error' in run) return run.error
+          return makeSuccess({ origin: run.result.origin, key: run.result.key }, sessionMeta)
+        }
+        case 'delete': {
+          const { key } = args
+          if (key === undefined) {
+            return makeError('BAD_ARGUMENT', {
+              ...errMeta,
+              message: 'storage_idb_write action "delete" requires key.',
+            })
+          }
+          if (args.value !== undefined) {
+            return makeError('BAD_ARGUMENT', {
+              ...errMeta,
+              message: 'storage_idb_write action "delete" does not accept value.',
+            })
+          }
+          const guard = requireRendererEval(ctx, args.sessionId, meta)
+          if ('error' in guard) return guard.error
+          const sessionMeta: PluginMeta = { ...meta, session_id: guard.sessionId }
+          const run = await runIndexedDb(
+            guard.session,
+            { op: 'delete', database: args.database, store: args.store, key },
+            sessionMeta,
+          )
+          if ('error' in run) return run.error
+          return makeSuccess(
+            { origin: run.result.origin, deleted: run.result.deleted },
+            sessionMeta,
+          )
+        }
+        case 'clear': {
+          if (args.key !== undefined || args.value !== undefined) {
+            return makeError('BAD_ARGUMENT', {
+              ...errMeta,
+              message: 'storage_idb_write action "clear" does not accept key or value.',
+            })
+          }
+          const guard = requireRendererEval(ctx, args.sessionId, meta)
+          if ('error' in guard) return guard.error
+          const sessionMeta: PluginMeta = { ...meta, session_id: guard.sessionId }
+          const run = await runIndexedDb(
+            guard.session,
+            { op: 'clear', database: args.database, store: args.store },
+            sessionMeta,
+          )
+          if ('error' in run) return run.error
+          return makeSuccess({ origin: run.result.origin, cleared: true }, sessionMeta)
+        }
+      }
     },
   })
 
-  const idbDeleteTool: AnyToolDefinition = defineTool({
-    name: 'idb_delete',
-    title: 'Delete an IndexedDB record',
-    description: [
-      'Delete one record by primary `key` from an object store. Idempotent. Returns:',
-      '{ ok, origin, deleted }. Errors: storage.EVAL_REQUIRED, storage.UNSUPPORTED, storage.NOT_FOUND,',
-      'storage.ACCESS_FAILED, NOT_RUNNING.',
-    ].join(' '),
-    inputSchema: z.object({
-      key: idbKeySchema.describe('The primary key to delete.'),
-      ...idbStoreField,
-    }),
-    operationType: 'command',
-    ...evalGated,
-    handler: async (args, ctx) => {
-      const meta = { startedAt: ctx.startedAt, now: ctx.now }
-      const guard = requireRendererEval(ctx, args.sessionId, meta)
-      if ('error' in guard) return guard.error
-      const run = await runIndexedDb(
-        guard.session,
-        { op: 'delete', database: args.database, store: args.store, key: args.key },
-        meta,
-      )
-      if ('error' in run) return run.error
-      return makeSuccess(
-        { origin: run.result.origin, deleted: run.result.deleted ?? args.key },
-        meta,
-      )
-    },
-  })
-
-  const idbClearTool: AnyToolDefinition = defineTool({
-    name: 'idb_clear',
-    title: 'Clear an IndexedDB store',
-    description: [
-      'Remove every record from an object store (the store itself stays). Idempotent. Returns:',
-      '{ ok, origin, cleared }. Errors: storage.EVAL_REQUIRED, storage.UNSUPPORTED, storage.NOT_FOUND,',
-      'storage.ACCESS_FAILED, NOT_RUNNING.',
-    ].join(' '),
-    inputSchema: z.object({ ...idbStoreField }),
-    operationType: 'command',
-    ...evalGated,
-    handler: async (args, ctx) => {
-      const meta = { startedAt: ctx.startedAt, now: ctx.now }
-      const guard = requireRendererEval(ctx, args.sessionId, meta)
-      if ('error' in guard) return guard.error
-      const run = await runIndexedDb(
-        guard.session,
-        { op: 'clear', database: args.database, store: args.store },
-        meta,
-      )
-      if ('error' in run) return run.error
-      return makeSuccess({ origin: run.result.origin, cleared: true }, meta)
-    },
-  })
-
-  const indexedDbTools: AnyToolDefinition[] = [
-    idbSchemaTool,
-    idbGetTool,
-    idbKeysTool,
-    idbCountTool,
-    idbSetTool,
-    idbDeleteTool,
-    idbClearTool,
-  ]
-
-  /**
-   * The storage plugin. Load with `--plugin @electron-stagewright/plugin-storage` or
-   * `createServer({ plugins: [storagePlugin] })`. The cookie + snapshot tools need NO eval flag; the
-   * per-key `storage_local_*` / `storage_session_*` and `storage_idb_*` tools register only under
-   * `--allow-eval=renderer` (or bare `--allow-eval`). Configure via `pluginConfigs.storage`
-   * (`{ revealValues?, redactValues? }`).
-   */
   return {
     name: STORAGE_NAMESPACE,
     version: STORAGE_PLUGIN_VERSION,
@@ -1066,34 +1132,27 @@ export function createStoragePlugin(): StagewrightPlugin {
       UNSUPPORTED: {
         http: 409,
         retryable: false,
-        hint: 'This transport cannot access storage; use the default Playwright launch transport or a CDP attach session.',
+        hint: 'This transport does not support the requested storage capability; use the default Playwright launch transport or a CDP attach session.',
       },
       EVAL_REQUIRED: {
         http: 403,
         retryable: false,
-        hint: 'Per-key localStorage/sessionStorage and IndexedDB tools run renderer JS; start the server with --allow-eval=renderer (or bare --allow-eval).',
+        hint: 'IndexedDB tools run renderer JS; start the server with --allow-eval=renderer (or bare --allow-eval).',
       },
       ACCESS_FAILED: {
         http: 422,
         retryable: false,
-        hint: 'The renderer could not read or write the storage area (e.g. quota exceeded or an opaque origin).',
+        hint: 'The storage area could not be read or written (e.g. quota exceeded or an opaque origin).',
       },
       NOT_FOUND: {
         http: 404,
         retryable: false,
-        hint: 'The named IndexedDB database or object store does not exist; this plugin operates on existing databases/stores only.',
+        hint: 'The named IndexedDB database, object store, or index does not exist; this plugin operates on existing schemas only.',
       },
     },
-    tools: [
-      cookiesTool,
-      setCookieTool,
-      clearCookiesTool,
-      snapshotTool,
-      ...webStorageTools,
-      ...indexedDbTools,
-    ],
+    tools: [cookiesTool, snapshotTool, kvTool, idbReadTool, idbWriteTool],
     setup: (raw) => {
-      config.set(raw as StorageConfig)
+      config.set(configSchema.parse(raw ?? {}))
     },
     teardown: async () => {
       config.reset()

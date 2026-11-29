@@ -84,16 +84,12 @@ function expectSnapshotStorageValue(env: Envelope): void {
 
 /** Assert the targeted Web Storage tool proves the fixture's single non-secret assertion value. */
 function expectTargetedStorageValue(env: Envelope): void {
-  expectOk(env, 'storage local get')
+  expectOk(env, 'storage kv get')
   if (env['value'] !== STORAGE_ASSERTION_VALUE) {
-    throw new Error(
-      `storage_local_get expected ${STORAGE_ASSERTION_VALUE}, got ${String(env['value'])}`,
-    )
+    throw new Error(`storage_kv expected ${STORAGE_ASSERTION_VALUE}, got ${String(env['value'])}`)
   }
   if (typeof env['origin'] !== 'string' || !env['origin'].startsWith('http://127.0.0.1:')) {
-    throw new Error(
-      `storage_local_get expected a loopback HTTP origin, got ${String(env['origin'])}`,
-    )
+    throw new Error(`storage_kv expected a loopback HTTP origin, got ${String(env['origin'])}`)
   }
 }
 
@@ -259,12 +255,15 @@ export const SCENARIOS: ReadonlyArray<Scenario> = [
   },
   {
     name: 'assert-storage-local-get',
-    description:
-      'Assert the same persisted value with one renderer-eval-gated localStorage key read.',
+    description: 'Assert the same persisted value with one targeted localStorage key read.',
     target: STAGEWRIGHT_STORAGE_TARGET,
     run: async (driver) => {
       expectTargetedStorageValue(
-        await call(driver, 'storage_local_get', { key: STORAGE_ASSERTION_KEY }),
+        await call(driver, 'storage_kv', {
+          scope: 'local',
+          action: 'get',
+          key: STORAGE_ASSERTION_KEY,
+        }),
       )
     },
   },
@@ -276,7 +275,8 @@ export const SCENARIOS: ReadonlyArray<Scenario> = [
     run: async (driver) => {
       await waitForIndexedDbSeed(driver)
       expectIndexedDbKey(
-        await call(driver, 'storage_idb_keys', {
+        await call(driver, 'storage_idb_read', {
+          action: 'keys',
           database: IDB_ASSERTION_DATABASE,
           store: IDB_ASSERTION_STORE,
         }),
@@ -290,7 +290,8 @@ export const SCENARIOS: ReadonlyArray<Scenario> = [
     run: async (driver) => {
       await waitForIndexedDbSeed(driver)
       expectIndexedDbRecord(
-        await call(driver, 'storage_idb_get', {
+        await call(driver, 'storage_idb_read', {
+          action: 'get',
           database: IDB_ASSERTION_DATABASE,
           store: IDB_ASSERTION_STORE,
           key: IDB_ASSERTION_KEY,

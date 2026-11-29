@@ -7,18 +7,16 @@ ADR-004 plugin contract). Seed a cookie before a flow ("skip the login screen"),
 
 This plugin is **hybrid** — three families with different trust postures:
 
-- **No-eval seam tools** (`storage_cookies`, `storage_set_cookie`, `storage_clear_cookies`,
-  `storage_snapshot`) ride a dedicated **transport seam** (Playwright's `BrowserContext` / the CDP
-  `Storage` + `Network` domains), not eval, so they do **not** require `--allow-eval`. Cookies work fully
-  on both the Playwright launch transport and a CDP attach session; the `localStorage` half of the
-  snapshot covers every visited origin on Playwright and the active origin on CDP (see _Scope_).
-- **Per-key Web Storage tools** (`storage_local_*` / `storage_session_*`) read and mutate
-  `localStorage` / `sessionStorage` keys through the same seam: the CDP `DOMStorage` domain on both
-  transports, with no page JavaScript, so they do **not** require `--allow-eval` either. Typical use:
-  set a language, theme or feature flag, then `electron_reload`.
-- **IndexedDB tools** (`storage_idb_*`) read and write records in **existing** databases / object
-  stores. They run renderer JavaScript, so they are renderer-eval gated (`--allow-eval=renderer`). They operate on existing schemas only (they never create or upgrade
-  a database/store) and refuse a missing one with `storage.NOT_FOUND`.
+- **No-eval seam tools** (`storage_cookies`, `storage_kv`, `storage_snapshot`) ride a dedicated
+  **transport seam** (Playwright's `BrowserContext` / the CDP `Storage`, `Network`, and `DOMStorage`
+  domains), not eval, so they do **not** require `--allow-eval`. Cookies and per-key Web Storage
+  (`localStorage` / `sessionStorage`) work on both the Playwright launch transport and a CDP attach
+  session; the `localStorage` half of the snapshot covers every visited origin on Playwright and the
+  active origin on CDP (see _Scope_).
+- **IndexedDB tools** (`storage_idb_read`, `storage_idb_write`) read and write records in **existing**
+  databases / object stores. They run renderer JavaScript, so they are renderer-eval gated
+  (`--allow-eval=renderer`). They operate on existing schemas only (they never create or upgrade a
+  database/store) and refuse a missing one with `storage.NOT_FOUND`.
 
 ## Load it
 
@@ -56,74 +54,39 @@ const server = await createServer({
 
 The loader namespaces each tool under the plugin name `storage`:
 
-- **`storage_cookies`** `{ url?, name?, sessionId? }` — return the app's cookies, optionally narrowed by
-  `url` (cookies that apply to it) and/or `name`. Cookie **values are redacted by default**. Returns
-  `{ count, cookies }`.
-- **`storage_set_cookie`** `{ name, value, url?, domain?, path?, expires?, httpOnly?, secure?, sameSite?, sessionId? }`
-  — add or overwrite one cookie to seed app state. Provide a `url` **or** a `domain` (one is required;
-  neither ⇒ `BAD_ARGUMENT`). `expires` is epoch **seconds**; omit for a session cookie. Returns
-  `{ set }`.
-- **`storage_clear_cookies`** `{ url?, name?, sessionId? }` — clear cookies: all of them, or only those
-  matching `url` and/or `name`. Idempotent. Returns `{ cleared }`.
-- **`storage_snapshot`** `{ sessionId? }` — return a point-in-time storage snapshot: every cookie plus
-  each visited origin's `localStorage`. The no-eval way to **assert** persisted state. Cookie values are
-  redacted by default. Returns `{ cookies, origins }`.
-
-### Per-key Web Storage (renderer-eval gated)
-
-These run renderer JavaScript, so they require `--allow-eval=renderer` (or bare `--allow-eval`) — the
-dispatcher hides them otherwise — and the transport's `supportsRendererEval` capability. Each comes in a
-`local` (localStorage) and a `session` (sessionStorage) variant; the two stores are independent. Web
-Storage **values are returned verbatim, not redacted** (see _Security_). Every result includes the active
-page's `origin` (Web Storage is per-origin).
-
-- **`storage_local_get`** / **`storage_session_get`** `{ key?, keys?, sessionId? }` — read one value by
-  `key`, or several with `keys` (one round-trip). Provide exactly one of `key` / `keys`. A
-  missing key returns `value: null` (distinct from `""`). Returns `{ scope, origin, key, value }` or
-  `{ scope, origin, items }`.
-- **`storage_local_set`** / **`storage_session_set`** `{ key, value, sessionId? }` — add or overwrite one
-  key with a string value. Returns `{ scope, origin, set }`.
-- **`storage_local_remove`** / **`storage_session_remove`** `{ key, sessionId? }` — remove one key
-  (idempotent). Returns `{ scope, origin, removed }`.
-- **`storage_local_keys`** / **`storage_session_keys`** `{ sessionId? }` — list every key in the scope
-  (no values; cheap discovery). Returns `{ scope, origin, count, keys }`.
-- **`storage_local_clear`** / **`storage_session_clear`** `{ sessionId? }` — clear the whole scope for the
-  active origin (idempotent). Returns `{ scope, origin, cleared }`.
+- **`storage_cookies`** `{ action?, name?, value?, url?, domain?, path?, expires?, httpOnly?, secure?, sameSite?, sessionId? }` — inspect or mutate browser cookies (no eval):
+  - `action: "list"` (default) — list cookies optionally filtered by `url` / `name`. Cookie **values are redacted by default**. Returns `{ count, cookies }`.
+  - `action: "set"` — add or overwrite a cookie (`name`, `value`, and `url` or `domain` required). `expires` is epoch seconds. Returns `{ set }`.
+  - `action: "clear"` — clear all cookies, or those matching `url` and/or `name`. Returns `{ cleared }`.
+- **`storage_kv`** `{ scope, action, key?, keys?, value?, sessionId? }` — read or mutate `localStorage` (`scope: "local"`) or `sessionStorage` (`scope: "session"`) through the CDP `DOMStorage` seam (no eval). Values are returned verbatim and every result includes the active page `origin`:
+  - `action: "get"` — read one `key` (`value: null` when absent) or multiple `keys` in one round-trip.
+  - `action: "set"` — set `key` to string `value`.
+  - `action: "remove"` — delete `key` (idempotent).
+  - `action: "keys"` — list all keys in the scope.
+  - `action: "clear"` — clear the scope for the active origin.
+- **`storage_snapshot`** `{ sessionId? }` — return a point-in-time storage snapshot: every cookie
+  (values redacted by default) plus each visited origin's `localStorage`. Returns `{ cookies, origins }`.
 
 ### IndexedDB (renderer-eval gated, existing databases/stores only)
 
 These require `--allow-eval=renderer` (or bare `--allow-eval`) and the `supportsRendererEval`
-capability. They operate on **existing** databases and object stores — they never
-create or upgrade a schema (a missing one is `storage.NOT_FOUND`). Record values are returned verbatim
-(set `redactValues` to mask them); structured-clone values that are not JSON (a `Blob` / `ArrayBuffer` /
-typed array, or a circular reference) come back as a typed placeholder (`{ __type, byteLength? }`).
+capability. They operate on **existing** databases and object stores — they never create or upgrade
+a schema (a missing one is `storage.NOT_FOUND`). Record values are returned verbatim (set
+`redactValues` to mask them); structured-clone values that are not JSON come back as a typed
+placeholder (`{ __type, byteLength? }`).
 
-- **`storage_idb_schema`** `{ database?, sessionId? }` — with no `database`, list databases
-  (`{ name, version }`); with one, list its object stores (`{ name, keyPath, autoIncrement, indexes }`).
-  Returns `{ origin, databases }` or `{ origin, database, stores }`.
-- **`storage_idb_get`** `{ database, store, key?, index?, range?, limit?, sessionId? }` — read one record
-  by `key`, a `range` of records, or all (bounded by `limit`, default 1000, with `truncated`). `index`
-  reads via a store index. Provide at most one of `key` / `range`. Returns `{ origin, record }` or
-  `{ origin, records, truncated }`.
-- **`storage_idb_keys`** `{ database, store, index?, range?, limit?, sessionId? }` — list primary keys
-  (no values). Returns `{ origin, count, keys, truncated }`.
-- **`storage_idb_count`** `{ database, store, index?, range?, sessionId? }` — count records. Returns
-  `{ origin, count }`.
-- **`storage_idb_set`** `{ database, store, value, key?, sessionId? }` — add or overwrite one record.
-  Omit `key` for an in-line-key / autoIncrement store; provide it for an out-of-line-key store. Returns
-  `{ origin, key }` (the effective key).
-- **`storage_idb_delete`** `{ database, store, key, sessionId? }` — delete one record (idempotent).
-  Returns `{ origin, deleted }`.
-- **`storage_idb_clear`** `{ database, store, sessionId? }` — clear a store (idempotent). Returns
-  `{ origin, cleared }`.
+- **`storage_idb_read`** `{ action, database?, store?, key?, index?, range?, limit?, sessionId? }`:
+  - `action: "schema"` — omit `database` to list databases; pass `database` to list its object stores.
+  - `action: "get"` — read one record by `key`, a `range`, or all records (bounded by `limit`, default 1000).
+  - `action: "keys"` — list primary keys (no values).
+  - `action: "count"` — count records in `store` (optionally filtered by `index` / `range`).
+- **`storage_idb_write`** `{ action, database, store, key?, value?, sessionId? }`:
+  - `action: "set"` — put a record (`value` required; `key` optional for in-line/autoIncrement stores).
+  - `action: "delete"` — delete a record by `key` (idempotent).
+  - `action: "clear"` — clear all records in `store` (idempotent).
 
-Error codes: `storage.UNSUPPORTED` (the transport cannot access storage, or cannot evaluate in the
-renderer), `storage.EVAL_REQUIRED` (a renderer-eval tool was reached without renderer eval — normally
-they are hidden), `storage.ACCESS_FAILED` (the renderer could not read/write the area, e.g. quota
-exceeded, an opaque origin, or a missing required IndexedDB key), `storage.NOT_FOUND` (a named IndexedDB
-database or object store does not exist). Invalid arguments (a `set_cookie` with neither `url` nor
-`domain`, a `get` with neither `key` nor `keys`, an `idb_get` with both `key` and `range`, a malformed
-`sameSite`) are core `BAD_ARGUMENT`.
+Error codes: `storage.UNSUPPORTED`, `storage.EVAL_REQUIRED`, `storage.ACCESS_FAILED`,
+`storage.NOT_FOUND`. Invalid action/argument combinations are core `BAD_ARGUMENT`.
 
 ## Security
 
@@ -137,7 +100,7 @@ Cookie **names**, domains, paths, and flags are never redacted — only the valu
 purpose (asserting a persisted value). If your app keeps secrets (a JWT, an auth token) in `localStorage`
 rather than a cookie, treat the snapshot output as sensitive. Only cookie **values** are redacted.
 
-The write path (`storage_set_cookie`) is not a secret surface: it uses the agent's own value, so it is
+The write path (`storage_cookies` with `action: "set"`) is not a secret surface: it uses the agent's own value, so it is
 never redacted. Writing **modifies app state** (seeding a cookie changes what the app sees on its next
 request), bounded by the transport's `canAccessStorage` capability and the operator's choice to load the
 plugin. The cookie, snapshot and per-key Web Storage tools run **no app JavaScript** (they ride the

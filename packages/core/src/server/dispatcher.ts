@@ -249,7 +249,7 @@ function toInputJsonSchema(def: AnyToolDefinition): { type: 'object' } & Record<
 
 const ACTION_TOOL_NAME = /^([a-z][a-z0-9_]*)\(/
 
-/** Replacement hints for consolidated core tools so existing callers self-heal in one turn. */
+/** Replacement hints for consolidated core and first-party plugin tools. */
 const CONSOLIDATED_TOOL_REPLACEMENTS: Readonly<Record<string, string>> = {
   electron_force_kill: 'electron_stop({ force: true })',
   electron_uncheck: 'electron_check({ checked: false, ... })',
@@ -259,6 +259,42 @@ const CONSOLIDATED_TOOL_REPLACEMENTS: Readonly<Record<string, string>> = {
   electron_assert_pattern:
     'electron_expect_text({ ref | selector, attribute?, regex?, timeoutMs: 0 })',
   electron_expect_visible: 'electron_expect_state({ ref | selector, state: { visible: true } })',
+  clock_install: 'clock_control({ action: "install", time? })',
+  clock_set_time: 'clock_control({ action: "set_fixed", time })',
+  clock_set_system_time: 'clock_control({ action: "set_system", time })',
+  clock_pause: 'clock_control({ action: "pause", time })',
+  clock_resume: 'clock_control({ action: "resume" })',
+  clock_run_for: 'clock_advance({ ms, mode: "run_for" })',
+  native_menu_item: 'native_menu({ action: "item", path })',
+  native_menu_invoke: 'native_menu({ action: "invoke", path })',
+  native_notifications_start: 'native_notifications({ action: "start", titleContains? })',
+  native_notifications_stop: 'native_notifications({ action: "stop" })',
+  native_trays: 'native_tray({ action: "list" })',
+  native_tray_invoke: 'native_tray({ action: "invoke", id, event })',
+  native_file_dialog_arm: 'native_file_dialog({ action: "arm", responses, append? })',
+  native_file_dialog_events: 'native_file_dialog({ action: "events" })',
+  native_file_dialog_disarm: 'native_file_dialog({ action: "disarm" })',
+  trace_tokens: 'trace_status({ includeTokens: true, path? })',
+  trace_budget: 'trace_status({})',
+  storage_set_cookie: 'storage_cookies({ action: "set", name, value, url | domain })',
+  storage_clear_cookies: 'storage_cookies({ action: "clear", url?, name? })',
+  storage_local_get: 'storage_kv({ scope: "local", action: "get", key | keys })',
+  storage_local_set: 'storage_kv({ scope: "local", action: "set", key, value })',
+  storage_local_remove: 'storage_kv({ scope: "local", action: "remove", key })',
+  storage_local_keys: 'storage_kv({ scope: "local", action: "keys" })',
+  storage_local_clear: 'storage_kv({ scope: "local", action: "clear" })',
+  storage_session_get: 'storage_kv({ scope: "session", action: "get", key | keys })',
+  storage_session_set: 'storage_kv({ scope: "session", action: "set", key, value })',
+  storage_session_remove: 'storage_kv({ scope: "session", action: "remove", key })',
+  storage_session_keys: 'storage_kv({ scope: "session", action: "keys" })',
+  storage_session_clear: 'storage_kv({ scope: "session", action: "clear" })',
+  storage_idb_schema: 'storage_idb_read({ action: "schema", database? })',
+  storage_idb_get: 'storage_idb_read({ action: "get", database, store, key?, range? })',
+  storage_idb_keys: 'storage_idb_read({ action: "keys", database, store })',
+  storage_idb_count: 'storage_idb_read({ action: "count", database, store })',
+  storage_idb_set: 'storage_idb_write({ action: "set", database, store, value, key? })',
+  storage_idb_delete: 'storage_idb_write({ action: "delete", database, store, key })',
+  storage_idb_clear: 'storage_idb_write({ action: "clear", database, store })',
 }
 
 export class Dispatcher {
@@ -572,12 +608,25 @@ export class Dispatcher {
     }
     const replacement = CONSOLIDATED_TOOL_REPLACEMENTS[name]
     if (replacement !== undefined) {
-      return makeError('BAD_ARGUMENT', {
-        message: `Tool "${name}" was consolidated into ${replacement}.`,
-        next_actions: [`Use ${replacement} instead.`],
-        startedAt,
-        now: this.#now,
-      })
+      const targetName = ACTION_TOOL_NAME.exec(replacement)?.[1]
+      if (targetName !== undefined && this.#gatedToolNames.has(targetName)) {
+        return makeError('BAD_ARGUMENT', {
+          message: `Tool "${name}" was consolidated into ${replacement}, which requires --allow-eval.`,
+          next_actions: [
+            `Ask the operator to restart the server with --allow-eval (e.g. --allow-eval=renderer) to enable ${targetName}.`,
+          ],
+          startedAt,
+          now: this.#now,
+        })
+      }
+      if (targetName === undefined || this.#tools.has(targetName)) {
+        return makeError('BAD_ARGUMENT', {
+          message: `Tool "${name}" was consolidated into ${replacement}.`,
+          next_actions: [`Use ${replacement} instead.`],
+          startedAt,
+          now: this.#now,
+        })
+      }
     }
     return makeError('BAD_ARGUMENT', {
       message: `Unknown tool: ${name}`,

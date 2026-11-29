@@ -105,8 +105,9 @@ describe('native-ui plugin', () => {
     const server = await open(session)
     const sessionId = await launch(server)
     expect(
-      await server.dispatcher.dispatch('native_menu_item', {
+      await server.dispatcher.dispatch('native_menu', {
         sessionId,
+        action: 'item',
         path: ['View', 'Dark Mode'],
       }),
     ).toMatchObject({
@@ -122,7 +123,11 @@ describe('native-ui plugin', () => {
     const server = await open(session)
     const sessionId = await launch(server)
     expect(
-      await server.dispatcher.dispatch('native_menu_item', { sessionId, path: ['Help', 'quit'] }),
+      await server.dispatcher.dispatch('native_menu', {
+        sessionId,
+        action: 'item',
+        path: ['Help', 'quit'],
+      }),
     ).toMatchObject({ ok: true, found: true, item: { role: 'quit', enabled: true } })
   })
 
@@ -132,8 +137,9 @@ describe('native-ui plugin', () => {
     const server = await open(session)
     const sessionId = await launch(server)
     expect(
-      await server.dispatcher.dispatch('native_menu_item', {
+      await server.dispatcher.dispatch('native_menu', {
         sessionId,
+        action: 'item',
         path: ['View', 'Nonexistent'],
       }),
     ).toMatchObject({ ok: true, found: false })
@@ -145,17 +151,31 @@ describe('native-ui plugin', () => {
     const server = await open(session)
     const sessionId = await launch(server)
     expect(
-      await server.dispatcher.dispatch('native_menu_item', { sessionId, path: ['View'] }),
+      await server.dispatcher.dispatch('native_menu', {
+        sessionId,
+        action: 'item',
+        path: ['View'],
+      }),
     ).toMatchObject({ ok: true, found: false })
   })
 
-  it('rejects an empty path with BAD_ARGUMENT', async () => {
+  it('rejects missing, empty, or mismatched menu arguments with BAD_ARGUMENT', async () => {
     const session = new FakeSession()
     session.applicationMenu = SAMPLE_MENU
     const server = await open(session)
     const sessionId = await launch(server)
     expect(
-      await server.dispatcher.dispatch('native_menu_item', { sessionId, path: [] }),
+      await server.dispatcher.dispatch('native_menu', { sessionId, action: 'item', path: [] }),
+    ).toMatchObject({ ok: false, code: 'BAD_ARGUMENT' })
+    expect(
+      await server.dispatcher.dispatch('native_menu', { sessionId, action: 'item' }),
+    ).toMatchObject({ ok: false, code: 'BAD_ARGUMENT' })
+    expect(
+      await server.dispatcher.dispatch('native_menu', {
+        sessionId,
+        action: 'list',
+        path: ['View'],
+      }),
     ).toMatchObject({ ok: false, code: 'BAD_ARGUMENT' })
   })
 
@@ -165,17 +185,17 @@ describe('native-ui plugin', () => {
     })
     const sessionId = await launch(server)
     for (const [tool, args] of [
-      ['native_menu', {}],
-      ['native_menu_item', { path: ['View'] }],
-      ['native_menu_invoke', { path: ['View'] }],
-      ['native_notifications_start', {}],
-      ['native_notifications', {}],
-      ['native_notifications_stop', {}],
-      ['native_trays', {}],
-      ['native_tray_invoke', { id: 0, event: 'click' }],
-      ['native_file_dialog_arm', { responses: [] }],
-      ['native_file_dialog_events', {}],
-      ['native_file_dialog_disarm', {}],
+      ['native_menu', { action: 'list' }],
+      ['native_menu', { action: 'item', path: ['View'] }],
+      ['native_menu', { action: 'invoke', path: ['View'] }],
+      ['native_notifications', { action: 'start' }],
+      ['native_notifications', { action: 'list' }],
+      ['native_notifications', { action: 'stop' }],
+      ['native_tray', { action: 'list' }],
+      ['native_tray', { action: 'invoke', id: 0, event: 'click' }],
+      ['native_file_dialog', { action: 'arm', responses: [] }],
+      ['native_file_dialog', { action: 'events' }],
+      ['native_file_dialog', { action: 'disarm' }],
     ] as const) {
       expect(await server.dispatcher.dispatch(tool, { sessionId, ...args })).toMatchObject({
         ok: false,
@@ -190,7 +210,11 @@ describe('native-ui plugin', () => {
     const server = await open(session)
     const sessionId = await launch(server)
     expect(
-      await server.dispatcher.dispatch('native_menu_invoke', { sessionId, path: ['File', 'Save'] }),
+      await server.dispatcher.dispatch('native_menu', {
+        sessionId,
+        action: 'invoke',
+        path: ['File', 'Save'],
+      }),
     ).toMatchObject({ ok: true, invoked: true, label: 'Save', role: 'save' })
     expect(session.invokeCalls).toEqual([['File', 'Save']])
   })
@@ -201,16 +225,23 @@ describe('native-ui plugin', () => {
     const server = await open(session)
     const sessionId = await launch(server)
     expect(
-      await server.dispatcher.dispatch('native_menu_invoke', { sessionId, path: ['Help', 'quit'] }),
+      await server.dispatcher.dispatch('native_menu', {
+        sessionId,
+        action: 'invoke',
+        path: ['Help', 'quit'],
+      }),
     ).toMatchObject({ ok: true, invoked: false, reason: 'role' })
   })
 
-  it('rejects an empty invoke path with BAD_ARGUMENT', async () => {
+  it('rejects an empty or missing invoke path with BAD_ARGUMENT', async () => {
     const session = new FakeSession()
     const server = await open(session)
     const sessionId = await launch(server)
     expect(
-      await server.dispatcher.dispatch('native_menu_invoke', { sessionId, path: [] }),
+      await server.dispatcher.dispatch('native_menu', { sessionId, action: 'invoke', path: [] }),
+    ).toMatchObject({ ok: false, code: 'BAD_ARGUMENT' })
+    expect(
+      await server.dispatcher.dispatch('native_menu', { sessionId, action: 'invoke' }),
     ).toMatchObject({ ok: false, code: 'BAD_ARGUMENT' })
     expect(session.invokeCalls).toEqual([])
   })
@@ -220,8 +251,9 @@ describe('native-ui plugin', () => {
     session.invokeResult = { invoked: true, label: 'Save', role: 'save' }
     const server = await open(session)
     const sessionId = await launch(server)
-    const res = (await server.dispatcher.dispatch('native_menu_invoke', {
+    const res = (await server.dispatcher.dispatch('native_menu', {
       sessionId,
+      action: 'invoke',
       path: ['File', 'Save'],
     })) as unknown as Record<string, unknown>
     expect(JSON.parse(JSON.stringify(res))).toEqual(res)
@@ -252,8 +284,9 @@ describe('native-ui plugin', () => {
     const sessionId = await launch(server)
 
     expect(
-      await server.dispatcher.dispatch('native_notifications_start', {
+      await server.dispatcher.dispatch('native_notifications', {
         sessionId,
+        action: 'start',
         titleContains: 'Sav',
       }),
     ).toMatchObject({ ok: true, capturing: true })
@@ -266,7 +299,7 @@ describe('native-ui plugin', () => {
     })
 
     expect(
-      await server.dispatcher.dispatch('native_notifications_stop', { sessionId }),
+      await server.dispatcher.dispatch('native_notifications', { sessionId, action: 'stop' }),
     ).toMatchObject({ ok: true, count: 2, notifications: SAMPLE_NOTIFICATIONS })
     expect(session.notificationStopCalls).toBe(1)
   })
@@ -275,19 +308,33 @@ describe('native-ui plugin', () => {
     const session = new FakeSession()
     const server = await open(session)
     const sessionId = await launch(server)
-    await server.dispatcher.dispatch('native_notifications_start', { sessionId })
+    await server.dispatcher.dispatch('native_notifications', { sessionId, action: 'start' })
     expect(session.notificationStartCalls).toEqual([{}])
+  })
+
+  it('refuses titleContains on notification list/stop with BAD_ARGUMENT', async () => {
+    const session = new FakeSession()
+    const server = await open(session)
+    const sessionId = await launch(server)
+    for (const action of ['list', 'stop'] as const) {
+      expect(
+        await server.dispatcher.dispatch('native_notifications', {
+          sessionId,
+          action,
+          titleContains: 'Sav',
+        }),
+      ).toMatchObject({ ok: false, code: 'BAD_ARGUMENT' })
+    }
   })
 
   it('refuses a double-arm with native.ALREADY_CAPTURING', async () => {
     const session = new FakeSession()
     const server = await open(session)
     const sessionId = await launch(server)
-    await server.dispatcher.dispatch('native_notifications_start', { sessionId })
+    await server.dispatcher.dispatch('native_notifications', { sessionId, action: 'start' })
     expect(
-      await server.dispatcher.dispatch('native_notifications_start', { sessionId }),
+      await server.dispatcher.dispatch('native_notifications', { sessionId, action: 'start' }),
     ).toMatchObject({ ok: false, code: 'native.ALREADY_CAPTURING' })
-    // Only the first arm reached the seam.
     expect(session.notificationStartCalls).toHaveLength(1)
   })
 
@@ -295,8 +342,10 @@ describe('native-ui plugin', () => {
     const session = new FakeSession()
     const server = await open(session)
     const sessionId = await launch(server)
-    for (const tool of ['native_notifications', 'native_notifications_stop'] as const) {
-      expect(await server.dispatcher.dispatch(tool, { sessionId })).toMatchObject({
+    for (const action of ['list', 'stop'] as const) {
+      expect(
+        await server.dispatcher.dispatch('native_notifications', { sessionId, action }),
+      ).toMatchObject({
         ok: false,
         code: 'native.NOT_CAPTURING',
       })
@@ -308,10 +357,10 @@ describe('native-ui plugin', () => {
     const session = new FakeSession()
     const server = await open(session)
     const sessionId = await launch(server)
-    await server.dispatcher.dispatch('native_notifications_start', { sessionId })
-    await server.dispatcher.dispatch('native_notifications_stop', { sessionId })
+    await server.dispatcher.dispatch('native_notifications', { sessionId, action: 'start' })
+    await server.dispatcher.dispatch('native_notifications', { sessionId, action: 'stop' })
     expect(
-      await server.dispatcher.dispatch('native_notifications_start', { sessionId }),
+      await server.dispatcher.dispatch('native_notifications', { sessionId, action: 'start' }),
     ).toMatchObject({ ok: true, capturing: true })
   })
 
@@ -320,7 +369,7 @@ describe('native-ui plugin', () => {
     session.notifications = SAMPLE_NOTIFICATIONS
     const server = await open(session)
     const sessionId = await launch(server)
-    await server.dispatcher.dispatch('native_notifications_start', { sessionId })
+    await server.dispatcher.dispatch('native_notifications', { sessionId, action: 'start' })
     const res = (await server.dispatcher.dispatch('native_notifications', {
       sessionId,
     })) as unknown as { notifications: unknown }
@@ -337,7 +386,7 @@ describe('native-ui plugin', () => {
     session.trays = SAMPLE_TRAYS
     const server = await open(session)
     const sessionId = await launch(server)
-    expect(await server.dispatcher.dispatch('native_trays', { sessionId })).toMatchObject({
+    expect(await server.dispatcher.dispatch('native_tray', { sessionId })).toMatchObject({
       ok: true,
       count: 2,
       trays: SAMPLE_TRAYS,
@@ -349,7 +398,7 @@ describe('native-ui plugin', () => {
     session.trays = null // a session not launched with instrumentNative
     const server = await open(session)
     const sessionId = await launch(server)
-    expect(await server.dispatcher.dispatch('native_trays', { sessionId })).toMatchObject({
+    expect(await server.dispatcher.dispatch('native_tray', { sessionId })).toMatchObject({
       ok: false,
       code: 'native.NOT_INSTRUMENTED',
     })
@@ -360,7 +409,7 @@ describe('native-ui plugin', () => {
     session.trays = SAMPLE_TRAYS
     const server = await open(session)
     const sessionId = await launch(server)
-    const res = (await server.dispatcher.dispatch('native_trays', {
+    const res = (await server.dispatcher.dispatch('native_tray', {
       sessionId,
     })) as unknown as { trays: unknown }
     expect(JSON.parse(JSON.stringify(res.trays))).toEqual(res.trays)
@@ -377,8 +426,9 @@ describe('native-ui plugin', () => {
     const server = await open(session)
     const sessionId = await launch(server)
     expect(
-      await server.dispatcher.dispatch('native_tray_invoke', {
+      await server.dispatcher.dispatch('native_tray', {
         sessionId,
+        action: 'invoke',
         id: 1,
         event: 'right-click',
       }),
@@ -392,7 +442,12 @@ describe('native-ui plugin', () => {
     const server = await open(session)
     const sessionId = await launch(server)
     expect(
-      await server.dispatcher.dispatch('native_tray_invoke', { sessionId, id: 0, event: 'click' }),
+      await server.dispatcher.dispatch('native_tray', {
+        sessionId,
+        action: 'invoke',
+        id: 0,
+        event: 'click',
+      }),
     ).toMatchObject({ ok: true, emitted: false, reason: 'no_listener' })
   })
 
@@ -402,19 +457,39 @@ describe('native-ui plugin', () => {
     const server = await open(session)
     const sessionId = await launch(server)
     expect(
-      await server.dispatcher.dispatch('native_tray_invoke', { sessionId, id: 0, event: 'click' }),
+      await server.dispatcher.dispatch('native_tray', {
+        sessionId,
+        action: 'invoke',
+        id: 0,
+        event: 'click',
+      }),
     ).toMatchObject({ ok: false, code: 'native.NOT_INSTRUMENTED' })
   })
 
-  it('rejects an unknown event with BAD_ARGUMENT', async () => {
+  it('rejects bad tray arguments with BAD_ARGUMENT', async () => {
     const session = new FakeSession()
     const server = await open(session)
     const sessionId = await launch(server)
     expect(
-      await server.dispatcher.dispatch('native_tray_invoke', {
+      await server.dispatcher.dispatch('native_tray', {
         sessionId,
+        action: 'invoke',
         id: 0,
         event: 'triple-click',
+      }),
+    ).toMatchObject({ ok: false, code: 'BAD_ARGUMENT' })
+    expect(
+      await server.dispatcher.dispatch('native_tray', {
+        sessionId,
+        action: 'invoke',
+        id: 0,
+      }),
+    ).toMatchObject({ ok: false, code: 'BAD_ARGUMENT' })
+    expect(
+      await server.dispatcher.dispatch('native_tray', {
+        sessionId,
+        action: 'list',
+        id: 0,
       }),
     ).toMatchObject({ ok: false, code: 'BAD_ARGUMENT' })
     expect(session.trayInvokeCalls).toEqual([])
@@ -430,8 +505,9 @@ describe('native-ui plugin', () => {
     }
     const server = await open(session)
     const sessionId = await launch(server)
-    const res = (await server.dispatcher.dispatch('native_tray_invoke', {
+    const res = (await server.dispatcher.dispatch('native_tray', {
       sessionId,
+      action: 'invoke',
       id: 0,
       event: 'click',
     })) as unknown as Record<string, unknown>
@@ -447,8 +523,9 @@ describe('native-ui plugin', () => {
       const server = await open(session)
       const sessionId = await launch(server)
       expect(
-        await server.dispatcher.dispatch('native_file_dialog_arm', {
+        await server.dispatcher.dispatch('native_file_dialog', {
           sessionId,
+          action: 'arm',
           responses: [
             { kind: 'open', paths: [IN] },
             { kind: 'save', path: OUT },
@@ -466,7 +543,10 @@ describe('native-ui plugin', () => {
       })
       expect(session.osFileDialogs).toEqual([])
 
-      const events = await server.dispatcher.dispatch('native_file_dialog_events', { sessionId })
+      const events = await server.dispatcher.dispatch('native_file_dialog', {
+        sessionId,
+        action: 'events',
+      })
       expect(events).toMatchObject({
         ok: true,
         armed: true,
@@ -481,7 +561,10 @@ describe('native-ui plugin', () => {
       expect(JSON.parse(JSON.stringify(events))).toEqual(events)
 
       expect(
-        await server.dispatcher.dispatch('native_file_dialog_disarm', { sessionId }),
+        await server.dispatcher.dispatch('native_file_dialog', {
+          sessionId,
+          action: 'disarm',
+        }),
       ).toMatchObject({ ok: true, armed: false, count: 3 })
       await session.electronDialog['showOpenDialog']?.({})
       expect(session.osFileDialogs).toEqual(['showOpenDialog'])
@@ -491,13 +574,15 @@ describe('native-ui plugin', () => {
       const session = new FakeSession()
       const server = await open(session)
       const sessionId = await launch(server)
-      await server.dispatcher.dispatch('native_file_dialog_arm', {
+      await server.dispatcher.dispatch('native_file_dialog', {
         sessionId,
+        action: 'arm',
         responses: [{ kind: 'cancel' }],
       })
       expect(
-        await server.dispatcher.dispatch('native_file_dialog_arm', {
+        await server.dispatcher.dispatch('native_file_dialog', {
           sessionId,
+          action: 'arm',
           responses: [{ kind: 'save', path: OUT }],
           append: true,
         }),
@@ -524,7 +609,11 @@ describe('native-ui plugin', () => {
         [[{ kind: 'cancel' }, { kind: 'save', path: './export.csv' }], './export.csv'],
       ] as const) {
         expect(
-          await server.dispatcher.dispatch('native_file_dialog_arm', { sessionId, responses }),
+          await server.dispatcher.dispatch('native_file_dialog', {
+            sessionId,
+            action: 'arm',
+            responses,
+          }),
         ).toMatchObject({
           ok: false,
           code: 'ABSOLUTE_PATH_REQUIRED',
@@ -534,11 +623,34 @@ describe('native-ui plugin', () => {
       }
       for (const responses of [[{ kind: 'open', paths: [] }], [{ kind: 'rename', path: OUT }]]) {
         expect(
-          await server.dispatcher.dispatch('native_file_dialog_arm', { sessionId, responses }),
+          await server.dispatcher.dispatch('native_file_dialog', {
+            sessionId,
+            action: 'arm',
+            responses,
+          }),
         ).toMatchObject({ ok: false, code: 'BAD_ARGUMENT' })
       }
       expect(
-        await server.dispatcher.dispatch('native_file_dialog_events', { sessionId }),
+        await server.dispatcher.dispatch('native_file_dialog', { sessionId, action: 'arm' }),
+      ).toMatchObject({ ok: false, code: 'BAD_ARGUMENT' })
+      expect(
+        await server.dispatcher.dispatch('native_file_dialog', {
+          sessionId,
+          action: 'arm',
+          responses: [],
+          append: true,
+        }),
+      ).toMatchObject({ ok: false, code: 'BAD_ARGUMENT' })
+      expect(isAnswerPath('/data/in\0.sql', 'darwin')).toBe(false)
+      expect(
+        await server.dispatcher.dispatch('native_file_dialog', {
+          sessionId,
+          action: 'events',
+          responses: [],
+        }),
+      ).toMatchObject({ ok: false, code: 'BAD_ARGUMENT' })
+      expect(
+        await server.dispatcher.dispatch('native_file_dialog', { sessionId, action: 'events' }),
       ).toMatchObject({ armed: false, pending: 0, count: 0 })
     })
   })

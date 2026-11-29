@@ -77,20 +77,20 @@ Token lever (saves payload tokens):
   which returns only that container's subtree. The saving grows with everything else on screen.
 - **assert-storage-snapshot** — assert one non-secret persisted fixture value by returning every
   localStorage entry at the loopback origin.
-- **assert-storage-local-get** — assert that identical value via the renderer-eval-gated
-  `storage_local_get` tool. The app deliberately seeds additional non-secret fixture state, so this
-  compares a real complete-snapshot payload against a targeted key read rather than an empty `file://`
-  snapshot.
+- **assert-storage-local-get** — assert that identical value via the
+  `storage_kv` (`scope: "local", action: "get"`) tool. The app deliberately seeds additional
+  non-secret fixture state, so this compares a real complete-snapshot payload against a targeted
+  key read rather than an empty `file://` snapshot.
 - **assert-idb-keys** — assert that a known IndexedDB record exists by returning every primary key
   from the fixture's populated object store.
 - **assert-idb-get** — prove that exact same record exists with the renderer-eval-gated
-  `storage_idb_get` primary-key read. Both paths wait for the fixture's asynchronous IndexedDB seed,
-  so the contrast measures response scope rather than a launch race.
+  `storage_idb_read` (`action: "get"`) primary-key read. Both paths wait for the fixture's
+  asynchronous IndexedDB seed, so the contrast measures response scope rather than a launch race.
 
 Resilience:
 
 - **error-recovery** — a read of a not-yet-loaded element returns `SELECTOR_NO_MATCH`; the
-  scenario then recovers with `expect_visible` + a re-read. Measures the cost of a
+  scenario then recovers with `expect_state` + a re-read. Measures the cost of a
   failed-then-recovered step, not just the happy path.
 
 ## A note on the size of the deltas
