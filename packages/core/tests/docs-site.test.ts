@@ -206,5 +206,12 @@ describe('buildDocsSite (full build against the real docs)', () => {
     const nested = await readFile(path.join(outDir, 'guides/concepts.html'), 'utf8')
     expect(nested).toContain('href="../favicon.svg"')
     expect(nested).not.toContain('class="home-hero"')
+    // Styled surfaces use background tints and full borders rather than leading accent bars.
+    const styleMatch = nested.match(/<style>([\s\S]*?)<\/style>/)
+    expect(styleMatch?.[1]).toBeTruthy()
+    const css = styleMatch?.[1] ?? ''
+    expect(css).not.toMatch(/border-(?:left|inline-start)\s*:\s*[2-9]px/)
+    expect(css).not.toMatch(/border-(?:left|inline-start)-color/)
+    expect(css).not.toMatch(/box-shadow\s*:[^;]*inset[^;]*[2-9]px\s+0/)
   }, 15_000)
 })
