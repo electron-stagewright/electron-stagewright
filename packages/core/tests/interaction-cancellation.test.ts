@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { StagewrightError } from '../src/errors/registry.js'
 import { Dispatcher } from '../src/server/dispatcher.js'
 import { SessionManager } from '../src/server/session-manager.js'
-import { pressSequenceTool, typeIntoEditorTool } from '../src/tools/interaction/keyboard.js'
+import { keyTool, typeIntoEditorTool } from '../src/tools/interaction/keyboard.js'
 import { clickTool } from '../src/tools/interaction/pointer.js'
 import { FakeSession, FakeTransport } from './helpers/fake-transport.js'
 
@@ -21,7 +21,7 @@ describe('interaction cancellation boundaries', () => {
     const session = new FakeSession()
     sessions.register(new FakeTransport(), session)
     const dispatcher = new Dispatcher({ sessions, operationTimeoutMs: 0 })
-    dispatcher.register(pressSequenceTool)
+    dispatcher.register(keyTool)
     const gate = deferred()
     const entered = deferred()
     const press = vi.spyOn(session, 'press').mockImplementationOnce(async () => {
@@ -30,7 +30,7 @@ describe('interaction cancellation boundaries', () => {
     })
     const controller = new AbortController()
     const pending = dispatcher.dispatch(
-      'electron_press_sequence',
+      'electron_key',
       {
         keys: ['Control+A', 'Delete', 'Enter'],
       },

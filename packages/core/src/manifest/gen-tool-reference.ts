@@ -19,7 +19,7 @@ import { renderToolReference } from './tool-reference.js'
 
 async function main(): Promise<void> {
   const out = path.resolve(process.argv[2] ?? 'TOOL-REFERENCE.md')
-  const server = await createServer({ allowEval: true, logger: NOOP_LOGGER })
+  const server = await createServer({ toolProfile: 'full', allowEval: true, logger: NOOP_LOGGER })
   try {
     const markdown = renderToolReference(server.dispatcher.listManifest())
     await mkdir(path.dirname(out), { recursive: true })

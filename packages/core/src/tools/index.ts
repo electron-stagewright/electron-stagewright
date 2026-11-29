@@ -41,6 +41,7 @@ export { EXPECT_TOOLS } from './expect/index.js'
 export {
   coveringToolProfile,
   DEBUG_CORE_TOOL_NAMES,
+  DEFAULT_TOOL_PROFILE,
   ESSENTIAL_CORE_TOOL_NAMES,
   excludedCoreToolProfileHints,
   isToolProfile,
@@ -51,14 +52,13 @@ export {
 } from './profiles.js'
 
 /**
- * The full set of tools registered with the dispatcher by default — lifecycle
- * (launch/stop/info/windows/discover/…), snapshot (snapshot/find), interaction
- * (click/type/key/hover/drag/scroll/select/check/set-files), read
- * (get_text/value/attribute/state/bbox/computed_style/exists/focused/elements),
+ * The full set of core tools: lifecycle (launch/attach/stop/info/windows/discover/…),
+ * snapshot (snapshot/find), interaction (click/type/key/hover/drag/scroll/select/check/set-files),
+ * read (get_text/value/attribute/state/bbox/computed_style/exists/focused/elements),
  * wait (wait/wait_for_selector/wait_for_state/wait_for_event), eval
  * (eval_main/eval_renderer — registered only when the eval policy permits that target),
  * observe (screenshot/console_logs/dialog_handler), and expect
- * (expect_text/value/visible/state/count/url + assert_pattern).
+ * (expect_text/value/state/count/url).
  */
 export const DEFAULT_TOOLS: readonly AnyToolDefinition[] = [
   ...LIFECYCLE_TOOLS,

@@ -44,8 +44,8 @@ Every step is an ordinary tool call; stop or change course between any two.
 7. `electron_snapshot { format: "text", since: "last" }` to see what changed.
 8. `electron_expect_*` on the result; `native_file_dialog_events` for dialogs.
 9. `electron_console_logs { type: "error", since }` with the newest baseline timestamp.
-10. `electron_expect_visible` on the changed element, then `electron_screenshot { path }` with a path
-    no other capture uses.
+10. `electron_expect_state { state: { visible: true } }` on the changed element, then
+    `electron_screenshot { path }` with a path no other capture uses.
 11. `electron_stop`.
 
 Each step, with example calls and the traps the tools report, is under _Step by step_ in
@@ -156,7 +156,7 @@ Each step, with example calls and the traps the tools report, is under _Step by 
     window did not change since the last capture of it.
 
     ```json
-    electron_expect_visible { "selector": "#export-summary" }
+    electron_expect_state { "selector": "#export-summary", "state": { "visible": true } }
     electron_screenshot { "path": "/abs/evidence/run-42/03-export-done.png" }
     ```
 

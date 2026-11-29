@@ -30,15 +30,13 @@ when one does go stale the error carries recovery data instead of a dead end:
 Each `expect_*` tool polls server-side until its predicate holds or `timeoutMs` (default 5000 ms,
 `0` = check once) expires:
 
-| Tool                      | Asserts                                                                       |
-| ------------------------- | ----------------------------------------------------------------------------- |
-| `electron_expect_text`    | Element text: `equals` / `contains` / `regex` / `not_equals` / `not_contains` |
-| `electron_expect_value`   | Form control value                                                            |
-| `electron_expect_visible` | Visibility (or `visible: false` for absence)                                  |
-| `electron_expect_count`   | How many elements match a selector / role+name query                          |
-| `electron_expect_state`   | A composite state object (`checked`, `disabled`, `focused`, …)                |
-| `electron_expect_url`     | The renderer URL                                                              |
-| `electron_assert_pattern` | One-shot regex over text — no polling, for "is it already so"                 |
+| Tool                    | Asserts                                                                                                                        |
+| ----------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| `electron_expect_text`  | Element text or named `attribute`: `equals` / `contains` / `regex` / `not_equals` / `not_contains` (`timeoutMs: 0` = one-shot) |
+| `electron_expect_value` | Form control value                                                                                                             |
+| `electron_expect_count` | How many elements match a selector / role+name query                                                                           |
+| `electron_expect_state` | A composite state object (`visible`, `checked`, `disabled`, `focused`, …)                                                      |
+| `electron_expect_url`   | The renderer URL (`contains` or `regex`)                                                                                       |
 
 ```json
 electron_expect_text { "selector": "#status", "regex": "^Hello, .+!", "flags": "i" }

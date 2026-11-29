@@ -107,14 +107,19 @@ try {
   if (!tools.some((tool) => tool.name === 'electron_launch')) {
     throw new Error('published manifest omitted electron_launch')
   }
-  if (profile === undefined) {
+  if (profile === 'full') {
     if (!tools.some((tool) => tool.name === 'electron_doctor')) {
       throw new Error('published full manifest omitted electron_doctor')
     }
     const doctor = await call('electron_doctor', {})
     if (!Array.isArray(doctor.checks)) throw new Error('electron_doctor omitted its check list')
-  } else if (profile === 'essential' && tools.some((tool) => tool.name === 'electron_doctor')) {
-    throw new Error('published essential manifest unexpectedly includes electron_doctor')
+  } else {
+    if (tools.some((tool) => tool.name === 'electron_doctor')) {
+      throw new Error('published essential manifest unexpectedly includes electron_doctor')
+    }
+    if (!tools.some((tool) => tool.name === 'electron_screenshot')) {
+      throw new Error('published essential manifest omitted electron_screenshot')
+    }
   }
   const launched = await call('electron_launch', { main: appMain })
   sessionId = launched.session_id
@@ -289,7 +294,7 @@ try {
   })
   await call('electron_click', { sessionId, selector: '#open-inspector' })
   const inspector = await inspectorWindow(sessionId)
-  await call('electron_switch_window', { sessionId, targetId: inspector.id })
+  await call('electron_switch_window', { sessionId, windowId: inspector.id })
   await call('electron_expect_text', {
     sessionId,
     selector: '#inspector-status',
@@ -603,13 +608,7 @@ if (
     )
     await execFile(
       process.execPath,
-      [
-        clientPath,
-        cliPath,
-        path.join(scratchDir, 'app.mjs'),
-        electronRuntime.distPath,
-        'essential',
-      ],
+      [clientPath, cliPath, path.join(scratchDir, 'app.mjs'), electronRuntime.distPath, 'full'],
       {
         cwd: scratchDir,
         maxBuffer: 8 * 1024 * 1024,

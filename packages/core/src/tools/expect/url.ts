@@ -22,43 +22,43 @@ import {
 } from './match.js'
 import { expectBadArgument } from './run.js'
 
-/** `electron_expect_url` — assert the active window URL contains / matches a value. */
+/** `electron_expect_url` — assert the active window URL contains or matches a regex. */
 export const expectUrlTool: AnyToolDefinition = defineTool({
   name: 'electron_expect_url',
   title: 'Expect the window URL',
   description: [
-    "Assert the active window's URL (location.href) satisfies a predicate, polling until it does or",
-    'timeoutMs elapses. Provide exactly one of: contains (substring) or matches (JavaScript regex).',
-    'Optional flags (any of i, m, s, u) apply to matches; g and y are rejected as stateful.',
-    'Returns: { ok, session_id, matched, actual }. Errors: EXPECTATION_FAILED (URL did not match within',
-    'timeoutMs — details carry expected + actual; retryable), TRANSPORT_UNSUPPORTED, NOT_RUNNING,',
-    'BAD_ARGUMENT (no/both predicates, or invalid regex or flags).',
+    "Assert the active window's URL (location.href) satisfies contains or regex, polling until timeoutMs.",
+    'Optional flags (i/m/s/u) apply to regex; g and y are rejected as stateful.',
+    'Returns: { ok, session_id, matched, actual }.',
+    'Errors: EXPECTATION_FAILED (expected + actual; retryable), TRANSPORT_UNSUPPORTED, NOT_RUNNING, BAD_ARGUMENT.',
   ].join(' '),
-  inputSchema: z.object({
-    contains: z.string().optional().describe('The URL must contain this substring.'),
-    matches: z
-      .string()
-      .max(MAX_USER_REGEX_LENGTH)
-      .optional()
-      .describe('The URL must match this JavaScript regular expression.'),
-    flags: regexFlagsField,
-    timeoutMs: expectTimeoutField,
-    sessionId: sessionIdField,
-  }),
+  inputSchema: z
+    .object({
+      contains: z.string().optional().describe('The URL must contain this substring.'),
+      regex: z
+        .string()
+        .max(MAX_USER_REGEX_LENGTH)
+        .optional()
+        .describe('The URL must match this JavaScript regular expression.'),
+      flags: regexFlagsField,
+      timeoutMs: expectTimeoutField,
+      sessionId: sessionIdField,
+    })
+    .strict(),
   operationType: 'query',
   handler: async (args, ctx) => {
-    if ((args.contains === undefined) === (args.matches === undefined)) {
-      return expectBadArgument(ctx, args.sessionId, 'Provide exactly one of contains or matches.')
+    if ((args.contains === undefined) === (args.regex === undefined)) {
+      return expectBadArgument(ctx, args.sessionId, 'Provide exactly one of contains or regex.')
     }
     // flags only refines a regex; reject it on contains rather than silently ignoring it.
-    if (args.matches === undefined && args.flags !== undefined) {
-      return expectBadArgument(ctx, args.sessionId, 'flags is only valid with matches.')
+    if (args.regex === undefined && args.flags !== undefined) {
+      return expectBadArgument(ctx, args.sessionId, 'flags is only valid with regex.')
     }
     let match: StringMatch
     if (args.contains !== undefined) {
       match = { kind: 'contains', value: args.contains }
     } else {
-      const pattern = args.matches as string
+      const pattern = args.regex as string
       if (args.flags !== undefined) {
         const badFlag = describeRegexFlags(args.flags)
         if (badFlag !== null) {

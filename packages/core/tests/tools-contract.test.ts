@@ -46,11 +46,9 @@ describe('default tool surface contract', () => {
     const expectNames = [
       'electron_expect_text',
       'electron_expect_value',
-      'electron_expect_visible',
       'electron_expect_state',
       'electron_expect_count',
       'electron_expect_url',
-      'electron_assert_pattern',
     ]
     for (const name of expectNames) {
       expect(byName.get(name), name).toBe('query')

@@ -154,10 +154,14 @@ async function main(): Promise<void> {
     log('Wrong credentials were rejected at the login gate.')
 
     // 2. Auth success: the correct password signs in. electron_type overwrites the bad
-    //    password, and expect_visible waits for the dashboard to be revealed.
+    //    password, and expect_state waits for the dashboard to be revealed.
     await call(client, 'electron_type', { sessionId, selector: '#password', text: 'pos1234' })
     await call(client, 'electron_click', { sessionId, ref: signInRef })
-    await call(client, 'electron_expect_visible', { sessionId, selector: '#dashboard' })
+    await call(client, 'electron_expect_state', {
+      sessionId,
+      selector: '#dashboard',
+      state: { visible: true },
+    })
     log('Signed in; the dashboard is visible.')
 
     // 3. Multi-tenant context: the dashboard banner must reflect the tenant chosen at
@@ -206,10 +210,11 @@ async function main(): Promise<void> {
       selector: '#total',
       contains: 'Total: $13.00',
     })
-    await call(client, 'electron_assert_pattern', {
+    await call(client, 'electron_expect_text', {
       sessionId,
       selector: '#total',
-      matches_regex: '^Total: \\$\\d+\\.\\d{2}$',
+      regex: '^Total: \\$\\d+\\.\\d{2}$',
+      timeoutMs: 0,
     })
     log('Running total is $13.00 and matches the expected money format.')
 

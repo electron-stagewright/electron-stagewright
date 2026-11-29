@@ -122,7 +122,7 @@ describe('renderToolReference', () => {
 
 describe('TOOL-REFERENCE.md is in sync with the live manifest', () => {
   it('matches what the current dispatcher manifest renders (run pnpm docs:tools if this fails)', async () => {
-    const server = await createServer({ allowEval: true, logger: NOOP_LOGGER })
+    const server = await createServer({ toolProfile: 'full', allowEval: true, logger: NOOP_LOGGER })
     try {
       const expected = renderToolReference(server.dispatcher.listManifest())
       // Normalise CRLF -> LF: git may check the committed file out with CRLF on Windows

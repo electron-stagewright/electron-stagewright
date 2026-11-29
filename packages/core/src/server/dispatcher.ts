@@ -249,6 +249,18 @@ function toInputJsonSchema(def: AnyToolDefinition): { type: 'object' } & Record<
 
 const ACTION_TOOL_NAME = /^([a-z][a-z0-9_]*)\(/
 
+/** Replacement hints for consolidated core tools so existing callers self-heal in one turn. */
+const CONSOLIDATED_TOOL_REPLACEMENTS: Readonly<Record<string, string>> = {
+  electron_force_kill: 'electron_stop({ force: true })',
+  electron_uncheck: 'electron_check({ checked: false, ... })',
+  electron_scroll_into_view: 'electron_scroll({ ref | selector })',
+  electron_press_sequence: 'electron_key({ keys: [...] })',
+  electron_clear_input: 'electron_type({ ref | selector, text: "" })',
+  electron_assert_pattern:
+    'electron_expect_text({ ref | selector, attribute?, regex?, timeoutMs: 0 })',
+  electron_expect_visible: 'electron_expect_state({ ref | selector, state: { visible: true } })',
+}
+
 export class Dispatcher {
   readonly #tools = new Map<string, AnyToolDefinition>()
   readonly #artifacts: ArtifactStore | undefined
@@ -554,6 +566,15 @@ export class Dispatcher {
         next_actions: [
           `Ask the operator to restart the server with --plugin ${namespace} to enable ${name}.`,
         ],
+        startedAt,
+        now: this.#now,
+      })
+    }
+    const replacement = CONSOLIDATED_TOOL_REPLACEMENTS[name]
+    if (replacement !== undefined) {
+      return makeError('BAD_ARGUMENT', {
+        message: `Tool "${name}" was consolidated into ${replacement}.`,
+        next_actions: [`Use ${replacement} instead.`],
         startedAt,
         now: this.#now,
       })

@@ -1,18 +1,17 @@
 /**
- * Session-teardown tools: `electron_stop` (graceful), `electron_force_kill`
- * (SIGKILL), and `electron_detach`.
+ * Session-teardown tools: `electron_stop` (graceful or forced SIGKILL) and
+ * `electron_detach`.
  *
- * stop/force_kill resolve the target session and route through the session
- * manager's idempotent removal. detach releases an attached/injected transport
- * session without asking the app to stop; launch-owned sessions remain honest
- * about not supporting that ownership transfer.
+ * `stop` routes through the session manager's idempotent removal. `detach`
+ * releases an attached/injected transport session without asking the app to
+ * stop; launch-owned sessions remain honest about not supporting ownership transfer.
  *
  * @module
  */
 
 import { z } from 'zod'
 
-import { makeSuccess } from '../../errors/envelope.js'
+import { makeError, makeSuccess } from '../../errors/envelope.js'
 import { withProgressPhases } from '../../server/progress.js'
 import { type AnyToolDefinition, defineTool } from '../types.js'
 
@@ -28,25 +27,29 @@ const stopInput = z.object({
     .string()
     .optional()
     .describe('Target session id. Omit when a single session is running.'),
+  force: z
+    .boolean()
+    .optional()
+    .describe('Immediate SIGKILL without graceful close. Default false.'),
   timeoutMs: z
     .number()
     .int()
     .positive()
     .optional()
-    .describe('Graceful-close budget in ms before escalating to SIGKILL. Defaults to 10000.'),
+    .describe(
+      'Graceful-close budget in ms before SIGKILL escalation (default 10000). Invalid with force: true.',
+    ),
 })
 
-/** `electron_stop` — graceful shutdown of a session, escalating to SIGKILL on timeout. */
+/** `electron_stop` — graceful or forced shutdown of a session. */
 export const stopTool: AnyToolDefinition = defineTool({
   name: 'electron_stop',
   title: 'Stop Electron app',
   description: [
-    'Gracefully stop a session and release it. If the app ignores the close within timeoutMs',
-    '(default 10s) the stop auto-escalates to SIGKILL, so the process is always reaped and never',
-    'left orphaned; the response reports escalated: true when that happened.',
-    'Pass sessionId to target a specific session.',
-    'Returns: { ok, session_id, stopped: true, escalated }.',
-    'Errors: NOT_RUNNING (no such session; not retryable), BAD_ARGUMENT (multiple sessions live — pass sessionId).',
+    'Stop a session and release it. Defaults to graceful close, escalating to SIGKILL after timeoutMs',
+    '(default 10s, reported as escalated: true). Pass force: true for immediate SIGKILL.',
+    'Returns: { ok, session_id, stopped: true, escalated, forced }.',
+    'Errors: NOT_RUNNING (no such session; not retryable), BAD_ARGUMENT (multiple sessions or force+timeoutMs).',
   ].join(' '),
   inputSchema: stopInput,
   operationType: 'command',
@@ -54,11 +57,21 @@ export const stopTool: AnyToolDefinition = defineTool({
   annotations: { destructiveHint: true },
   handler: async (args, ctx) =>
     withProgressPhases({ reporter: ctx.progress }, async (phase) => {
+      if (args.force === true && args.timeoutMs !== undefined) {
+        return makeError('BAD_ARGUMENT', {
+          message: 'timeoutMs cannot be combined with force: true.',
+          startedAt: ctx.startedAt,
+          now: ctx.now,
+          ...(args.sessionId !== undefined ? { session_id: args.sessionId } : {}),
+        })
+      }
       const managed = ctx.sessions.resolve(args.sessionId)
+      const forced = args.force === true
       let escalated = false
       try {
-        phase('Stopping Electron session')
+        phase(forced ? 'Force-killing Electron session' : 'Stopping Electron session')
         const result = await ctx.sessions.remove(managed.id, {
+          ...(forced ? { force: true } : {}),
           ...(args.timeoutMs !== undefined ? { timeoutMs: args.timeoutMs } : {}),
         })
         escalated = result.escalated
@@ -66,37 +79,10 @@ export const stopTool: AnyToolDefinition = defineTool({
         ctx.snapshots.clear(managed.id)
       }
       return makeSuccess(
-        { session_id: managed.id, stopped: true, escalated },
+        { session_id: managed.id, stopped: true, escalated, forced },
         { startedAt: ctx.startedAt, now: ctx.now, session_id: managed.id },
       )
     }),
-})
-
-/** `electron_force_kill` — SIGKILL escape hatch. */
-export const forceKillTool: AnyToolDefinition = defineTool({
-  name: 'electron_force_kill',
-  title: 'Force-kill Electron app',
-  description: [
-    'Forcefully kill a session (SIGKILL) and release it — the escape hatch when stop hangs.',
-    'Pass sessionId to target a specific session. Returns: { ok, session_id, killed: true }.',
-    'Errors: NOT_RUNNING (no such session; not retryable), BAD_ARGUMENT (multiple sessions live — pass sessionId).',
-  ].join(' '),
-  inputSchema: sessionOnly,
-  operationType: 'command',
-  // SIGKILLs the app and releases the session — destructive and non-undoable.
-  annotations: { destructiveHint: true },
-  handler: async (args, ctx) => {
-    const managed = ctx.sessions.resolve(args.sessionId)
-    try {
-      await ctx.sessions.remove(managed.id, { force: true })
-    } finally {
-      ctx.snapshots.clear(managed.id)
-    }
-    return makeSuccess(
-      { session_id: managed.id, killed: true },
-      { startedAt: ctx.startedAt, now: ctx.now, session_id: managed.id },
-    )
-  },
 })
 
 /**
@@ -108,11 +94,9 @@ export const detachTool: AnyToolDefinition = defineTool({
   name: 'electron_detach',
   title: 'Detach from Electron app',
   description: [
-    'Disconnect from an attached or injected app without stopping it. A launch-owned session cannot detach',
-    'because its transport owns the process; this includes Playwright development launches and packaged',
-    'CDP launches. Use electron_stop for that case.',
-    'Returns: { ok, session_id, detached: true }. Errors: TRANSPORT_UNSUPPORTED (launch-owned session;',
-    'not retryable), NOT_RUNNING (no such session), BAD_ARGUMENT (multiple sessions).',
+    'Disconnect from an attached or injected app without stopping it. Launch-owned sessions cannot',
+    'detach — use electron_stop instead. Returns: { ok, session_id, detached: true }.',
+    'Errors: TRANSPORT_UNSUPPORTED (launch-owned session; not retryable), NOT_RUNNING, BAD_ARGUMENT.',
   ].join(' '),
   inputSchema: sessionOnly,
   operationType: 'command',

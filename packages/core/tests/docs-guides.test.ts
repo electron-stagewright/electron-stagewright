@@ -117,7 +117,7 @@ const TOOL_MENTION =
 /** The full set of real tool names: the live core manifest plus every first-party plugin. */
 async function collectKnownToolNames(): Promise<ReadonlySet<string>> {
   const known = new Set<string>()
-  const server = await createServer({ allowEval: true, logger: NOOP_LOGGER })
+  const server = await createServer({ toolProfile: 'full', allowEval: true, logger: NOOP_LOGGER })
   try {
     for (const entry of server.dispatcher.listManifest()) known.add(entry.name)
   } finally {
@@ -127,6 +127,7 @@ async function collectKnownToolNames(): Promise<ReadonlySet<string>> {
   // conditional surface through one real loaded plugin rather than treating its docs mention as
   // an unverified string literal.
   const pluginServer = await createServer({
+    toolProfile: 'full',
     allowEval: true,
     logger: NOOP_LOGGER,
     plugins: [tracePlugin],

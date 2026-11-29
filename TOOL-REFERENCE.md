@@ -2,17 +2,17 @@
 
 > Generated from the dispatcher manifest — do not edit by hand. Run `pnpm docs:tools` to regenerate.
 
-The server exposes 59 tools across 7 operation types. Tools marked with a "Requires `--allow-eval…`" label register only when the eval policy permits that target.
+The server exposes 52 tools across 7 operation types. Tools marked with a "Requires `--allow-eval…`" label register only when the eval policy permits that target.
 
 For the call sequence that checks a UI change end to end, see [Verify a desktop change](docs/guides/verify-desktop-change.md).
 
 ## Contents
 
-- [Command tools](#command-tools) (26)
+- [Command tools](#command-tools) (21)
 - [Dialog tools](#dialog-tools) (1)
 - [Eval tools](#eval-tools) (2)
 - [Logs tools](#logs-tools) (1)
-- [Query tools](#query-tools) (26)
+- [Query tools](#query-tools) (24)
 - [Screenshot tools](#screenshot-tools) (1)
 - [Window_info tools](#window_info-tools) (2)
 
@@ -22,7 +22,7 @@ For the call sequence that checks a UI change end to end, see [Verify a desktop 
 
 **Attach to running Electron app**
 
-Attach to an already-running Electron app exposing a CDP debug endpoint (use electron_discover_running to find one, or start the app with --remote-debugging-port). Provide port (+ optional loopback host) or a loopback cdpUrl; pid alone is not attachable over CDP but, when supplied alongside, lets stop escalate to SIGKILL. The CDP transport supports eval/read/observe and core interaction surfaces against the attached app. The selected CDP page is also the default snapshot/find surface; explicit iframe/webview surface targeting remains unavailable. Returns: { ok, session_id, transport, windows, capabilities }. Errors: TRANSPORT_UNSUPPORTED (no attach-capable transport), CDP_DISCONNECTED (endpoint unreachable; a dropped session reconnects on its next call; retryable), CDP_TIMEOUT (handshake/method timeout; retryable), BAD_ARGUMENT (missing target selector or non-loopback endpoint).
+Attach to a running Electron app exposing a loopback CDP endpoint (port + optional host, or cdpUrl; optional pid lets electron_stop escalate to SIGKILL). Returns: { ok, session_id, transport, windows, capabilities }. Errors: TRANSPORT_UNSUPPORTED, CDP_DISCONNECTED (retryable), CDP_TIMEOUT (retryable), BAD_ARGUMENT.
 
 - Operation: `command`
 
@@ -36,25 +36,9 @@ Attach to an already-running Electron app exposing a CDP debug endpoint (use ele
 
 ### `electron_check`
 
-**Check a checkbox or radio**
+**Check or uncheck a checkbox**
 
-Check the checkbox/radio identified by ref or selector (no-op if already checked). Options: force, timeoutMs. Returns: { ok, session_id, target, checked: true }. Errors: REF_NOT_FOUND / SELECTOR_NO_MATCH (carries similar_refs), ELEMENT_NOT_VISIBLE (retryable), ELEMENT_DISABLED, NOT_RUNNING, BAD_ARGUMENT.
-
-- Operation: `command`
-
-| Parameter | Type | Required | Description |
-| --- | --- | --- | --- |
-| `ref` | integer | no | Element ref from a snapshot (resolves to [data-sw-ref="N"]). Provide ref OR selector. |
-| `selector` | string | no | CSS selector. Provide ref OR selector, not both. |
-| `force` | boolean | no | Bypass actionability checks (visibility/enabled/stable). Default false. |
-| `timeoutMs` | integer | no | Actionability budget in ms (default 5000, clamped to 30000). |
-| `sessionId` | string | no | Target session id. Omit when a single session is running. |
-
-### `electron_clear_input`
-
-**Clear an input**
-
-Clear the value of the input/textarea identified by ref or selector (sets it to empty). Options: force, timeoutMs. Returns: { ok, session_id, target, cleared }. Errors: REF_NOT_FOUND / SELECTOR_NO_MATCH (carries similar_refs), ELEMENT_NOT_VISIBLE (retryable), ELEMENT_DISABLED, NOT_RUNNING, BAD_ARGUMENT.
+Check a checkbox/radio (checked: true, default) or uncheck a checkbox (checked: false); no-op if already in that state (radios cannot be unchecked). Options: force, timeoutMs. Returns: { ok, session_id, target, checked }. Errors: REF_NOT_FOUND / SELECTOR_NO_MATCH (similar_refs), ELEMENT_NOT_VISIBLE (retryable), ELEMENT_DISABLED, NOT_RUNNING, BAD_ARGUMENT.
 
 - Operation: `command`
 
@@ -62,6 +46,7 @@ Clear the value of the input/textarea identified by ref or selector (sets it to 
 | --- | --- | --- | --- |
 | `ref` | integer | no | Element ref from a snapshot (resolves to [data-sw-ref="N"]). Provide ref OR selector. |
 | `selector` | string | no | CSS selector. Provide ref OR selector, not both. |
+| `checked` | boolean | no | Target state: true to check (default), false to uncheck a checkbox. |
 | `force` | boolean | no | Bypass actionability checks (visibility/enabled/stable). Default false. |
 | `timeoutMs` | integer | no | Actionability budget in ms (default 5000, clamped to 30000). |
 | `sessionId` | string | no | Target session id. Omit when a single session is running. |
@@ -88,7 +73,7 @@ Click the element identified by ref (from a snapshot) or selector. Options: butt
 
 **Detach from Electron app**
 
-Disconnect from an attached or injected app without stopping it. A launch-owned session cannot detach because its transport owns the process; this includes Playwright development launches and packaged CDP launches. Use electron_stop for that case. Returns: { ok, session_id, detached: true }. Errors: TRANSPORT_UNSUPPORTED (launch-owned session; not retryable), NOT_RUNNING (no such session), BAD_ARGUMENT (multiple sessions).
+Disconnect from an attached or injected app without stopping it. Launch-owned sessions cannot detach — use electron_stop instead. Returns: { ok, session_id, detached: true }. Errors: TRANSPORT_UNSUPPORTED (launch-owned session; not retryable), NOT_RUNNING, BAD_ARGUMENT.
 
 - Operation: `command`
 
@@ -131,18 +116,6 @@ Simulate dropping OS files onto the element identified by ref or selector. Web D
 | `timeoutMs` | integer | no | Actionability budget in ms (default 5000, clamped to 30000). |
 | `sessionId` | string | no | Target session id. Omit when a single session is running. |
 
-### `electron_force_kill`
-
-**Force-kill Electron app**
-
-Forcefully kill a session (SIGKILL) and release it — the escape hatch when stop hangs. Pass sessionId to target a specific session. Returns: { ok, session_id, killed: true }. Errors: NOT_RUNNING (no such session; not retryable), BAD_ARGUMENT (multiple sessions live — pass sessionId).
-
-- Operation: `command`
-
-| Parameter | Type | Required | Description |
-| --- | --- | --- | --- |
-| `sessionId` | string | no | Target session id. Omit when a single session is running. |
-
 ### `electron_hover`
 
 **Hover an element**
@@ -174,9 +147,9 @@ Attach to a running Electron process that was NOT started with a debug flag, by 
 
 ### `electron_key`
 
-**Press a key or chord**
+**Press a key, chord, or sequence**
 
-Press a key or chord (e.g. 'Enter', 'Control+A', 'ArrowDown'). Focuses ref/selector first when given; otherwise presses against the active element. For editors, click the visible content area first; reserve force:true for offscreen inputs that truly accept focus. Options: force, timeoutMs, waitForFocusMs, requireEditable. Returns: { ok, session_id, key, focused }. Errors: SELECTOR_NO_MATCH / REF_NOT_FOUND (carries similar_refs), ELEMENT_NOT_VISIBLE (retryable), NO_FOCUSED_EDITABLE, NOT_RUNNING, BAD_ARGUMENT (ref+selector both).
+Press one key/chord (`key`, e.g. 'Enter', 'Control+A') or an ordered list (`keys`, e.g. ['Control+A', 'Delete']). Focuses ref/selector first when given; otherwise presses against the active element. Options: force, timeoutMs, waitForFocusMs, requireEditable (checked before first key). Returns: { ok, session_id, key?, keys?, focused }. Errors: SELECTOR_NO_MATCH / REF_NOT_FOUND (similar_refs), ELEMENT_NOT_VISIBLE (retryable), NO_FOCUSED_EDITABLE, NOT_RUNNING, BAD_ARGUMENT (key+keys both/neither or ref+selector both).
 
 - Operation: `command`
 
@@ -184,7 +157,8 @@ Press a key or chord (e.g. 'Enter', 'Control+A', 'ArrowDown'). Focuses ref/selec
 | --- | --- | --- | --- |
 | `ref` | integer | no | Element ref from a snapshot (resolves to [data-sw-ref="N"]). Provide ref OR selector. |
 | `selector` | string | no | CSS selector. Provide ref OR selector, not both. |
-| `key` | string | yes | Key or chord, e.g. 'Enter' or 'Control+A'. |
+| `key` | string | no | Single key or chord, e.g. 'Enter' or 'Control+A'. Mutually exclusive with keys. |
+| `keys` | string[] | no | Ordered keys/chords to press. Mutually exclusive with key. |
 | `force` | boolean | no | Bypass actionability checks (visibility/enabled/stable). Default false. |
 | `timeoutMs` | integer | no | Actionability budget in ms (default 5000, clamped to 30000). |
 | `waitForFocusMs` | integer | no | No target: wait up to this many ms for an editable element to take focus. |
@@ -195,7 +169,7 @@ Press a key or chord (e.g. 'Enter', 'Control+A', 'ArrowDown'). Focuses ref/selec
 
 **Type text as real keystrokes**
 
-Type text as real per-character keystrokes (fires keydown/keypress/input/keyup per char), unlike electron_type which sets the value directly. Focuses ref/selector first when given; otherwise types into the active element. For a code editor (Monaco / EditContext), the reliable path is electron_type_into_editor (it clicks the editor content area, e.g. '.monaco-editor .view-lines', then types into the focused editor) — do NOT target the hidden textarea, which modern editors ignore. force:true focuses an offscreen/aria-hidden input but a swallowed keystroke returns TYPE_NO_EFFECT. Options: force, timeoutMs, waitForFocusMs, requireEditable. Returns: { ok, session_id, typed, focused: { role, name, editable } | null } (where the keys went). Errors: SELECTOR_NO_MATCH / REF_NOT_FOUND (carries similar_refs), ELEMENT_NOT_VISIBLE (retryable), TYPE_NO_EFFECT (typing changed nothing — use electron_type_into_editor), NO_FOCUSED_EDITABLE, NOT_RUNNING, BAD_ARGUMENT.
+Type real per-character keystrokes into ref/selector or the active element. For code editors (Monaco/EditContext), use electron_type_into_editor instead of hidden textareas. Options: force, timeoutMs, waitForFocusMs, requireEditable. Returns: { ok, session_id, typed, focused: { role, name, editable } | null }. Errors: SELECTOR_NO_MATCH / REF_NOT_FOUND (similar_refs), ELEMENT_NOT_VISIBLE (retryable), TYPE_NO_EFFECT, NO_FOCUSED_EDITABLE, NOT_RUNNING, BAD_ARGUMENT.
 
 - Operation: `command`
 
@@ -214,7 +188,7 @@ Type text as real per-character keystrokes (fires keydown/keypress/input/keyup p
 
 **Launch Electron app**
 
-Launch an Electron app and start a driving session. Provide main (absolute path to the main-process entry) or executablePath. When the server has --app-root, a main launch uses the Electron installed in that project (runtime_source "project"); if the project has none it uses the server's Electron and says why in runtime_fallback. runtime:"server" always uses the server's, runtime:"project" requires the project's; an explicit executablePath takes precedence. Executable-only launches are treated as packaged apps and use a transport-owned, loopback CDP endpoint; main-based development launches use Playwright. A server started with --demo supplies its packaged demo entry when both are omitted. Returns: { ok, session_id, transport, windows, renderer_ready, runtime_source, runtime_fallback?, launch_mode, capabilities }. credentialStore defaults to "testing": macOS receives --use-mock-keychain and Linux receives --password-store=basic so OS credential prompts cannot wedge automation. Use credentialStore:"system" when assertions must verify genuine safeStorage sealing. Waits (up to readyTimeoutMs, default 5000) for the renderer DOM to finish its initial render, so a snapshot/find right after launch sees a populated app; renderer_ready:false means it was not confirmed in time (the session is still usable — retry the read, or wait_for_selector on an expected element). By default refuses a second launch while a session is live (pass allowMultiple: true to override). Errors: ALREADY_RUNNING (a session is live, or the concurrent-session cap is reached — stop one or pass allowMultiple; not retryable), ABSOLUTE_PATH_REQUIRED / FILE_NOT_FOUND (preflight; not retryable), BAD_ARGUMENT (neither main nor executablePath given; runtime:"project" without main when no executablePath is given, or without --app-root when resolving that runtime; a runtime-altering env var like NODE_OPTIONS; instrumentNative without main; or, when the server set --app-root, a main/executablePath/cwd outside that root), FUSES_BLOCK_LAUNCH (a main-based development launch selected a binary that disables the Node CLI inspect channel Playwright requires; not retryable — use executablePath without main for packaged CDP launch, attach over CDP, or use a compatible development build), ELECTRON_RUNTIME_MISSING (a main-based launch without executablePath found no downloaded Electron binary or no electron package for the server; not retryable — run install-electron with the server's npx --package list, pass executablePath, or use runtime:"project"), SINGLE_INSTANCE_LOCK (another app instance holds the lock; not retryable), LAUNCH_FAILED (the packaged app could not start or exited before a driveable renderer; not retryable), LAUNCH_TIMEOUT (first window did not appear, often a main process blocked on an OS prompt or dialog; retryable), TRANSPORT_UNSUPPORTED (no launch-capable transport).
+Launch an Electron app and start a session. Provide main (absolute main-process entry) or executablePath (packaged app, loopback CDP; --demo supplies a default entry). With --app-root, main launches prefer the project Electron (runtime: "project" | "server"). credentialStore defaults to "testing" (mock keychain); use "system" for real safeStorage. Waits up to readyTimeoutMs (default 5000) for initial render; single-instance by default (allowMultiple: true overrides). Returns: { ok, session_id, transport, windows, renderer_ready, runtime_source, runtime_fallback?, launch_mode, capabilities }. Errors: ALREADY_RUNNING, ABSOLUTE_PATH_REQUIRED, FILE_NOT_FOUND, BAD_ARGUMENT (missing entry, outside --app-root, denied launch arg/env, or instrumentNative without main), FUSES_BLOCK_LAUNCH, ELECTRON_RUNTIME_MISSING, SINGLE_INSTANCE_LOCK, LAUNCH_FAILED, LAUNCH_TIMEOUT (retryable), TRANSPORT_UNSUPPORTED.
 
 - Operation: `command`
 
@@ -231,25 +205,6 @@ Launch an Electron app and start a driving session. Provide main (absolute path 
 | `readyTimeoutMs` | integer | no | Max wait (ms) for the renderer DOM to finish its initial render before returning. Default 5000; 0 returns immediately with renderer_ready reflecting the instantaneous state. Capped at 60000 to stay under the dispatch timeout backstop. |
 | `allowMultiple` | boolean | no | Allow launching when a session already exists. Default false (single instance). |
 | `instrumentNative` | boolean | no | Wrap the app main entry with fixed hooks installed before it runs, so startup Tray state is readable/invokable (native_trays / native_tray_invoke) and startup notifications can be captured with beforeArm. Off by default; runs no agent code. Requires main; executablePath-only launches cannot be instrumented. Launch transport only. |
-
-### `electron_press_sequence`
-
-**Press a sequence of keys**
-
-Press each key in `keys`, in order (e.g. ['Control+A', 'Delete', 'Enter']). Focuses ref/selector first when given. For editors, click the visible content area first; reserve force:true for offscreen inputs that truly accept focus. Options: force, timeoutMs, waitForFocusMs, requireEditable (checked before the first key). Returns: { ok, session_id, keys, focused }. Errors: SELECTOR_NO_MATCH / REF_NOT_FOUND (carries similar_refs), ELEMENT_NOT_VISIBLE (retryable), NO_FOCUSED_EDITABLE, NOT_RUNNING, BAD_ARGUMENT (empty keys or ref+selector both).
-
-- Operation: `command`
-
-| Parameter | Type | Required | Description |
-| --- | --- | --- | --- |
-| `ref` | integer | no | Element ref from a snapshot (resolves to [data-sw-ref="N"]). Provide ref OR selector. |
-| `selector` | string | no | CSS selector. Provide ref OR selector, not both. |
-| `keys` | string[] | yes | Ordered keys/chords to press. |
-| `force` | boolean | no | Bypass actionability checks (visibility/enabled/stable). Default false. |
-| `timeoutMs` | integer | no | Actionability budget in ms (default 5000, clamped to 30000). |
-| `waitForFocusMs` | integer | no | No target: wait up to this many ms for an editable element to take focus. |
-| `requireEditable` | boolean | no | Fail with NO_FOCUSED_EDITABLE unless keys go to an editable element. |
-| `sessionId` | string | no | Target session id. Omit when a single session is running. |
 
 ### `electron_reload`
 
@@ -271,7 +226,7 @@ Reload the active window (or windowId, which also selects it) and wait, within r
 
 **Scroll the page or an element into view**
 
-Scroll: with ref/selector, centre that element into view; otherwise dispatch a wheel delta (dx/dy). Options: timeoutMs. Returns: { ok, session_id, target } (into-view) or { ok, session_id, dx, dy } (wheel). Errors: SELECTOR_NO_MATCH / REF_NOT_FOUND (no element matched the selector; carries similar_refs), NOT_RUNNING, BAD_ARGUMENT (ref+selector both).
+Scroll an element (ref/selector) into view, OR dispatch a wheel delta (dx/dy); provide one mode. Options: timeoutMs. Returns: { ok, session_id, target } (into-view) or { ok, session_id, dx, dy } (wheel). Errors: SELECTOR_NO_MATCH / REF_NOT_FOUND (similar_refs), NOT_RUNNING, BAD_ARGUMENT.
 
 - Operation: `command`
 
@@ -279,23 +234,8 @@ Scroll: with ref/selector, centre that element into view; otherwise dispatch a w
 | --- | --- | --- | --- |
 | `ref` | integer | no | Element ref from a snapshot (resolves to [data-sw-ref="N"]). Provide ref OR selector. |
 | `selector` | string | no | CSS selector. Provide ref OR selector, not both. |
-| `dx` | number | no | Horizontal wheel delta in CSS px (used when no ref/selector). |
-| `dy` | number | no | Vertical wheel delta in CSS px (used when no ref/selector). |
-| `timeoutMs` | integer | no | Actionability budget in ms (default 5000, clamped to 30000). |
-| `sessionId` | string | no | Target session id. Omit when a single session is running. |
-
-### `electron_scroll_into_view`
-
-**Scroll an element into view**
-
-Centre the element identified by ref or selector into the viewport. Options: timeoutMs. Returns: { ok, session_id, target }. Errors: SELECTOR_NO_MATCH / REF_NOT_FOUND (carries similar_refs), NOT_RUNNING, BAD_ARGUMENT (ref+selector both/neither).
-
-- Operation: `command`
-
-| Parameter | Type | Required | Description |
-| --- | --- | --- | --- |
-| `ref` | integer | no | Element ref from a snapshot (resolves to [data-sw-ref="N"]). Provide ref OR selector. |
-| `selector` | string | no | CSS selector. Provide ref OR selector, not both. |
+| `dx` | number | no | Horizontal wheel delta in CSS px (mutually exclusive with ref/selector). |
+| `dy` | number | no | Vertical wheel delta in CSS px (mutually exclusive with ref/selector). |
 | `timeoutMs` | integer | no | Actionability budget in ms (default 5000, clamped to 30000). |
 | `sessionId` | string | no | Target session id. Omit when a single session is running. |
 
@@ -352,14 +292,15 @@ Resize the active window (or windowId) to width x height, of the whole window or
 
 **Stop Electron app**
 
-Gracefully stop a session and release it. If the app ignores the close within timeoutMs (default 10s) the stop auto-escalates to SIGKILL, so the process is always reaped and never left orphaned; the response reports escalated: true when that happened. Pass sessionId to target a specific session. Returns: { ok, session_id, stopped: true, escalated }. Errors: NOT_RUNNING (no such session; not retryable), BAD_ARGUMENT (multiple sessions live — pass sessionId).
+Stop a session and release it. Defaults to graceful close, escalating to SIGKILL after timeoutMs (default 10s, reported as escalated: true). Pass force: true for immediate SIGKILL. Returns: { ok, session_id, stopped: true, escalated, forced }. Errors: NOT_RUNNING (no such session; not retryable), BAD_ARGUMENT (multiple sessions or force+timeoutMs).
 
 - Operation: `command`
 
 | Parameter | Type | Required | Description |
 | --- | --- | --- | --- |
 | `sessionId` | string | no | Target session id. Omit when a single session is running. |
-| `timeoutMs` | integer | no | Graceful-close budget in ms before escalating to SIGKILL. Defaults to 10000. |
+| `force` | boolean | no | Immediate SIGKILL without graceful close. Default false. |
+| `timeoutMs` | integer | no | Graceful-close budget in ms before SIGKILL escalation (default 10000). Invalid with force: true. |
 
 ### `electron_switch_surface`
 
@@ -378,22 +319,22 @@ Select a live renderer surface by the opaque id returned by electron_surfaces_li
 
 **Switch active Electron window**
 
-Select the active window by precedence targetId > windowTitle > index > default. The selection changes Stagewright's renderer target; it does not promise native OS foreground focus. Returns: { ok, session_id, active, active_window_id } on success. Errors: REF_NOT_FOUND (no window matched; not retryable), TRANSPORT_UNSUPPORTED (transport has no renderer window target; not retryable), NOT_RUNNING, BAD_ARGUMENT (multiple sessions).
+Select the active window by precedence windowId > windowTitle > windowIndex > default. Changes Stagewright's renderer target without promising native OS foreground focus. Returns: { ok, session_id, active, active_window_id }. Errors: REF_NOT_FOUND (no match; not retryable), TRANSPORT_UNSUPPORTED, NOT_RUNNING, BAD_ARGUMENT.
 
 - Operation: `command`
 
 | Parameter | Type | Required | Description |
 | --- | --- | --- | --- |
-| `targetId` | string | no | Transport window id (highest precedence). |
+| `windowId` | string | no | Transport window id (highest precedence). |
 | `windowTitle` | string | no | Exact window title (second precedence). |
-| `index` | integer | no | 0-based window index (third precedence). |
+| `windowIndex` | integer | no | 0-based window index (third precedence). |
 | `sessionId` | string | no | Target session id. Omit when a single session is running. |
 
 ### `electron_type`
 
 **Type text into an input**
 
-Set the value of the input/textarea identified by ref or selector (fires an input event). For a code editor (Monaco / EditContext, CodeMirror) use electron_type_into_editor — setting .value on an editor host does not update its model. Options: force, timeoutMs. Returns: { ok, session_id, target }. Errors: REF_NOT_FOUND / SELECTOR_NO_MATCH (carries similar_refs), ELEMENT_NOT_VISIBLE (retryable), ELEMENT_DISABLED, TYPE_NO_EFFECT (value did not change — wrong target), NOT_RUNNING, BAD_ARGUMENT.
+Set the value of an input/textarea (ref or selector; pass text: "" to clear). For code editors (Monaco/CodeMirror), use electron_type_into_editor (--tool-profile testing|full). Options: force, timeoutMs. Returns: { ok, session_id, target }. Errors: REF_NOT_FOUND / SELECTOR_NO_MATCH (similar_refs), ELEMENT_NOT_VISIBLE (retryable), ELEMENT_DISABLED, TYPE_NO_EFFECT, NOT_RUNNING, BAD_ARGUMENT.
 
 - Operation: `command`
 
@@ -401,7 +342,7 @@ Set the value of the input/textarea identified by ref or selector (fires an inpu
 | --- | --- | --- | --- |
 | `ref` | integer | no | Element ref from a snapshot (resolves to [data-sw-ref="N"]). Provide ref OR selector. |
 | `selector` | string | no | CSS selector. Provide ref OR selector, not both. |
-| `text` | string | yes | The text to set as the element value. |
+| `text` | string | yes | Text to set as the element value; pass "" to clear. |
 | `force` | boolean | no | Bypass actionability checks (visibility/enabled/stable). Default false. |
 | `timeoutMs` | integer | no | Actionability budget in ms (default 5000, clamped to 30000). |
 | `sessionId` | string | no | Target session id. Omit when a single session is running. |
@@ -410,7 +351,7 @@ Set the value of the input/textarea identified by ref or selector (fires an inpu
 
 **Type into a code editor**
 
-Type into a code editor (Monaco / EditContext, CodeMirror, contenteditable) the reliable way: click the editor's content area identified by ref or selector (e.g. '.monaco-editor .view-lines'), then type the text into the now-focused editor as real keystrokes. Use this instead of typing into an editor's hidden textarea, which modern EditContext editors ignore (returns TYPE_NO_EFFECT). Pass replace:true to REPLACE the editor contents: after the focusing click it selects all (Meta/Control+A, platform-aware) and types over the selection — no second click that would collapse the selection; with empty text it clears the editor (select-all + Delete). Editor auto-pairing caveat: real keystrokes trigger auto-closing of quotes/brackets, so typed source can gain debris like a trailing }') — type pairing-safe fragments, or use replace:true and include the full intended contents. Returns: { ok, session_id, target, typed, replaced }. Errors: REF_NOT_FOUND / SELECTOR_NO_MATCH (carries similar_refs), ELEMENT_NOT_VISIBLE (retryable), TYPE_NO_EFFECT, NOT_RUNNING, BAD_ARGUMENT.
+Click a code editor content area (ref/selector, e.g. ".monaco-editor .view-lines") and type real keystrokes into the focused editor (Monaco/EditContext, CodeMirror, contenteditable). Pass replace: true to select-all before typing (or clear when text is ""). Caveat: real keystrokes trigger editor auto-pairing of quotes/brackets, so type pairing-safe fragments or pass replace: true with full text. Returns: { ok, session_id, target, typed, replaced }. Errors: REF_NOT_FOUND / SELECTOR_NO_MATCH (similar_refs), ELEMENT_NOT_VISIBLE (retryable), TYPE_NO_EFFECT, NOT_RUNNING, BAD_ARGUMENT.
 
 - Operation: `command`
 
@@ -423,29 +364,13 @@ Type into a code editor (Monaco / EditContext, CodeMirror, contenteditable) the 
 | `timeoutMs` | integer | no | Actionability budget in ms (default 5000, clamped to 30000). |
 | `sessionId` | string | no | Target session id. Omit when a single session is running. |
 
-### `electron_uncheck`
-
-**Uncheck a checkbox**
-
-Uncheck the checkbox identified by ref or selector (no-op if already unchecked). Options: force, timeoutMs. Returns: { ok, session_id, target, checked: false }. Errors: REF_NOT_FOUND / SELECTOR_NO_MATCH (carries similar_refs), ELEMENT_NOT_VISIBLE (retryable), ELEMENT_DISABLED, NOT_RUNNING, BAD_ARGUMENT.
-
-- Operation: `command`
-
-| Parameter | Type | Required | Description |
-| --- | --- | --- | --- |
-| `ref` | integer | no | Element ref from a snapshot (resolves to [data-sw-ref="N"]). Provide ref OR selector. |
-| `selector` | string | no | CSS selector. Provide ref OR selector, not both. |
-| `force` | boolean | no | Bypass actionability checks (visibility/enabled/stable). Default false. |
-| `timeoutMs` | integer | no | Actionability budget in ms (default 5000, clamped to 30000). |
-| `sessionId` | string | no | Target session id. Omit when a single session is running. |
-
 ## Dialog tools
 
 ### `electron_dialog_handler`
 
 **Handle native dialogs**
 
-Arm the auto-responder for native JS dialogs (alert/confirm/prompt/beforeunload) and read which dialogs fired. Dialogs block the renderer, so the policy is applied automatically the instant one appears. Arming args (all optional): action (accept|dismiss — the default for every dialog), perType (per-kind overrides, e.g. {"confirm":"accept","beforeunload":"dismiss"}, falls back to action), promptText (text submitted to prompt() when it is accepted), oneShot (apply to exactly the next dialog, then revert to dismiss). With NO arming args the call is inspect-only and leaves the policy unchanged. Read args (all optional): type (one or more kinds to include), since (epoch ms), limit (max events, default 50, max 200 — most recent kept), clear (flush the whole buffer after reading). Until armed, the default policy is dismiss, so dialogs never hang the app. Returns: { ok, session_id, policy, entries: [{ type, message, action, defaultValue?, promptText?, timestamp, windowId? }], count, overflowed }. overflowed counts dropped events across the whole buffer, not just the returned (type/since/limit-filtered) subset. Errors: NOT_RUNNING, BAD_ARGUMENT (promptText without an accepting prompt policy, or oneShot without a policy to arm).
+Arm the auto-responder for native JS dialogs (alert/confirm/prompt/beforeunload; default dismiss) and/or read observed dialogs. Pass action/perType/promptText/oneShot to arm; omit them to inspect. Read filters: type, since, limit (default 50, max 200), clear. Returns: { ok, session_id, policy, entries, count, overflowed }. Errors: NOT_RUNNING, BAD_ARGUMENT (promptText without accepting prompt, or oneShot without a policy).
 
 - Operation: `dialog`
 
@@ -497,7 +422,7 @@ Evaluate JavaScript in the focused renderer and return the returned/awaited valu
 
 **Read console logs**
 
-Read the captured renderer console output for the session, newest-relevant entries last. Filters (all optional, ANDed): type (one or more of log/info/warning/error/debug/...), match (a regular expression the text must match), since (epoch ms — only entries at/after it), limit (max entries, default 200, max 1000 — the most recent are kept). Returns: { ok, session_id, entries: [{ type, text, timestamp, windowId?, location? }], count, overflowed }. overflowed is the number of older entries the buffer dropped. Errors: NOT_RUNNING, BAD_ARGUMENT (invalid regex, or multiple sessions).
+Read captured renderer console entries (newest last). Filters: type, match (regex), since (epoch ms), limit (default 200, max 1000). Returns: { ok, session_id, entries: [{ type, text, timestamp, windowId?, location? }], count, overflowed }. Errors: NOT_RUNNING, BAD_ARGUMENT.
 
 - Operation: `logs`
 
@@ -510,25 +435,6 @@ Read the captured renderer console output for the session, newest-relevant entri
 | `sessionId` | string | no | Target session id. Omit when a single session is running. |
 
 ## Query tools
-
-### `electron_assert_pattern`
-
-**Assert a text or attribute pattern**
-
-Validate, in a single check (no polling), that an element's text or a named attribute matches a pattern. Target by ref or selector. With `attribute` set, reads that attribute; otherwise reads the element's trimmed text. Provide exactly one of: equals, contains, matches_regex. Optional flags (any of i, m, s, u) apply to matches_regex; g and y are rejected as stateful. Returns: { ok, session_id, matched, actual }. Errors: EXPECTATION_FAILED (element found but its value did not match the pattern — details carry expected + actual; a missing attribute reads as actual: null), SELECTOR_NO_MATCH (no element matched — this is one-shot, so a missing element is a precondition failure, not a retry; carries similar_refs), REF_NOT_FOUND (stale ref), TRANSPORT_UNSUPPORTED, NOT_RUNNING, BAD_ARGUMENT (no/multiple predicates, invalid regex or flags, or ref+selector both/neither).
-
-- Operation: `query`
-
-| Parameter | Type | Required | Description |
-| --- | --- | --- | --- |
-| `ref` | integer | no | Element ref from a snapshot (resolves to [data-sw-ref="N"]). Provide ref OR selector. |
-| `selector` | string | no | CSS selector. Provide ref OR selector, not both. |
-| `attribute` | string | no | Attribute name to read (e.g. "value", "aria-label"). Omit to read text. |
-| `equals` | string | no | The value must equal this exactly. |
-| `contains` | string | no | The value must contain this substring. |
-| `matches_regex` | string | no | The value must match this JavaScript regular expression. |
-| `flags` | string | no | Optional regex flags (any of i, m, s, u) applied to the regex predicate; g and y are rejected as stateful. Only valid alongside a regex predicate. |
-| `sessionId` | string | no | Target session id. Omit when a single session is running. |
 
 ### `electron_discover_running`
 
@@ -586,7 +492,7 @@ Return whether the element identified by ref or selector is present in the DOM. 
 
 **Expect a match count**
 
-Assert how many elements match, polling until the count satisfies the predicate or timeoutMs elapses. Target EITHER by selector (counts querySelectorAll; visible:true counts visible only, visible:false counts hidden only) OR by accessibility role/name filters (role, name_contains, name_exact, visible, enabled, interactive). Provide at least one of equals, min, max. Returns: { ok, session_id, matched, actual }. Errors: EXPECTATION_FAILED (count predicate not met within timeoutMs — details carry expected + actual; retryable), TRANSPORT_UNSUPPORTED, NOT_RUNNING, BAD_ARGUMENT (no count predicate, or selector mixed with role filters).
+Assert element match count satisfies equals/min/max, polling until timeoutMs. Target by CSS selector (+ optional visible filter) OR accessibility filters (role, name_contains, name_exact, visible, enabled, interactive). Returns: { ok, session_id, matched, actual }. Errors: EXPECTATION_FAILED (expected + actual; retryable), TRANSPORT_UNSUPPORTED, NOT_RUNNING, BAD_ARGUMENT.
 
 - Operation: `query`
 
@@ -609,7 +515,7 @@ Assert how many elements match, polling until the count satisfies the predicate 
 
 **Expect an element state**
 
-Assert the element identified by ref or selector matches the given state flags (any of visible, enabled, disabled, checked, selected, expanded, pressed, focused, readonly, required, invalid, busy), evaluated atomically and polled until they hold or timeoutMs elapses. Returns: { ok, session_id, matched, state }. Errors: EXPECTATION_FAILED (state not reached within timeoutMs — details carry expected + the last observed actual state; retryable), REF_NOT_FOUND (stale ref; carries similar_refs), TRANSPORT_UNSUPPORTED, NOT_RUNNING, BAD_ARGUMENT (invalid selector, no state flags, or ref+selector both/neither).
+Assert ref or selector atomically matches all given state flags (e.g. { visible: true, enabled: true }), polling until timeoutMs. Returns: { ok, session_id, matched, state }. Errors: EXPECTATION_FAILED (expected + actual; retryable), REF_NOT_FOUND (similar_refs), TRANSPORT_UNSUPPORTED, NOT_RUNNING, BAD_ARGUMENT.
 
 - Operation: `query`
 
@@ -623,9 +529,9 @@ Assert the element identified by ref or selector matches the given state flags (
 
 ### `electron_expect_text`
 
-**Expect element text**
+**Expect element text or attribute**
 
-Assert the text of the element identified by ref or selector matches a predicate, polling until it holds or timeoutMs elapses. Provide exactly one of: equals, contains, regex, not_equals, not_contains. Optional flags (any of i, m, s, u) apply to regex; g and y are rejected as stateful. Returns: { ok, session_id, matched, actual }. Errors: EXPECTATION_FAILED (predicate not met within timeoutMs — details carry expected + actual; retryable), REF_NOT_FOUND (stale ref; carries similar_refs), TRANSPORT_UNSUPPORTED, NOT_RUNNING, BAD_ARGUMENT (no/multiple predicates, invalid regex or flags, or ref+selector both/neither).
+Assert an element text (or named `attribute`) matches a predicate, polling until timeoutMs (0 = one-shot). Provide exactly one of: equals, contains, regex, not_equals, not_contains; optional flags (i/m/s/u) for regex. Returns: { ok, session_id, matched, actual }. Errors: EXPECTATION_FAILED (expected + actual; retryable), SELECTOR_NO_MATCH (missing target on timeoutMs: 0; similar_refs), REF_NOT_FOUND (stale ref; similar_refs), TRANSPORT_UNSUPPORTED, NOT_RUNNING, BAD_ARGUMENT.
 
 - Operation: `query`
 
@@ -633,6 +539,7 @@ Assert the text of the element identified by ref or selector matches a predicate
 | --- | --- | --- | --- |
 | `ref` | integer | no | Element ref from a snapshot (resolves to [data-sw-ref="N"]). Provide ref OR selector. |
 | `selector` | string | no | CSS selector. Provide ref OR selector, not both. |
+| `attribute` | string | no | HTML/ARIA attribute name via getAttribute() (e.g. "aria-label"). Omit for displayed text; use expect_value/expect_state for live form state. |
 | `equals` | string | no | The text must equal this exactly. |
 | `contains` | string | no | The text must contain this substring. |
 | `regex` | string | no | The text must match this JavaScript regular expression. |
@@ -646,14 +553,14 @@ Assert the text of the element identified by ref or selector matches a predicate
 
 **Expect the window URL**
 
-Assert the active window's URL (location.href) satisfies a predicate, polling until it does or timeoutMs elapses. Provide exactly one of: contains (substring) or matches (JavaScript regex). Optional flags (any of i, m, s, u) apply to matches; g and y are rejected as stateful. Returns: { ok, session_id, matched, actual }. Errors: EXPECTATION_FAILED (URL did not match within timeoutMs — details carry expected + actual; retryable), TRANSPORT_UNSUPPORTED, NOT_RUNNING, BAD_ARGUMENT (no/both predicates, or invalid regex or flags).
+Assert the active window's URL (location.href) satisfies contains or regex, polling until timeoutMs. Optional flags (i/m/s/u) apply to regex; g and y are rejected as stateful. Returns: { ok, session_id, matched, actual }. Errors: EXPECTATION_FAILED (expected + actual; retryable), TRANSPORT_UNSUPPORTED, NOT_RUNNING, BAD_ARGUMENT.
 
 - Operation: `query`
 
 | Parameter | Type | Required | Description |
 | --- | --- | --- | --- |
 | `contains` | string | no | The URL must contain this substring. |
-| `matches` | string | no | The URL must match this JavaScript regular expression. |
+| `regex` | string | no | The URL must match this JavaScript regular expression. |
 | `flags` | string | no | Optional regex flags (any of i, m, s, u) applied to the regex predicate; g and y are rejected as stateful. Only valid alongside a regex predicate. |
 | `timeoutMs` | integer | no | Max poll time in ms before EXPECTATION_FAILED (default 5000, clamped to 60000). 0 = check once. |
 | `sessionId` | string | no | Target session id. Omit when a single session is running. |
@@ -662,7 +569,7 @@ Assert the active window's URL (location.href) satisfies a predicate, polling un
 
 **Expect form control value**
 
-Assert the value of the element identified by ref or selector matches a predicate, polling until it holds or timeoutMs elapses. Provide exactly one of: equals, contains, regex, not_equals, not_contains. Optional flags (any of i, m, s, u) apply to regex; g and y are rejected as stateful. Returns: { ok, session_id, matched, actual }. Errors: EXPECTATION_FAILED (predicate not met within timeoutMs — details carry expected + actual; retryable), REF_NOT_FOUND (stale ref; carries similar_refs), TRANSPORT_UNSUPPORTED, NOT_RUNNING, BAD_ARGUMENT (no/multiple predicates, invalid regex or flags, or ref+selector both/neither).
+Assert a form control .value matches a predicate, polling until timeoutMs (0 = one-shot). Provide exactly one of: equals, contains, regex, not_equals, not_contains; optional flags (i/m/s/u) for regex. Returns: { ok, session_id, matched, actual }. Errors: EXPECTATION_FAILED (expected + actual; retryable), SELECTOR_NO_MATCH (missing target on timeoutMs: 0; similar_refs), REF_NOT_FOUND (stale ref; similar_refs), TRANSPORT_UNSUPPORTED, NOT_RUNNING, BAD_ARGUMENT.
 
 - Operation: `query`
 
@@ -679,26 +586,11 @@ Assert the value of the element identified by ref or selector matches a predicat
 | `timeoutMs` | integer | no | Max poll time in ms before EXPECTATION_FAILED (default 5000, clamped to 60000). 0 = check once. |
 | `sessionId` | string | no | Target session id. Omit when a single session is running. |
 
-### `electron_expect_visible`
-
-**Expect an element visible**
-
-Assert the element identified by ref or selector is visible, polling until it is or timeoutMs elapses. Visible means attached, laid out, and not visibility:hidden. Returns: { ok, session_id, matched }. Errors: EXPECTATION_FAILED (not visible within timeoutMs; retryable), REF_NOT_FOUND (stale ref; carries similar_refs), TRANSPORT_UNSUPPORTED, NOT_RUNNING, BAD_ARGUMENT (invalid selector, or ref+selector both/neither).
-
-- Operation: `query`
-
-| Parameter | Type | Required | Description |
-| --- | --- | --- | --- |
-| `ref` | integer | no | Element ref from a snapshot (resolves to [data-sw-ref="N"]). Provide ref OR selector. |
-| `selector` | string | no | CSS selector. Provide ref OR selector, not both. |
-| `timeoutMs` | integer | no | Max poll time in ms before EXPECTATION_FAILED (default 5000, clamped to 60000). 0 = check once. |
-| `sessionId` | string | no | Target session id. Omit when a single session is running. |
-
 ### `electron_find`
 
 **Find elements by role and name**
 
-Find elements in the renderer by accessibility role + name + state — no CSS selectors. Filters: role (exact), name_contains, name_exact, visible, enabled, interactive; limit caps the matches returned (count still reports the true total). Returns: { ok, surface_id, matches: [{ ref, role, name, bbox }], count, truncated, renderer_reloaded }. A ref may be null for non-interactive landmarks. On zero matches, hints may explain why: similar_names, without_state_filters, other_roles, roles_present, text_matches (text content, not accessible name, with a selector for electron_get_text / electron_exists) and next_actions. Errors: NOT_RUNNING (no session — call electron_launch first; not retryable), BAD_ARGUMENT (multiple sessions live — pass sessionId).
+Find elements by accessibility role, name_contains/name_exact, visible, enabled, or interactive (no CSS selectors); optional limit caps results while count reports the full total. Returns: { ok, surface_id, matches: [{ ref, role, name, bbox }], count, truncated, renderer_reloaded } (plus diagnostic hints on zero matches). Errors: NOT_RUNNING, BAD_ARGUMENT.
 
 - Operation: `query`
 
@@ -815,7 +707,7 @@ Return the .value of the input/textarea/select identified by ref or selector (nu
 
 **Electron app info**
 
-Report the running Electron app environment: runtime versions (electron/node/chrome/v8), app name/version/paths, packaged flag, code-signature status (verified for packaged macOS apps; "unknown" for unpackaged/dev apps, "unsupported" off macOS), the active transport, and its capability matrix. Pass sessionId to target a specific session when several are running. Versions and app fields are null when the transport cannot evaluate in the main process (CDP sessions). Returns: { ok, session_id, transport, versions, app, signature, capabilities }. Errors: NOT_RUNNING (no session — call electron_launch first; not retryable), BAD_ARGUMENT (multiple sessions live — pass sessionId; not retryable).
+Report runtime versions (electron/node/chrome/v8), app paths, packaged flag, macOS code-signature status, active transport, and capabilities (versions/app are null on CDP without main eval). Returns: { ok, session_id, transport, versions, app, signature, capabilities }. Errors: NOT_RUNNING (not retryable), BAD_ARGUMENT (multiple sessions live — pass sessionId).
 
 - Operation: `query`
 
@@ -827,7 +719,7 @@ Report the running Electron app environment: runtime versions (electron/node/chr
 
 **Snapshot renderer accessibility tree**
 
-Capture the selected renderer surface accessibility tree: interactive elements (and landmarks) with role, name, state, bbox, and a stable ref. Pass since:"last" for only what changed since the previous snapshot (added/removed/changed + ref_map), interactiveOnly to drop landmarks, maxEntries to cap, root to return one subtree. format:"text" returns a compact one-line-per-entry rendering instead of JSON (5-10x fewer tokens): `[ref] role "name" value=… flags`, ~ marks recently-changed, [-] marks landmarks. Diffs default to a compact encoding (changed fields only; diffFormat:"full" restores complete prev/curr entries) and accept budgetTokens for server-side truncation that keeps interactive entries first. Each response carries renderer_reloaded so stale refs are detectable (P10). Refs are tagged on the DOM (data-sw-ref) so later interaction tools can act by ref. Closed shadow roots are opaque unless the app opts in: push each root onto window.__stagewright_closedShadowRoots at attachShadow time (or implement window.__stagewright_inspectShadow); their entries carry state.shadow_closed: true. Returns: { ok, surface_id, kind: "full" | "diff", snapshot?, diff?, snapshot_text?, diff_text?, diff_format?, renderer_reloaded, truncated }. Errors: NOT_RUNNING (no session — call electron_launch first; not retryable), BAD_ARGUMENT (multiple sessions live — pass sessionId; bad root), REF_NOT_FOUND / SELECTOR_NO_MATCH (root missing).
+Capture the active renderer accessibility tree with stable DOM refs (`data-sw-ref`). Use format: "text" for compact one-line entries (5-10x fewer tokens), since: "last" for deltas (with optional diffFormat and budgetTokens), interactiveOnly to drop landmarks, root to scope, and maxEntries to cap. Reports renderer_reloaded so stale refs are detectable. Returns: { ok, surface_id, kind: "full" | "diff", snapshot?, diff?, snapshot_text?, diff_text?, diff_format?, renderer_reloaded, truncated }. Errors: NOT_RUNNING, BAD_ARGUMENT, REF_NOT_FOUND / SELECTOR_NO_MATCH (root missing).
 
 - Operation: `query`
 
@@ -846,7 +738,7 @@ Capture the selected renderer surface accessibility tree: interactive elements (
 
 **Electron Stagewright status**
 
-Return compact orientation for this server: version, start time, uptime, the last stable failure not tied to a live session, active-session count, and each live session's transport, renderer readiness, selected surface, last stable error code, and non-default dialog policy. It never returns arguments, paths, window arrays, logs, stack traces, dialog entries, prompt text, or plugin payloads. Use electron_windows_list, electron_surfaces_list, or the relevant plugin tool for detailed state. Returns: { ok, server: { version, started_at, uptime_ms, last_error? }, active_sessions, sessions }. Errors: none.
+Return compact server orientation: version, started_at, uptime_ms, last_error (server-level failure breadcrumb), active_sessions, and per-session transport/readiness/surface/last_error/dialog policy. Never returns arguments, paths, logs, stack traces, dialog entries, or prompt text. Returns: { ok, server: { version, started_at, uptime_ms, last_error? }, active_sessions, sessions }. Errors: none.
 
 - Operation: `query`
 
@@ -885,7 +777,7 @@ Wait until a named DOM event (e.g. "transitionend", "load", a custom event) fire
 
 **Wait for a selector state**
 
-Wait until the element identified by ref or selector reaches state: attached (in the DOM), visible (laid out + not visibility:hidden), hidden (absent or not visible), or detached (removed). Default state: visible. For an intentionally offscreen / aria-hidden element (e.g. a code editor's hidden textarea like Monaco), wait for state:'attached' — state:'visible' will time out because the element is never laid out. Returns: { ok, session_id, matched, state }. Errors: WAIT_TIMEOUT (condition not met within timeoutMs; retryable — for offscreen editor inputs use state:'attached'), REF_NOT_FOUND (stale ref; carries similar_refs), RENDERER_NAVIGATED, TRANSPORT_UNSUPPORTED, NOT_RUNNING, BAD_ARGUMENT (invalid selector, or ref+selector both/neither).
+Wait until ref or selector reaches state: attached, visible (default), hidden, or detached. Use state: 'attached' for offscreen/aria-hidden editor inputs. Returns: { ok, session_id, matched, state }. Errors: WAIT_TIMEOUT (retryable), REF_NOT_FOUND (similar_refs), RENDERER_NAVIGATED, TRANSPORT_UNSUPPORTED, NOT_RUNNING, BAD_ARGUMENT.
 
 - Operation: `query`
 
@@ -901,7 +793,7 @@ Wait until the element identified by ref or selector reaches state: attached (in
 
 **Wait for an element state**
 
-Wait until the element identified by ref or selector matches the given state flags (any of visible, enabled, disabled, checked, selected, expanded, pressed, focused, readonly, required, invalid, busy), evaluated atomically. Returns: { ok, session_id, matched, state }. Errors: WAIT_TIMEOUT (state not reached within timeoutMs — details.last_state shows the last observed state; retryable), REF_NOT_FOUND (stale ref; carries similar_refs), TRANSPORT_UNSUPPORTED, NOT_RUNNING, BAD_ARGUMENT (invalid selector, no state flags, or ref+selector both/neither).
+Wait until ref or selector atomically matches all given state flags (visible, enabled, disabled, checked, selected, expanded, pressed, focused, readonly, required, invalid, busy). Returns: { ok, session_id, matched, state }. Errors: WAIT_TIMEOUT (last_state; retryable), REF_NOT_FOUND (similar_refs), TRANSPORT_UNSUPPORTED, NOT_RUNNING, BAD_ARGUMENT.
 
 - Operation: `query`
 
@@ -919,7 +811,7 @@ Wait until the element identified by ref or selector matches the given state fla
 
 **Capture a screenshot**
 
-Capture a screenshot to an image file and return its path (the image is written on the server host; the bytes are NOT returned inline). With ref/selector, captures just that element; otherwise the targeted window (windowId > windowTitle > windowIndex, default the active window) with optional fullPage or clip. Options: format (png|jpeg), quality (jpeg), path (absolute file) or dir (absolute directory, generated filename). With neither, writes to the server --screenshot-dir if configured, else the OS temp dir — pass dir or set --screenshot-dir for a stable, retrievable artifact location. Before capturing it waits settleMs (optional), then for the active window to paint a new frame (waitForFrame, default true). Returns: { ok, session_id, path, bytes, format, width?, height?, content_sha256, same_as_previous (same bytes as the last capture of this target), overwrote (path existed; a viewer may show a cached copy), frame_waited }. When portable delivery is available, artifact metadata and an MCP resource_link let the client read the generated bytes before expires_at; otherwise artifact_unavailable explains the limit. Errors: ABSOLUTE_PATH_REQUIRED (relative path), REF_NOT_FOUND (no such window), SELECTOR_NO_MATCH (element not found), SURFACE_UNSUPPORTED (iframe element crops are not window-relative), NOT_RUNNING, BAD_ARGUMENT (invalid selector/options), RENDERER_NAVIGATED (the page was navigating).
+Capture a window or element (ref/selector) screenshot to disk (bytes are not returned inline). Window targeting: windowId > windowTitle > windowIndex (default active), with optional fullPage or clip. Output: absolute path, absolute dir, server --screenshot-dir, or OS temp dir; supports format (png|jpeg), quality, settleMs, and waitForFrame (default true). May attach portable artifact + MCP resource_link. Returns: { ok, session_id, path, bytes, format, width?, height?, content_sha256, same_as_previous, overwrote, frame_waited }. Errors: ABSOLUTE_PATH_REQUIRED, REF_NOT_FOUND, SELECTOR_NO_MATCH, SURFACE_UNSUPPORTED, NOT_RUNNING, BAD_ARGUMENT, RENDERER_NAVIGATED.
 
 - Operation: `screenshot`
 

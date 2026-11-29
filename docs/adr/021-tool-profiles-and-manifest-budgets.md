@@ -196,3 +196,30 @@ The restart hint for a direct call to a tool the profile excludes follows the sa
 Caller-supplied tool sets receive no profile recommendation. A direct call to a tool of an unloaded
 first-party plugin now gets the same kind of restart hint as an excluded profile tool. Profile
 membership, plugin loading and `tools/list` are unchanged, so no manifest variant moves.
+
+## Status update (2026-11-29): Consolidated core surface and `essential` default
+
+Seven redundant core tools were consolidated into existing primitives (`electron_force_kill` into
+`electron_stop({ force })`, `electron_uncheck` into `electron_check({ checked })`,
+`electron_scroll_into_view` into `electron_scroll`, `electron_press_sequence` into
+`electron_key({ keys })`, `electron_clear_input` into `electron_type({ text: "" })`,
+`electron_assert_pattern` into `electron_expect_text({ attribute?, timeoutMs: 0 })`, and
+`electron_expect_visible` into `electron_expect_state({ state: { visible: true } })`), parameter
+naming was unified (`windowId`/`windowIndex` on `electron_switch_window`, `regex` on
+`electron_expect_url`), and verbose core tool descriptions were tightened while preserving inline
+`Returns:` and `Errors:` guidance.
+
+With those savings, `essential` now includes `electron_attach`, `electron_detach`,
+`electron_windows_list`, `electron_switch_window`, `electron_screenshot`, `electron_console_logs`,
+and `electron_dialog_handler` (30 tools, 10,897 BPE — below the 12,000 BPE ceiling) and is promoted
+to the default core profile (`DEFAULT_TOOL_PROFILE = 'essential'`). Operators who need the complete
+core catalog opt in via `--tool-profile full`.
+
+| Variant          | Tools | BPE after |
+| ---------------- | ----: | --------: |
+| `essential-safe` |    30 |    10,897 |
+| `essential-eval` |    32 |    11,590 |
+| `testing-safe`   |    47 |    15,899 |
+| `debug-safe`     |    44 |    14,321 |
+| `core-safe`      |    50 |    16,550 |
+| `core-eval`      |    52 |    17,243 |

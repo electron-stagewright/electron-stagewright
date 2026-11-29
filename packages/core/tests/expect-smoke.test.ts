@@ -38,7 +38,7 @@ afterAll(async () => {
 
 describe('expect smoke (real Electron)', () => {
   it.skipIf(!RUN_E2E)(
-    'resolves text / visible / state / count / assert_pattern against a live renderer',
+    'resolves text / state / count / attribute one-shot against a live renderer',
     async () => {
       const transports = new TransportRegistry({ transports: [new PlaywrightElectronTransport()] })
       const dispatcher = new Dispatcher({ sessions, transports })
@@ -54,9 +54,10 @@ describe('expect smoke (real Electron)', () => {
       })
       expect(text.ok).toBe(true)
 
-      const visible = await dispatcher.dispatch('electron_expect_visible', {
+      const visible = await dispatcher.dispatch('electron_expect_state', {
         sessionId,
         selector: '#ping',
+        state: { visible: true },
       })
       expect(visible.ok).toBe(true)
 
@@ -84,12 +85,13 @@ describe('expect smoke (real Electron)', () => {
       })
       expect(countRole.ok).toBe(true)
 
-      const pattern = await dispatcher.dispatch('electron_assert_pattern', {
+      const oneShot = await dispatcher.dispatch('electron_expect_text', {
         sessionId,
         selector: 'h1',
         contains: 'fixture',
+        timeoutMs: 0,
       })
-      expect(pattern.ok).toBe(true)
+      expect(oneShot.ok).toBe(true)
 
       const stopped = await dispatcher.dispatch('electron_stop', { sessionId })
       expect(stopped.ok).toBe(true)

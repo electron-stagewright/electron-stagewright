@@ -132,10 +132,11 @@ async function main(): Promise<void> {
     )
 
     // 5. One-shot pattern assertion + a composite state check on the checkbox.
-    await call(client, 'electron_assert_pattern', {
+    await call(client, 'electron_expect_text', {
       sessionId,
       selector: '#status',
-      matches_regex: '^Hello, .+! Plan: .+\\.$',
+      regex: '^Hello, .+! Plan: .+\\.$',
+      timeoutMs: 0,
     })
     await call(client, 'electron_expect_state', {
       sessionId,

@@ -24,6 +24,7 @@ import { registerAgentResources } from '../resources/index.js'
 import { ArtifactStore, registerArtifactResources } from '../resources/artifacts.js'
 import { EvidenceMcpServer } from './evidence-mcp-server.js'
 import {
+  DEFAULT_TOOL_PROFILE,
   DEFAULT_TOOLS,
   excludedCoreToolProfileHints,
   resolveCoreToolProfile,
@@ -61,12 +62,12 @@ export interface CreateServerOptions {
   readonly logger?: Logger
   /** Level for the default logger when no `logger` is supplied. Defaults to `info`. */
   readonly logLevel?: LogLevel
-  /** Tools to register. Defaults to the full core tool surface exported by DEFAULT_TOOLS. */
+  /** Tools to register. Defaults to the core tools selected by {@link CreateServerOptions.toolProfile} (`essential` by default). */
   readonly tools?: Iterable<AnyToolDefinition>
   /**
-   * Explicit core-tool profile. Defaults to `full`, preserving the historical default tool surface.
-   * Eval-gated tools and explicitly loaded plugins compose with this profile independently. Cannot be
-   * combined with {@link CreateServerOptions.tools}, whose caller-supplied collection is authoritative.
+   * Explicit core-tool profile. Defaults to `essential`. Eval-gated tools and explicitly loaded
+   * plugins compose with this profile independently. Cannot be combined with
+   * {@link CreateServerOptions.tools}, whose caller-supplied collection is authoritative.
    */
   readonly toolProfile?: ToolProfile
   /**
@@ -151,7 +152,7 @@ export async function createServer(opts: CreateServerOptions = {}): Promise<Stag
   if (opts.tools !== undefined && opts.toolProfile !== undefined) {
     throw new Error('createServer options "tools" and "toolProfile" are mutually exclusive.')
   }
-  const toolProfile = opts.toolProfile ?? 'full'
+  const toolProfile = opts.toolProfile ?? DEFAULT_TOOL_PROFILE
   const coreTools = [...(opts.tools ?? resolveCoreToolProfile(DEFAULT_TOOLS, toolProfile))]
   const logger = opts.logger ?? new StderrLogger({ level: opts.logLevel ?? 'info' })
   const sessions = new SessionManager()
@@ -265,8 +266,14 @@ export async function createServer(opts: CreateServerOptions = {}): Promise<Stag
         '`code` (not the prose `error`); `retryable` says whether retrying may help and `next_actions`',
         'suggests the recovery call. Start a session with electron_launch (or electron_attach), then',
         'thread the returned `session_id` through every later call, and end it with electron_stop.',
-        'Read state with electron_snapshot / electron_find and assert with the expect_* family. The',
-        'electron_eval_* tools appear only when the eval policy permits their target: --allow-eval',
+        'Read state with electron_snapshot({ format: "text" }) (compact, far fewer tokens than JSON;',
+        'pass since: "last" for deltas) or electron_find, and assert with the expect_* family.',
+        ...(opts.tools === undefined && toolProfile !== 'full'
+          ? [
+              `Active core tool profile: ${toolProfile} (--tool-profile testing|debug|full widens it).`,
+            ]
+          : []),
+        'The electron_eval_* tools appear only when the eval policy permits their target: --allow-eval',
         'for both, or --allow-eval=main / --allow-eval=renderer for least privilege. Long-running',
         'calls may emit optional MCP progress notifications when the host requests them; hosts may',
         'ignore those updates, so always rely on the final tool response for completion and outcome.',

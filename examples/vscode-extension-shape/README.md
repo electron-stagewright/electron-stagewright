@@ -24,10 +24,10 @@ and walks a realistic flow:
    shell chrome.
 4. `electron_find` → `electron_click` **by ref** on a button **inside the webview-like
    panel**, proving semantic lookup reaches nested content.
-5. `electron_press_sequence` (Ctrl+Shift+P) → `electron_keyboard_type` →
+5. `electron_key` (`keys: ['Control+Shift+P']`) → `electron_keyboard_type` →
    `electron_key` (Enter) — open and run a **command palette** command with real
    keystrokes, then `electron_expect_text` reads the status bar back.
-6. `electron_assert_pattern` — a one-shot regex check on the status bar.
+6. `electron_expect_text` (`timeoutMs: 0`, `regex`) — a one-shot regex check on the status bar.
 7. `electron_screenshot` + `electron_console_logs` — capture pixels and console output.
 8. `electron_stop` — always, even on failure.
 

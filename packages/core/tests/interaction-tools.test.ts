@@ -166,12 +166,35 @@ describe('text + keyboard tools', () => {
     ])
   })
 
-  it('rejects a press sequence longer than the cap (BAD_ARGUMENT, no unbounded loop)', async () => {
+  it('rejects a key sequence longer than the cap (BAD_ARGUMENT, no unbounded loop)', async () => {
     const { dispatcher } = setup()
-    const res = (await dispatcher.dispatch('electron_press_sequence', {
+    const res = (await dispatcher.dispatch('electron_key', {
       keys: Array.from({ length: 101 }, () => 'a'),
     })) as ErrorResponse
     expect(res.code).toBe('BAD_ARGUMENT')
+  })
+
+  it('rejects electron_key when neither/both of key and keys are provided, even with no session, or when empty', async () => {
+    const emptyDispatcher = new Dispatcher({ sessions: new SessionManager() })
+    emptyDispatcher.registerAll(INTERACTION_TOOLS)
+    expect(((await emptyDispatcher.dispatch('electron_key', {})) as ErrorResponse).code).toBe(
+      'BAD_ARGUMENT',
+    )
+    const { dispatcher } = setup()
+    expect(
+      (
+        (await dispatcher.dispatch('electron_key', {
+          key: 'Enter',
+          keys: ['Enter'],
+        })) as ErrorResponse
+      ).code,
+    ).toBe('BAD_ARGUMENT')
+    expect(((await dispatcher.dispatch('electron_key', { key: '' })) as ErrorResponse).code).toBe(
+      'BAD_ARGUMENT',
+    )
+    expect(
+      ((await dispatcher.dispatch('electron_key', { keys: ['a', ''] })) as ErrorResponse).code,
+    ).toBe('BAD_ARGUMENT')
   })
 
   it('rejects keyboard_type text longer than the keystroke cap (BAD_ARGUMENT)', async () => {
@@ -265,9 +288,9 @@ describe('text + keyboard tools', () => {
     ])
   })
 
-  it('electron_press_sequence with force focuses the selector once, then presses globally', async () => {
+  it('electron_key with keys and force focuses the selector once, then presses globally', async () => {
     const { dispatcher, session } = setup()
-    await dispatcher.dispatch('electron_press_sequence', {
+    await dispatcher.dispatch('electron_key', {
       selector: '.monaco-editor textarea',
       keys: ['Control+A', 'Delete', 'Enter'],
       force: true,
@@ -279,8 +302,8 @@ describe('text + keyboard tools', () => {
         method: 'press',
         args: ['Control+A', { selector: '.monaco-editor textarea', force: true, timeoutMs: 5000 }],
       },
-      { method: 'press', args: ['Delete', {}] },
-      { method: 'press', args: ['Enter', {}] },
+      { method: 'press', args: ['Delete', { timeoutMs: 5000 }] },
+      { method: 'press', args: ['Enter', { timeoutMs: 5000 }] },
     ])
   })
 
@@ -295,15 +318,15 @@ describe('text + keyboard tools', () => {
     expect(session.interactions).toHaveLength(0)
   })
 
-  it('electron_press_sequence presses each key in order', async () => {
+  it('electron_key with keys presses each key in order', async () => {
     const { dispatcher, session } = setup()
-    await dispatcher.dispatch('electron_press_sequence', { keys: ['Control+A', 'Delete'] })
+    await dispatcher.dispatch('electron_key', { keys: ['Control+A', 'Delete'] })
     expect(session.interactions.map((i) => i.args[0])).toEqual(['Control+A', 'Delete'])
   })
 
-  it('electron_clear_input fills empty', async () => {
+  it('electron_type with empty text clears the input', async () => {
     const { dispatcher, session } = setup()
-    await dispatcher.dispatch('electron_clear_input', { selector: '#n' })
+    await dispatcher.dispatch('electron_type', { selector: '#n', text: '' })
     expect(session.interactions).toEqual<Recorded[]>([
       { method: 'fill', args: ['#n', '', { timeoutMs: 5000 }] },
     ])
@@ -324,14 +347,28 @@ describe('form tools', () => {
     })
   })
 
-  it('electron_check / electron_uncheck route to setChecked', async () => {
+  it('electron_check routes checked: true (default) and checked: false to setChecked', async () => {
     const { dispatcher, session } = setup()
     await dispatcher.dispatch('electron_check', { selector: '#c' })
-    await dispatcher.dispatch('electron_uncheck', { selector: '#c' })
+    await dispatcher.dispatch('electron_check', { selector: '#c', checked: false })
     expect(session.interactions).toEqual<Recorded[]>([
       { method: 'setChecked', args: ['#c', true, { timeoutMs: 5000 }] },
       { method: 'setChecked', args: ['#c', false, { timeoutMs: 5000 }] },
     ])
+  })
+
+  it('electron_check maps unchecking a radio button to BAD_ARGUMENT', async () => {
+    const { dispatcher } = setup({
+      interactionError: new Error(
+        'Cannot uncheck radio button. Radio buttons can only be checked.',
+      ),
+    })
+    const res = (await dispatcher.dispatch('electron_check', {
+      selector: '#radio',
+      checked: false,
+    })) as ErrorResponse
+    expect(res.code).toBe('BAD_ARGUMENT')
+    expect(res.error).toContain('Radio buttons cannot be unchecked')
   })
 
   it('electron_set_files attaches existing absolute paths', async () => {
@@ -386,12 +423,28 @@ describe('scroll tools', () => {
     ])
   })
 
-  it('electron_scroll_into_view scrolls the resolved selector', async () => {
+  it('electron_scroll with selector scrolls the resolved element into view', async () => {
     const { dispatcher, session } = setup()
-    await dispatcher.dispatch('electron_scroll_into_view', { selector: '#deep' })
+    await dispatcher.dispatch('electron_scroll', { selector: '#deep' })
     expect(session.interactions).toEqual<Recorded[]>([
       { method: 'scroll', args: [{ selector: '#deep', timeoutMs: 5000 }] },
     ])
+  })
+
+  it('electron_scroll rejects empty calls and mixing target with wheel deltas', async () => {
+    const { dispatcher, session } = setup()
+    expect(((await dispatcher.dispatch('electron_scroll', {})) as ErrorResponse).code).toBe(
+      'BAD_ARGUMENT',
+    )
+    expect(
+      (
+        (await dispatcher.dispatch('electron_scroll', {
+          selector: '#deep',
+          dy: 200,
+        })) as ErrorResponse
+      ).code,
+    ).toBe('BAD_ARGUMENT')
+    expect(session.interactions).toHaveLength(0)
   })
 
   it('electron_scroll guards a stale optional ref before touching the transport', async () => {

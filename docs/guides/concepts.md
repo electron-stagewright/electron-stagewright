@@ -163,7 +163,8 @@ Two pieces are deliberately kept behind explicit opt-ins:
 - **Transport** — the backend that produces a session (`PlaywrightElectronTransport`, `CDPTransport`, `InjectorTransport`) behind one `ITransport` interface, advertising its capabilities.
 - **Eval gate** — the per-target `--allow-eval` opt-in that must permit a target before its arbitrary-JS tool is registered.
 - **Plugin** — a `@electron-stagewright/plugin-*` package loaded with `--plugin`, adding namespaced tools.
-- **Tool profile** — an explicit core subset selected with `--tool-profile`. `full` is the
-  compatibility default; `testing` includes screenshot evidence capture, and profiles never grant
-  eval or load plugins. The budget and default-change policy are recorded in
-  [ADR-021](../adr/021-tool-profiles-and-manifest-budgets.md).
+- **Tool profile** — an explicit core subset selected with `--tool-profile`. `essential` is the
+  default profile (covering launch/attach, window switching, snapshot/find, interaction, assertions,
+  screenshots, console logs, and dialog handling), while `testing`, `debug`, and `full` widen the
+  core surface; profiles never grant eval or load plugins. The budget and default policy are
+  recorded in [ADR-021](../adr/021-tool-profiles-and-manifest-budgets.md).

@@ -77,19 +77,24 @@ describe('verify recipe coverage', () => {
       DEFAULT_TOOLS,
     )
     expect(note).toContain('(storage_local_set, electron_reload)')
-    expect(note).toContain('--tool-profile full --plugin storage;')
+    expect(note).toContain('--tool-profile testing --plugin storage;')
     expect(note).not.toContain('native-ui')
   })
 
-  it.each(['testing', 'debug'] as const)(
-    'recommends the complete recipe instead of swapping missing tools from %s',
-    (profile) => {
-      const names = new Set(resolveCoreToolProfile(DEFAULT_TOOLS, profile).map((tool) => tool.name))
-      const note = recipeCoverageNote((name) => names.has(name), profile, DEFAULT_TOOLS)
-      expect(note).toContain('--tool-profile full --plugin storage --plugin native-ui;')
-      expect(note).not.toContain('electron_reload')
-    },
-  )
+  it('needs only plugins on testing because testing covers every core recipe tool', () => {
+    const names = new Set(resolveCoreToolProfile(DEFAULT_TOOLS, 'testing').map((tool) => tool.name))
+    const note = recipeCoverageNote((name) => names.has(name), 'testing', DEFAULT_TOOLS)
+    expect(note).toContain('--plugin storage --plugin native-ui;')
+    expect(note).not.toContain('--tool-profile')
+    expect(note).not.toContain('electron_reload')
+  })
+
+  it('recommends full instead of a sideways swap from debug', () => {
+    const names = new Set(resolveCoreToolProfile(DEFAULT_TOOLS, 'debug').map((tool) => tool.name))
+    const note = recipeCoverageNote((name) => names.has(name), 'debug', DEFAULT_TOOLS)
+    expect(note).toContain('--tool-profile full --plugin storage --plugin native-ui;')
+    expect(note).not.toContain('electron_reload')
+  })
 
   it.each([
     { missing: ['electron_reload'], instruction: 'Skip those steps.' },
@@ -104,11 +109,23 @@ describe('verify recipe coverage', () => {
     },
   )
 
-  it.each(['essential', 'testing', 'debug'] as const)(
-    'gives a %s server a complete restart hint in every recipe surface',
-    async (profile) => {
+  it.each([
+    {
+      profile: 'essential' as const,
+      flags: '--tool-profile testing --plugin storage --plugin native-ui',
+    },
+    {
+      profile: 'testing' as const,
+      flags: '--plugin storage --plugin native-ui',
+    },
+    {
+      profile: 'debug' as const,
+      flags: '--tool-profile full --plugin storage --plugin native-ui',
+    },
+  ])(
+    'gives a $profile server a complete restart hint in every recipe surface',
+    async ({ profile, flags }) => {
       const client = await connect(profile)
-      const flags = '--tool-profile full --plugin storage --plugin native-ui'
       expect(client.getInstructions()).toContain(flags)
       expect(await recipeText(client)).toMatch(
         new RegExp(

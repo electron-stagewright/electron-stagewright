@@ -48,7 +48,7 @@ export const windowsListTool: AnyToolDefinition = defineTool({
 
 /**
  * `electron_switch_window` — choose the active window by
- * `targetId > windowTitle > index > default` precedence. Switching to the
+ * `windowId > windowTitle > windowIndex > default` precedence. Switching to the
  * selected target becomes the session's active renderer for subsequent
  * window-implicit operations.
  */
@@ -56,35 +56,36 @@ export const switchWindowTool: AnyToolDefinition = defineTool({
   name: 'electron_switch_window',
   title: 'Switch active Electron window',
   description: [
-    'Select the active window by precedence targetId > windowTitle > index > default.',
-    "The selection changes Stagewright's renderer target; it does not promise native OS foreground focus.",
-    'Returns: { ok, session_id, active, active_window_id } on success.',
-    'Errors: REF_NOT_FOUND (no window matched; not retryable), TRANSPORT_UNSUPPORTED (transport has no',
-    'renderer window target; not retryable), NOT_RUNNING, BAD_ARGUMENT (multiple sessions).',
+    'Select the active window by precedence windowId > windowTitle > windowIndex > default.',
+    "Changes Stagewright's renderer target without promising native OS foreground focus.",
+    'Returns: { ok, session_id, active, active_window_id }.',
+    'Errors: REF_NOT_FOUND (no match; not retryable), TRANSPORT_UNSUPPORTED, NOT_RUNNING, BAD_ARGUMENT.',
   ].join(' '),
-  inputSchema: z.object({
-    targetId: z.string().optional().describe('Transport window id (highest precedence).'),
-    windowTitle: z.string().optional().describe('Exact window title (second precedence).'),
-    index: z
-      .number()
-      .int()
-      .nonnegative()
-      .optional()
-      .describe('0-based window index (third precedence).'),
-    sessionId: z
-      .string()
-      .optional()
-      .describe('Target session id. Omit when a single session is running.'),
-  }),
+  inputSchema: z
+    .object({
+      windowId: z.string().min(1).optional().describe('Transport window id (highest precedence).'),
+      windowTitle: z.string().optional().describe('Exact window title (second precedence).'),
+      windowIndex: z
+        .number()
+        .int()
+        .nonnegative()
+        .optional()
+        .describe('0-based window index (third precedence).'),
+      sessionId: z
+        .string()
+        .optional()
+        .describe('Target session id. Omit when a single session is running.'),
+    })
+    .strict(),
   operationType: 'command',
   handler: async (args, ctx) => {
     const managed = ctx.sessions.resolve(args.sessionId)
     const meta = { startedAt: ctx.startedAt, now: ctx.now, session_id: managed.id }
     const windows = await managed.session.windowsList()
     const target = resolveWindow(windows, {
-      ...(args.targetId !== undefined ? { targetId: args.targetId } : {}),
+      ...(args.windowId !== undefined ? { windowId: args.windowId } : {}),
       ...(args.windowTitle !== undefined ? { windowTitle: args.windowTitle } : {}),
-      ...(args.index !== undefined ? { index: args.index } : {}),
+      ...(args.windowIndex !== undefined ? { windowIndex: args.windowIndex } : {}),
     })
     if (target === undefined) {
       return makeError('REF_NOT_FOUND', {

@@ -32,12 +32,9 @@ export function makeExpectStateTool(deps: ExpectStateDeps = {}): AnyToolDefiniti
     name: 'electron_expect_state',
     title: 'Expect an element state',
     description: [
-      'Assert the element identified by ref or selector matches the given state flags (any of visible,',
-      'enabled, disabled, checked, selected, expanded, pressed, focused, readonly, required, invalid, busy),',
-      'evaluated atomically and polled until they hold or timeoutMs elapses. Returns: { ok, session_id, matched, state }.',
-      'Errors: EXPECTATION_FAILED (state not reached within timeoutMs — details carry expected + the last',
-      'observed actual state; retryable), REF_NOT_FOUND (stale ref; carries similar_refs),',
-      'TRANSPORT_UNSUPPORTED, NOT_RUNNING, BAD_ARGUMENT (invalid selector, no state flags, or ref+selector both/neither).',
+      'Assert ref or selector atomically matches all given state flags (e.g. { visible: true, enabled: true }),',
+      'polling until timeoutMs. Returns: { ok, session_id, matched, state }.',
+      'Errors: EXPECTATION_FAILED (expected + actual; retryable), REF_NOT_FOUND (similar_refs), TRANSPORT_UNSUPPORTED, NOT_RUNNING, BAD_ARGUMENT.',
     ].join(' '),
     inputSchema: z.object({
       ref: refField,

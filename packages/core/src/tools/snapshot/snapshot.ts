@@ -102,24 +102,13 @@ const inputSchema = z.object({
 })
 
 const DESCRIPTION = [
-  'Capture the selected renderer surface accessibility tree: interactive elements (and landmarks) with role, name,',
-  'state, bbox, and a stable ref. Pass since:"last" for only what changed since the previous',
-  'snapshot (added/removed/changed + ref_map), interactiveOnly to drop landmarks, maxEntries to cap,',
-  'root to return one subtree.',
-  'format:"text" returns a compact one-line-per-entry rendering instead of JSON (5-10x fewer',
-  'tokens): `[ref] role "name" value=… flags`, ~ marks recently-changed, [-] marks landmarks.',
-  'Diffs default to a compact encoding (changed fields only; diffFormat:"full" restores complete',
-  'prev/curr entries) and accept budgetTokens for server-side truncation that keeps interactive',
-  'entries first. Each response carries renderer_reloaded so stale refs are detectable (P10).',
-  'Refs are tagged on the DOM (data-sw-ref) so later interaction tools can act by ref.',
-  'Closed shadow roots are opaque unless the app opts in: push each root onto',
-  'window.__stagewright_closedShadowRoots at attachShadow time (or implement',
-  'window.__stagewright_inspectShadow); their entries carry state.shadow_closed: true.',
+  'Capture the active renderer accessibility tree with stable DOM refs (`data-sw-ref`).',
+  'Use format: "text" for compact one-line entries (5-10x fewer tokens), since: "last" for deltas',
+  '(with optional diffFormat and budgetTokens), interactiveOnly to drop landmarks, root to scope,',
+  'and maxEntries to cap. Reports renderer_reloaded so stale refs are detectable.',
   'Returns: { ok, surface_id, kind: "full" | "diff", snapshot?, diff?, snapshot_text?, diff_text?,',
   'diff_format?, renderer_reloaded, truncated }.',
-  'Errors: NOT_RUNNING (no session — call electron_launch first; not retryable),',
-  'BAD_ARGUMENT (multiple sessions live — pass sessionId; bad root),',
-  'REF_NOT_FOUND / SELECTOR_NO_MATCH (root missing).',
+  'Errors: NOT_RUNNING, BAD_ARGUMENT, REF_NOT_FOUND / SELECTOR_NO_MATCH (root missing).',
 ].join(' ')
 
 /** Apply interactive-only filtering and the entry cap. Returns the (possibly new) snapshot. */
