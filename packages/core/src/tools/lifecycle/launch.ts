@@ -19,6 +19,11 @@ import { makeError, makeSuccess } from '../../errors/envelope.js'
 import { StagewrightError } from '../../errors/registry.js'
 import { withProgressPhases } from '../../server/progress.js'
 import {
+  detectAppEntry,
+  type AppEntryDetectionResult,
+  type DetectedAppEntry,
+} from '../../runtime/detect-app-entry.js'
+import {
   resolveProjectElectron,
   type ProjectElectronResolution,
 } from '../../runtime/project-electron.js'
@@ -58,7 +63,7 @@ const inputSchema = z.object({
     .string()
     .optional()
     .describe(
-      'Absolute path to the app main-process JS entry. Required unless executablePath is given or the server configured a default demo entry.',
+      'Absolute path to the app main-process JS entry. Optional when executablePath is given, --demo is set, or --app-root contains a detectable entry (package.json main, .vite/build/main.js, out/main/index.js, dist-electron/main.js, dist/main.js).',
     ),
   executablePath: z
     .string()
@@ -115,10 +120,10 @@ const inputSchema = z.object({
 const DESCRIPTION = [
   'Launch an Electron app and start a session. Provide main (absolute main-process entry) or',
   'executablePath (packaged app, loopback CDP; --demo supplies a default entry). With --app-root,',
-  'main launches prefer the project Electron (runtime: "project" | "server").',
+  'omitting main auto-detects the project entry and prefers the project Electron (runtime: "project" | "server").',
   'credentialStore defaults to "testing" (mock keychain); use "system" for real safeStorage.',
   'Waits up to readyTimeoutMs (default 5000) for initial render; single-instance by default (allowMultiple: true overrides).',
-  'Returns: { ok, session_id, transport, windows, renderer_ready, runtime_source, runtime_fallback?, launch_mode, capabilities }.',
+  'Returns: { ok, session_id, transport, windows, renderer_ready, runtime_source, runtime_fallback?, detected_main?, detected_entry_source?, launch_mode, capabilities }.',
   'Errors: ALREADY_RUNNING, ABSOLUTE_PATH_REQUIRED, FILE_NOT_FOUND, BAD_ARGUMENT (missing entry, outside --app-root,',
   'denied launch arg/env, or instrumentNative without main), FUSES_BLOCK_LAUNCH, ELECTRON_RUNTIME_MISSING,',
   'SINGLE_INSTANCE_LOCK, LAUNCH_FAILED, LAUNCH_TIMEOUT (retryable), TRANSPORT_UNSUPPORTED.',
@@ -128,6 +133,8 @@ const DESCRIPTION = [
 export interface LaunchToolDeps {
   /** Existence check for preflight. Defaults to `fs.existsSync`. */
   readonly fileExists?: (path: string) => boolean
+  /** App-root entry auto-detector. Injected by tests; defaults to {@link detectAppEntry}. */
+  readonly detectAppEntry?: (appRoot: string) => AppEntryDetectionResult
   /** App-root Electron resolver. Injected by tests; defaults to the constrained filesystem resolver. */
   readonly resolveProjectElectron?: (
     appRoot: string,
@@ -187,6 +194,7 @@ function toLaunchOptions(args: z.infer<typeof inputSchema>): LaunchOptions {
  */
 export function makeLaunchTool(deps: LaunchToolDeps = {}): AnyToolDefinition {
   const fileExists = deps.fileExists ?? existsSync
+  const detectEntry = deps.detectAppEntry ?? detectAppEntry
   const resolveFromProject =
     deps.resolveProjectElectron ??
     ((appRoot: string, fromFile?: string) => resolveProjectElectron(appRoot, {}, fromFile))
@@ -216,11 +224,25 @@ export function makeLaunchTool(deps: LaunchToolDeps = {}): AnyToolDefinition {
             next_actions: ['electron_stop({ sessionId })'],
           })
         }
-        if (
-          args.runtime === 'project' &&
-          args.main === undefined &&
-          args.executablePath === undefined
-        ) {
+
+        // Resolve fallback main: explicit main -> --demo default (non-project) -> --app-root auto-detect.
+        let main =
+          args.main ??
+          (args.executablePath === undefined && args.runtime !== 'project'
+            ? ctx.launchDefaultMain
+            : undefined)
+        let detectedEntry: DetectedAppEntry | undefined
+        let probedEntries: readonly string[] | undefined
+        if (main === undefined && args.executablePath === undefined && ctx.appRoot !== undefined) {
+          const detection = detectEntry(ctx.appRoot)
+          probedEntries = detection.probed
+          if (detection.entry !== undefined) {
+            main = detection.entry.main
+            detectedEntry = detection.entry
+          }
+        }
+
+        if (args.runtime === 'project' && main === undefined && args.executablePath === undefined) {
           return makeError('BAD_ARGUMENT', {
             ...meta,
             message: 'runtime:"project" requires main (the target app entry).',
@@ -230,13 +252,6 @@ export function makeLaunchTool(deps: LaunchToolDeps = {}): AnyToolDefinition {
           })
         }
 
-        // A configured default is only an ergonomic fallback for an otherwise empty default-runtime
-        // launch. Explicit executables and project runtimes require the caller's app entry instead.
-        const main =
-          args.main ??
-          (args.executablePath === undefined && args.runtime !== 'project'
-            ? ctx.launchDefaultMain
-            : undefined)
         let executablePath = args.executablePath
         // The app-root string preserves the operator's spelling for main/cwd input checks. Project
         // resolution also returns its canonical root so a legitimate macOS /var -> /private/var alias
@@ -251,7 +266,8 @@ export function makeLaunchTool(deps: LaunchToolDeps = {}): AnyToolDefinition {
         if (
           executablePath === undefined &&
           args.runtime === undefined &&
-          args.main !== undefined &&
+          main !== undefined &&
+          (args.main !== undefined || detectedEntry !== undefined) &&
           ctx.appRoot !== undefined
         ) {
           phase('Resolving project Electron runtime')
@@ -296,7 +312,12 @@ export function makeLaunchTool(deps: LaunchToolDeps = {}): AnyToolDefinition {
           return makeError('BAD_ARGUMENT', {
             ...meta,
             message:
-              'Provide main (the app entry) or executablePath, or start the server with --demo.',
+              ctx.appRoot !== undefined
+                ? `Could not auto-detect an Electron entry in --app-root (${ctx.appRoot}); provide main or executablePath explicitly.`
+                : 'Provide main (the app entry) or executablePath, or start the server with --demo.',
+            ...(probedEntries !== undefined
+              ? { details: { app_root: ctx.appRoot, probed: probedEntries } }
+              : {}),
           })
         }
         if (args.instrumentNative === true && main === undefined) {
@@ -442,6 +463,12 @@ export function makeLaunchTool(deps: LaunchToolDeps = {}): AnyToolDefinition {
             renderer_ready,
             runtime_source: runtimeSource,
             ...(runtimeFallback !== undefined ? { runtime_fallback: runtimeFallback } : {}),
+            ...(detectedEntry !== undefined
+              ? {
+                  detected_main: detectedEntry.main,
+                  detected_entry_source: detectedEntry.source,
+                }
+              : {}),
             launch_mode: packagedLaunch ? 'packaged' : 'development',
             capabilities: transport.capabilities,
           },

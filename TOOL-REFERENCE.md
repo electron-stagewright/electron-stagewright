@@ -188,13 +188,13 @@ Type real per-character keystrokes into ref/selector or the active element. For 
 
 **Launch Electron app**
 
-Launch an Electron app and start a session. Provide main (absolute main-process entry) or executablePath (packaged app, loopback CDP; --demo supplies a default entry). With --app-root, main launches prefer the project Electron (runtime: "project" | "server"). credentialStore defaults to "testing" (mock keychain); use "system" for real safeStorage. Waits up to readyTimeoutMs (default 5000) for initial render; single-instance by default (allowMultiple: true overrides). Returns: { ok, session_id, transport, windows, renderer_ready, runtime_source, runtime_fallback?, launch_mode, capabilities }. Errors: ALREADY_RUNNING, ABSOLUTE_PATH_REQUIRED, FILE_NOT_FOUND, BAD_ARGUMENT (missing entry, outside --app-root, denied launch arg/env, or instrumentNative without main), FUSES_BLOCK_LAUNCH, ELECTRON_RUNTIME_MISSING, SINGLE_INSTANCE_LOCK, LAUNCH_FAILED, LAUNCH_TIMEOUT (retryable), TRANSPORT_UNSUPPORTED.
+Launch an Electron app and start a session. Provide main (absolute main-process entry) or executablePath (packaged app, loopback CDP; --demo supplies a default entry). With --app-root, omitting main auto-detects the project entry and prefers the project Electron (runtime: "project" | "server"). credentialStore defaults to "testing" (mock keychain); use "system" for real safeStorage. Waits up to readyTimeoutMs (default 5000) for initial render; single-instance by default (allowMultiple: true overrides). Returns: { ok, session_id, transport, windows, renderer_ready, runtime_source, runtime_fallback?, detected_main?, detected_entry_source?, launch_mode, capabilities }. Errors: ALREADY_RUNNING, ABSOLUTE_PATH_REQUIRED, FILE_NOT_FOUND, BAD_ARGUMENT (missing entry, outside --app-root, denied launch arg/env, or instrumentNative without main), FUSES_BLOCK_LAUNCH, ELECTRON_RUNTIME_MISSING, SINGLE_INSTANCE_LOCK, LAUNCH_FAILED, LAUNCH_TIMEOUT (retryable), TRANSPORT_UNSUPPORTED.
 
 - Operation: `command`
 
 | Parameter | Type | Required | Description |
 | --- | --- | --- | --- |
-| `main` | string | no | Absolute path to the app main-process JS entry. Required unless executablePath is given or the server configured a default demo entry. |
+| `main` | string | no | Absolute path to the app main-process JS entry. Optional when executablePath is given, --demo is set, or --app-root contains a detectable entry (package.json main, .vite/build/main.js, out/main/index.js, dist-electron/main.js, dist/main.js). |
 | `executablePath` | string | no | Absolute path to an Electron/app binary. Defaults to the bundled Electron. |
 | `runtime` | string | no | "project" uses Electron resolved from the operator-configured --app-root and requires main; "server" uses the server's own Electron. An explicit executablePath takes precedence. Default: "project" when --app-root is set and the project has Electron, otherwise "server". |
 | `args` | string[] | no | Extra CLI args appended after the entry. |

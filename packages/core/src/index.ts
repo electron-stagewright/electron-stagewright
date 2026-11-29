@@ -71,3 +71,9 @@ export * from './plugins/index.js'
  * `renderToolReference` emits the Markdown tool catalog committed as `TOOL-REFERENCE.md`.
  */
 export * from './manifest/index.js'
+
+/**
+ * Project auto-detection and interactive/automated client onboarding (`electron-stagewright init`).
+ */
+export * from './runtime/detect-app-entry.js'
+export * from './init.js'

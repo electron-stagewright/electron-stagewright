@@ -67,6 +67,7 @@ import { pathToFileURL } from 'node:url'
 
 import { runDoctorChecks } from './doctor.js'
 import { StagewrightError } from './errors/registry.js'
+import { formatInitHelp, formatInitReport, parseInitArgs, runInit } from './init.js'
 import type { EvalPolicy } from './server/eval-policy.js'
 import {
   CliUsageError,
@@ -96,7 +97,7 @@ export function cliFailureExitCode(error: unknown): number {
   return error instanceof CliUsageError ? 2 : 1
 }
 
-export type CliCommand = 'serve' | 'help' | 'version' | 'doctor' | 'production'
+export type CliCommand = 'serve' | 'help' | 'version' | 'doctor' | 'production' | 'init'
 
 export interface CliOptions {
   readonly command: CliCommand
@@ -110,6 +111,7 @@ export interface CliOptions {
   readonly pluginConfigs: Readonly<Record<string, unknown>>
   readonly operationTimeoutMs?: number
   readonly productionArgs?: readonly string[]
+  readonly initArgs?: readonly string[]
 }
 
 const VALUE_FLAGS = new Set([
@@ -233,6 +235,18 @@ export function parseCliArgs(argv: readonly string[]): CliOptions {
       productionArgs: argv.slice(1),
     }
   }
+  if (argv[0] === 'init') {
+    return {
+      command: 'init',
+      doctorJson: false,
+      demo: false,
+      allowEval: { main: false, renderer: false },
+      toolProfile: DEFAULT_TOOL_PROFILE,
+      pluginSpecs: [],
+      pluginConfigs: {},
+      initArgs: argv.slice(1),
+    }
+  }
 
   let command: CliCommand = 'serve'
   let start = 0
@@ -350,6 +364,7 @@ export function parseCliArgs(argv: readonly string[]): CliOptions {
 export function formatCliHelp(): string {
   return [
     'Usage: electron-stagewright [options]',
+    '       electron-stagewright init [--client <client>] [--app-root <path>] [--profile <profile>] [--plugin <spec>] [--write] [--config-path <path>] [--skip-electron-install] [--json]',
     '       electron-stagewright doctor [--json] [options]',
     '       electron-stagewright production validate --app <path> [--json]',
     '',
@@ -426,6 +441,33 @@ async function main(): Promise<void> {
   if (options.command === 'production') {
     process.exitCode = await runProductionCommand(options.productionArgs ?? [])
     return
+  }
+  if (options.command === 'init') {
+    const rawInitArgs = options.initArgs ?? []
+    const wantsJson = rawInitArgs.includes('--json')
+    try {
+      const initOptions = parseInitArgs(rawInitArgs)
+      if (initOptions.help) {
+        process.stdout.write(`${formatInitHelp()}\n`)
+        return
+      }
+      const report = await runInit(initOptions)
+      if (initOptions.json) {
+        process.stdout.write(`${JSON.stringify(report)}\n`)
+      } else {
+        process.stdout.write(formatInitReport(report))
+      }
+      if (!report.ok) process.exitCode = 1
+      return
+    } catch (err) {
+      if (wantsJson) {
+        const message = err instanceof Error ? err.message : String(err)
+        process.stdout.write(`${JSON.stringify({ ok: false, error: message })}\n`)
+        process.exitCode = cliFailureExitCode(err)
+        return
+      }
+      throw err
+    }
   }
   const { allowEval, toolProfile, screenshotDir, appRoot, demo } = options
   if (options.command === 'doctor') {

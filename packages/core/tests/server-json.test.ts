@@ -10,6 +10,9 @@ import { fileURLToPath } from 'node:url'
 
 import { describe, expect, it } from 'vitest'
 
+import { DEFAULT_ELECTRON_PIN, DEFAULT_PLAYWRIGHT_PIN } from '../src/init.js'
+import { DEFAULT_TOOL_PROFILE, TOOL_PROFILES } from '../src/tools/profiles.js'
+
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const REPO_ROOT = path.resolve(HERE, '..', '..', '..')
 
@@ -44,5 +47,24 @@ describe('server.json', () => {
         version: core['version'],
       }),
     ])
+  })
+
+  it('keeps packageArguments and init npx pins aligned with core profiles and devDependencies', async () => {
+    const server = await readJson('server.json')
+    const core = await readJson('packages/core/package.json')
+    const packages = server['packages'] as ReadonlyArray<{
+      readonly packageArguments?: ReadonlyArray<{
+        readonly name?: string
+        readonly default?: string
+        readonly choices?: readonly string[]
+      }>
+    }>
+    const profileArg = packages[0]?.packageArguments?.find((a) => a.name === '--tool-profile')
+    expect(profileArg?.default).toBe(DEFAULT_TOOL_PROFILE)
+    expect(profileArg?.choices).toEqual([...TOOL_PROFILES])
+
+    const devDeps = core['devDependencies'] as Record<string, string>
+    expect(devDeps['playwright']?.replace(/^[^0-9]*/, '')).toBe(DEFAULT_PLAYWRIGHT_PIN)
+    expect(devDeps['electron']?.replace(/^[^0-9]*/, '')).toBe(DEFAULT_ELECTRON_PIN)
   })
 })

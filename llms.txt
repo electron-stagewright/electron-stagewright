@@ -6,11 +6,17 @@
 
 ## Install (Claude Code)
 
-Requires Node.js 26.13.1 or newer. Run these from a terminal before the MCP host starts the server; keep
-the `--package` list identical in all three commands. `install-electron` downloads Electron's
-binary up front, because its first-use download prints to stdout and would corrupt the MCP stdio
-stream. `doctor --json` must report `"ok": true`. Keep `--prefix ~/`: without it, `npx` skips any
-listed package the current project already has, and the server cannot load it.
+Requires Node.js 26.13.1 or newer. Run `init` from the Electron project directory to detect the app
+entry, fetch the Electron binary quietly (stderr-only so MCP stdio stays clean), run `doctor`, and
+write the client config (supports `claude-code`, `cursor`, `codex`, `vscode`, `claude-desktop`):
+
+```bash
+npx -y --prefix ~/ --package @electron-stagewright/core@0.10.0 \
+  --package playwright@1.63.0 --package electron@42.11.10 \
+  electron-stagewright init --client claude-code --app-root "$PWD" --write
+```
+
+Or run the explicit manual steps (keep `--prefix ~/` and the exact `--package` list identical):
 
 ```bash
 npx -y --prefix ~/ --package @electron-stagewright/core@0.10.0 \
@@ -20,11 +26,11 @@ npx -y --prefix ~/ --package @electron-stagewright/core@0.10.0 \
 claude mcp add electron-stagewright -- \
   npx -y --prefix ~/ --package @electron-stagewright/core@0.10.0 \
   --package playwright@1.63.0 --package electron@42.11.10 \
-  electron-stagewright --tool-profile essential
+  electron-stagewright --tool-profile essential --app-root "$PWD"
 ```
 
-Then `claude mcp list` should show the server as connected. First call: `electron_launch` with the
-absolute path to the app's built main entry, then `electron_snapshot`, and end with `electron_stop`.
+Then `claude mcp list` should show the server as connected. First call: `electron_launch({})` (auto-detects
+the app entry under `--app-root`, or pass an explicit `main` path), then `electron_snapshot({ format: "text" })`, and end with `electron_stop`.
 Other hosts use the same command and arguments in their own config shape; see Connect your MCP client
 below. Codex: `codex mcp add electron-stagewright -- <the npx command above>`, then set
 `startup_timeout_sec = 30` and, on Linux, `env_vars = ["DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY"]`
