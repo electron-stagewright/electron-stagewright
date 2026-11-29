@@ -71,14 +71,14 @@ export const SURFACE_CAPABILITIES: SurfaceDescriptor['capabilities'] = {
  * traversing each native window's `contentView` tree rather than guessing from URL/title.
  */
 export const ROOT_SURFACE_METADATA_BODY = `
-export const targetId = arg.targetId;
-export const webContents = electronApp.webContents;
-export const BrowserWindow = electronApp.BrowserWindow;
-export const target = webContents.fromDevToolsTargetId(targetId);
+const targetId = arg.targetId;
+const webContents = electronApp.webContents;
+const BrowserWindow = electronApp.BrowserWindow;
+const target = webContents.fromDevToolsTargetId(targetId);
 if (!target) return { kind: 'other' };
-export const windows = BrowserWindow.getAllWindows();
-export const browserWindow = windows.find((window) => window.webContents.id === target.id);
-export function findViewParent(view, parentWebContentsId) {
+const windows = BrowserWindow.getAllWindows();
+const browserWindow = windows.find((window) => window.webContents.id === target.id);
+function findViewParent(view, parentWebContentsId) {
   const children = Array.isArray(view.children) ? view.children : [];
   for (const child of children) {
     const childWebContents = child.webContents;
@@ -98,7 +98,7 @@ for (const window of windows) {
   viewParent = findViewParent(window.contentView, window.webContents.id);
   if (viewParent !== undefined) break;
 }
-export const type = target.getType();
+const type = target.getType();
 return {
   webContentsId: target.id,
   kind: browserWindow ? 'window' : type === 'webview' ? 'webview' : viewParent !== undefined ? 'webcontents_view' : 'other',

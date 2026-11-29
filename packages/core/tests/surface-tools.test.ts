@@ -8,6 +8,7 @@ import { SnapshotStore } from '../src/server/snapshot-store.js'
 import { walkAccessibilityTree } from '../src/snapshot/index.js'
 import { clickTool } from '../src/tools/interaction/index.js'
 import { surfacesListTool, switchSurfaceTool } from '../src/tools/lifecycle/index.js'
+import { ROOT_SURFACE_METADATA_BODY } from '../src/transports/pw-helpers.js'
 import { FakeSession, FakeTransport } from './helpers/fake-transport.js'
 import { fullCapabilities } from '../../testkit/src/capabilities.js'
 
@@ -97,5 +98,33 @@ describe('renderer surface tools', () => {
       surfaceId: 'never-observed',
     })) as ErrorResponse
     expect(result).toMatchObject({ ok: false, code: 'SURFACE_NOT_FOUND' })
+  })
+
+  it('compiles ROOT_SURFACE_METADATA_BODY as valid main-process JS and classifies BrowserWindow', () => {
+    const evaluator = new Function('electronApp', 'arg', ROOT_SURFACE_METADATA_BODY) as (
+      electronApp: unknown,
+      arg: { targetId: string },
+    ) => { kind: string; webContentsId?: number; title?: string; url?: string }
+    const target = {
+      id: 42,
+      getType: () => 'window',
+      getTitle: () => 'Main',
+      getURL: () => 'file:///app/index.html',
+    }
+    const result = evaluator(
+      {
+        webContents: { fromDevToolsTargetId: () => target },
+        BrowserWindow: {
+          getAllWindows: () => [{ webContents: target, contentView: { children: [] } }],
+        },
+      },
+      { targetId: 'target-1' },
+    )
+    expect(result).toEqual({
+      webContentsId: 42,
+      kind: 'window',
+      title: 'Main',
+      url: 'file:///app/index.html',
+    })
   })
 })
