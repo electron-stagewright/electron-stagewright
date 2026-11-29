@@ -6,7 +6,6 @@
 
 import { Buffer } from 'node:buffer'
 import path from 'node:path'
-import process from 'node:process'
 
 import type { CommandResult, RunCommand } from './command.js'
 import { clip, firstLine, isPlistDictionary, type CheckResult } from './checks-types.js'

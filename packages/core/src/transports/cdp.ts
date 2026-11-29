@@ -37,7 +37,6 @@
  */
 
 import type { ChildProcess } from 'node:child_process'
-import { randomUUID } from 'node:crypto'
 import process from 'node:process'
 
 import { StagewrightError } from '../errors/registry.js'
@@ -53,7 +52,6 @@ import {
   LAUNCH_PROBE_TIMEOUT_MS,
   PROCESS_REAP_BUDGET_MS,
   TRANSPORT_ID,
-  asRendererTargets,
   asWindowTargets,
   defaultFetchJson,
   defaultKillProcess,
@@ -68,7 +66,6 @@ import {
   unsupported,
   waitForProcessExit,
   type CdpSessionDeps,
-  type CdpTargetInfo,
   type FetchJson,
   type KillProcess,
   type ProcessControl,

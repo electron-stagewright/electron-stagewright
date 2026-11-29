@@ -12,7 +12,6 @@ import {
   type DefaultElectronStatus,
 } from '../runtime/default-electron.js'
 import { credentialStoreArgs } from './credential-store.js'
-import { findDeniedEnvKeys, findDeniedLaunchArgs } from './launch-args.js'
 import type { PWElectron, PWModule } from './playwright-electron-api.js'
 import type { KillProcessTree } from './process-tree.js'
 import { TRANSPORT_ID } from './pw-helpers.js'

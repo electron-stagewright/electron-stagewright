@@ -12,7 +12,6 @@ import process from 'node:process'
 import { StagewrightError } from '../errors/registry.js'
 import type { CdpConnection, WebSocketFactory } from './cdp-connection.js'
 import { applyResponse, type CdpResponse, type InflightRequest } from './cdp-network.js'
-import type { KillProcessTree } from './process-tree.js'
 import type {
   NetworkStub,
   NetworkStubResponse,

@@ -16,7 +16,6 @@ import {
   copyNetworkFilter,
   copyNetworkStub,
   matchesNetworkFilter,
-  type BodyCapturePlan,
 } from './network-filter.js'
 import type {
   EvalPayload,
@@ -109,7 +108,6 @@ import type {
   StorageCookie,
   StorageSnapshot,
   SurfaceDescriptor,
-  SurfaceKind,
   TransportId,
   TransportSession,
   TrayEventName,

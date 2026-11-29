@@ -32,7 +32,6 @@
  * @module
  */
 
-import { randomUUID } from 'node:crypto'
 import { mkdtemp, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -46,13 +45,11 @@ import {
   STOP_GRACEFUL_BUDGET_MS,
   TRANSPORT_ID,
   closeWithinBudget,
-  killProcess,
   removeShimDir,
 } from './pw-helpers.js'
 import {
   buildPlaywrightLaunchOptions,
   electronRuntimeMissing,
-  escapeRegex,
   isLaunchTimeoutError,
   isMissingElectronRuntime,
   loadPlaywrightElectron,

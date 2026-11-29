@@ -24,7 +24,6 @@ import type {
 import type {
   AttachOptions,
   FileDialogArmResult,
-  FileDialogOptions,
   FileDialogResponse,
   FileDialogState,
   InjectOptions,
