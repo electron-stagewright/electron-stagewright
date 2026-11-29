@@ -45,31 +45,47 @@ Microsoft's official Playwright MCP team [explicitly declined](https://github.co
 ## Quick start
 
 Requires **Node.js 26.13.1 or newer** (`node -v`); on Linux the server also needs a display (`DISPLAY`,
-`WAYLAND_DISPLAY`, or `xvfb-run -a`). The default launch transport uses Playwright and an
-Electron runtime. For a private setup in the current project, keep the server local to that project
-and pin the release-tested package set.
+`WAYLAND_DISPLAY`, or `xvfb-run -a`).
 
-Before configuring an MCP host, prepare the same package set once in a terminal — or let
-`electron-stagewright init` detect your project entry, provision Electron cleanly (keeping stdout
-clean for MCP), run `doctor`, and write your host config:
+### Recommended: one-command setup (`init`)
+
+From your Electron project root, install the pinned package set once and run `init`. It auto-detects
+your app entry, fetches a missing Electron binary quietly on stderr (keeping MCP stdout clean),
+runs `doctor`, and writes the config for `claude-code`, `cursor`, `codex`, `vscode`, or
+`claude-desktop`:
 
 ```bash
-# One-command onboarding for Claude Code, Cursor, Codex, VS Code, or Claude Desktop:
-npx -y --prefix ~/ --package @electron-stagewright/core@0.10.0 \
-  --package playwright@1.63.0 --package electron@42.11.10 \
-  electron-stagewright init --client claude-code --app-root "$PWD" --write
+pnpm add --save-dev --save-exact @electron-stagewright/core@0.10.0 playwright@1.63.0
+pnpm exec electron-stagewright init --client claude-code --app-root "$PWD" --write
 ```
 
-Or run the explicit manual steps:
+> **Zero-install `npx` fallback** (no `package.json` edits; keep `--prefix ~/` and the exact `--package` list identical across commands):
+>
+> ```bash
+> npx -y --prefix ~/ --package @electron-stagewright/core@0.10.0 \
+>   --package playwright@1.63.0 --package electron@42.11.10 \
+>   electron-stagewright init --client claude-code --app-root "$PWD" --write
+> ```
+
+Omit `--write` to preview the snippet without touching disk, or add `--json` for machine-readable
+output.
+
+### For AI agents (minimal playbook)
+
+- **Configure non-interactively:** run `init --client <claude-code|cursor|codex|vscode|claude-desktop> --app-root "$PWD" --write --json`.
+- **Default tool loop:** `electron_launch({})` (auto-detects the built Electron entry under `--app-root`) → `electron_snapshot({ format: "text" })` (5–10x fewer tokens than JSON) → act by `ref` (`electron_click`, `electron_type`, `electron_type_into_editor`) → assert (`electron_expect_text`, `electron_expect_state`) → `electron_stop()`.
+- **Low-context shell mode (no MCP manifest loaded):** use `electron-stagewright call <tool> [args-json]` or `electron-stagewright exec <script.json>` — see [Drive Electron from the CLI](docs/guides/cli-driver.md).
+- **LLM index:** read [llms.txt](llms.txt) for a compact map of every guide and tool reference.
+
+### Manual setup
+
+If you prefer explicit steps instead of `init`:
 
 ```bash
 npx -y --prefix ~/ --package @electron-stagewright/core@0.10.0 \
   --package playwright@1.63.0 --package electron@42.11.10 install-electron
 npx -y --prefix ~/ --package @electron-stagewright/core@0.10.0 \
   --package playwright@1.63.0 --package electron@42.11.10 electron-stagewright doctor --json
-```
-
-```bash
 claude mcp add electron-stagewright -- \
   npx -y --prefix ~/ --package @electron-stagewright/core@0.10.0 \
   --package playwright@1.63.0 --package electron@42.11.10 \
@@ -139,17 +155,14 @@ Then from any MCP-compatible agent (tool names as Claude Code shows them; other 
 differently):
 
 ```jsonc
-// Launch
-mcp__electron-stagewright__electron_launch({
-  main: "/abs/path/to/.vite/build/main.js",
-  env: { MY_ENV_VAR: "value" }
-})
+// Launch (auto-detects the built Electron entry under --app-root; pass main/env to override)
+mcp__electron-stagewright__electron_launch({})
 
-// Inspect with full state per ref
-mcp__electron-stagewright__electron_snapshot()
-// → [1] button "Open File"     enabled=true visible=true
-//   [2] button "Settings"      enabled=true visible=true
-//   [3] textbox "Email"        value="" focused=false
+// Inspect in compact text format (5-10x fewer tokens than JSON)
+mcp__electron-stagewright__electron_snapshot({ format: "text" })
+// → [1] button "Open File"
+//   [2] button "Settings"
+//   [3] textbox "Email" value=""
 //   [4] heading "Welcome"
 
 // Interact by ref
@@ -291,7 +304,7 @@ Three transport implementations behind a single `ITransport` interface, so the p
 
 Plugin model: a small core, with domain capabilities shipped as separate `@electron-stagewright/plugin-*` packages loaded explicitly via `--plugin` (the core never auto-scans). Shipped today: **`plugin-a11y`** (surface-scoped axe-core audits with bounded violations and incomplete checks; a fixed engine, not agent JavaScript, so no `--allow-eval` grant), **`plugin-visual`** (BrowserWindow visual baselines with explicit update confirmation, environment metadata, confined artifact roots, and actual/diff evidence), **`plugin-trace`** (session trace + deterministic replay + per-tool token budget + `@playwright/test` spec export via `trace_promote` or `electron-stagewright-replay --emit-playwright`), **`plugin-ipc`** (capture / invoke / stub Electron IPC, gated behind main eval: `--allow-eval=main`, or bare `--allow-eval`), **`plugin-production`** (validate packaged macOS, Windows, and Linux artifacts through MCP, a public library API, or a CI JSON CLI: bundle integrity, update/crash machinery, macOS signing/notarization/Gatekeeper, Windows Authenticode, and AppImage embedded signatures), **`plugin-network`** (renderer request/response capture, bodies, and stubbing via the transport seam), **`plugin-clock`** (deterministic renderer virtual time via the Playwright clock seam), **`plugin-storage`** (read, seed, and assert cookies, storage snapshots and per-key `localStorage` / `sessionStorage` through the no-eval transport seam, and IndexedDB records through a renderer-eval gate; cookie values are redacted by default, IndexedDB values can be redacted with config), **`plugin-budget`** (performance budgets: measure startup, per-process memory in the platform's own metric, main-thread blocking, IPC latency, and bundle size, then gate them against one budget file through `budget_check` or the `electron-stagewright-budget` CLI; runtime metrics need main eval), and **`plugin-native-ui`** (read, assert, and invoke the application menu — the macOS menu bar — capture the notifications the app shows including startup ones, and read system-tray state plus fire tray events via launch-time instrumentation, all via the transport native-UI seam, no eval).
 
-Two packages ship inside your app rather than in a test session. **`origin-migration`** copies `localStorage` and OPFS from `file://` to a custom-scheme origin once, at startup, safe to interrupt and retry ([ADR-031](docs/adr/031-origin-migration-library.md)). **`host-supervisor`** runs one stateful host off the main thread, in a worker thread or a `utilityProcess`, and supervises its life — lazy start, drain on stop, cancellation, and fatal or bounded restart ([ADR-032](docs/adr/032-host-supervisor-library.md)).
+Two packages ship inside your app rather than in a test session. **`origin-migration`** copies `localStorage` and OPFS from `file://` to a custom-scheme origin once, at startup, safe to interrupt and retry ([ADR-031](docs/adr/031-origin-migration-library.md)). **`host-supervisor`** runs one stateful host off the main thread, in a worker thread or a `utilityProcess`, and supervises its life — lazy start, drain on stop, cancellation, and fatal or bounded restart ([ADR-032](docs/adr/032-host-supervisor-library.md)); core's `createIsolatedPlugin` adapter builds on it for opt-in out-of-process plugin isolation ([ADR-033](docs/adr/033-out-of-process-plugin-isolation.md)).
 
 ## Dogfooding targets
 

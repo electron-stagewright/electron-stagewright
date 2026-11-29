@@ -4,19 +4,36 @@
 > design: numbered snapshot refs instead of CSS guessing, a family of single-call expect
 > assertions, structured error envelopes with stable codes and recovery hints.
 
-## Install (Claude Code)
+## Install (one-command `init`)
 
-Requires Node.js 26.13.1 or newer. Run `init` from the Electron project directory to detect the app
-entry, fetch the Electron binary quietly (stderr-only so MCP stdio stays clean), run `doctor`, and
-write the client config (supports `claude-code`, `cursor`, `codex`, `vscode`, `claude-desktop`):
+Requires Node.js 26.13.1 or newer. From the Electron project root, install locally (recommended) or
+use the pinned `npx` fallback, then run `init` non-interactively (`--write --json`) to detect the
+app entry, fetch Electron on stderr (keeping MCP stdout clean), run `doctor`, and write the host
+config (`claude-code`, `cursor`, `codex`, `vscode`, or `claude-desktop`):
+
+```bash
+pnpm add --save-dev --save-exact @electron-stagewright/core@0.10.0 playwright@1.63.0
+pnpm exec electron-stagewright init --client claude-code --app-root "$PWD" --write --json
+```
+
+Zero-install `npx` fallback (keep `--prefix ~/` and the exact `--package` list identical):
 
 ```bash
 npx -y --prefix ~/ --package @electron-stagewright/core@0.10.0 \
   --package playwright@1.63.0 --package electron@42.11.10 \
-  electron-stagewright init --client claude-code --app-root "$PWD" --write
+  electron-stagewright init --client claude-code --app-root "$PWD" --write --json
 ```
 
-Or run the explicit manual steps (keep `--prefix ~/` and the exact `--package` list identical):
+## Default agent workflow
+
+1. `electron_launch({})` — auto-detects the built Electron entry under `--app-root` (or pass `main` / `executablePath`, or attach via `electron_attach`).
+2. `electron_snapshot({ format: "text" })` — compact one-line-per-element accessibility view (5-10x fewer tokens than JSON); use `since: "last"` for deltas.
+3. Act by `ref` (`electron_click`, `electron_type`, `electron_type_into_editor` for Monaco/EditContext/CodeMirror, `electron_key`).
+4. Assert with built-in retries (`electron_expect_text`, `electron_expect_state`, `electron_expect_count`) and inspect `electron_console_logs` / `electron_screenshot`.
+5. End with `electron_stop()`.
+6. For low-context shell execution without loading an MCP manifest, use `electron-stagewright call <tool> [args-json]` or `electron-stagewright exec <script.json>`.
+
+## Manual install & host notes
 
 ```bash
 npx -y --prefix ~/ --package @electron-stagewright/core@0.10.0 \
@@ -29,8 +46,7 @@ claude mcp add electron-stagewright -- \
   electron-stagewright --tool-profile essential --app-root "$PWD"
 ```
 
-Then `claude mcp list` should show the server as connected. First call: `electron_launch({})` (auto-detects
-the app entry under `--app-root`, or pass an explicit `main` path), then `electron_snapshot({ format: "text" })`, and end with `electron_stop`.
+Then `claude mcp list` should show the server as connected.
 Other hosts use the same command and arguments in their own config shape; see Connect your MCP client
 below. Codex: `codex mcp add electron-stagewright -- <the npx command above>`, then set
 `startup_timeout_sec = 30` and, on Linux, `env_vars = ["DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY"]`
