@@ -233,6 +233,11 @@ export const ERROR_CODES = {
     retryable: false,
     hint: 'Plugin config did not match the plugin configSchema.',
   },
+  PLUGIN_HOST_FAILED: {
+    http: 503,
+    retryable: true,
+    hint: 'The isolated plugin host exited or returned an invalid response; inspect plugin logs or retry if a restart policy is configured.',
+  },
 
   // Evaluation
   EVAL_SYNTAX_ERROR: {

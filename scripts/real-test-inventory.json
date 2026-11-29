@@ -80,6 +80,10 @@
     "tests": 1
   },
   {
+    "path": "packages/core/tests/vscode-webview-csp-smoke.test.ts",
+    "tests": 1
+  },
+  {
     "path": "packages/core/tests/wait-smoke.test.ts",
     "tests": 1
   },
