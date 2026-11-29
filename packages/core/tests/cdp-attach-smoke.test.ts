@@ -18,11 +18,14 @@ import { afterAll, describe, expect, it, vi } from 'vitest'
 
 import { type SuccessResponse } from '../src/errors/envelope.js'
 import { Dispatcher } from '../src/server/dispatcher.js'
+import { NOOP_LOGGER } from '../src/server/logger.js'
+import { createServer } from '../src/server/server.js'
 import { SessionManager } from '../src/server/session-manager.js'
 import { SnapshotStore } from '../src/server/snapshot-store.js'
 import { TransportRegistry } from '../src/server/transport-registry.js'
 import { attachTool } from '../src/tools/lifecycle/attach.js'
 import { CDPTransport } from '../src/transports/cdp.js'
+import { killProcessTree } from '../src/transports/process-tree.js'
 import { keyboardTypeTool, keyTool, typeTool } from '../src/tools/interaction/index.js'
 import { EVAL_TOOLS } from '../src/tools/eval/index.js'
 import { detachTool, infoTool, launchTool, stopTool } from '../src/tools/lifecycle/index.js'
@@ -279,6 +282,39 @@ describe('CDP attach smoke (real Electron)', () => {
         expect(proc.exitCode).toBeNull()
       } finally {
         if (proc.exitCode === null) proc.kill('SIGKILL')
+      }
+    },
+    60_000,
+  )
+
+  it.skipIf(!RUN_E2E)(
+    'preserves an attached Electron process when the server closes',
+    async () => {
+      const { cdpUrl, proc } = await spawnWithCdp()
+      try {
+        const server = await createServer({ logger: NOOP_LOGGER })
+        const attached = (await server.dispatcher.dispatch('electron_attach', {
+          cdpUrl,
+          pid: proc.pid,
+        })) as SuccessResponse & { readonly session_id: string }
+        expect(attached.ok).toBe(true)
+
+        await server.close()
+        expect(server.sessions.size).toBe(0)
+        expect(proc.exitCode).toBeNull()
+
+        const reattached = await new CDPTransport().attach({ cdpUrl })
+        try {
+          expect((await reattached.windowsList()).length).toBeGreaterThan(0)
+        } finally {
+          await reattached.detach()
+        }
+      } finally {
+        if (proc.pid !== undefined && proc.exitCode === null) {
+          await killProcessTree(proc.pid).catch(() => {
+            proc.kill('SIGKILL')
+          })
+        }
       }
     },
     60_000,

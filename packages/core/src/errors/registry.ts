@@ -46,7 +46,7 @@ export const ERROR_CODES = {
   LAUNCH_FAILED: {
     http: 500,
     retryable: false,
-    hint: 'The packaged app could not be started or exited before a driveable Electron window became available; inspect its path, startup configuration, and logs.',
+    hint: 'The Electron app could not be started or exited before a driveable window became available; inspect its path, startup configuration, and logs.',
   },
   ELECTRON_RUNTIME_MISSING: {
     http: 424,

@@ -649,6 +649,10 @@ class CdpSession implements TransportSession {
     })
   }
 
+  get ownsProcess(): boolean {
+    return this.#processControl.ownsProcess
+  }
+
   /** Run `listener` after each successful reconnect of a dropped attach session. */
   onReconnect(listener: () => void): () => void {
     this.#reconnectListeners.add(listener)

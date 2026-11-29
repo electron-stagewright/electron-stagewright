@@ -980,4 +980,41 @@ describe('CDP stop / dispose lifecycle', () => {
       expect(closed).toBe(true)
     },
   )
+
+  it('reports ownsProcess true for launch and false for attach (with or without pid)', async () => {
+    const server = new FakeCdpServer()
+    const child = new FakeChildProcess()
+    const fetchJson = async (url: string) =>
+      url.endsWith('/json/version')
+        ? { webSocketDebuggerUrl: BROWSER_WS }
+        : [
+            {
+              id: 'T1',
+              type: 'page',
+              title: 'App',
+              url: 'app://index.html',
+              webSocketDebuggerUrl: PAGE_T1_WS,
+            },
+          ]
+    const transport = new CDPTransport({
+      wsFactory: server.factory,
+      reserveLoopbackPort: async () => 9333,
+      spawnProcess: () => child.asChildProcess(),
+      fetchJson,
+      killProcess: () => {},
+    })
+
+    const launched = await transport.launch({ executablePath: '/opt/App/app' })
+    expect(launched.ownsProcess).toBe(true)
+    child.exit(0)
+    await launched.dispose()
+
+    const attached = await transport.attach({ port: 9222 })
+    expect(attached.ownsProcess).toBe(false)
+    await attached.detach()
+
+    const attachedWithPid = await transport.attach({ port: 9222, pid: 4242 })
+    expect(attachedWithPid.ownsProcess).toBe(false)
+    await attachedWithPid.detach()
+  })
 })

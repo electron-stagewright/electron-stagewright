@@ -55,6 +55,24 @@ export interface ManagedSession {
   readonly session: TransportSession
 }
 
+/** Upper bound for detaching a non-owned session during server shutdown. */
+const DETACH_SHUTDOWN_BUDGET_MS = 3_000
+
+async function runWithinBudget(work: () => Promise<void>, budgetMs: number): Promise<boolean> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    return await Promise.race([
+      work().then(() => true),
+      new Promise<false>((resolve) => {
+        timer = setTimeout(() => resolve(false), budgetMs)
+        timer.unref?.()
+      }),
+    ])
+  } finally {
+    if (timer !== undefined) clearTimeout(timer)
+  }
+}
+
 /**
  * In-memory registry of active sessions. One instance is created per server and
  * threaded to every tool via the tool context.
@@ -253,10 +271,32 @@ export class SessionManager {
    * session is attempted even if one rejects, and the registry is cleared
    * regardless so a retry never double-stops.
    */
-  async disposeAll(): Promise<void> {
+  async disposeAll(opts?: { readonly detachBudgetMs?: number }): Promise<void> {
     const all = [...this.#sessions.values()]
     this.#sessions.clear()
-    await Promise.allSettled(all.map((m) => m.transport.stop(m.session)))
+    const detachBudgetMs = opts?.detachBudgetMs ?? DETACH_SHUTDOWN_BUDGET_MS
+    await Promise.allSettled(
+      all.map(async (m) => {
+        if (!m.session.ownsProcess) {
+          let detached = false
+          try {
+            detached = await runWithinBudget(
+              () => Promise.resolve(m.session.detach()),
+              detachBudgetMs,
+            )
+          } catch {
+            detached = false
+          }
+          if (!detached) {
+            await runWithinBudget(() => Promise.resolve(m.session.dispose()), detachBudgetMs).catch(
+              () => {},
+            )
+          }
+          return
+        }
+        await m.transport.stop(m.session)
+      }),
+    )
     await Promise.all(all.map((managed) => this.#notifySessionEnd(managed.id, 'server_close')))
   }
 

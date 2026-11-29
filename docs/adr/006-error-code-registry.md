@@ -385,3 +385,12 @@ can refuse to send keys that would be lost. Added one code to the registry:
 
 `handleTargetFailure` now also carries the thrown error's `details` into the envelope (dropped if
 they cannot be serialised), so codes raised with diagnostics keep them.
+
+## Status Update (2026-11-28) — `LAUNCH_FAILED` covers all Electron startup crashes
+
+Previously, non-timeout launch failures and pre-window exits on the Playwright transport (as well as
+native-addon `NODE_MODULE_VERSION` mismatches and unmatched raw launch errors in
+`diagnoseLaunchError`) fell through to `INTERNAL_ERROR`. Those are startup failures of the target
+Electron app rather than internal Stagewright defects, so they now return `LAUNCH_FAILED`
+(`http: 500`, `retryable: false`) across both Playwright and packaged-CDP transports, with an
+ABI-specific recovery hint when `NODE_MODULE_VERSION` mismatch noise appears in startup output.

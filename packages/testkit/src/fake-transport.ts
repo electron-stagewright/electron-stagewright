@@ -76,6 +76,8 @@ export type FakeEvaluate = (
 export interface FakeSessionOptions {
   readonly id?: string
   readonly transport?: TransportId
+  /** True when the session launched and owns the Electron process (default true). */
+  readonly ownsProcess?: boolean
   readonly evaluate?: FakeEvaluate
   readonly windows?: readonly WindowDescriptor[]
   readonly surfaces?: readonly SurfaceDescriptor[]
@@ -109,6 +111,7 @@ export interface FakeSessionOptions {
 export class FakeSession implements TransportSession {
   readonly id: string
   readonly transport: TransportId
+  readonly ownsProcess: boolean
   readonly ipc: { readonly transport: TransportId }
   readonly console: { readonly transport: TransportId }
 
@@ -145,6 +148,7 @@ export class FakeSession implements TransportSession {
   constructor(opts: FakeSessionOptions = {}) {
     this.id = opts.id ?? `fake-${Math.random().toString(36).slice(2, 10)}`
     this.transport = opts.transport ?? 'playwright-electron'
+    this.ownsProcess = opts.ownsProcess ?? this.transport !== 'injector'
     this.ipc = { transport: this.transport }
     this.console = { transport: this.transport }
     this.#evaluate = opts.evaluate ?? (async () => undefined)

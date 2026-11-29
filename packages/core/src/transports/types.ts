@@ -881,6 +881,8 @@ export type TrayInvokeResult =
 export interface TransportSession {
   readonly id: SessionId
   readonly transport: TransportId
+  /** True when this session launched and owns the Electron process; false for attach/inject. */
+  readonly ownsProcess: boolean
 
   /** Evaluate a JavaScript body in the main process or a renderer. */
   evaluate<T = unknown>(target: 'main' | 'renderer', body: string, arg?: unknown): Promise<T>

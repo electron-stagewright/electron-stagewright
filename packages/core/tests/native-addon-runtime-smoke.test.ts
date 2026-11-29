@@ -227,7 +227,7 @@ describe('native addon project-runtime recovery (real Electron)', () => {
       })) as ErrorResponse
       expect(serverLaunch, JSON.stringify(serverLaunch)).toMatchObject({
         ok: false,
-        code: 'INTERNAL_ERROR',
+        code: 'LAUNCH_FAILED',
       })
       expect(serverLaunch.error).toMatch(/NODE_MODULE_VERSION|compiled against a different/i)
 
