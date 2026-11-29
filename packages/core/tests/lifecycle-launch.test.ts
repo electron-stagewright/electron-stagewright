@@ -616,6 +616,66 @@ describe('electron_launch', () => {
     expect(transport.launchCount).toBe(0)
   })
 
+  it.each([
+    ['--remote-debugging-port=9222'],
+    ['--remote-debugging-address=0.0.0.0'],
+    ['--inspect=9229'],
+    ['--inspect_brk'],
+    [' --no-sandbox '],
+    ['--disable-web-security'],
+    ['--renderer-cmd-prefix=sh'],
+    ['--gpu-launcher=/bin/sh'],
+    ['--js-flags=--expose-gc'],
+    ['--proxy-server=http://evil:8080'],
+  ])('refuses restricted launch switch %s before spawning', async (flag) => {
+    const { dispatcher, transport } = setup()
+    const res = (await dispatcher.dispatch('electron_launch', {
+      main: '/abs/main.js',
+      args: [flag],
+    })) as ErrorResponse
+    expect(res.code).toBe('BAD_ARGUMENT')
+    expect(res.details).toMatchObject({ denied_args: [flag] })
+    expect(transport.launchCount).toBe(0)
+  })
+
+  it.each(['ELECTRON_NO_ASAR', 'NODE_PATH', 'SSLKEYLOGFILE', 'GTK_MODULES'])(
+    'refuses runtime-altering env var %s',
+    async (key) => {
+      const { dispatcher, transport } = setup()
+      const res = (await dispatcher.dispatch('electron_launch', {
+        main: '/abs/main.js',
+        env: { [key]: '1' },
+      })) as ErrorResponse
+      expect(res.code).toBe('BAD_ARGUMENT')
+      expect(res.details).toMatchObject({ denied_env_keys: [key] })
+      expect(transport.launchCount).toBe(0)
+    },
+  )
+
+  it('confines --user-data-dir to --app-root when set, while allowing it without --app-root', async () => {
+    const root = path.resolve('sw-approot-userdata')
+    const confined = setup({ appRoot: root })
+    const escaped = (await confined.dispatcher.dispatch('electron_launch', {
+      main: path.join(root, 'main.js'),
+      args: [`--user-data-dir=${path.join(root, '..', 'outside-profile')}`],
+    })) as ErrorResponse
+    expect(escaped.code).toBe('BAD_ARGUMENT')
+    expect(confined.transport.launchCount).toBe(0)
+
+    const inside = await confined.dispatcher.dispatch('electron_launch', {
+      main: path.join(root, 'main.js'),
+      args: [`--user-data-dir=${path.join(root, 'profile')}`],
+    })
+    expect(inside).toMatchObject({ ok: true })
+
+    const unconfined = setup()
+    const okUnconfined = await unconfined.dispatcher.dispatch('electron_launch', {
+      main: '/abs/main.js',
+      args: ['--user-data-dir=/tmp/bench-profile'],
+    })
+    expect(okUnconfined).toMatchObject({ ok: true })
+  })
+
   it('reports renderer_ready true once the renderer DOM has rendered', async () => {
     const sessions = new SessionManager()
     const session = new FakeSession({

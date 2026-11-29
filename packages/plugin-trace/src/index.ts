@@ -80,7 +80,15 @@ const TRACE_PLUGIN_VERSION = readPackageVersion(import.meta.url)
 const TRACE_INTROSPECTION = {
   config: {
     // The configured artifact directory can disclose a local username or filesystem layout; omit it.
-    safeFields: ['maxRecords', 'redact', 'budgetTokens', 'enforceBudget', 'warnThreshold', 'fsync'],
+    safeFields: [
+      'maxRecords',
+      'redact',
+      'redactSecureDefaults',
+      'budgetTokens',
+      'enforceBudget',
+      'warnThreshold',
+      'fsync',
+    ],
   },
 } as const
 
@@ -98,7 +106,15 @@ const configSchema = z.object({
   redact: z
     .array(z.string())
     .default([])
-    .describe('Argument property names to redact (replace with "[redacted]") before recording.'),
+    .describe(
+      'Extra property names to redact (case-insensitive, replaced with "[redacted]") in args and results before recording.',
+    ),
+  redactSecureDefaults: z
+    .boolean()
+    .default(true)
+    .describe(
+      'Redact common secret fields (password, token, secret, authorization, cookie, set-cookie, api_key, apikey, access_token, refresh_token) in args and results by default; set false to record them verbatim.',
+    ),
   budgetTokens: z
     .number()
     .int()
@@ -134,6 +150,7 @@ type TraceConfig = z.infer<typeof configSchema>
 const DEFAULT_CONFIG: TraceConfig = {
   maxRecords: 10000,
   redact: [],
+  redactSecureDefaults: true,
   enforceBudget: false,
   warnThreshold: DEFAULT_WARN_THRESHOLD,
   fsync: false,
@@ -248,6 +265,7 @@ export function createTracePlugin(): StagewrightPlugin {
         path: outPath,
         maxRecords: config.current.maxRecords,
         redact: config.current.redact,
+        redactSecureDefaults: config.current.redactSecureDefaults,
         coreVersion: VERSION,
         startedAt: ctx.now(),
         fsync: config.current.fsync,

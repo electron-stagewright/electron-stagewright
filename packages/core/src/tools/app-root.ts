@@ -1,26 +1,150 @@
 /**
- * `--app-root` path confinement shared by every tool that reads or executes a
+ * `--app-root` path confinement shared by every tool that reads, writes, or executes a
  * host path from agent-supplied arguments (`electron_launch`, `electron_set_files`,
- * `electron_drop_file`).
+ * `electron_drop_file`, `electron_screenshot`).
  *
- * When the operator starts the server with `--app-root`, host access is meant to be
- * confined to that directory. Launch enforces it for `main` / `executablePath` / `cwd`
- * (code execution); the file-reading interaction tools enforce it here for the paths
- * whose BYTES flow into the app under test — otherwise a tool call could read a file
- * outside the intended root (e.g. `~/.ssh/id_rsa`) and surface it to a cooperating
- * page. Without `--app-root`, paths are unconstrained (the documented default).
+ * When the operator starts the server with `--app-root`, host access is confined to
+ * that directory. Paths are resolved component-by-component following existing and
+ * dangling symlinks before `..` segments are collapsed, failing closed on symlink
+ * loops or permission errors. Without `--app-root`, paths are unconstrained.
  *
  * @module
  */
 
-import { isAbsolute, relative, resolve } from 'node:path'
+import { lstatSync, readlinkSync, realpathSync } from 'node:fs'
+import { dirname, isAbsolute, join, parse, relative, resolve, sep } from 'node:path'
 
 import { StagewrightError } from '../errors/registry.js'
 
-/** Whether `candidate` resolves inside `root` — blocks `..` escape out of an `--app-root` confinement. */
+const MAX_SYMLINK_HOPS = 40
+
+/** Lexical containment check (does not follow symlinks). Rejects `..` escapes without falsely rejecting `..foo`. */
+export function isLexicallyWithinRoot(root: string, candidate: string): boolean {
+  const rel = relative(resolve(root), resolve(candidate))
+  return rel === '' || (rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel))
+}
+
+function isEnoent(err: unknown): boolean {
+  return (
+    err !== null &&
+    typeof err === 'object' &&
+    'code' in err &&
+    (err as { readonly code?: unknown }).code === 'ENOENT'
+  )
+}
+
+function splitPathParts(input: string): { readonly root: string; readonly segments: string[] } {
+  const full = isAbsolute(input) ? input : join(process.cwd(), input)
+  const { root } = parse(full)
+  const rest = full.slice(root.length)
+  const segments = rest.split(/[\\/]+/).filter((seg) => seg.length > 0)
+  return { root, segments }
+}
+
+/**
+ * Resolve `target` left-to-right like the OS kernel: follow symlinks (including dangling ones)
+ * before collapsing `..`, normalize platform case via `realpathSync.native`, and fail closed
+ * (`undefined`) on symlink loops or non-ENOENT filesystem errors.
+ */
+export function canonicalizeForConfinement(target: string): string | undefined {
+  let { root, segments } = splitPathParts(target)
+  let current: string
+  try {
+    current = realpathSync.native(root)
+  } catch (err) {
+    if (!isEnoent(err)) return undefined
+    current = root
+  }
+
+  let hops = 0
+  let missingPrefix = false
+  const queue = [...segments]
+
+  while (queue.length > 0) {
+    const seg = queue.shift()
+    if (seg === undefined || seg === '' || seg === '.') continue
+    if (seg === '..') {
+      current = dirname(current)
+      if (missingPrefix) {
+        try {
+          lstatSync(current)
+          missingPrefix = false
+        } catch (err) {
+          if (!isEnoent(err)) return undefined
+        }
+      }
+      continue
+    }
+
+    const next = join(current, seg)
+    if (missingPrefix) {
+      current = next
+      continue
+    }
+
+    try {
+      const stat = lstatSync(next)
+      if (stat.isSymbolicLink()) {
+        hops += 1
+        if (hops > MAX_SYMLINK_HOPS) return undefined
+        const linkTarget = readlinkSync(next)
+        if (isAbsolute(linkTarget)) {
+          const parsed = splitPathParts(linkTarget)
+          try {
+            current = realpathSync.native(parsed.root)
+          } catch (err) {
+            if (!isEnoent(err)) return undefined
+            current = parsed.root
+          }
+          queue.unshift(...parsed.segments)
+        } else {
+          const linkSegments = linkTarget.split(/[\\/]+/).filter((s) => s.length > 0)
+          queue.unshift(...linkSegments)
+        }
+        continue
+      }
+      current = realpathSync.native(next)
+    } catch (err) {
+      if (isEnoent(err)) {
+        missingPrefix = true
+        current = next
+        continue
+      }
+      return undefined
+    }
+  }
+
+  return current
+}
+
+/** Whether `candidate` canonically resolves inside `root` — blocks `..` and symlink escapes. */
 export function isWithinRoot(root: string, candidate: string): boolean {
-  const rel = relative(root, resolve(candidate))
-  return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel))
+  const canonicalRoot = canonicalizeForConfinement(root)
+  const canonicalCandidate = canonicalizeForConfinement(candidate)
+  if (canonicalRoot === undefined || canonicalCandidate === undefined) return false
+  const rel = relative(canonicalRoot, canonicalCandidate)
+  return rel === '' || (rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel))
+}
+
+/**
+ * Resolve `candidate` canonically and return it if it lies within at least one of `roots`,
+ * or `undefined` when it escapes every root or cannot be canonically resolved.
+ */
+export function resolveWithinRoots(
+  roots: readonly string[],
+  candidate: string,
+): string | undefined {
+  const canonicalCandidate = canonicalizeForConfinement(candidate)
+  if (canonicalCandidate === undefined) return undefined
+  for (const root of roots) {
+    const canonicalRoot = canonicalizeForConfinement(root)
+    if (canonicalRoot === undefined) continue
+    const rel = relative(canonicalRoot, canonicalCandidate)
+    if (rel === '' || (rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel))) {
+      return canonicalCandidate
+    }
+  }
+  return undefined
 }
 
 /**

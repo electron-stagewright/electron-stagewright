@@ -26,6 +26,11 @@ import {
   inspectElectronLaunchFuses,
   type ElectronLaunchFuseInspection,
 } from '../../runtime/electron-fuses.js'
+import {
+  extractUserDataDirArgs,
+  findDeniedEnvKeys,
+  findDeniedLaunchArgs,
+} from '../../transports/launch-args.js'
 import type { LaunchOptions } from '../../transports/index.js'
 import { isWithinRoot } from '../app-root.js'
 import { type AnyToolDefinition, defineTool } from '../types.js'
@@ -47,27 +52,6 @@ export const MAX_LAUNCH_TIMEOUT_MS = 50_000
  * only ever stops a runaway loop, never a legitimate use.
  */
 const MAX_CONCURRENT_SESSIONS = 16
-
-/**
- * Environment variables the agent must not set on the spawned process. The `env` arg is hostile
- * tool input, and these keys reprogram the runtime loader/interpreter — turning "launch my Electron
- * app" into arbitrary host code execution OUTSIDE the renderer/main sandbox:
- * `ELECTRON_RUN_AS_NODE` makes the Electron binary run as a bare Node interpreter; `NODE_OPTIONS`
- * (and `NODE_REPL_EXTERNAL_MODULE`) force-load a module at startup; `LD_*` / `DYLD_*` inject native
- * libraries. A launch that legitimately drives the developer's app never needs them, so a request
- * setting one is refused with `BAD_ARGUMENT` rather than silently stripped.
- */
-const DENIED_ENV_KEYS: ReadonlySet<string> = new Set([
-  'ELECTRON_RUN_AS_NODE',
-  'NODE_OPTIONS',
-  'NODE_REPL_EXTERNAL_MODULE',
-])
-
-/** Whether an agent-supplied env key reprograms the loader/interpreter and must be refused. */
-function isDeniedEnvKey(key: string): boolean {
-  const upper = key.toUpperCase()
-  return DENIED_ENV_KEYS.has(upper) || upper.startsWith('LD_') || upper.startsWith('DYLD_')
-}
 
 const inputSchema = z.object({
   main: z
@@ -346,13 +330,38 @@ export function makeLaunchTool(deps: LaunchToolDeps = {}): AnyToolDefinition {
         }
         const packagedLaunch = main === undefined && executablePath !== undefined
         if (args.env !== undefined) {
-          const denied = Object.keys(args.env).filter(isDeniedEnvKey)
+          const denied = findDeniedEnvKeys(args.env)
           if (denied.length > 0) {
             return makeError('BAD_ARGUMENT', {
               ...meta,
               message: `env may not set runtime-altering variables (${denied.join(', ')}); they can execute code outside the app sandbox and are refused.`,
               details: { denied_env_keys: denied },
             })
+          }
+        }
+        if (args.args !== undefined) {
+          const deniedArgs = findDeniedLaunchArgs(args.args)
+          if (deniedArgs.length > 0) {
+            return makeError('BAD_ARGUMENT', {
+              ...meta,
+              message: `args may not include restricted runtime/security switches (${deniedArgs.join(', ')}); remove them and retry.`,
+              details: { denied_args: deniedArgs },
+            })
+          }
+          if (ctx.appRoot !== undefined) {
+            for (const dirValue of extractUserDataDirArgs(args.args)) {
+              if (
+                dirValue === '' ||
+                !isAbsolute(dirValue) ||
+                !isWithinRoot(ctx.appRoot, dirValue)
+              ) {
+                return makeError('BAD_ARGUMENT', {
+                  ...meta,
+                  message: `--user-data-dir must be an absolute path within the configured --app-root (${ctx.appRoot}); "${dirValue}" is not allowed.`,
+                  details: { app_root: ctx.appRoot, user_data_dir: dirValue },
+                })
+              }
+            }
           }
         }
         // Preflight throws a registered error the dispatcher maps to an envelope.

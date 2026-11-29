@@ -67,6 +67,7 @@ import type {
   PWRoute,
 } from './playwright-electron-api.js'
 import { credentialStoreArgs } from './credential-store.js'
+import { findDeniedEnvKeys, findDeniedLaunchArgs } from './launch-args.js'
 import { copyDialogPolicy, resolveDialogResponse } from './dialog-policy.js'
 import {
   bodyCapturePlan,
@@ -2569,6 +2570,26 @@ export class PlaywrightElectronTransport implements ITransport {
         'instrumentNative requires appPath; executablePath-only launches cannot be wrapped with launch-time native instrumentation.',
         { transport: TRANSPORT_ID },
       )
+    }
+    if (opts.args !== undefined) {
+      const deniedArgs = findDeniedLaunchArgs(opts.args)
+      if (deniedArgs.length > 0) {
+        throw new StagewrightError(
+          'BAD_ARGUMENT',
+          `args may not include restricted runtime/security switches (${deniedArgs.join(', ')}); remove them and retry.`,
+          { transport: TRANSPORT_ID, denied_args: deniedArgs },
+        )
+      }
+    }
+    if (opts.env !== undefined) {
+      const deniedEnv = findDeniedEnvKeys(opts.env)
+      if (deniedEnv.length > 0) {
+        throw new StagewrightError(
+          'BAD_ARGUMENT',
+          `env may not set runtime-altering variables (${deniedEnv.join(', ')}); they are refused.`,
+          { transport: TRANSPORT_ID, denied_env_keys: deniedEnv },
+        )
+      }
     }
     const electron = await this.loadElectron()
     // Launch-time native instrumentation (ADR-020): when opted in (and we own the main entry), launch a

@@ -82,6 +82,7 @@ import {
   type InflightRequest,
 } from './cdp-network.js'
 import { credentialStoreArgs, hasSwitch } from './credential-store.js'
+import { findDeniedEnvKeys, findDeniedLaunchArgs } from './launch-args.js'
 import { copyDialogPolicy, resolveDialogResponse } from './dialog-policy.js'
 import { assertLoopbackAttachTarget } from './loopback.js'
 import {
@@ -2623,6 +2624,24 @@ export class CDPTransport implements ITransport {
         `CDP packaged launch manages --${managedSwitch}; remove that switch from args.`,
         { transport: TRANSPORT_ID, managed_switch: managedSwitch },
       )
+    }
+    const deniedArgs = findDeniedLaunchArgs(callerArgs)
+    if (deniedArgs.length > 0) {
+      throw new StagewrightError(
+        'BAD_ARGUMENT',
+        `args may not include restricted runtime/security switches (${deniedArgs.join(', ')}); remove them and retry.`,
+        { transport: TRANSPORT_ID, denied_args: deniedArgs },
+      )
+    }
+    if (opts.env !== undefined) {
+      const deniedEnv = findDeniedEnvKeys(opts.env)
+      if (deniedEnv.length > 0) {
+        throw new StagewrightError(
+          'BAD_ARGUMENT',
+          `env may not set runtime-altering variables (${deniedEnv.join(', ')}); they are refused.`,
+          { transport: TRANSPORT_ID, denied_env_keys: deniedEnv },
+        )
+      }
     }
 
     const timeoutMs = opts.timeoutMs ?? LAUNCH_BUDGET_MS

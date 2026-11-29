@@ -52,7 +52,19 @@ const NETWORK_INTROSPECTION = {
 } as const
 
 /** Header names redacted by default when `redactSecureDefaults` is on (lower-cased). */
-const SECURE_DEFAULT_REDACT = ['authorization', 'cookie', 'set-cookie'] as const
+const SECURE_DEFAULT_REDACT = [
+  'authorization',
+  'proxy-authorization',
+  'cookie',
+  'set-cookie',
+  'x-api-key',
+  'x-auth-token',
+  'x-csrf-token',
+  'x-xsrf-token',
+  'x-access-token',
+  'x-amz-security-token',
+  'x-goog-api-key',
+] as const
 
 /** Hard ceiling for a per-call `maxBodyBytes` (1 MiB) — an agent cannot request an unbounded body. */
 const MAX_BODY_BYTES_CEILING = 1024 * 1024
@@ -84,7 +96,7 @@ const configSchema = z.object({
     .boolean()
     .default(true)
     .describe(
-      'Redact authorization, cookie, and set-cookie headers by default; set false to capture them verbatim.',
+      'Redact common auth/cookie headers (authorization, proxy-authorization, cookie, set-cookie, x-api-key, x-auth-token, x-csrf-token, x-xsrf-token, x-access-token, x-amz-security-token, x-goog-api-key) by default; set false to capture them verbatim.',
     ),
   redactBodies: z
     .boolean()
