@@ -241,6 +241,14 @@ function readSessionId(args: unknown): string | undefined {
   return undefined
 }
 
+function toInputJsonSchema(def: AnyToolDefinition): { type: 'object' } & Record<string, unknown> {
+  return z.toJSONSchema(def.inputSchema, { io: 'input', unrepresentable: 'any' }) as {
+    type: 'object'
+  } & Record<string, unknown>
+}
+
+const ACTION_TOOL_NAME = /^([a-z][a-z0-9_]*)\(/
+
 export class Dispatcher {
   readonly #tools = new Map<string, AnyToolDefinition>()
   readonly #artifacts: ArtifactStore | undefined
@@ -459,7 +467,7 @@ export class Dispatcher {
       ...(def.title !== undefined ? { title: def.title } : {}),
       description: def.description,
       operationType: def.operationType,
-      inputJsonSchema: z.toJSONSchema(def.inputSchema) as Record<string, unknown>,
+      inputJsonSchema: toInputJsonSchema(def),
       ...(def.outputSchema === undefined
         ? {}
         : {
@@ -481,7 +489,7 @@ export class Dispatcher {
       name: def.name,
       ...(def.title !== undefined ? { title: def.title } : {}),
       description: def.description,
-      inputSchema: z.toJSONSchema(def.inputSchema) as { type: 'object' } & Record<string, unknown>,
+      inputSchema: toInputJsonSchema(def),
       ...(def.outputSchema === undefined
         ? {}
         : {
@@ -732,6 +740,22 @@ export class Dispatcher {
    * outcome, so observers see ALL calls — success, validation failure, or thrown-and-mapped —
    * exactly once. A throwing observer is caught and logged; it never affects the agent result.
    */
+  #filterHiddenNextActions(result: ToolResult): ToolResult {
+    if (result.ok || result.next_actions === undefined) return result
+    if (this.#excludedToolProfileHints.size === 0 && this.#gatedToolNames.size === 0) return result
+    const visible = result.next_actions.filter((action) => {
+      const match = ACTION_TOOL_NAME.exec(action)
+      const toolName = match?.[1]
+      if (toolName === undefined) return true
+      return !this.#excludedToolProfileHints.has(toolName) && !this.#gatedToolNames.has(toolName)
+    })
+    if (visible.length === result.next_actions.length) return result
+    if (visible.length > 0) return { ...result, next_actions: visible }
+    const copy: ErrorResponse = { ...result }
+    delete (copy as { next_actions?: readonly string[] }).next_actions
+    return copy
+  }
+
   #complete(
     tool: string,
     args: unknown,
@@ -739,6 +763,7 @@ export class Dispatcher {
     startedAt: number,
     commit?: (result: ToolResult) => void,
   ): ToolResult {
+    result = this.#filterHiddenNextActions(result)
     result = this.#resultCodec.prepare(tool, result, this.#tools.get(tool)?.outputSchema, startedAt)
     // Commit the validated wire outcome before observers; their cancellation cannot roll it back.
     commit?.(result)

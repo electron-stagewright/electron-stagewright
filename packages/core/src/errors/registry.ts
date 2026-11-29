@@ -24,6 +24,8 @@ export interface ErrorCodeDefinition {
   readonly retryable: boolean
   /** Default human-readable suggestion. Tools may override via the message argument of makeError. */
   readonly hint: string
+  /** Optional default concrete recovery tool calls surfaced when the caller does not override `next_actions`. */
+  readonly defaultNextActions?: readonly string[]
 }
 
 export const ERROR_CODES = {
@@ -32,36 +34,53 @@ export const ERROR_CODES = {
     http: 409,
     retryable: false,
     hint: 'Call launch first.',
+    defaultNextActions: [
+      'electron_launch({ main: "<path-to-main.js>" })',
+      'electron_discover_running()',
+    ],
   },
   ALREADY_RUNNING: {
     http: 409,
     retryable: false,
     hint: 'Stop the active app before launching another one.',
+    defaultNextActions: [
+      'electron_status()',
+      'electron_stop()',
+      'electron_launch({ allowMultiple: true })',
+    ],
   },
   LAUNCH_TIMEOUT: {
     http: 408,
     retryable: true,
     hint: 'No window appeared in time. The main process may be blocked before creating one: an unanswered OS prompt (such as Keychain access under credentialStore "system"), a startup dialog, or an await that never settles. Otherwise raise timeoutMs.',
+    defaultNextActions: ['electron_doctor()'],
   },
   LAUNCH_FAILED: {
     http: 500,
     retryable: false,
     hint: 'The Electron app could not be started or exited before a driveable window became available; inspect its path, startup configuration, and logs.',
+    defaultNextActions: ['electron_doctor()'],
   },
   ELECTRON_RUNTIME_MISSING: {
     http: 424,
     retryable: false,
     hint: 'The Electron runtime the server launches with is not installed. Run install-electron with the same npx --package list as the server, or pass executablePath.',
+    defaultNextActions: ['electron_doctor()'],
   },
   FUSES_BLOCK_LAUNCH: {
     http: 409,
     retryable: false,
     hint: 'Launch the packaged executable without a main entry so Stagewright can use CDP, attach to a CDP-enabled running app, or use a development build whose Node CLI inspect fuse is enabled.',
+    defaultNextActions: [
+      'electron_launch({ executablePath: "<path-to-app>" })',
+      'electron_discover_running()',
+    ],
   },
   SINGLE_INSTANCE_LOCK: {
     http: 409,
     retryable: false,
     hint: 'Another instance of the app is running.',
+    defaultNextActions: ['electron_discover_running()'],
   },
 
   // Arguments
@@ -86,6 +105,7 @@ export const ERROR_CODES = {
     http: 404,
     retryable: false,
     hint: 'Call snapshot first.',
+    defaultNextActions: ['electron_snapshot({ format: "text" })'],
   },
   RENDERER_BUSY: {
     http: 503,
@@ -96,11 +116,13 @@ export const ERROR_CODES = {
     http: 404,
     retryable: false,
     hint: 'Call electron_surfaces_list and select one of the returned surface ids.',
+    defaultNextActions: ['electron_surfaces_list()'],
   },
   SURFACE_CLOSED: {
     http: 409,
     retryable: false,
     hint: 'The selected renderer closed or detached; call electron_surfaces_list and select a live surface.',
+    defaultNextActions: ['electron_surfaces_list()'],
   },
   SURFACE_UNSUPPORTED: {
     http: 501,
@@ -111,11 +133,16 @@ export const ERROR_CODES = {
     http: 404,
     retryable: false,
     hint: 'Element is not in the DOM.',
+    defaultNextActions: [
+      'electron_snapshot({ format: "text" })',
+      'electron_find({ interactive: true })',
+    ],
   },
   ELEMENT_NOT_VISIBLE: {
     http: 409,
     retryable: true,
     hint: 'Wait for the element to become visible.',
+    defaultNextActions: ['electron_wait_for_selector({ selector: "<target>", state: "visible" })'],
   },
   ELEMENT_DISABLED: {
     http: 409,
@@ -126,16 +153,19 @@ export const ERROR_CODES = {
     http: 409,
     retryable: true,
     hint: 'The pointer landed on another element or frame, so the action did not reach the target; take a fresh snapshot and retry, or pass force to skip the delivery check.',
+    defaultNextActions: ['electron_snapshot({ format: "text" })'],
   },
   NO_FOCUSED_EDITABLE: {
     http: 409,
     retryable: true,
     hint: 'No editable element had focus, so typed keys would be lost. Pass the input as ref/selector, click it first, or raise waitForFocusMs if focus arrives late.',
+    defaultNextActions: ['electron_focused_element()', 'electron_snapshot({ format: "text" })'],
   },
   TYPE_NO_EFFECT: {
     http: 422,
     retryable: false,
     hint: "Typing changed nothing — the target ignored the input (e.g. a code editor's hidden textarea). Use electron_type_into_editor on the editor's content area.",
+    defaultNextActions: ['electron_type_into_editor({ selector: "<editor>", text: "<text>" })'],
   },
 
   // Waits
@@ -162,11 +192,13 @@ export const ERROR_CODES = {
     http: 503,
     retryable: true,
     hint: 'The CDP endpoint is unreachable. An attached session reconnects on the next call, so retry once the app is reachable; otherwise attach again.',
+    defaultNextActions: ['electron_status()', 'electron_discover_running()'],
   },
   SESSION_DISCONNECTED: {
     http: 410,
     retryable: false,
     hint: 'The app this session launched has exited or dropped its connection and cannot be recovered; call electron_stop, then electron_launch again.',
+    defaultNextActions: ['electron_stop()', 'electron_launch({ main: "<path-to-main.js>" })'],
   },
   CDP_TIMEOUT: {
     http: 408,
@@ -177,6 +209,7 @@ export const ERROR_CODES = {
     http: 500,
     retryable: true,
     hint: 'Inspector handshake failed; retry with attach instead.',
+    defaultNextActions: ['electron_discover_running()'],
   },
 
   // Plugins
@@ -216,6 +249,10 @@ export const ERROR_CODES = {
     http: 409,
     retryable: true,
     hint: 'The renderer navigated or reloaded during the call, so its result was lost; the navigation itself happened. Let the new page load (electron_wait_for_selector), then take a fresh snapshot before using refs.',
+    defaultNextActions: [
+      'electron_wait_for_selector({ selector: "<selector>" })',
+      'electron_snapshot({ format: "text" })',
+    ],
   },
   EVAL_TIMEOUT: {
     http: 408,
@@ -243,6 +280,7 @@ export const ERROR_CODES = {
     http: 408,
     retryable: true,
     hint: 'The operation exceeded the dispatch timeout budget (the app may be hung); retry, or raise the operation timeout (--operation-timeout-ms).',
+    defaultNextActions: ['electron_status()'],
   },
 
   // Catch-all

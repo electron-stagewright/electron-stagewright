@@ -617,7 +617,7 @@ Assert the element identified by ref or selector matches the given state flags (
 | --- | --- | --- | --- |
 | `ref` | integer | no | Element ref from a snapshot (resolves to [data-sw-ref="N"]). Provide ref OR selector. |
 | `selector` | string | no | CSS selector. Provide ref OR selector, not both. |
-| `state` | object | yes |  |
+| `state` | object | yes | Element state flags to match (provide at least one of visible, enabled, disabled, checked, selected, expanded, pressed, focused, readonly, required, invalid, busy). |
 | `timeoutMs` | integer | no | Max poll time in ms before EXPECTATION_FAILED (default 5000, clamped to 60000). 0 = check once. |
 | `sessionId` | string | no | Target session id. Omit when a single session is running. |
 
@@ -893,7 +893,7 @@ Wait until the element identified by ref or selector reaches state: attached (in
 | --- | --- | --- | --- |
 | `ref` | integer | no | Element ref from a snapshot (resolves to [data-sw-ref="N"]). Provide ref OR selector. |
 | `selector` | string | no | CSS selector. Provide ref OR selector, not both. |
-| `state` | string | yes | Target state to wait for. Default visible. |
+| `state` | string | no | Target state to wait for. Default visible. |
 | `timeoutMs` | integer | no | Max wait in ms (default 5000, clamped to 60000). |
 | `sessionId` | string | no | Target session id. Omit when a single session is running. |
 
@@ -909,7 +909,7 @@ Wait until the element identified by ref or selector matches the given state fla
 | --- | --- | --- | --- |
 | `ref` | integer | no | Element ref from a snapshot (resolves to [data-sw-ref="N"]). Provide ref OR selector. |
 | `selector` | string | no | CSS selector. Provide ref OR selector, not both. |
-| `state` | object | yes |  |
+| `state` | object | yes | Element state flags to match (provide at least one of visible, enabled, disabled, checked, selected, expanded, pressed, focused, readonly, required, invalid, busy). |
 | `timeoutMs` | integer | no | Max wait in ms (default 5000, clamped to 60000). |
 | `sessionId` | string | no | Target session id. Omit when a single session is running. |
 
@@ -929,14 +929,14 @@ Capture a screenshot to an image file and return its path (the image is written 
 | `selector` | string | no | CSS selector. Provide ref OR selector, not both. |
 | `fullPage` | boolean | no | Capture the full scrollable page (window capture only). |
 | `clip` | object | no | Explicit capture rectangle in CSS pixels (window capture only). |
-| `format` | string | yes | Image format. Default png. |
+| `format` | string | no | Image format. Default png. |
 | `quality` | integer | no | JPEG quality 0-100 (jpeg only). |
 | `path` | string | no | Absolute output file path. Takes precedence over dir / the server default. |
 | `dir` | string | no | Absolute output DIRECTORY; the filename is generated. Use this (or the server --screenshot-dir default) for a stable, per-session artifact location instead of the OS temp dir. Mutually exclusive with path. |
 | `windowId` | string | no | Target window transport id (highest precedence). |
 | `windowTitle` | string | no | Target window by exact title. |
 | `windowIndex` | integer | no | Target window by 0-based index. |
-| `waitForFrame` | boolean | yes | Wait for the active window to paint a new frame before capturing. |
+| `waitForFrame` | boolean | no | Wait for the active window to paint a new frame before capturing. |
 | `settleMs` | integer | no | Extra wait in ms before capturing, e.g. for animations. |
 | `sessionId` | string | no | Target session id. Omit when a single session is running. |
 

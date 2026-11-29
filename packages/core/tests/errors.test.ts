@@ -8,6 +8,8 @@
 import { describe, expect, it } from 'vitest'
 
 import { fnv1a32 } from '../src/hash.js'
+import { estimateTokensForLength } from '../src/errors/envelope.js'
+import { DEFAULT_TOOLS } from '../src/tools/index.js'
 import {
   ERROR_CODES,
   type ErrorCode,
@@ -98,19 +100,21 @@ describe('estimateTokens', () => {
     expect(estimateTokens(null)).toBe(0)
     expect(estimateTokens(undefined)).toBe(0)
     expect(estimateTokens('')).toBe(0)
+    expect(estimateTokensForLength(Number.NaN)).toBe(0)
+    expect(estimateTokensForLength(Number.POSITIVE_INFINITY)).toBe(0)
   })
 
   it('floors non-empty payloads at 1', () => {
-    // JSON.stringify({}) === '{}' — 2 chars / 4 = 0.5, ceil = 1
+    // JSON.stringify({}) === '{}' — 2 chars / 3.2 < 1, ceil = 1
     expect(estimateTokens({})).toBe(1)
     expect(estimateTokens('a')).toBe(1)
-    expect(estimateTokens('abcd')).toBe(1)
+    expect(estimateTokens('abc')).toBe(1)
   })
 
-  it('scales linearly via char/4 heuristic', () => {
+  it('scales linearly via calibrated JSON token density (~3.2 chars/token)', () => {
     const eightChars = 'abcdefgh'
-    expect(estimateTokens(eightChars)).toBe(2)
-    const longString = 'x'.repeat(400)
+    expect(estimateTokens(eightChars)).toBe(3)
+    const longString = 'x'.repeat(320)
     expect(estimateTokens(longString)).toBe(100)
   })
 
@@ -123,6 +127,13 @@ describe('estimateTokens', () => {
 
     expect(() => estimateTokens(123n)).not.toThrow()
     expect(estimateTokens(Symbol('x'))).toBeGreaterThan(0)
+
+    const nullProto = Object.create(null) as Record<string, unknown>
+    nullProto['self'] = nullProto
+    nullProto['big'] = 999999999999999999999n
+    nullProto['data'] = 'x'.repeat(200)
+    expect(() => estimateTokens(nullProto)).not.toThrow()
+    expect(estimateTokens(nullProto)).toBeGreaterThan(50)
   })
 })
 
@@ -207,11 +218,52 @@ describe('makeError', () => {
   })
 
   it('omits optional fields when not provided (exactOptionalPropertyTypes)', () => {
-    const env = makeError('NOT_RUNNING', { now: () => FIXED_NOW, startedAt: FIXED_NOW })
+    const env = makeError('INTERNAL_ERROR', { now: () => FIXED_NOW, startedAt: FIXED_NOW })
     expect(Object.prototype.hasOwnProperty.call(env, 'next_actions')).toBe(false)
     expect(Object.prototype.hasOwnProperty.call(env, 'similar_refs')).toBe(false)
     expect(Object.prototype.hasOwnProperty.call(env, 'details')).toBe(false)
     expect(Object.prototype.hasOwnProperty.call(env._meta, 'session_id')).toBe(false)
+  })
+
+  it('hydrates default next_actions from ERROR_CODES when the caller omits them and returns a fresh copy', () => {
+    const env = makeError('NOT_RUNNING', { now: () => FIXED_NOW, startedAt: FIXED_NOW })
+    expect(env.next_actions).toEqual(ERROR_CODES.NOT_RUNNING.defaultNextActions)
+    ;(env.next_actions as string[]).push('mutated()')
+    expect(ERROR_CODES.NOT_RUNNING.defaultNextActions).not.toContain('mutated()')
+
+    const overridden = makeError('NOT_RUNNING', {
+      next_actions: ['custom()'],
+      now: () => FIXED_NOW,
+      startedAt: FIXED_NOW,
+    })
+    expect(overridden.next_actions).toEqual(['custom()'])
+  })
+
+  it('every defaultNextActions entry names a registered tool with schema-valid arguments', () => {
+    const byName = new Map(DEFAULT_TOOLS.map((tool) => [tool.name, tool]))
+    for (const [code, def] of Object.entries(ERROR_CODES)) {
+      const actions = 'defaultNextActions' in def ? def.defaultNextActions : undefined
+      if (actions === undefined) continue
+      for (const action of actions) {
+        const match = /^([a-z][a-z0-9_]*)\((.*)\)$/.exec(action)
+        expect(match, `${code}: ${action}`).not.toBeNull()
+        const toolName = match?.[1] ?? ''
+        const rawArgs = (match?.[2] ?? '').trim()
+        const tool = byName.get(toolName)
+        expect(tool, `${code} references unknown tool ${toolName}`).toBeDefined()
+        if (tool === undefined) continue
+        const parsedArgs =
+          rawArgs === ''
+            ? {}
+            : (JSON.parse(
+                rawArgs
+                  .replace(/([{,]\s*)([a-zA-Z0-9_]+)\s*:/g, '$1"$2":')
+                  .replace(/<path-to-[^>]+>/g, '/abs/path'),
+              ) as Record<string, unknown>)
+        const checked = tool.inputSchema.safeParse(parsedArgs)
+        expect(checked.success, `${code}: ${action}`).toBe(true)
+      }
+    }
   })
 
   it('attaches session_id when supplied via opts', () => {

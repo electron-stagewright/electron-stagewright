@@ -431,6 +431,24 @@ describe('failure diagnosis', () => {
     expect(res.code).toBe('SELECTOR_NO_MATCH')
     expect(res.similar_refs?.length).toBeGreaterThan(0)
     expect(res.similar_refs?.map((r) => r.name)).toContain('Save')
+    expect(res.next_actions).toContain('electron_find({ role: "button" })')
+  })
+
+  it('uses role-agnostic or candidate-matched electron_find in miss next_actions', async () => {
+    const { dispatcher, snapshots } = setup({
+      interactionError: new StagewrightError('SELECTOR_NO_MATCH', 'no element'),
+    })
+    snapshots.set('sess', snap('<input aria-label="Email" />'))
+    const withInput = (await dispatcher.dispatch('electron_click', {
+      selector: '#missing',
+    })) as ErrorResponse
+    expect(withInput.next_actions).toContain('electron_find({ role: "textbox" })')
+
+    snapshots.set('sess', snap('<div>empty</div>'))
+    const noCandidates = (await dispatcher.dispatch('electron_click', {
+      selector: '#missing',
+    })) as ErrorResponse
+    expect(noCandidates.next_actions).toContain('electron_find({ interactive: true })')
   })
 })
 

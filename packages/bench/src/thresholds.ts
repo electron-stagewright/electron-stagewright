@@ -155,7 +155,8 @@ export const DEFAULT_THRESHOLDS: BenchThresholds = {
     },
     'assert one persisted record exists — full IndexedDB key list vs targeted primary-key read': {
       minToolCallsSaved: 0,
-      minTokenSavingRatio: 0.57,
+      // Accounts for fixed _meta envelope overhead on small targeted responses.
+      minTokenSavingRatio: 0.4,
     },
   },
 }

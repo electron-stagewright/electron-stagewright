@@ -22,29 +22,35 @@ export interface WaitForStateDeps {
   readonly loadBundle?: () => string
 }
 
+const stateWantShape = {
+  visible: z.boolean().optional(),
+  enabled: z.boolean().optional(),
+  disabled: z.boolean().optional(),
+  checked: z.boolean().optional(),
+  selected: z.boolean().optional(),
+  expanded: z.boolean().optional(),
+  pressed: z.boolean().optional(),
+  focused: z.boolean().optional(),
+  readonly: z.boolean().optional(),
+  required: z.boolean().optional(),
+  invalid: z.boolean().optional(),
+  busy: z.boolean().optional(),
+}
+
 /**
  * Desired state predicate — a subset of the snapshot state envelope. At least one
  * flag must be supplied; the wait resolves when every supplied flag matches.
  * Exported so `electron_expect_state` shares the exact same predicate shape.
  */
 export const stateWant = z
-  .object({
-    visible: z.boolean().optional(),
-    enabled: z.boolean().optional(),
-    disabled: z.boolean().optional(),
-    checked: z.boolean().optional(),
-    selected: z.boolean().optional(),
-    expanded: z.boolean().optional(),
-    pressed: z.boolean().optional(),
-    focused: z.boolean().optional(),
-    readonly: z.boolean().optional(),
-    required: z.boolean().optional(),
-    invalid: z.boolean().optional(),
-    busy: z.boolean().optional(),
-  })
+  .object(stateWantShape)
   .refine((obj) => Object.keys(obj).length > 0, {
     message: 'Provide at least one state flag to wait for.',
   })
+  .meta({ minProperties: 1 })
+  .describe(
+    `Element state flags to match (provide at least one of ${Object.keys(stateWantShape).join(', ')}).`,
+  )
 
 const timeoutField = z
   .number()

@@ -302,6 +302,31 @@ describe('startup benchmark CLI', () => {
       warmRuns: 3,
       directRuns: 3,
     })
+    expect(parseStartupArguments(['--', '--cold-runs', '1', '--warm-runs', '2'])).toEqual({
+      command: 'benchmark',
+      coldRuns: 1,
+      warmRuns: 2,
+      directRuns: 3,
+    })
+    expect(parseStartupArguments(['--', '--help'])).toEqual({
+      command: 'help',
+      coldRuns: 1,
+      warmRuns: 3,
+      directRuns: 3,
+    })
+    expect(parseStartupArguments(['--'])).toEqual({
+      command: 'benchmark',
+      coldRuns: 1,
+      warmRuns: 3,
+      directRuns: 3,
+    })
+    expect(parseStartupArguments(['--json', '-h'])).toEqual({
+      command: 'benchmark',
+      coldRuns: 1,
+      warmRuns: 3,
+      directRuns: 3,
+      jsonPath: '-h',
+    })
   })
 
   it('rejects absolute and escaping output paths before creating benchmark state', () => {
