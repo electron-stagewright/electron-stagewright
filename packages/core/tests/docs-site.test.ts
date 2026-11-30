@@ -173,9 +173,10 @@ describe('buildDocsSite (full build against the real docs)', () => {
 
     const home = await readFile(path.join(outDir, 'index.html'), 'utf8')
     expect(home).toContain('class="page-home"')
-    expect(home).toContain('class="nav"')
-    expect(home).toContain('class="hero hero--split home-hero"')
-    expect(home).toContain('Electron MCP server for desktop app UX')
+    expect(home).toContain('class="sidebar"')
+    expect(home).toContain('class="home-hero"')
+    expect(home).toContain('Cue the app.')
+    expect(home).toContain('Prove the experience.')
     expect(home).toContain('Agentic UX testing for Electron')
     expect(home).toContain(
       'Agentic UX testing for real Electron apps: launch or attach, inspect the accessibility tree',
@@ -183,13 +184,15 @@ describe('buildDocsSite (full build against the real docs)', () => {
     expect(home).toContain('Inspect. Act. Assert. Evidence.')
     expect(home).toContain('trace_stop')
     expect(home).not.toContain('electron_trace_stop')
+    expect(home).not.toContain('Try the demo')
+    expect(home).toContain('role="tablist"')
+    expect(home).toContain('data-copy=')
     expect(home).toContain('playwright-electron')
-    expect(home).toContain('"cdp"')
-    expect(home).toContain('"injector"')
-    expect(home).toContain('"retryable": false')
-    expect(home).toContain('id="panel-diff"')
-    expect(home).toContain('id="panel-recover"')
-    expect(home).toContain('id="panel-assert"')
+    expect(home).toContain('id="content" tabindex="-1"')
+    expect(home).toContain('budgetTokens')
+    expect(home.replace(/<[^>]+>/g, '')).toContain('&quot;retryable&quot;: false')
+    expect(home.replace(/<[^>]+>/g, '')).toContain('pw-01-surface-1')
+    expect(home).not.toContain('console + pageerror checks included')
     expect(home).toContain('class="brand-mark"')
     expect(home).toContain('aria-current="page"')
     expect(home).toContain('id="what-each-response-looks-like-the-agent-ux-detail"')
@@ -211,23 +214,20 @@ describe('buildDocsSite (full build against the real docs)', () => {
     )
 
     const nested = await readFile(path.join(outDir, 'guides/concepts.html'), 'utf8')
-    expect(nested).toContain('class="page-doc"')
-    expect(nested).toContain('class="sidebar"')
-    expect(nested).toContain('class="sidebar-toggle"')
-    expect(nested).toContain('aria-current="page"')
     expect(nested).toContain('href="../favicon.svg"')
     expect(nested).not.toContain('class="home-hero"')
-    // Styled surfaces use background tints, full borders, and accessible focus rings inside dark sections.
+    // Styled surfaces use background tints and full borders rather than leading accent bars.
     const styleMatch = nested.match(/<style>([\s\S]*?)<\/style>/)
     expect(styleMatch?.[1]).toBeTruthy()
     const css = styleMatch?.[1] ?? ''
-    expect(css).not.toMatch(/border-(?:left|inline-start)\s*:\s*[2-9]px/)
+    expect(css).not.toMatch(/border-(?:left|inline-start)\s*:/)
     expect(css).not.toMatch(/border-(?:left|inline-start)-color/)
     expect(css).not.toMatch(/box-shadow\s*:[^;]*inset[^;]*[2-9]px\s+0/)
-    expect(css).not.toMatch(/border-left/)
-    expect(css).toContain('.band-contrast,.closing{--fg:var(--closing-fg)}')
-    for (const match of home.matchAll(/<script>([\s\S]*?)<\/script>/g)) {
-      expect(() => new Function(match[1] ?? '')).not.toThrow()
+    // Inline script must parse cleanly with no syntax errors.
+    const scripts = [...home.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1] ?? '')
+    expect(scripts.length).toBeGreaterThanOrEqual(2)
+    for (const src of scripts) {
+      expect(() => new Function(src)).not.toThrow()
     }
   }, 15_000)
 })

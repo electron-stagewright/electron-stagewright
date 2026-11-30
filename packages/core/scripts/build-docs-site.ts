@@ -278,370 +278,258 @@ function renderNav(
   return sections
 }
 
-/** Self-contained styling: Cue Frame tokens, software landing rhythm, docs layout, and WCAG-checked syntax palette. */
+/** Self-contained styling: the Cue Frame identity, responsive docs layout, and tuned hljs palette. */
 const CSS = `
 :root{color-scheme:light dark;
---bg:#f8f5ed;--bg-elev:#fffdf8;--surface:#efe9dc;--surface-2:#e5dccb;
---fg:#191813;--muted:#524d43;--faint:#5d574c;--line:#ded6c6;--line-2:#857d70;
---accent:#964204;--accent-strong:#753202;--accent-soft:#f6e4c3;--signal:#2b5c38;
---action:#191813;--action-ink:#f8f5ed;--action-hover:#8c3d04;--action-hover-ink:#fffdf8;
---closing-bg:#15130e;--closing-surface:#1e1b14;--closing-fg:#f0ecdf;--closing-muted:#bcb5a5;--closing-accent:#f0b552;--closing-line:#332e22;
---shadow:0 1px 2px rgba(32,25,14,.06),0 18px 46px -26px rgba(32,25,14,.22);
---hl-comment:#5c5649;--hl-kw:#9e2f24;--hl-str:#2b5c38;--hl-num:#195d75;--hl-fn:#8c4e05;--hl-type:#1b6870;
+--bg:#f8f5ed;--bg-elev:#fffdf8;--surface:#f1ede3;--surface-2:#e8e1d3;
+--fg:#191813;--muted:#524d43;--faint:#5c564a;--line:#dfd8c8;--line-2:#b7ae9c;
+--accent:#a94e08;--accent-strong:#843b06;--accent-soft:#f7e7c9;--signal:#2d613b;
+--shadow:0 1px 2px rgba(45,36,22,.05),0 18px 50px -28px rgba(55,39,17,.28);
+--shadow-lift:0 4px 12px rgba(45,36,22,.08),0 24px 56px -26px rgba(55,39,17,.32);
+--hl-comment:#686357;--hl-kw:#b03a2e;--hl-str:#2f6b36;--hl-num:#185f78;--hl-fn:#945305;--hl-type:#0f6d73;
 --font-display:"Avenir Next",Avenir,"Segoe UI Variable Display","Segoe UI",sans-serif;
 --font-sans:"Avenir Next",Avenir,"Segoe UI Variable Text","Segoe UI",sans-serif;
---font-mono:"SFMono-Regular","SF Mono","Cascadia Code","Roboto Mono",Menlo,Consolas,monospace;
---measure:1248px;--edge:clamp(64px,6.25vw,96px);--gutter:24px;--nav-h:72px;--r:6px;
---m-in:150ms;--m-out:120ms;--m-ease:cubic-bezier(.2,.8,.2,1);--m-enter:cubic-bezier(.22,1,.36,1)}
+--font-mono:"SFMono-Regular","SF Mono","Cascadia Code","Roboto Mono",Menlo,Consolas,monospace}
 @media (prefers-color-scheme:dark){:root{
---bg:#12110e;--bg-elev:#1a1812;--surface:#191712;--surface-2:#232018;
---fg:#f0ecdf;--muted:#bcb5a5;--faint:#a8a190;--line:#2d2920;--line-2:#746b5a;
---accent:#f0b552;--accent-strong:#ffd081;--accent-soft:rgba(240,181,82,.14);--signal:#97c49a;
---action:#f0b552;--action-ink:#12110e;--action-hover:#ffd081;--action-hover-ink:#12110e;
---closing-bg:#171510;--closing-surface:#211e16;--closing-fg:#f0ecdf;--closing-muted:#bcb5a5;--closing-accent:#f0b552;--closing-line:#342f24;
---shadow:0 1px 2px rgba(0,0,0,.4),0 24px 54px -26px rgba(0,0,0,.78);
---hl-comment:#a49d8d;--hl-kw:#f29278;--hl-str:#a6cf8a;--hl-num:#6fc2d8;--hl-fn:#f0b552;--hl-type:#6fc2d8}}
-*,*::before,*::after{box-sizing:border-box}
-html{-webkit-text-size-adjust:100%}
-body{margin:0;background:var(--bg);color:var(--fg);font-family:var(--font-sans);font-size:16px;line-height:1.65;-webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility}
-button,input,select,textarea{font-family:inherit}
-::selection{background:var(--accent-soft);color:var(--fg)}
-a{color:inherit}
-:focus-visible{outline:2px solid var(--fg);outline-offset:2px;border-radius:4px}
-.sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap;border:0}
-.skip-link{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap;border:0;z-index:90}
-.skip-link:focus-visible{position:fixed;top:14px;left:var(--edge);width:auto;height:auto;margin:0;overflow:visible;clip-path:none;display:inline-flex;align-items:center;min-height:44px;padding:10px 16px;background:var(--action);color:var(--action-ink);font-size:14px;font-weight:600;text-decoration:none;border-radius:var(--r)}
-.wrap{width:min(var(--measure),calc(100% - 2 * var(--edge)));margin-inline:auto}
-.brand-mark{width:26px;height:26px;flex:none}
-.mini-mark{width:20px;height:20px;flex:none}
-.brand-mark .frame-secondary,.mini-mark .frame-secondary{stroke:var(--fg)}
-.brand-mark .frame-primary,.mini-mark .frame-primary{stroke:var(--accent)}
-.brand-mark .cue,.mini-mark .cue{fill:var(--accent)}
-.brand-mark .cue-cutout,.mini-mark .cue-cutout{fill:var(--bg)}
-.app-window__foot .mini-mark .cue-cutout{fill:var(--surface)}
-.btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:44px;height:44px;padding:0 20px;border-radius:var(--r);font-family:var(--font-sans);font-size:15px;font-weight:600;line-height:1.1;text-decoration:none;cursor:pointer;white-space:nowrap;border:1px solid transparent;transition:background-color var(--m-out) var(--m-ease),color var(--m-out) var(--m-ease),border-color var(--m-out) var(--m-ease),transform var(--m-out) var(--m-ease)}
-.btn--primary{background:var(--action);color:var(--action-ink);border-color:var(--action)}
-.btn--primary:hover,.btn--primary:focus-visible{background:var(--action-hover);color:var(--action-hover-ink);border-color:var(--action-hover)}
-.btn--secondary{background:transparent;color:var(--fg);border-color:var(--line-2)}
-.btn--secondary:hover,.btn--secondary:focus-visible{background:var(--surface);border-color:var(--fg)}
-.btn:hover{transform:translateY(-1px)}
-.btn:active{transform:translateY(0)}
-.m-arrow{width:13px;height:13px;flex:none;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round;transition:transform var(--m-out) var(--m-ease)}
-.btn:hover .m-arrow,.card-link:hover .m-arrow,.feat-row:hover .m-arrow,.docs-list a:hover .m-arrow{transform:translateX(3px)}
-.nav{position:fixed;inset-block-start:0;inset-inline:0;z-index:40;height:var(--nav-h);background:var(--bg);border-bottom:1px solid var(--line)}
-.nav__bar{display:flex;align-items:center;justify-content:space-between;gap:20px;height:100%}
-.nav__logo{display:inline-flex;align-items:center;gap:10px;min-height:44px;text-decoration:none;font-family:var(--font-display);font-size:16px;font-weight:620;letter-spacing:-.02em;color:var(--fg);white-space:nowrap}
-.nav__links{display:flex;align-items:center;gap:4px}
-.nav__item{position:relative}
-.nav__link{display:inline-flex;align-items:center;gap:5px;min-height:44px;padding:0 12px;font-size:14.5px;font-weight:500;color:var(--muted);text-decoration:none;border-radius:var(--r);transition:color var(--m-out) var(--m-ease),background-color var(--m-out) var(--m-ease)}
-.nav__link:hover,.nav__link:focus-visible,.nav__link[aria-current="page"]{color:var(--fg);background:var(--surface)}
-.nav__link .chev{width:12px;height:12px}
-.nav__menu{position:absolute;top:100%;left:0;min-width:520px;padding:20px;margin-top:4px;background:var(--bg-elev);border:1px solid var(--line-2);border-radius:var(--r);box-shadow:var(--shadow);display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px;opacity:0;visibility:hidden;transform:translateY(-4px);transition:opacity var(--m-out) var(--m-ease),transform var(--m-out) var(--m-ease),visibility 0s linear var(--m-out)}
-.nav__item:not(.is-suppressed):is(:hover,:focus-within) > .nav__menu{opacity:1;visibility:visible;transform:none;transition-delay:60ms}
-.nav__menu-col{display:grid;gap:4px;align-content:start}
-.nav__menu-label{margin:0 0 6px;font-family:var(--font-mono);font-size:13px;font-weight:600;letter-spacing:.04em;text-transform:uppercase;color:var(--faint)}
-.nav__menu a{display:flex;flex-direction:column;gap:2px;padding:8px 10px;border-radius:var(--r);text-decoration:none;font-size:14px;font-weight:550;color:var(--fg)}
-.nav__menu a span{font-size:13px;font-weight:400;color:var(--muted)}
-.nav__menu a:hover,.nav__menu a:focus-visible{background:var(--surface);color:var(--accent)}
-.nav__actions{display:flex;align-items:center;gap:10px}
-.nav__toggle{display:none;align-items:center;justify-content:center;width:44px;height:44px;padding:0;border:1px solid var(--line-2);border-radius:var(--r);background:var(--surface);color:var(--fg);cursor:pointer}
-.nav-sheet{display:none}
-html.nav-locked,body.nav-locked{overflow:hidden}
-@media (max-width:1023px){
-.nav__links{display:none}
-.nav__toggle{display:inline-flex}
-.nav.is-open .nav-sheet{position:fixed;top:var(--nav-h);inset-inline:0;bottom:0;z-index:39;display:flex;flex-direction:column;justify-content:space-between;gap:24px;padding:24px var(--edge) 32px;background:var(--bg);overflow-y:auto}
-.nav-sheet__list{list-style:none;margin:0;padding:0;display:grid;gap:6px}
-.nav-sheet__list a{display:flex;align-items:center;justify-content:space-between;min-height:48px;padding:0 12px;border-radius:var(--r);text-decoration:none;font-size:17px;font-weight:550;color:var(--fg);border:1px solid var(--line)}
-.nav-sheet__list a:hover,.nav-sheet__list a:focus-visible{background:var(--surface);border-color:var(--accent)}
-.nav-sheet__cta{display:grid;gap:12px}
-}
-@media (max-width:639px){
-:root{--nav-h:56px;--edge:20px;--gutter:12px}
-.nav__actions{display:none}
-.nav__logo{font-size:15px}
-}
-@media (max-width:359px){:root{--edge:16px}}
-.band-contrast,.closing{--fg:var(--closing-fg)}
-.page-home main > section{min-height:calc(var(--h,1) * 100svh);display:flex;flex-direction:column;justify-content:flex-start;padding-block:calc(var(--nav-h) + 24px) 40px;position:relative}
-.page-home main > section.band-surface{background:var(--surface)}
-.page-home main > section.band-contrast{background:var(--closing-bg);color:var(--closing-fg)}
-.page-home main > section.hero{min-height:100svh;padding-block:calc(var(--nav-h) + 64px) 48px;justify-content:flex-start;overflow-x:clip}
-.hero-text{display:grid;grid-template-columns:repeat(12,minmax(0,1fr));column-gap:var(--gutter);row-gap:32px;align-items:start}
-.hero__copy{grid-column:1 / span 5;display:grid;gap:22px;align-content:start;min-width:0}
-.hero__visual{grid-column:7 / span 6;min-width:0}
-.hero__kicker{margin:0;font-family:var(--font-mono);font-size:13.5px;font-weight:600;color:var(--accent)}
-.hero__copy h1{margin:0;font-family:var(--font-display);font-size:clamp(2.25rem,3.6vw,3.25rem);font-weight:620;line-height:1.05;letter-spacing:-.035em;color:var(--fg);text-wrap:balance}
-.hero__lead{margin:0;font-size:17px;line-height:1.58;color:var(--muted);max-width:46ch;text-wrap:pretty}
-.hero__actions{display:flex;flex-wrap:wrap;gap:12px;align-items:center;padding-top:4px}
-.cl{display:block}
-.cl--gap{margin-top:10px}
-.copy-btn{min-height:44px;min-width:72px;padding:0 14px;border:1px solid var(--line-2);border-radius:4px;background:var(--surface-2);color:var(--fg);font-family:var(--font-sans);font-size:13.5px;font-weight:600;cursor:pointer;flex:none;transition:background-color var(--m-out) var(--m-ease),border-color var(--m-out) var(--m-ease)}
-.copy-btn:hover,.copy-btn:focus-visible{background:var(--accent-soft);border-color:var(--accent)}
-.app-window{border:1px solid var(--line-2);border-radius:var(--r);background:var(--bg-elev);box-shadow:var(--shadow);overflow:hidden}
-.app-window__bar{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 16px;background:var(--surface);border-bottom:1px solid var(--line);font-family:var(--font-mono);font-size:13px;color:var(--muted)}
-.app-window__dots{display:inline-flex;align-items:center;gap:6px;flex:none}
-.app-window__dots i{width:9px;height:9px;border-radius:50%;background:var(--line-2);display:block}
-.app-window__dots i:first-child{background:var(--accent)}
-.app-window__status{color:var(--signal);font-weight:600;white-space:nowrap}
-.app-window__rows{padding:6px 16px}
-.session-row{display:grid;grid-template-columns:28px minmax(0,1fr) auto;align-items:center;gap:12px;padding:17px 0;border-bottom:1px solid var(--line);font-family:var(--font-mono);font-size:13.5px}
-.session-row:last-child{border-bottom:0}
-.session-row__step{color:var(--faint)}
-.session-row__tool{color:var(--fg);font-weight:600;overflow-wrap:anywhere}
-.session-row__res{color:var(--muted);text-align:right}
-.session-row.is-proof .session-row__tool{color:var(--accent)}
-.session-row.is-proof .session-row__res{color:var(--signal);font-weight:600}
-.app-window__snap{margin:0 16px 16px;padding:16px;border:1px solid var(--line);border-radius:4px;background:var(--surface);font-family:var(--font-mono);font-size:13px;line-height:1.62;color:var(--fg);white-space:pre-wrap;overflow-wrap:anywhere}
-.app-window__snap .tok-k{color:var(--hl-fn)}
-.app-window__snap .tok-s{color:var(--hl-str)}
-.app-window__snap .tok-c{color:var(--hl-comment)}
-.app-window__foot{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:13px 16px;border-top:1px solid var(--line);background:var(--surface);font-family:var(--font-mono);font-size:13px;color:var(--muted)}
-.app-window__cue{display:inline-flex;align-items:center;gap:8px;color:var(--fg);font-weight:600}
-.mini-mark{width:20px;height:20px;flex:none}
-.sec-head{display:grid;gap:10px;margin-bottom:28px;max-width:58ch}
-.sec-head h2,.section-h2{margin:0;font-family:var(--font-display);font-size:clamp(1.65rem,2.4vw,2.2rem);font-weight:620;line-height:1.12;letter-spacing:-.03em;color:var(--fg);text-wrap:balance}
-.band-contrast .sec-head h2{color:var(--closing-fg)}
-.band-contrast .sec-head p{color:var(--closing-muted)}
-.sec-head p{margin:0;font-size:16.5px;line-height:1.55;color:var(--muted);text-wrap:pretty}
-.split-grid{display:grid;grid-template-columns:repeat(12,minmax(0,1fr));column-gap:var(--gutter);row-gap:24px;align-items:start}
-.split-grid__left{grid-column:1 / span 5;display:grid;gap:14px;align-content:start;min-width:0}
-.split-grid__right{grid-column:7 / span 6;min-width:0}
-.split-grid--even .split-grid__left{grid-column:1 / span 6}
-.split-grid--even .split-grid__right{grid-column:7 / span 6}
-.tab-stack{display:grid;gap:20px}
-.tab-list{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px}
-.tab-btn{display:grid;gap:6px;width:100%;min-height:44px;padding:16px 18px;text-align:left;border:1px solid var(--line-2);border-radius:var(--r);background:var(--bg-elev);color:var(--fg);cursor:pointer;transition:background-color var(--m-out) var(--m-ease),border-color var(--m-out) var(--m-ease)}
-.tab-btn strong{font-family:var(--font-sans);font-size:16px;font-weight:620;color:var(--fg)}
-.tab-btn span{font-family:var(--font-sans);font-size:14.5px;line-height:1.48;color:var(--muted)}
-.tab-btn:hover{border-color:var(--fg);background:var(--bg)}
-.tab-btn:focus-visible{outline:2px solid var(--fg);outline-offset:2px;box-shadow:inset 0 0 0 3px var(--fg);background:var(--surface-2)}
-.tab-btn[aria-selected="true"]{border-color:var(--accent);background:var(--accent-soft)}
-.tab-btn[aria-selected="true"] strong{color:var(--accent-strong)}
-@media (prefers-color-scheme:dark){.tab-btn[aria-selected="true"] strong{color:var(--accent)}}
-.tab-panel{border:1px solid var(--line-2);border-radius:var(--r);background:var(--bg-elev);box-shadow:var(--shadow);overflow:hidden}
+--bg:#12110e;--bg-elev:#191712;--surface:#1e1b15;--surface-2:#28231a;
+--fg:#f0ecdf;--muted:#b6afa0;--faint:#9b9485;--line:#2e2a20;--line-2:#4f4737;
+--accent:#f0b552;--accent-strong:#ffd081;--accent-soft:rgba(240,181,82,.14);--signal:#8dbb91;
+--shadow:0 1px 2px rgba(0,0,0,.35),0 22px 54px -28px rgba(0,0,0,.8);
+--shadow-lift:0 8px 24px rgba(0,0,0,.45),0 28px 64px -24px rgba(0,0,0,.88);
+--hl-comment:#979181;--hl-kw:#f0876a;--hl-str:#a6cf8a;--hl-num:#6fc2d8;--hl-fn:#f0b552;--hl-type:#6cc5c0}}
+*{box-sizing:border-box}html{scroll-behavior:smooth}
+html.nav-open,html.nav-open body{overflow:hidden}
+body{margin:0;font-family:var(--font-sans);font-size:16px;line-height:1.72;color:var(--fg);background:
+radial-gradient(circle at 82% -10%,color-mix(in srgb,var(--accent) 10%,transparent),transparent 30rem),
+radial-gradient(circle at 14% 28%,color-mix(in srgb,var(--accent) 5%,transparent),transparent 26rem),
+linear-gradient(color-mix(in srgb,var(--line) 28%,transparent) 1px,transparent 1px),
+linear-gradient(90deg,color-mix(in srgb,var(--line) 22%,transparent) 1px,transparent 1px),
+var(--bg);background-size:auto,auto,64px 64px,64px 64px,auto;-webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility}
+body:before{content:"";position:fixed;inset:0;z-index:-1;pointer-events:none;opacity:.2;background-image:url("data:image/svg+xml,%3Csvg viewBox='0 0 180 180' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='.08'/%3E%3C/svg%3E")}
+::selection{background:var(--accent-soft)}
+a{color:var(--accent);text-decoration:none}
+.skip{position:fixed;left:8px;top:8px;z-index:30;display:inline-flex;align-items:center;min-height:44px;background:var(--fg);color:var(--bg);font-size:13px;font-weight:620;padding:0 16px;border-radius:8px;transform:translateY(-180%);transition:transform .16s}
+.skip:focus{transform:none}
+.topbar{position:sticky;top:0;z-index:20;display:flex;align-items:center;justify-content:space-between;gap:18px;height:68px;padding:0 max(22px,calc((100vw - 1380px)/2));border-bottom:1px solid color-mix(in srgb,var(--line) 82%,transparent);background:color-mix(in srgb,var(--bg) 86%,transparent);-webkit-backdrop-filter:saturate(1.3) blur(16px);backdrop-filter:saturate(1.3) blur(16px)}
+.topbar:after{content:"";position:absolute;left:0;bottom:-1px;width:clamp(120px,18vw,260px);height:1px;background:var(--accent)}
+.topbar-left{display:flex;align-items:center;gap:12px;min-width:0}
+.topbar .brand{display:flex;align-items:center;gap:10px;min-width:0;min-height:44px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-family:var(--font-display);font-weight:640;font-size:15px;letter-spacing:-.015em;color:var(--fg)}
+.brand-mark{width:30px;height:30px;flex:0 0 auto;filter:drop-shadow(0 5px 10px color-mix(in srgb,var(--accent) 18%,transparent))}
+.brand-mark .frame-secondary{stroke:var(--fg)}
+.brand-mark .frame-primary{stroke:var(--accent)}.brand-mark .cue{fill:var(--accent)}
+.brand-mark .cue-cutout{fill:var(--bg)}
+.hamburger{display:none;flex:0 0 auto;flex-direction:column;justify-content:center;gap:4px;width:44px;height:44px;padding:11px;border:1px solid var(--line-2);border-radius:8px;background:var(--bg-elev);cursor:pointer}
+.hamburger span{display:block;height:2px;width:100%;background:var(--fg);border-radius:2px;transition:transform .2s,opacity .2s}
+.nav-scrim{display:none}
+.topbar .brand .tag{font-family:var(--font-mono);font-size:9.5px;text-transform:uppercase;letter-spacing:.14em;color:var(--faint);background:var(--surface);border:1px solid var(--line-2);border-radius:5px;padding:2px 7px}
+.topnav{display:flex;align-items:center;gap:4px}
+.topnav a{display:inline-flex;align-items:center;min-height:44px;font-size:13.5px;font-weight:540;color:var(--muted);padding:0 12px;border-radius:8px;transition:background .18s,color .18s}
+.topnav a:hover{background:var(--surface-2);color:var(--fg)}
+.topnav .topnav-cta{color:var(--bg);background:var(--fg);border:1px solid var(--fg);padding-inline:15px;font-weight:620;margin-left:4px}
+.topnav .topnav-cta:hover{color:var(--bg);background:var(--accent);border-color:var(--accent)}
+.layout{display:flex;align-items:flex-start;max-width:1380px;margin:0 auto}
+.sidebar{width:280px;flex:0 0 280px;padding:30px 20px 64px;max-height:calc(100vh - 68px);position:sticky;top:68px;overflow:auto;overscroll-behavior:contain;border-right:1px solid var(--line);scrollbar-width:thin;scrollbar-color:var(--line-2) transparent}
+.sidebar::-webkit-scrollbar{width:9px}.sidebar::-webkit-scrollbar-thumb{background:var(--line-2);border-radius:9px;border:3px solid var(--bg)}
+.sidebar h3{font-family:var(--font-mono);font-size:10px;font-weight:600;text-transform:uppercase;letter-spacing:.15em;color:var(--faint);margin:24px 8px 8px}
+.sidebar ul{list-style:none;margin:0;padding:0}.sidebar li{margin:2px 0}
+.sidebar a{display:block;font-size:13.5px;line-height:1.4;color:var(--muted);padding:6px 10px;border-radius:7px;border:1px solid transparent;transition:background .16s,color .16s,border-color .16s}
+.sidebar a:hover{background:var(--surface-2);color:var(--fg)}
+.sidebar a:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.sidebar a.active{background:var(--accent-soft);color:var(--accent-strong);font-weight:620;border-color:color-mix(in srgb,var(--accent) 32%,transparent)}
+.content{flex:1 1 auto;min-width:0;max-width:880px;padding:54px 60px 108px;animation:rise .5s cubic-bezier(.2,.7,.2,1) both}
+.content:focus{outline:none}
+@keyframes rise{from{opacity:0;transform:translateY(10px)}to{opacity:1;transform:none}}
+.content>*:first-child{margin-top:0}
+.content h1{font-family:var(--font-display);font-size:2.45rem;line-height:1.08;letter-spacing:-.04em;font-weight:650;margin:.15em 0 .6em;text-wrap:balance}
+.content h2{font-family:var(--font-display);font-size:1.48rem;line-height:1.22;letter-spacing:-.025em;font-weight:640;margin:2.6em 0 .75em;padding-top:1.45em;border-top:1px solid var(--line);text-wrap:balance}
+.content h3{font-family:var(--font-display);font-size:1.17rem;line-height:1.3;letter-spacing:-.012em;font-weight:650;margin:2em 0 .55em}
+.content h1,.content h2,.content h3{scroll-margin-top:80px}
+.content p,.content li{max-width:72ch;text-wrap:pretty}
+.content a{text-decoration:underline;text-decoration-color:color-mix(in srgb,var(--accent) 42%,transparent);text-underline-offset:2px;text-decoration-thickness:1px;transition:text-decoration-color .15s}
+.content a:hover{text-decoration-color:var(--accent)}
+.content strong{font-weight:650}
+.content code{font-family:var(--font-mono);font-size:.86em;background:var(--surface);border:1px solid var(--line);border-radius:5px;padding:.1em .36em}
+.content pre{font-family:var(--font-mono);background:var(--bg-elev);border:1px solid var(--line-2);border-radius:12px;padding:18px 20px;margin:1.45em 0;overflow:auto;box-shadow:var(--shadow);line-height:1.65}
+.content pre code{background:none;border:0;padding:0;font-size:.85em}
+.content pre::-webkit-scrollbar{height:9px}.content pre::-webkit-scrollbar-thumb{background:var(--line-2);border-radius:9px}
+.content blockquote{margin:1.5em 0;padding:.85em 1.15em;background:var(--surface);border:1px solid var(--line);border-radius:10px;color:var(--fg);overflow-wrap:break-word}
+.content blockquote>:first-child{margin-top:0}.content blockquote>:last-child{margin-bottom:0}
+.content blockquote p{margin:.4em 0}
+.content blockquote code{background:var(--bg-elev);border-color:var(--line-2)}
+.content table{border-collapse:collapse;display:block;overflow:auto;margin:1.3em 0;font-size:.93em}
+.content thead th{font-family:var(--font-mono);font-size:.8em;text-transform:uppercase;letter-spacing:.04em;color:var(--muted);text-align:left;font-weight:500;border-bottom:1px solid var(--line-2);padding:8px 14px}
+.content tbody td{border-bottom:1px solid var(--line);padding:9px 14px;vertical-align:top}
+.content tbody tr:hover{background:var(--surface)}
+.content hr{border:0;border-top:1px solid var(--line);margin:2.4em 0}
+/* Homepage Cue Frame showcase */
+.page-home .layout{max-width:1380px}
+.page-home .content{max-width:1100px;padding:0 52px 96px}
+.page-home .content a{text-decoration:none}
+.home-hero{position:relative;margin:0 -16px;padding:76px 16px 52px;overflow-x:clip}
+.home-hero:before{content:"";position:absolute;right:-150px;top:-130px;width:520px;height:520px;border:1px solid color-mix(in srgb,var(--accent) 14%,transparent);border-radius:50%;box-shadow:0 0 0 72px color-mix(in srgb,var(--accent) 3.5%,transparent),0 0 0 144px color-mix(in srgb,var(--accent) 2%,transparent);pointer-events:none}
+.hero-kicker{position:relative;display:flex;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:20px;font-family:var(--font-mono);font-size:10.5px;line-height:1.3;font-weight:600;letter-spacing:.14em;text-transform:uppercase;color:var(--muted)}
+.hero-kicker:before{content:"";width:32px;height:1px;background:var(--accent);flex:0 0 auto}
+.hero-kicker .status-dot{width:7px;height:7px;border-radius:50%;background:var(--signal);box-shadow:0 0 0 4px color-mix(in srgb,var(--signal) 18%,transparent);flex:0 0 auto}
+.hero-grid{position:relative;display:grid;grid-template-columns:minmax(0,1.08fr) minmax(320px,.92fr);gap:clamp(32px,4.5vw,64px);align-items:center}
+.hero-copy h1{font-family:var(--font-display);font-size:clamp(3.05rem,4.7vw,4.65rem);font-weight:660;line-height:.98;letter-spacing:-.055em;margin:0;color:var(--fg);text-wrap:balance}
+.hero-copy h1 span{display:block;color:var(--accent);font-style:normal}
+.hero-deck{max-width:560px;margin:22px 0 0;font-size:1.08rem;line-height:1.62;color:var(--muted);text-wrap:pretty}
+.hero-actions{display:flex;align-items:center;gap:12px;margin-top:26px;flex-wrap:wrap}
+.button-primary,.button-secondary{display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:44px;padding:10px 18px;border-radius:8px;font-size:13.5px;font-weight:620;transition:background .18s,color .18s,border-color .18s,box-shadow .18s}
+.button-primary{color:var(--bg)!important;background:var(--fg);border:1px solid var(--fg);box-shadow:0 6px 20px -12px rgba(0,0,0,.45)}
+.button-primary:hover{background:var(--accent);border-color:var(--accent);box-shadow:0 10px 26px -12px color-mix(in srgb,var(--accent) 60%,transparent)}
+.button-secondary{color:var(--fg)!important;border:1px solid var(--line-2);background:color-mix(in srgb,var(--bg-elev) 76%,transparent)}
+.button-secondary:hover{border-color:var(--accent);color:var(--accent)!important;background:var(--bg-elev)}
+.install-line{display:flex;align-items:center;justify-content:space-between;gap:10px;max-width:100%;margin-top:22px;padding:8px 10px 8px 13px;border:1px solid var(--line-2);border-radius:9px;background:color-mix(in srgb,var(--bg-elev) 82%,transparent);font-family:var(--font-mono);font-size:11.5px;color:var(--muted);box-shadow:var(--shadow)}
+.install-line__cmd{display:flex;align-items:flex-start;gap:9px;min-width:0;flex:1 1 auto}
+.install-line .prompt{color:var(--accent);font-weight:700;flex:0 0 auto}
+.install-line code{padding:0;border:0;background:none;color:var(--fg);font-size:inherit;overflow-wrap:anywhere;line-height:1.5}
+.copy-btn{display:inline-flex;align-items:center;justify-content:center;min-height:44px;min-width:64px;padding:0 13px;border-radius:8px;border:1px solid var(--line-2);background:var(--surface);color:var(--fg);font-family:var(--font-mono);font-size:11.5px;font-weight:600;cursor:pointer;flex:0 0 auto;transition:border-color .16s,background .16s,color .16s}
+.copy-btn:hover{border-color:var(--accent);color:var(--accent-strong);background:var(--bg-elev)}
+.copy-btn[data-copied="true"]{border-color:var(--signal);color:var(--signal);background:color-mix(in srgb,var(--signal) 12%,var(--bg-elev))}
+.sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
+.session-card{position:relative;border:1px solid var(--line-2);border-radius:18px 4px 18px 4px;background:color-mix(in srgb,var(--bg-elev) 90%,transparent);box-shadow:var(--shadow-lift);overflow:hidden;transform:rotate(.5deg);transition:transform .28s cubic-bezier(.2,.7,.2,1),border-color .22s}
+.session-card:hover{transform:rotate(0deg);border-color:color-mix(in srgb,var(--accent) 45%,var(--line-2))}
+.session-card:before{content:"";position:absolute;inset:0;background:linear-gradient(125deg,color-mix(in srgb,var(--accent) 9%,transparent),transparent 42%);pointer-events:none}
+.session-head{position:relative;display:flex;align-items:center;justify-content:space-between;gap:10px;padding:13px 17px;border-bottom:1px solid var(--line);font-family:var(--font-mono);font-size:10px;letter-spacing:.1em;text-transform:uppercase;color:var(--faint)}
+.session-head span:last-child{color:var(--signal);font-weight:600}
+.session-body{position:relative;padding:6px 18px 10px}
+.session-row{display:grid;grid-template-columns:28px 1fr auto;align-items:center;gap:10px;min-height:48px;border-bottom:1px solid var(--line);font-family:var(--font-mono);font-size:11.5px}
+.session-row .step{color:var(--faint)}.session-row .tool{color:var(--fg);font-weight:560}.session-row .result{color:var(--muted);text-align:right}
+.session-row.is-proof .result{color:var(--signal);font-weight:600}.session-row.is-proof .tool{color:var(--accent)}
+.session-preview{position:relative;margin:12px 0 4px;padding:11px 13px;border:1px solid var(--line);border-radius:8px;background:color-mix(in srgb,var(--surface) 78%,var(--bg));font-family:var(--font-mono);font-size:11px;line-height:1.58;color:var(--muted);overflow-x:auto}
+.session-preview .cl{display:block;white-space:pre-wrap;overflow-wrap:anywhere}
+.session-preview .cl-accent{color:var(--fg)}
+.session-preview .cl-meta{color:var(--faint)}
+.session-foot{position:relative;display:flex;align-items:center;justify-content:space-between;gap:14px;padding:13px 18px;border-top:1px solid var(--line);font-family:var(--font-mono);font-size:10px;color:var(--faint)}
+.session-foot strong{font-weight:620;color:var(--fg)}.session-cue{display:flex;align-items:center;gap:8px}
+.mini-mark{width:20px;height:20px}
+.proof-rail{position:relative;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px;margin-top:44px}
+.proof-item{position:relative;padding:18px 20px;border:1px solid var(--line);border-radius:12px 4px 12px 4px;background:color-mix(in srgb,var(--bg-elev) 74%,transparent);box-shadow:var(--shadow);transition:border-color .18s}
+.proof-item:hover{border-color:color-mix(in srgb,var(--accent) 42%,var(--line-2))}
+.proof-item .label{display:block;margin-bottom:6px;font-family:var(--font-mono);font-size:10px;font-weight:600;letter-spacing:.14em;text-transform:uppercase;color:var(--accent)}
+.proof-item strong{display:block;font-size:14.5px;font-weight:640;color:var(--fg);line-height:1.3}
+.proof-item p{margin:6px 0 0;font-size:13px;line-height:1.55;color:var(--muted)}
+/* Cue Frame landing sections */
+.home-band{position:relative;margin-top:0;padding:64px 0 48px;border-top:1px solid var(--line);scroll-margin-top:68px}
+.band-eyebrow{display:flex;align-items:center;gap:10px;margin:0 0 12px;font-family:var(--font-mono);font-size:10.5px;font-weight:600;letter-spacing:.14em;text-transform:uppercase;color:var(--accent)}
+.band-eyebrow:before{content:"";width:22px;height:1px;background:var(--accent);flex:0 0 auto}
+.page-home .home-band h2{margin:0;padding:0;border:0;font-family:var(--font-display);font-size:clamp(1.65rem,2.6vw,2.2rem);line-height:1.12;letter-spacing:-.035em;font-weight:650;color:var(--fg)}
+.band-lead{margin:10px 0 0;max-width:64ch;font-size:15.5px;line-height:1.62;color:var(--muted)}
+.cue-frame{position:relative;min-width:0;margin-top:24px;border:1px solid var(--line-2);border-radius:16px 4px 16px 4px;background:color-mix(in srgb,var(--bg-elev) 88%,transparent);box-shadow:var(--shadow);overflow:hidden}
+.cue-frame:before{content:"";position:absolute;inset:0;background:linear-gradient(125deg,color-mix(in srgb,var(--accent) 7%,transparent),transparent 36%);pointer-events:none}
+.cue-head{position:relative;display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 18px;border-bottom:1px solid var(--line);font-family:var(--font-mono);font-size:11px;color:var(--faint)}
+.cue-head:has(.copy-btn){padding-block:6px}
+.cue-head strong{color:var(--fg);font-weight:620}
+.cue-foot{position:relative;display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:11px 18px;border-top:1px solid var(--line);font-family:var(--font-mono);font-size:11px;color:var(--faint)}
+.cue-code{position:relative;margin:0!important;padding:16px 18px!important;border:0!important;border-radius:0!important;box-shadow:none!important;background:transparent!important;font-family:var(--font-mono);font-size:12.5px;line-height:1.62;color:var(--fg);overflow-x:auto}
+.cue-code code,.transport-snippet pre code,.loop-step pre code{font-size:1em}
+/* Response tabs */
+.tab-list{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin-top:24px}
+.tab-btn{position:relative;display:flex;flex-direction:column;align-items:flex-start;gap:4px;min-height:44px;padding:14px 16px;text-align:left;border:1px solid var(--line-2);border-radius:12px 4px 12px 4px;background:color-mix(in srgb,var(--bg-elev) 72%,transparent);color:var(--fg);cursor:pointer;font-family:var(--font-sans);transition:border-color .18s,background .18s,box-shadow .18s}
+.tab-btn:hover{border-color:color-mix(in srgb,var(--accent) 55%,var(--line-2));background:var(--bg-elev)}
+.tab-btn[aria-selected="true"]{border-color:var(--accent);background:color-mix(in srgb,var(--accent-soft) 55%,var(--bg-elev));box-shadow:var(--shadow)}
+.tab-btn__title{font-size:14px;font-weight:640;color:var(--fg)}
+.tab-btn[aria-selected="true"] .tab-btn__title{color:var(--accent-strong)}
+.tab-btn__desc{font-size:12.5px;line-height:1.45;color:var(--muted)}
 .tab-panel[hidden]{display:none}
-.tab-panel__head{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:13px 18px;border-bottom:1px solid var(--line);background:var(--surface);font-family:var(--font-mono);font-size:13px;color:var(--muted)}
-.tab-panel__head strong{color:var(--fg)}
-.tab-panel pre{margin:0;padding:18px 20px;min-height:265px;white-space:pre-wrap;overflow-wrap:anywhere;font-family:var(--font-mono);font-size:13.5px;line-height:1.62;color:var(--fg);background:var(--bg-elev)}
-.cards-3{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:var(--gutter)}
-.card{display:flex;flex-direction:column;justify-content:space-between;gap:16px;min-width:0;padding:24px;border:1px solid var(--line-2);border-radius:var(--r);background:var(--bg-elev);transition:border-color var(--m-out) var(--m-ease),transform var(--m-out) var(--m-ease),box-shadow var(--m-out) var(--m-ease)}
-.card:hover{transform:translateY(-2px);border-color:var(--accent);box-shadow:var(--shadow)}
-.card__body{display:grid;gap:12px}
-.card__tag{display:inline-flex;align-items:center;width:max-content;max-width:100%;padding:3px 9px;border:1px solid var(--line);border-radius:4px;background:var(--surface);font-family:var(--font-mono);font-size:13px;color:var(--accent);font-weight:600}
-.card h3{margin:0;font-family:var(--font-display);font-size:18.5px;font-weight:620;line-height:1.25;letter-spacing:-.015em;color:var(--fg)}
-.card p{margin:0;font-size:15.5px;line-height:1.52;color:var(--muted);text-wrap:pretty}
-.card__panel{margin-top:6px;border:1px solid var(--line);border-radius:4px;background:var(--surface);overflow:hidden}
-.card__panel-bar{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px 10px;padding:9px 12px;border-bottom:1px solid var(--line);font-family:var(--font-mono);font-size:13px;color:var(--muted)}
-.card__panel-bar b{color:var(--fg);font-weight:600}
-.card__panel pre{margin:0;padding:15px 14px;min-height:172px;font-family:var(--font-mono);font-size:13px;line-height:1.62;color:var(--fg);white-space:pre-wrap;overflow-wrap:anywhere}
-.card-link{display:inline-flex;align-items:center;gap:6px;min-height:44px;width:max-content;font-size:14.5px;font-weight:600;color:var(--accent);text-decoration:none}
-.card-link:hover,.card-link:focus-visible{text-decoration:underline;text-underline-offset:4px}
-.feat-rows{display:grid;gap:6px}
-.feat-row{display:flex;align-items:flex-start;justify-content:space-between;gap:16px;min-height:44px;padding:15px 0;text-decoration:none;transition:background-color var(--m-out) var(--m-ease),color var(--m-out) var(--m-ease)}
-.feat-row:hover,.feat-row:focus-visible{color:var(--accent)}
-.feat-row__copy{display:grid;gap:4px;min-width:0}
-.feat-row strong{font-family:var(--font-display);font-size:17px;font-weight:620;color:var(--fg)}
-.feat-row span{font-size:14.5px;line-height:1.48;color:var(--muted)}
-.feat-row__tag{flex:none;display:inline-flex;align-items:center;gap:6px;font-family:var(--font-mono);font-size:13px;font-weight:600;color:var(--accent);padding-top:3px}
-#capabilities .app-window__snap{margin:16px;min-height:385px}
-.workflow-board{border:1px solid var(--closing-line);border-radius:var(--r);background:var(--closing-surface);overflow:hidden}
-.workflow-board__bar{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:13px 18px;border-bottom:1px solid var(--closing-line);font-family:var(--font-mono);font-size:13px;color:var(--closing-muted)}
-.workflow-board__bar strong{color:var(--closing-fg)}
-.workflow-cols{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:var(--gutter);padding:28px 24px}
-.workflow-step{padding:22px;border:1px solid var(--closing-line);border-radius:var(--r);background:var(--closing-bg);display:grid;gap:12px;align-content:start}
-.workflow-step__k{font-family:var(--font-mono);font-size:13px;color:var(--closing-accent);font-weight:600}
-.workflow-step strong{font-family:var(--font-display);font-size:17.5px;color:var(--closing-fg)}
-.workflow-step p{margin:0;font-size:14.5px;line-height:1.5;color:var(--closing-muted)}
-.workflow-step pre{margin:4px 0 0;padding:12px;border:1px solid var(--closing-line);border-radius:4px;background:var(--closing-surface);font-family:var(--font-mono);font-size:13px;line-height:1.5;color:var(--closing-fg);white-space:pre-wrap;overflow-wrap:anywhere}
-.docs-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--gutter);align-items:start}
-.docs-group{display:grid;gap:10px;align-content:start}
-.docs-label{margin:0;font-family:var(--font-mono);font-size:13px;font-weight:600;text-transform:uppercase;letter-spacing:.06em;color:var(--accent)}
-.docs-list{list-style:none;margin:0;padding:0;display:grid;gap:4px}
-.docs-list a{display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:54px;padding:8px 0;text-decoration:none;font-size:15px;font-weight:520;color:var(--fg);transition:color var(--m-out) var(--m-ease)}
-.docs-list a:hover,.docs-list a:focus-visible{color:var(--accent);text-decoration:underline;text-underline-offset:4px}
-.quick-box{display:grid;gap:14px}
-.quick-box pre{margin:0;padding:18px;min-height:365px;font-family:var(--font-mono);font-size:13px;line-height:1.68;white-space:pre-wrap;overflow-wrap:anywhere;color:var(--fg);background:var(--bg-elev)}
-.closing{min-height:100svh;display:flex;flex-direction:column;justify-content:space-between;padding-block:88px 44px;background:var(--closing-bg);color:var(--closing-fg)}
-.closing__inner{flex:1;display:flex;flex-direction:column;justify-content:center;gap:48px}
-.closing__top{display:grid;grid-template-columns:repeat(12,minmax(0,1fr));column-gap:var(--gutter);row-gap:20px;align-items:end}
-.closing__cta{grid-column:1 / span 7;display:grid;gap:16px}
-.closing__action{grid-column:9 / span 4;display:flex;justify-content:flex-end}
-.closing__head{margin:0;font-family:var(--font-display);font-size:clamp(1.85rem,3.1vw,2.65rem);font-weight:620;line-height:1.08;letter-spacing:-.035em;color:var(--closing-fg);text-wrap:balance}
-.closing__sub{margin:0;font-size:16px;line-height:1.55;color:var(--closing-muted);max-width:46ch}
-.closing .btn--primary{background:var(--closing-accent);color:#12110e;border-color:var(--closing-accent)}
-.closing .btn--primary:hover,.closing .btn--primary:focus-visible{background:#ffd081;color:#12110e;border-color:#ffd081}
-.footer__panel{padding:28px;border:1px solid var(--closing-line);border-radius:var(--r);background:var(--closing-surface)}
-.footer__cols{display:grid;grid-template-columns:1.5fr repeat(3,minmax(0,1fr));gap:24px}
-.footer__brand{display:grid;gap:10px;align-content:start}
-.footer__brand-row{display:inline-flex;align-items:center;gap:10px;font-family:var(--font-display);font-size:16px;font-weight:620;color:var(--closing-fg)}
-.footer__brand p{margin:0;font-size:14px;line-height:1.55;color:var(--closing-muted);max-width:32ch}
-.footer__brand .brand-mark .frame-secondary{stroke:var(--closing-fg)}
-.footer__brand .brand-mark .frame-primary{stroke:var(--closing-accent)}
-.footer__brand .brand-mark .cue{fill:var(--closing-accent)}
-.footer__brand .brand-mark .cue-cutout{fill:var(--closing-surface)}
-.footer__col h3{margin:0 0 10px;font-family:var(--font-mono);font-size:13px;text-transform:uppercase;letter-spacing:.05em;color:var(--closing-muted)}
-.footer__col ul{list-style:none;margin:0;padding:0;display:grid;gap:4px}
-.footer__col a{display:inline-flex;align-items:center;min-height:36px;font-size:14.5px;color:var(--closing-fg);text-decoration:none}
-.footer__col a:hover,.footer__col a:focus-visible{color:var(--closing-accent);text-decoration:underline;text-underline-offset:4px}
-@media (min-width:1024px) and (max-width:1279px){
-.page-home main > section#transports,.page-home main > section#capabilities,.page-home main > section#docs{padding-block:calc(var(--nav-h) + 20px) 28px}
-.page-home main > section#transports .sec-head,.page-home main > section#capabilities .sec-head,.page-home main > section#docs .sec-head{margin-bottom:18px}
-.cards-3 .card{padding:18px;gap:12px}
-.cards-3 .card__panel pre{min-height:142px;padding:12px}
-#capabilities .app-window__snap,.quick-box pre{min-height:310px}
+/* Transport cards */
+.transport-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px;margin-top:24px}
+.transport-card{position:relative;min-width:0;display:flex;flex-direction:column;padding:20px;border:1px solid var(--line-2);border-radius:16px 4px 16px 4px;background:color-mix(in srgb,var(--bg-elev) 86%,transparent);box-shadow:var(--shadow);overflow:hidden;transition:border-color .18s,box-shadow .18s}
+.transport-card:before{content:"";position:absolute;inset:0;background:linear-gradient(135deg,color-mix(in srgb,var(--accent) 6%,transparent),transparent 38%);pointer-events:none}
+.transport-card:hover{border-color:color-mix(in srgb,var(--accent) 50%,var(--line-2));box-shadow:var(--shadow-lift)}
+.transport-tag{position:relative;display:inline-flex;align-self:flex-start;padding:3px 9px;border-radius:6px;border:1px solid color-mix(in srgb,var(--accent) 32%,var(--line));background:var(--accent-soft);font-family:var(--font-mono);font-size:10px;font-weight:620;letter-spacing:.08em;text-transform:uppercase;color:var(--accent-strong)}
+.page-home .transport-card h3{position:relative;margin:14px 0 6px;font-size:1.08rem;line-height:1.25;color:var(--fg)}
+.transport-card p{position:relative;margin:0;font-size:13.5px;line-height:1.55;color:var(--muted)}
+.transport-snippet{position:relative;min-width:0;margin:16px 0;border:1px solid var(--line);border-radius:9px;background:color-mix(in srgb,var(--surface) 74%,var(--bg));overflow:hidden;flex:1 1 auto;display:flex;flex-direction:column}
+.transport-snippet__bar{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 12px;border-bottom:1px solid var(--line);font-family:var(--font-mono);font-size:10.5px;color:var(--faint)}
+.transport-snippet__bar strong{color:var(--fg);font-weight:600}
+.transport-snippet pre{margin:0!important;padding:12px!important;border:0!important;border-radius:0!important;box-shadow:none!important;background:transparent!important;font-size:12px;line-height:1.58;overflow-x:auto}
+.inline-link{position:relative;display:inline-flex;align-items:center;gap:6px;min-height:44px;font-family:var(--font-mono);font-size:12px;font-weight:600;color:var(--accent)!important;margin-top:auto}
+.inline-link:hover{color:var(--accent-strong)!important;text-decoration:underline!important;text-underline-offset:3px}
+/* Verification loop */
+.loop-grid{position:relative;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px;padding:18px}
+.loop-step{min-width:0;display:flex;flex-direction:column;padding:16px;border:1px solid var(--line);border-radius:10px;background:color-mix(in srgb,var(--surface) 64%,var(--bg))}
+.loop-step__num{font-family:var(--font-mono);font-size:10.5px;font-weight:620;letter-spacing:.12em;text-transform:uppercase;color:var(--accent)}
+.page-home .loop-step h3{margin:8px 0 6px;font-size:1rem;color:var(--fg)}
+.loop-step p{margin:0 0 12px;font-size:13px;line-height:1.52;color:var(--muted)}
+.loop-step pre{margin:auto 0 0!important;padding:10px 12px!important;border:1px solid var(--line)!important;border-radius:8px!important;box-shadow:none!important;background:var(--bg-elev)!important;font-size:12px;line-height:1.55;overflow-x:auto}
+/* Capabilities & Quickstart split */
+.split-grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.06fr);gap:24px;align-items:start;margin-top:24px}
+.split-grid>*{min-width:0}
+.feat-list{display:grid;gap:10px}
+.feat-row{display:flex;align-items:center;justify-content:space-between;gap:14px;min-height:56px;padding:14px 16px;border:1px solid var(--line-2);border-radius:12px 4px 12px 4px;background:color-mix(in srgb,var(--bg-elev) 78%,transparent);transition:border-color .18s,background .18s}
+.feat-row:hover{border-color:var(--accent);background:var(--bg-elev)}
+.feat-row__copy{min-width:0}
+.feat-row__title{display:block;font-size:14.5px;font-weight:640;color:var(--fg);line-height:1.3}
+.feat-row__desc{display:block;margin-top:3px;font-size:13px;line-height:1.45;color:var(--muted)}
+.feat-row__tag{flex:0 0 auto;font-family:var(--font-mono);font-size:11.5px;font-weight:600;color:var(--accent)}
+.docs-columns{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px}
+.docs-group__label{margin:0 0 10px;font-family:var(--font-mono);font-size:10px;font-weight:620;letter-spacing:.14em;text-transform:uppercase;color:var(--accent)}
+.docs-links{list-style:none;margin:0;padding:0;display:grid;gap:4px}
+.docs-links a{display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:44px;padding:0 10px;border-radius:8px;border:1px solid transparent;font-size:14px;font-weight:540;color:var(--fg);transition:background .16s,border-color .16s,color .16s}
+.docs-links a:hover{background:var(--surface);border-color:var(--line-2);color:var(--accent-strong)}
+.docs-links a span:last-child{color:var(--faint);font-family:var(--font-mono);font-size:12px}
+.site-footer{border-top:1px solid var(--line);background:color-mix(in srgb,var(--bg) 90%,transparent)}
+.site-footer-inner{display:flex;align-items:center;justify-content:space-between;gap:12px 24px;max-width:1380px;margin:0 auto;padding:16px max(22px,calc((100vw - 1380px)/2));font-family:var(--font-mono);font-size:11px;color:var(--faint)}
+.site-footer nav{display:flex;flex-wrap:wrap;gap:4px 16px}.site-footer a{display:inline-flex;align-items:center;min-height:44px;color:var(--muted)}.site-footer a:hover{color:var(--accent)}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:4px}
+@media (max-width:1180px){
+.page-home .content{padding:0 34px 88px}
+.hero-grid{grid-template-columns:1fr;gap:34px}
+.session-card{max-width:600px;transform:none}
+.transport-grid,.loop-grid{grid-template-columns:1fr}
+.split-grid{grid-template-columns:1fr}
 }
-@media (max-width:1023px){
-.hero__copy,.split-grid__left,.hero__visual,.split-grid__right,.split-grid--even .split-grid__left,.split-grid--even .split-grid__right,.closing__cta,.closing__action{grid-column:1 / -1}
-.closing__action{justify-content:flex-start}
-.workflow-cols{grid-template-columns:1fr}
-.footer__col a{min-height:44px}
-.page-home main > section{padding-block:calc(var(--nav-h) + 28px) 48px}
-.page-home main > section.hero{padding-block:calc(var(--nav-h) + 28px) 40px}
-.hero-text{row-gap:40px}
-.split-grid{row-gap:28px}
-.tab-stack{gap:40px}
-.session-row{padding:15px 0}
-.hero .app-window__snap{margin:0 16px 12px;padding:10px 12px}
-.sec-head{margin-bottom:20px}
-.feat-row{padding:10px 0}
-.workflow-cols{padding:12px;gap:10px}
-.workflow-step{padding:12px;gap:8px}
-.workflow-step pre{margin:0;padding:8px 10px}
-.tab-panel pre{min-height:0;padding:34px 20px;line-height:2.1}
-.quick-box pre,#capabilities .app-window__snap{min-height:0}
+@media (max-width:1040px){
+.content{padding-inline:36px}
+.proof-rail{grid-template-columns:1fr}
+.tab-list{grid-template-columns:1fr}
 }
-@media (max-width:1023px) and (min-width:640px){
-.page-home main > section#transports{padding-block:calc(var(--nav-h) + 20px) 32px}
-.page-home main > section#transports .sec-head{margin-bottom:14px}
-.closing{padding-block:calc(var(--nav-h) + 28px) 48px}
-.closing__inner{justify-content:flex-start;gap:112px}
-.cards-3{grid-template-columns:1fr;gap:12px}
-.cards-3 .card{display:grid;grid-template-columns:1fr 1.05fr;column-gap:18px;row-gap:6px;padding:16px 18px;align-items:center}
-.cards-3 .card__body{display:contents}
-.cards-3 .card__tag,.cards-3 .card h3,.cards-3 .card p,.cards-3 .card-link{grid-column:1;margin:0}
-.cards-3 .card__panel{grid-column:2;grid-row:1 / span 4;margin-top:0}
-.cards-3 .card__panel pre{min-height:132px;padding:12px 14px}
+@media (max-width:860px){
+.topbar{height:60px;padding:0 14px;gap:10px}
+.topbar .brand{font-size:14px}
+.topbar .brand .tag{display:none}
+.brand-mark{width:27px;height:27px}
+.topnav a:not(.topnav-cta){display:none}.topnav a{padding:0 12px;font-size:12.5px}
+.js .hamburger{display:flex}
+.layout{flex-direction:column;align-items:stretch;max-width:none}
+.content{padding:30px 20px 76px;max-width:none;width:100%}
+.page-home .content{padding:0 20px 76px;max-width:none;width:100%}
+.content h1{font-size:2rem}
+.content pre:not(.cue-code),.content table{font-size:.84em}
+.transport-snippet pre,.loop-step pre{font-size:11.5px}
+.cue-code{font-size:12px}
+.content code{overflow-wrap:anywhere}
+.sidebar{width:100%;flex-basis:auto;height:auto;position:static;border-right:0;border-bottom:1px solid var(--line)}
+.js .sidebar{position:fixed;top:60px;left:0;bottom:0;max-height:none;width:min(86vw,340px);transform:translateX(-100%);transition:transform .24s ease,visibility 0s linear .24s;z-index:19;background:var(--surface);border:0;border-right:1px solid var(--line);box-shadow:var(--shadow);overflow:auto;padding:20px 14px 44px;visibility:hidden}
+.js .sidebar a{display:flex;align-items:center;min-height:44px}
+.nav-open .sidebar{transform:none;visibility:visible;transition:transform .24s ease,visibility 0s linear 0s}
+.js .nav-scrim{display:block;position:fixed;inset:60px 0 0 0;z-index:18;background:rgba(0,0,0,.52);opacity:0;pointer-events:none;transition:opacity .2s}
+.nav-open .nav-scrim{opacity:1;pointer-events:auto}
+.nav-open .hamburger span:nth-child(1){transform:translateY(6px) rotate(45deg)}
+.nav-open .hamburger span:nth-child(2){opacity:0}
+.nav-open .hamburger span:nth-child(3){transform:translateY(-6px) rotate(-45deg)}
+.home-hero{margin:0;padding:68px 0 36px}
+.hero-copy h1{font-size:clamp(2.55rem,11vw,3.6rem)}
+.hero-deck{font-size:1rem}
+.home-band{margin-top:0;padding:56px 0 36px}
+.docs-columns{grid-template-columns:1fr}
+.site-footer-inner{align-items:flex-start;flex-direction:column;padding:18px 20px}
 }
-@media (max-width:767px){
-.footer__cols{grid-template-columns:repeat(2,minmax(0,1fr));gap:18px}
-.footer__brand{grid-column:1 / -1}
+@media (max-width:480px){
+.topbar .brand{font-size:13.5px}.topnav .topnav-cta{display:none}
+.hero-kicker{gap:7px;font-size:9.5px;letter-spacing:.11em}.hero-kicker:before{width:18px}
+.hero-copy h1{font-size:clamp(2.3rem,10.5vw,2.95rem)}
+.hero-actions{align-items:stretch;flex-direction:column}.hero-actions a{width:100%}
+.install-line{flex-direction:column;align-items:stretch;font-size:11px}
+.install-line .copy-btn{width:100%}
+.session-card{border-radius:14px 4px}
+.session-row{grid-template-columns:24px 1fr;min-height:58px;padding:6px 0}
+.session-row .result{grid-column:2;text-align:left;margin-top:-6px}
+.cue-head{flex-wrap:wrap}
 }
-@media (max-width:639px){
-.cards-3{grid-template-columns:1fr;gap:12px}
-.cards-3 .card{padding:18px;gap:10px}
-.cards-3 .card__panel pre{min-height:112px;padding:10px 12px}
-.page-home main > section#transports{--h:2;padding-block:calc(var(--nav-h) + 14px) 20px}
-.page-home main > section:not(.hero):not(#transports){--h:1;padding-block:calc(var(--nav-h) + 14px) 20px}
-.page-home main > section#capabilities .feat-rows{gap:0}
-.page-home main > section#capabilities .feat-row{padding:2px 0;min-height:44px;align-items:center}
-.page-home main > section#capabilities .feat-row__copy span{display:none}
-.page-home main > section#capabilities .app-window__snap{margin:8px 10px;padding:8px 10px;font-size:11.5px;line-height:1.36}
-.page-home main > section#capabilities .app-window__foot{padding:6px 10px;font-size:11.5px}
-.page-home main > section#capabilities .sec-head{margin-bottom:8px;gap:6px}
-.page-home main > section#capabilities .sec-head p{font-size:14.5px;line-height:1.35}
-.page-home main > section#capabilities .split-grid{row-gap:10px}
-.page-home main > section.hero{justify-content:flex-start;padding-block:calc(var(--nav-h) + 32px) 24px}
-.hero-text{row-gap:40px}
-.hero__copy{gap:14px}
-.hero__copy h1{font-size:clamp(1.85rem,7.8vw,2.2rem)}
-.hero__lead{font-size:15px;line-height:1.45}
-.hero__actions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
-.hero__actions .btn{width:100%;padding-inline:10px;font-size:14px}
-.app-window__bar,.tab-panel__head,.app-window__foot{flex-wrap:wrap;gap:6px 12px}
-.app-window__bar{padding:10px 12px;font-size:12px}
-.app-window__rows{padding:2px 12px}
-.session-row{grid-template-columns:22px minmax(0,1fr) auto;gap:6px;padding:13px 0;font-size:12.5px}
-.session-row__tool{white-space:nowrap}
-.hero .app-window__snap{display:none}
-.hero .app-window__foot{padding:10px 12px;font-size:12px}
-.tab-list{gap:8px}
-.tab-btn{padding:10px 8px;text-align:center}
-.tab-btn span{display:none}
-.tab-panel pre{min-height:0;padding:12px;font-size:12.5px;line-height:1.54}
-.tab-panel .app-window__foot{padding:10px 12px;font-size:12px}
-.workflow-board__bar{display:none}
-.workflow-cols{padding:8px;gap:6px}
-.workflow-step{padding:7px 10px;gap:4px}
-.workflow-step strong{font-size:15.5px}
-.workflow-step p{font-size:13px;line-height:1.35}
-.workflow-step pre{padding:5px 8px;font-size:12px;line-height:1.38}
-#mission .sec-head{margin-bottom:10px;gap:6px}
-#mission .sec-head p{font-size:14.5px;line-height:1.38}
-.docs-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
-.docs-group{gap:4px}
-.docs-list{gap:0}
-.docs-list a{min-height:44px;font-size:13.5px;padding:2px 0}
-.quick-box{gap:6px}
-.quick-box pre{padding:8px 10px;font-size:12px;line-height:1.36}
-.quick-box .app-window__foot{display:none}
-#docs .sec-head{margin-bottom:8px;gap:6px}
-#docs .sec-head p{font-size:14.5px;line-height:1.35}
-#docs .split-grid{row-gap:10px}
-.closing{min-height:100svh;padding-block:calc(var(--nav-h) + 16px) 32px}
-.closing__inner{gap:16px;justify-content:flex-start}
-.closing__head{font-size:1.35rem}
-.closing__sub,.footer__brand p:first-of-type{display:none}
-.footer__panel{padding:12px}
-.footer__cols{gap:14px 18px}
-.footer__col h3{margin-bottom:4px}
-.footer__col--wide{grid-column:1 / -1}
-.footer__col--wide ul{grid-template-columns:repeat(2,minmax(0,1fr))}
-}
-@media (max-width:359px){
-.hero__actions,.footer__cols,.tab-list{grid-template-columns:1fr}
-.hero .session-row{grid-template-columns:22px minmax(0,1fr);row-gap:2px}
-.hero .session-row__res{grid-column:2;text-align:left}
-}
-@media screen and (prefers-reduced-motion:no-preference){
-html.m-enter:not(.m-enter-done) .hero[data-enter]:not(.is-entered) :is(.hero__lead,.hero__actions){opacity:0;transform:translateY(8px)}
-.hero[data-enter] :is(.hero__lead,.hero__actions){transition:opacity 300ms var(--m-enter),transform 300ms var(--m-enter)}
-}
-@media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important;scroll-behavior:auto!important}}
-@media (forced-colors:active){
-.btn,.card,.tab-btn,.app-window,.nav,.footer__panel{border-color:CanvasText}
-.btn--primary{background:ButtonFace;color:ButtonText;border:2px solid Highlight}
-}
-.page-doc .layout{display:flex;align-items:flex-start;max-width:var(--measure);margin:var(--nav-h) auto 0;padding-inline:var(--edge);gap:36px}
-.page-doc .sidebar{width:272px;flex:none;padding:28px 16px 64px 0;height:calc(100svh - var(--nav-h));position:sticky;top:var(--nav-h);overflow:auto;border-right:1px solid var(--line)}
-.page-doc .sidebar-toggle{display:none}
-.page-doc .sidebar h3{font-family:var(--font-mono);font-size:13px;font-weight:600;text-transform:uppercase;letter-spacing:.08em;color:var(--faint);margin:22px 8px 8px}
-.page-doc .sidebar ul{list-style:none;margin:0;padding:0}.page-doc .sidebar li{margin:2px 0}
-.page-doc .sidebar a{display:flex;align-items:center;min-height:36px;font-size:14px;line-height:1.35;color:var(--muted);padding:6px 10px;border-radius:var(--r);border:1px solid transparent;text-decoration:none}
-.page-doc .sidebar a:hover,.page-doc .sidebar a:focus-visible{background:var(--surface);color:var(--fg)}
-.page-doc .sidebar a.active{background:var(--accent-soft);color:var(--accent-strong);font-weight:600;border-color:var(--accent)}
-@media (prefers-color-scheme:dark){.page-doc .sidebar a.active{color:var(--accent)}}
-.page-doc .content{flex:1 1 auto;min-width:0;max-width:820px;padding:36px 0 96px}
-.page-doc .content h1{font-family:var(--font-display);font-size:clamp(1.9rem,3.4vw,2.5rem);line-height:1.1;letter-spacing:-.03em;margin:0 0 .6em;text-wrap:balance}
-.page-doc .content h2{font-family:var(--font-display);font-size:1.45rem;line-height:1.22;letter-spacing:-.02em;margin:2.2em 0 .7em;padding-top:1.3em;border-top:1px solid var(--line)}
-.page-doc .content h3{font-family:var(--font-display);font-size:1.15rem;line-height:1.3;margin:1.7em 0 .5em}
-.page-doc .content h1,.page-doc .content h2,.page-doc .content h3{scroll-margin-top:calc(var(--nav-h) + 18px)}
-.page-doc .content p,.page-doc .content li{max-width:72ch;text-wrap:pretty}
-.page-doc .content a{color:var(--accent);text-decoration:underline;text-underline-offset:3px}
-.page-doc .content code{font-family:var(--font-mono);font-size:.88em;background:var(--surface);border:1px solid var(--line);border-radius:4px;padding:.1em .35em;overflow-wrap:anywhere}
-.page-doc .content pre{font-family:var(--font-mono);background:var(--bg-elev);border:1px solid var(--line-2);border-radius:var(--r);padding:16px 18px;margin:1.4em 0;overflow-x:auto;box-shadow:var(--shadow);line-height:1.6;max-width:100%}
-.page-doc .content pre code{background:none;border:0;padding:0;font-size:13.5px}
-.page-doc .content blockquote{margin:1.4em 0;padding:.9em 1.15em;background:var(--surface);border:1px solid var(--line-2);border-radius:var(--r)}
-.page-doc .content table{border-collapse:collapse;display:block;max-width:100%;overflow-x:auto;margin:1.3em 0;font-size:14.5px}
-.page-doc .content thead th{font-family:var(--font-mono);font-size:13px;text-transform:uppercase;letter-spacing:.04em;color:var(--muted);text-align:left;font-weight:600;border-bottom:1px solid var(--line-2);padding:8px 12px;white-space:nowrap}
-.page-doc .content tbody td{border-bottom:1px solid var(--line);padding:9px 12px;vertical-align:top}
-.page-doc .doc-footer{border-top:1px solid var(--line);background:var(--surface);padding:24px var(--edge);font-family:var(--font-mono);font-size:13px;color:var(--muted)}
-.page-doc .doc-footer-inner{max-width:var(--measure);margin-inline:auto;display:flex;flex-wrap:wrap;justify-content:space-between;gap:16px}
-.page-doc .doc-footer nav{display:flex;flex-wrap:wrap;gap:16px}
-.page-doc .doc-footer a{min-height:44px;display:inline-flex;align-items:center;text-decoration:none}
-.page-doc .doc-footer a:hover{color:var(--accent)}
-@media (min-width:1024px){.page-doc .sidebar-panel{display:block!important}}
-@media (max-width:1023px){
-.page-doc .layout{flex-direction:column;gap:16px}
-.page-doc .sidebar{width:100%;height:auto;position:static;border-right:0;border-bottom:1px solid var(--line);padding:16px 0}
-.page-doc .sidebar-toggle{display:flex;align-items:center;justify-content:space-between;width:100%;min-height:44px;padding:10px 14px;border:1px solid var(--line-2);border-radius:var(--r);background:var(--surface);color:var(--fg);font-family:var(--font-sans);font-size:15px;font-weight:600;cursor:pointer}
-.page-doc .sidebar-toggle .chev{width:14px;height:14px;transition:transform var(--m-out) var(--m-ease)}
-.page-doc .sidebar-toggle[aria-expanded="true"] .chev{transform:rotate(180deg)}
-.page-doc .sidebar-panel{margin-top:12px}
-.page-doc .sidebar-panel[hidden]{display:none}
-.page-doc .sidebar a{min-height:44px}
-.page-doc .content{max-width:none;width:100%;padding:12px 0 64px}
-}
+@media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important;scroll-behavior:auto!important}.session-card{transform:none!important}}
 .hljs-comment,.hljs-quote{color:var(--hl-comment);font-style:italic}
 .hljs-keyword,.hljs-selector-tag,.hljs-built_in,.hljs-literal{color:var(--hl-kw)}
 .hljs-string,.hljs-attr,.hljs-template-tag,.hljs-addition{color:var(--hl-str)}
@@ -650,11 +538,13 @@ html.m-enter:not(.m-enter-done) .hero[data-enter]:not(.is-entered) :is(.hero__le
 .hljs-type,.hljs-class .hljs-title{color:var(--hl-type)}
 `.trim()
 
-/** Shared right-arrow icon matching house stroke rules. */
-const ARROW_SVG =
-  '<svg class="m-arrow" viewBox="0 0 14 14" aria-hidden="true"><path d="M2 7h9.5M8 3l4 4-4 4"/></svg>'
+/** Highlight a code block with the site's Cue Frame hljs palette. */
+function highlightCode(lines: readonly string[], language: string): string {
+  const code = lines.join('\n')
+  return hljs.getLanguage(language) ? hljs.highlight(code, { language }).value : escapeHtml(code)
+}
 
-/** The compact Cue Frame mark used in the header, hero panel, and footer. */
+/** The compact Cue Frame mark used in the top bar and homepage session panel. */
 function renderBrandMark(className = 'brand-mark'): string {
   return `<svg class="${className}" viewBox="0 0 64 64" aria-hidden="true">
 <path class="frame-primary" d="M8 27V10a2 2 0 0 1 2-2h17" fill="none" stroke-width="6"/>
@@ -666,314 +556,292 @@ function renderBrandMark(className = 'brand-mark'): string {
 </svg>`
 }
 
-/** Shared fixed header across landing and docs pages with responsive sheet navigation. */
-function renderHeader(prefix: string, currentOutputRel: string): string {
-  const isCurrent = (target: string): string =>
-    target === currentOutputRel ? ' aria-current="page"' : ''
-  return `<header class="nav">
-<div class="wrap nav__bar">
-<a class="skip-link" href="#top">Skip to main content</a>
-<a class="nav__logo" href="${prefix}index.html"${isCurrent('index.html')}>${renderBrandMark()}<span>Electron Stagewright</span></a>
-<nav class="nav__links" aria-label="Main">
-<div class="nav__item">
-<a class="nav__link" href="${prefix}guides/index.html"${isCurrent('guides/index.html')}>Guides <svg class="chev" viewBox="0 0 12 12" aria-hidden="true"><path d="M3 4.5l3 3 3-3" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg></a>
-<div class="nav__menu">
-<div class="nav__menu-col">
-<p class="nav__menu-label">Workflows</p>
-<a href="${prefix}guides/getting-started.html">Getting started<span>First session in five minutes</span></a>
-<a href="${prefix}guides/demo.html">Try the packaged demo<span>Explore real Electron test calls</span></a>
-<a href="${prefix}guides/launch-or-attach.html">Launch, attach, or inject<span>Pick Playwright, CDP, or Node inspect</span></a>
-<a href="${prefix}guides/assert-ui-state.html">Assert UI state<span>Retries and test spec export</span></a>
-</div>
-<div class="nav__menu-col">
-<p class="nav__menu-label">Architecture</p>
-<a href="${prefix}guides/concepts.html">Concepts<span>Refs, token budgets, and recovery</span></a>
-<a href="${prefix}guides/cli-driver.html">Drive Electron from the CLI<span>Script flows from bash or CI</span></a>
-<a href="${prefix}guides/plugins.html">Load, configure, and diagnose plugins<span>Ten opt-in packages</span></a>
-<a href="${prefix}guides/compatibility.html">Compatibility<span>Node, Electron, OS support table</span></a>
-</div>
-</div>
-</div>
-<div class="nav__item"><a class="nav__link" href="${prefix}tool-reference.html"${isCurrent('tool-reference.html')}>Tools</a></div>
-<div class="nav__item"><a class="nav__link" href="${prefix}guides/plugins.html"${isCurrent('guides/plugins.html')}>Plugins</a></div>
-<div class="nav__item"><a class="nav__link" href="${prefix}guides/security-model.html"${isCurrent('guides/security-model.html')}>Security</a></div>
-<div class="nav__item"><a class="nav__link" href="${prefix}adr/index.html"${isCurrent('adr/index.html')}>ADRs</a></div>
-<div class="nav__item"><a class="nav__link" href="https://github.com/electron-stagewright/electron-stagewright">GitHub</a></div>
-</nav>
-<div class="nav__actions">
-<a class="btn btn--primary" href="${prefix}guides/demo.html">Try the demo</a>
-</div>
-<button class="nav__toggle" type="button" aria-expanded="false" aria-controls="mobile-nav" aria-label="Menu">
-<svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true"><path d="M2 5h14M2 13h14" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
-</button>
-</div>
-<nav class="nav-sheet" id="mobile-nav" aria-label="Mobile menu">
-<ul class="nav-sheet__list">
-<li><a href="${prefix}guides/getting-started.html">Getting started ${ARROW_SVG}</a></li>
-<li><a href="${prefix}guides/index.html">Guides index ${ARROW_SVG}</a></li>
-<li><a href="${prefix}tool-reference.html">Tool reference ${ARROW_SVG}</a></li>
-<li><a href="${prefix}guides/plugins.html">Plugins ${ARROW_SVG}</a></li>
-<li><a href="${prefix}guides/security-model.html">Security model ${ARROW_SVG}</a></li>
-<li><a href="${prefix}adr/index.html">Architecture decisions ${ARROW_SVG}</a></li>
-<li><a href="https://github.com/electron-stagewright/electron-stagewright">GitHub ${ARROW_SVG}</a></li>
-</ul>
-<div class="nav-sheet__cta">
-<a class="btn btn--primary" href="${prefix}guides/demo.html">Try the demo</a>
-</div>
-</nav>
-</header>`
-}
+const INSTALL_CMD =
+  'pnpm add -D -E @electron-stagewright/core@0.11.0 playwright@1.63.0 electron@42.11.10'
 
-/** Product landing page rendered for index.html, keeping direct entry points to every public doc. */
+const QUICKSTART_LINES = [
+  'pnpm add -D -E @electron-stagewright/core@0.11.0 \\',
+  '  playwright@1.63.0 electron@42.11.10',
+  '',
+  'pnpm exec electron-stagewright init \\',
+  '  --client claude-code \\',
+  '  --app-root "$PWD" --write',
+  '',
+  'pnpm exec electron-stagewright doctor --json',
+] as const
+
+const RESPONSE_PANELS = [
+  {
+    id: 'diff',
+    title: 'Snapshot diffs',
+    desc: 'Inspect only refs that changed since the previous call.',
+    tool: 'electron_snapshot',
+    meta: 'since: "last" · format: "text"',
+    leftFoot: 'text mode · delta only',
+    rightFoot: 'budgetTokens cap · Playwright + CDP',
+    lines: [
+      '{',
+      '  "ok": true,',
+      '  "kind": "diff",',
+      '  "surface_id": "pw-01-surface-1",',
+      '  "format": "text",',
+      '  "diff_text": "diff +1 -0 ~1\\n+ [5] switch \\"Auto-sync\\" checked\\n~ [3] button \\"Save settings\\" — disabled: true -> false",',
+      '  "renderer_reloaded": false,',
+      '  "truncated": false,',
+      '  "_meta": { "estimated_tokens": 89, "elapsed_ms": 23, "session_id": "pw-01" }',
+      '}',
+    ],
+  },
+  {
+    id: 'recovery',
+    title: 'Structured recovery',
+    desc: 'Receive nearest matching refs and valid next actions on failure.',
+    tool: 'electron_click',
+    meta: 'code: "REF_NOT_FOUND" · http: 404',
+    leftFoot: 'retryable: false · deterministic code registry',
+    rightFoot: 'ADR-006 error envelope',
+    lines: [
+      '{',
+      '  "ok": false,',
+      '  "code": "REF_NOT_FOUND",',
+      '  "error": "No element with ref 99 in current snapshot.",',
+      '  "retryable": false,',
+      '  "http": 404,',
+      '  "hint": "Call electron_snapshot to refresh refs after DOM updates.",',
+      '  "similar_refs": [{ "ref": 3, "role": "button", "name": "Save settings" }],',
+      '  "next_actions": ["electron_snapshot()", "electron_find({ role: \\"button\\" })"],',
+      '  "_meta": { "estimated_tokens": 94, "elapsed_ms": 6, "session_id": "pw-01" }',
+      '}',
+    ],
+  },
+  {
+    id: 'assertions',
+    title: 'Server-side assertions',
+    desc: 'Poll element text, value, state, count, or URL in one MCP turn.',
+    tool: 'electron_expect_text',
+    meta: 'server-side retry loop',
+    leftFoot: 'eliminates agent sleep-and-poll loops',
+    rightFoot: '5 expect_* tools · retryable EXPECTATION_FAILED',
+    lines: [
+      '{',
+      '  "ok": true,',
+      '  "session_id": "pw-01",',
+      '  "matched": true,',
+      '  "actual": "Build verified",',
+      '  "_meta": { "estimated_tokens": 42, "elapsed_ms": 38, "session_id": "pw-01" }',
+      '}',
+    ],
+  },
+] as const
+
+/** Homepage product showcase styled with the Cue Frame identity while preserving the docs sidebar. */
 function renderHomePage(): string {
-  return `<section class="hero hero--split home-hero" data-enter aria-labelledby="hero-h">
-<div class="wrap">
-<div class="hero-text">
-<div class="hero__copy">
-<p class="hero__kicker">Agentic UX testing for Electron · v0.11.0</p>
-<h1 id="hero-h">Electron MCP server for desktop app UX</h1>
-<p class="hero__lead">Launch, attach to, or inject Electron builds, inspect accessibility trees with stable refs, assert UI state, and return replayable diagnostic traces.</p>
-<div class="hero__actions">
-<a class="btn btn--primary" href="guides/demo.html">Try the demo</a>
-<a class="btn btn--secondary" href="guides/getting-started.html">Get started ${ARROW_SVG}</a>
+  const tabsHtml = RESPONSE_PANELS.map(
+    (panel, i) =>
+      `<button class="tab-btn" type="button" role="tab" id="tab-${panel.id}" aria-controls="panel-${panel.id}" aria-selected="${i === 0 ? 'true' : 'false'}" tabindex="${i === 0 ? '0' : '-1'}" data-tab="${panel.id}"><span class="tab-btn__title">${escapeHtml(panel.title)}</span><span class="tab-btn__desc">${escapeHtml(panel.desc)}</span></button>`,
+  ).join('\n')
+
+  const panelsHtml = RESPONSE_PANELS.map(
+    (panel, i) =>
+      `<div class="cue-frame tab-panel" role="tabpanel" id="panel-${panel.id}" aria-labelledby="tab-${panel.id}"${i === 0 ? '' : ' hidden'}>
+<div class="cue-head"><strong>${escapeHtml(panel.tool)}</strong><span>${escapeHtml(panel.meta)}</span></div>
+<pre class="cue-code"><code class="hljs language-json">${highlightCode(panel.lines, 'json')}</code></pre>
+<div class="cue-foot"><span>${escapeHtml(panel.leftFoot)}</span><span>${escapeHtml(panel.rightFoot)}</span></div>
+</div>`,
+  ).join('\n')
+
+  const policySnippet = [
+    'npx -y --prefix ~/ \\',
+    '  --package @electron-stagewright/core@0.11.0 \\',
+    '  --package @electron-stagewright/plugin-trace@0.6.0 \\',
+    '  --package playwright@1.63.0 \\',
+    '  --package electron@42.11.10 \\',
+    '  electron-stagewright --plugin trace \\',
+    '  --app-root ./desktop-app',
+    '',
+    'electron-stagewright-replay flow.replay.json \\',
+    '  --emit-playwright tests/flow.spec.ts',
+  ]
+
+  return `<section class="home-hero" aria-labelledby="hero-title">
+<div class="hero-kicker"><span>Agentic UX testing for Electron</span><span class="status-dot" aria-hidden="true"></span><span>v0.11.0</span></div>
+<div class="hero-grid">
+<div class="hero-copy">
+<h1 id="hero-title">Cue the app.<span>Prove the experience.</span></h1>
+<p class="hero-deck">Launch or attach to real Electron apps, inspect what users can reach, assert behavior, and return bounded evidence to the agent that asked.</p>
+<div class="hero-actions">
+<a class="button-primary" href="guides/getting-started.html">Get started</a>
+<a class="button-secondary" href="tool-reference.html">Explore tool reference</a>
+</div>
+<div class="install-line" aria-label="Install the pinned package set">
+<div class="install-line__cmd"><span class="prompt" aria-hidden="true">$</span><code>${escapeHtml(INSTALL_CMD)}</code></div>
+<button class="copy-btn" type="button" data-copy="${escapeHtml(INSTALL_CMD)}" aria-label="Copy install command">Copy</button>
 </div>
 </div>
-<div class="hero__visual" data-enter-media>
-<div class="app-window frame" data-visual data-ui aria-label="Example Electron Stagewright session">
-<div class="app-window__bar">
-<span class="app-window__dots" aria-hidden="true"><i></i><i></i><i></i></span>
-<span>stagewright-mcp · desktop-app</span>
-<span class="app-window__status">connected</span>
-</div>
-<div class="app-window__rows">
-<div class="session-row"><span class="session-row__step">01</span><span class="session-row__tool">electron_launch</span><span class="session-row__res">window #1 · 1280×800</span></div>
-<div class="session-row"><span class="session-row__step">02</span><span class="session-row__tool">electron_snapshot</span><span class="session-row__res">43 refs · 280 tokens</span></div>
-<div class="session-row"><span class="session-row__step">03</span><span class="session-row__tool">electron_expect_text</span><span class="session-row__res">matched in 40ms</span></div>
-<div class="session-row is-proof"><span class="session-row__step">04</span><span class="session-row__tool">trace_stop</span><span class="session-row__res">evidence saved</span></div>
-</div>
-<pre class="app-window__snap"><code><span class="cl">[1] textbox "Email" value="" focused</span><span class="cl">[2] button  "Verify build"</span><span class="cl">[3] status  "Ready"</span><span class="cl">_meta: { estimated_tokens: 89, elapsed_ms: 23 }</span></code></pre>
-<div class="app-window__foot">
-<span class="app-window__cue">${renderBrandMark('mini-mark')}<span>Inspect. Act. Assert. Evidence.</span></span>
-<span>Playwright 1.63.0 · Node 26+</span>
+<div class="session-card" aria-label="Example Electron Stagewright session">
+<div class="session-head"><span>Session / desktop-app</span><span>connected</span></div>
+<div class="session-body">
+<div class="session-row"><span class="step">01</span><span class="tool">electron_launch</span><span class="result">window #1 · ready</span></div>
+<div class="session-row"><span class="step">02</span><span class="tool">electron_snapshot</span><span class="result">43 refs · 280 tok</span></div>
+<div class="session-row"><span class="step">03</span><span class="tool">electron_expect_text</span><span class="result">matched in 38ms</span></div>
+<div class="session-row is-proof"><span class="step">04</span><span class="tool">trace_stop</span><span class="result">evidence saved</span></div>
+<div class="session-preview" aria-label="Compact accessibility snapshot excerpt">
+<span class="cl cl-accent">[1] textbox &quot;Email&quot; value=&quot;&quot; focused</span>
+<span class="cl cl-accent">[2] button &quot;Verify build&quot;</span>
+<span class="cl cl-meta">_meta: { estimated_tokens: 89, elapsed_ms: 23 }</span>
 </div>
 </div>
+<div class="session-foot"><span class="session-cue">${renderBrandMark('brand-mark mini-mark')}<strong>Inspect. Act. Assert. Evidence.</strong></span><span>4 calls</span></div>
 </div>
 </div>
+<div class="proof-rail" aria-label="Core product qualities">
+<div class="proof-item"><span class="label">Control</span><strong>Launch, attach, or inject</strong><p>Reach development builds and running desktop applications over one MCP surface.</p></div>
+<div class="proof-item"><span class="label">Context</span><strong>Accessibility-first inspection</strong><p>Give agents stable refs and compact text diffs instead of raw screenshots.</p></div>
+<div class="proof-item"><span class="label">Proof</span><strong>Assertions, traces, and diagnostics</strong><p>Return replayable evidence and Playwright specs instead of optimistic clicks.</p></div>
 </div>
 </section>
 
-<section class="section band-surface" id="what-each-response-looks-like-the-agent-ux-detail" aria-labelledby="env-h">
-<div class="wrap">
-<div class="sec-head">
-<h2 id="env-h">Stagewright MCP tool responses</h2>
-<p>Every tool call returns compact accessibility refs, token counts, and recovery hints built for multi-step coding agents.</p>
+<section class="home-band" id="what-each-response-looks-like-the-agent-ux-detail" aria-labelledby="responses-heading">
+<p class="band-eyebrow">01 · Agent-native responses</p>
+<h2 id="responses-heading">Structured MCP envelopes built for coding agents</h2>
+<p class="band-lead">Every tool returns compact accessibility refs, token budgets, and deterministic recovery codes so an agent can decide its next step without guessing.</p>
+<div class="tab-list" role="tablist" aria-label="MCP response examples">
+${tabsHtml}
 </div>
-<div class="tab-stack">
-<div class="tab-list" role="tablist" aria-label="MCP response modes">
-<button class="tab-btn" type="button" role="tab" id="tab-diff" aria-selected="true" aria-controls="panel-diff">
-<strong>Snapshot diffs</strong>
-<span>Inspect only refs that changed since the previous call.</span>
-</button>
-<button class="tab-btn" type="button" role="tab" id="tab-recover" aria-selected="false" aria-controls="panel-recover" tabindex="-1">
-<strong>Structured recovery</strong>
-<span>Receive nearest matching refs and valid next actions on failure.</span>
-</button>
-<button class="tab-btn" type="button" role="tab" id="tab-assert" aria-selected="false" aria-controls="panel-assert" tabindex="-1">
-<strong>Server-side assertions</strong>
-<span>Poll expected text and zero error signals inside one turn.</span>
-</button>
-</div>
-<div class="tab-panel frame" data-visual data-ui id="panel-diff" role="tabpanel" aria-labelledby="tab-diff">
-<div class="tab-panel__head"><strong>electron_snapshot</strong><span>since: "last" · format: "text"</span></div>
-<pre><code><span class="cl">{</span><span class="cl">  "ok": true,</span><span class="cl">  "kind": "diff",</span><span class="cl">  "surface_id": "top-level",</span><span class="cl">  "format": "text",</span><span class="cl">  "diff_text": "~ [3] button \"Save settings\" | + [5] switch \"Auto-sync\" checked",</span><span class="cl">  "renderer_reloaded": false,</span><span class="cl">  "truncated": false,</span><span class="cl">  "_meta": { "estimated_tokens": 89, "elapsed_ms": 23, "session_id": "pw-01" }</span><span class="cl">}</span></code></pre>
-<div class="app-window__foot">
-<span>text mode · delta only</span>
-<span>2000-entry default cap · Playwright + CDP</span>
-</div>
-</div>
-<div class="tab-panel frame" data-visual data-ui id="panel-recover" role="tabpanel" aria-labelledby="tab-recover" hidden>
-<div class="tab-panel__head"><strong>REF_NOT_FOUND</strong><span>actionable recovery</span></div>
-<pre><code><span class="cl">{</span><span class="cl">  "ok": false,</span><span class="cl">  "error": "ref 7 not found in current snapshot",</span><span class="cl">  "code": "REF_NOT_FOUND",</span><span class="cl">  "hint": "The DOM may have rerendered since the last snapshot.",</span><span class="cl">  "next_actions": ["electron_snapshot()", "electron_find({ role: \"button\" })"],</span><span class="cl">  "similar_refs": [{ "ref": 9, "role": "button", "name": "Submit" }],</span><span class="cl">  "retryable": false,</span><span class="cl">  "http": 404,</span><span class="cl">  "_meta": { "estimated_tokens": 89, "elapsed_ms": 23 }</span><span class="cl">}</span></code></pre>
-<div class="app-window__foot">
-<span>machine-readable failure code</span>
-<span>retryable: false · similar_refs included</span>
-</div>
-</div>
-<div class="tab-panel frame" data-visual data-ui id="panel-assert" role="tabpanel" aria-labelledby="tab-assert" hidden>
-<div class="tab-panel__head"><strong>electron_expect_text</strong><span>bounded polling</span></div>
-<pre><code><span class="cl">{</span><span class="cl">  "ok": true,</span><span class="cl">  "session_id": "pw-01",</span><span class="cl">  "matched": true,</span><span class="cl">  "actual": "Welcome back",</span><span class="cl">  "_meta": {</span><span class="cl">    "estimated_tokens": 24,</span><span class="cl">    "elapsed_ms": 142,</span><span class="cl">    "session_id": "pw-01"</span><span class="cl">  }</span><span class="cl">}</span></code></pre>
-<div class="app-window__foot">
-<span>server-side retry loop</span>
-<span>bounded polling · 0 client sleeps</span>
-</div>
-</div>
-</div>
-</div>
+${panelsHtml}
 </section>
 
-<section class="section" id="transports" aria-labelledby="transports-h">
-<div class="wrap">
-<div class="sec-head">
-<h2 id="transports-h">Three Electron Stagewright transports</h2>
-<p>Drive development builds or running packaged binaries on macOS, Linux, and Windows using identical MCP tool signatures.</p>
-</div>
-<div class="cards-3">
-<article class="card">
-<div class="card__body">
-<span class="card__tag">Playwright launch</span>
+<section class="home-band" id="transports" aria-labelledby="transports-heading">
+<p class="band-eyebrow">02 · Three transports</p>
+<h2 id="transports-heading">One tool contract for launch, attach, and inspect</h2>
+<p class="band-lead">Drive local Electron dev builds or running packaged binaries on macOS, Linux, and Windows using identical MCP tool signatures.</p>
+<div class="transport-grid">
+<article class="transport-card">
+<span class="transport-tag">Playwright launch</span>
 <h3>Launch Electron dev builds</h3>
-<p>Boot Electron with clean user data, environment variables, arguments, and main-process inspection.</p>
-<div class="card__panel frame" data-visual data-ui>
-<div class="card__panel-bar"><b>Playwright launch</b><span>Electron >= 12.2.0</span></div>
-<pre><code><span class="cl">electron_launch({</span><span class="cl">  main: "/abs/app/dist/main.js",</span><span class="cl">  cwd: "/workspace/app",</span><span class="cl">  readyTimeoutMs: 5000</span><span class="cl">})</span><span class="cl cl--gap">transport: "playwright-electron"</span></code></pre>
+<p>Boot Electron with test credential-store defaults, env vars, arguments, and main-process hooks.</p>
+<div class="transport-snippet">
+<div class="transport-snippet__bar"><strong>Playwright</strong><span>Electron &gt;= 12.2.0</span></div>
+<pre><code class="hljs language-typescript">${highlightCode(['electron_launch({', '  main: "/abs/app/dist/main.js",', '  cwd: "/workspace/app",', '  readyTimeoutMs: 5000', '})', '', '// transport: "playwright-electron"'], 'typescript')}</code></pre>
 </div>
-</div>
-<a class="card-link" href="guides/launch-or-attach.html">Launch guide ${ARROW_SVG}</a>
+<a class="inline-link" href="guides/launch-or-attach.html">Launch guide →</a>
 </article>
-<article class="card">
-<div class="card__body">
-<span class="card__tag">Chromium CDP</span>
-<h3>Attach to Electron via CDP</h3>
-<p>Discover and attach over a loopback Chromium debug port to running Electron windows.</p>
-<div class="card__panel frame" data-visual data-ui>
-<div class="card__panel-bar"><b>CDP attach</b><span>port 9222</span></div>
-<pre><code><span class="cl">electron_discover_running()</span><span class="cl">electron_attach({</span><span class="cl">  port: 9222,</span><span class="cl">  pid: 48210</span><span class="cl">})</span><span class="cl cl--gap">transport: "cdp"</span></code></pre>
+<article class="transport-card">
+<span class="transport-tag">Chromium CDP</span>
+<h3>Attach to running apps</h3>
+<p>Discover and connect over a loopback Chromium debugging port without restarting your desktop app.</p>
+<div class="transport-snippet">
+<div class="transport-snippet__bar"><strong>CDP attach</strong><span>port 9222</span></div>
+<pre><code class="hljs language-typescript">${highlightCode(['electron_discover_running()', 'electron_attach({', '  port: 9222,', '  pid: 48210', '})', '', '// transport: "cdp"', '// --tool-profile debug for discover'], 'typescript')}</code></pre>
 </div>
-</div>
-<a class="card-link" href="guides/launch-or-attach.html">Attach guide ${ARROW_SVG}</a>
+<a class="inline-link" href="guides/launch-or-attach.html">Attach guide →</a>
 </article>
-<article class="card">
-<div class="card__body">
-<span class="card__tag">Node inspect</span>
+<article class="transport-card">
+<span class="transport-tag">Node inspect</span>
 <h3>Inject via Electron Inspector</h3>
-<p>Connect over Node Inspector to inspect main-process state and windows without launch flags.</p>
-<div class="card__panel frame" data-visual data-ui>
-<div class="card__panel-bar"><b>Injector transport</b><span>PID handshake</span></div>
-<pre><code><span class="cl">electron_inject({</span><span class="cl">  pid: 48210</span><span class="cl">})</span><span class="cl cl--gap">transport: "injector"</span><span class="cl">--allow-eval=main required for eval</span></code></pre>
+<p>Attach over Node Inspector by PID to inspect main-process state and windows without launch flags.</p>
+<div class="transport-snippet">
+<div class="transport-snippet__bar"><strong>Injector</strong><span>PID handshake</span></div>
+<pre><code class="hljs language-typescript">${highlightCode(['electron_inject({', '  pid: 48210', '})', '', '// transport: "injector"', '// --tool-profile debug', '// --allow-eval=main for eval'], 'typescript')}</code></pre>
 </div>
-</div>
-<a class="card-link" href="guides/launch-or-attach.html">Inject guide ${ARROW_SVG}</a>
+<a class="inline-link" href="guides/launch-or-attach.html">Inject guide →</a>
 </article>
+</div>
+</section>
+
+<section class="home-band" id="verification-loop" aria-labelledby="loop-heading">
+<p class="band-eyebrow">03 · Verification loop</p>
+<h2 id="loop-heading">Inspect real trees, assert on the server, export proof</h2>
+<p class="band-lead">Collapse fragile multi-turn screenshot loops into bounded accessibility snapshots, server-side assertions, and replayable traces.</p>
+<div class="cue-frame">
+<div class="cue-head"><strong>Electron Stagewright session lifecycle</strong><span>Inspect · Assert · Evidence</span></div>
+<div class="loop-grid">
+<div class="loop-step">
+<span class="loop-step__num">Step 01</span>
+<h3>Inspect accessibility refs</h3>
+<p>Request compact text mode and incremental deltas with <code>since: "last"</code>.</p>
+<pre><code class="hljs language-typescript">${highlightCode(['electron_snapshot({', '  format: "text",', '  since: "last"', '})', '// diff +1 -0 ~1', '// + [4] button "Verify build"', '// ~ [1] textbox "Email" — focused: false -> true'], 'typescript')}</code></pre>
+</div>
+<div class="loop-step">
+<span class="loop-step__num">Step 02</span>
+<h3>Assert UI state on server</h3>
+<p>Poll text, visibility, URL, or element counts in one call without sleep loops.</p>
+<pre><code class="hljs language-typescript">${highlightCode(['electron_expect_text({', '  selector: "h1",', '  contains: "Ready"', '})', '// => { ok: true, matched: true }'], 'typescript')}</code></pre>
+</div>
+<div class="loop-step">
+<span class="loop-step__num">Step 03</span>
+<h3>Capture replayable proof</h3>
+<p>Record traces and console diagnostics, then promote verified runs to Playwright specs.</p>
+<pre><code class="hljs language-typescript">${highlightCode(['trace_stop({})', '// => artifacts/trace.jsonl', '// => trace_promote({ format: "playwright" })'], 'typescript')}</code></pre>
+</div>
 </div>
 </div>
 </section>
 
-<section class="section band-surface" id="capabilities" aria-labelledby="cap-h">
-<div class="wrap">
-<div class="sec-head">
-<h2 id="cap-h">Stagewright assertions, CLI, and security</h2>
-<p>Five runtime dependencies, zero native deps, explicit evaluation gates, and workspace path isolation.</p>
-</div>
+<section class="home-band" id="capabilities" aria-labelledby="capabilities-heading">
+<p class="band-eyebrow">04 · Security, CLI &amp; plugins</p>
+<h2 id="capabilities-heading">Explicit eval gates, opt-in plugins, and CI replay</h2>
+<p class="band-lead">Five runtime dependencies, zero native addons, workspace path isolation, and ten opt-in plugins for traces, a11y, IPC, network, visual baselines, and production checks.</p>
 <div class="split-grid">
-<div class="split-grid__left feat-rows">
+<div class="feat-list">
 <a class="feat-row" href="guides/assert-ui-state.html">
-<div class="feat-row__copy"><strong>Server-side assertions and spec export</strong><span>Poll UI state and export Playwright tests.</span></div>
-<span class="feat-row__tag">Guide ${ARROW_SVG}</span>
+<span class="feat-row__copy"><span class="feat-row__title">Server-side assertions and spec export</span><span class="feat-row__desc">Poll UI state on the server and export verified runs to Playwright tests.</span></span>
+<span class="feat-row__tag">Guide →</span>
 </a>
 <a class="feat-row" href="guides/cli-driver.html">
-<div class="feat-row__copy"><strong>Stagewright CLI driver</strong><span>Run call and exec flows from CI shells.</span></div>
-<span class="feat-row__tag">Guide ${ARROW_SVG}</span>
+<span class="feat-row__copy"><span class="feat-row__title">Stagewright CLI driver</span><span class="feat-row__desc">Run call and exec flows directly from CI shells without an MCP host.</span></span>
+<span class="feat-row__tag">Guide →</span>
 </a>
 <a class="feat-row" href="guides/security-model.html">
-<div class="feat-row__copy"><strong>Explicit eval and app-root policy</strong><span>Gate eval flags and isolate file paths.</span></div>
-<span class="feat-row__tag">Policy ${ARROW_SVG}</span>
+<span class="feat-row__copy"><span class="feat-row__title">Explicit eval and app-root policy</span><span class="feat-row__desc">Arbitrary JS evaluation is disabled by default and paths stay confined to app-root.</span></span>
+<span class="feat-row__tag">Policy →</span>
 </a>
 <a class="feat-row" href="guides/plugins.html">
-<div class="feat-row__copy"><strong>Load, configure, and diagnose plugins</strong><span>Enable trace, a11y, visual, IPC, or clock.</span></div>
-<span class="feat-row__tag">Plugins ${ARROW_SVG}</span>
+<span class="feat-row__copy"><span class="feat-row__title">Load, configure, and diagnose plugins</span><span class="feat-row__desc">Enable trace, a11y, visual, network, storage, native UI, budget, IPC, clock, or production.</span></span>
+<span class="feat-row__tag">Plugins →</span>
 </a>
 </div>
-<div class="split-grid__right">
-<div class="app-window frame" data-visual data-ui aria-label="Stagewright policy and exported test configuration">
-<div class="app-window__bar">
-<span class="app-window__dots" aria-hidden="true"><i></i><i></i><i></i></span>
-<span>stagewright-policy.sh</span>
-<span class="app-window__status">5 runtime deps</span>
-</div>
-<pre class="app-window__snap"><code><span class="cl">npx -y --prefix ~/ \</span><span class="cl">  --package @electron-stagewright/core@0.11.0 \</span><span class="cl">  --package @electron-stagewright/plugin-trace@0.6.0 \</span><span class="cl">  --package playwright@1.63.0 \</span><span class="cl">  --package electron@42.11.10 \</span><span class="cl">  electron-stagewright --plugin trace \</span><span class="cl">  --app-root ./desktop-app</span><span class="cl cl--gap">electron-stagewright-replay flow.replay.json \</span><span class="cl">  --emit-playwright tests/flow.spec.ts</span></code></pre>
-<div class="app-window__foot">
-<span>--allow-eval disabled by default</span>
-<span>10 opt-in plugins</span>
-</div>
-</div>
-</div>
+<div class="cue-frame" style="margin-top:0">
+<div class="cue-head"><strong>stagewright-policy.sh</strong><span>5 runtime deps</span></div>
+<pre class="cue-code"><code class="hljs language-bash">${highlightCode(policySnippet, 'bash')}</code></pre>
+<div class="cue-foot"><span>--allow-eval disabled by default</span><span>10 opt-in plugins</span></div>
 </div>
 </div>
 </section>
 
-<section class="section band-contrast" id="mission" aria-labelledby="moment-h">
-<div class="wrap">
-<div class="sec-head">
-<h2 id="moment-h">Electron Stagewright verification loop</h2>
-<p>Agentic UX testing inspects real accessibility trees, verifies UI state on the server, and returns bounded diagnostic evidence.</p>
+<section class="home-band" id="quickstart" aria-labelledby="quickstart-heading">
+<p class="band-eyebrow">05 · Quickstart &amp; docs</p>
+<h2 id="quickstart-heading">Configure your MCP client in one command</h2>
+<p class="band-lead">Install pinned versions, generate your client config with <code>init</code>, and verify the environment with <code>doctor --json</code>.</p>
+<div class="split-grid">
+<div class="docs-columns">
+<div>
+<p class="docs-group__label">Start here</p>
+<ul class="docs-links">
+<li><a href="guides/getting-started.html"><span>Getting started</span><span>→</span></a></li>
+<li><a href="guides/connect-your-mcp-client.html"><span>Connect your MCP client</span><span>→</span></a></li>
+<li><a href="guides/demo.html"><span>Packaged demo guide</span><span>→</span></a></li>
+<li><a href="guides/concepts.html"><span>Concepts</span><span>→</span></a></li>
+</ul>
 </div>
-<div class="workflow-board frame" data-visual data-ui aria-label="Stagewright verification workflow">
-<div class="workflow-board__bar"><strong>Electron Stagewright session lifecycle</strong><span>Inspect · Assert · Evidence</span></div>
-<div class="workflow-cols">
-<div class="workflow-step">
-<span class="workflow-step__k">Step 01</span>
-<strong>Inspect accessibility refs</strong>
-<p>Request compact text mode and incremental deltas with <code>since: "last"</code>.</p>
-<pre><code><span class="cl">electron_snapshot({ format: "text", since: "last" })</span><span class="cl">~ [1] textbox "Email" focused</span><span class="cl">+ [4] button  "Verify build"</span></code></pre>
-</div>
-<div class="workflow-step">
-<span class="workflow-step__k">Step 02</span>
-<strong>Assert UI state on server</strong>
-<p>Poll expected text, visibility state, and element counts without manual sleep loops.</p>
-<pre><code><span class="cl">electron_expect_text({ selector: "h1", contains: "Ready" })</span><span class="cl">-> { "ok": true, "matched": true }</span></code></pre>
-</div>
-<div class="workflow-step">
-<span class="workflow-step__k">Step 03</span>
-<strong>Capture diagnostic evidence</strong>
-<p>Record traces, console logs, and promote verified runs into Playwright specs.</p>
-<pre><code><span class="cl">trace_stop({})</span><span class="cl">-> artifacts/trace.jsonl</span><span class="cl">-> trace_promote -> Playwright spec</span></code></pre>
+<div>
+<p class="docs-group__label">Reference</p>
+<ul class="docs-links">
+<li><a href="tool-reference.html"><span>Tool reference</span><span>→</span></a></li>
+<li><a href="guides/choosing-an-electron-mcp-server.html"><span>Choose an Electron MCP server</span><span>→</span></a></li>
+<li><a href="guides/compatibility.html"><span>Compatibility</span><span>→</span></a></li>
+<li><a href="adr/index.html"><span>Architecture decisions</span><span>→</span></a></li>
+</ul>
 </div>
 </div>
+<div class="cue-frame" style="margin-top:0">
+<div class="cue-head"><strong>mcp-client-setup.sh</strong><button class="copy-btn" type="button" data-copy="${escapeHtml(QUICKSTART_LINES.join('\n'))}" aria-label="Copy quickstart commands">Copy</button></div>
+<pre class="cue-code"><code class="hljs language-bash">${highlightCode(QUICKSTART_LINES, 'bash')}</code></pre>
+<div class="cue-foot"><span>ESM only · Node 26+</span><span>MIT licensed</span></div>
 </div>
 </div>
 </section>
-
-<section class="section" id="docs" aria-labelledby="docs-h">
-<div class="wrap">
-<div class="sec-head">
-<h2 id="docs-h">Electron Stagewright quickstart and docs</h2>
-<p>Configure your MCP client with pinned versions and browse tutorials, guides, tool references, and ADRs.</p>
-</div>
-<div class="split-grid split-grid--even">
-<div class="split-grid__left docs-grid">
-<div class="docs-group">
-<p class="docs-label">Stagewright tutorials</p>
-<ul class="docs-list">
-<li><a href="guides/getting-started.html">Getting started ${ARROW_SVG}</a></li>
-<li><a href="guides/concepts.html">Concepts ${ARROW_SVG}</a></li>
-<li><a href="guides/choosing-an-electron-mcp-server.html">Choose an Electron MCP server ${ARROW_SVG}</a></li>
-<li><a href="guides/compatibility.html">Compatibility ${ARROW_SVG}</a></li>
-</ul>
-</div>
-<div class="docs-group">
-<p class="docs-label">Stagewright reference</p>
-<ul class="docs-list">
-<li><a href="tool-reference.html">Tool reference ${ARROW_SVG}</a></li>
-<li><a href="guides/verify-desktop-change.html">Verify a desktop change ${ARROW_SVG}</a></li>
-<li><a href="guides/capture-diagnostics.html">Capture diagnostics ${ARROW_SVG}</a></li>
-<li><a href="adr/index.html">Architecture decisions ${ARROW_SVG}</a></li>
-</ul>
-</div>
-</div>
-<div class="split-grid__right quick-box">
-<div class="app-window frame" data-visual data-ui>
-<div class="app-window__bar"><strong>mcp-client-setup.sh</strong><button class="copy-btn" type="button" data-copy-target="install-cmd" aria-label="Copy quickstart commands">Copy</button><span class="sr-only" id="copy-status" role="status" aria-live="polite"></span></div>
-<pre><code id="install-cmd"><span class="cl">pnpm add -D -E @electron-stagewright/core@0.11.0 \</span><span class="cl">  playwright@1.63.0 electron@42.11.10</span><span class="cl cl--gap">pnpm exec electron-stagewright init \</span><span class="cl">  --client claude-code \</span><span class="cl">  --app-root "$PWD" --write</span><span class="cl cl--gap">pnpm exec electron-stagewright doctor --json</span></code></pre>
-<div class="app-window__foot">
-<span>ESM only · Node 26+</span>
-<span>MIT licensed</span>
-</div>
-</div>
-<a class="card-link" href="guides/connect-your-mcp-client.html">Connect your MCP client ${ARROW_SVG}</a>
-</div>
-</div>
-</div>
-</section>`
+<div class="sr-only" id="copy-status" aria-live="polite"></div>`
 }
 
 function renderTemplate(
@@ -983,92 +851,18 @@ function renderTemplate(
   outputRel: string,
 ): string {
   const prefix = relativePrefix(outputRel)
+  const home = `${prefix}index.html`
+  const guidesIndex = `${prefix}guides/index.html`
+  const toolRef = `${prefix}tool-reference.html`
   const canonical = `${SITE_BASE_URL}${outputRel === 'index.html' ? '' : outputRel}`
+  const pageTitle = `${escapeHtml(title)} — Electron Stagewright docs`
   const isHome = outputRel === 'index.html'
-  const pageTitle = isHome
-    ? 'Electron Stagewright — Electron MCP server for desktop app UX'
-    : `${escapeHtml(title)} — Electron Stagewright docs`
-  const htmlAttrs = isHome
-    ? 'lang="en" data-type="software" data-radius="sharp" data-buttons="arrow"'
-    : 'lang="en"'
-  const softwareMetas = isHome
-    ? `\n<meta name="site-kind" content="software">\n<meta name="page-type" content="software">`
-    : ''
-  const mainMarkup = isHome
-    ? `<main id="top">${renderHomePage()}</main>
-<footer class="closing" aria-labelledby="close-h">
-<div class="wrap closing__inner">
-<div class="closing__top">
-<div class="closing__cta">
-<h2 class="closing__head" id="close-h">Inspect live Electron UI and collect replayable proof.</h2>
-<p class="closing__sub">Start with the packaged demo application or generate your client configuration in one command.</p>
-</div>
-<div class="closing__action"><a class="btn btn--primary" href="guides/demo.html">Try the demo</a></div>
-</div>
-<div class="footer__panel frame" data-visual data-ui>
-<div class="footer__cols">
-<div class="footer__brand">
-<span class="footer__brand-row">${renderBrandMark()}<span>Electron Stagewright</span></span>
-<p>Open-source Electron automation for AI coding agents. MIT licensed, five runtime dependencies.</p>
-<p>© 2026 Electron Stagewright</p>
-</div>
-<div class="footer__col">
-<h3>Learn</h3>
-<ul>
-<li><a href="guides/getting-started.html">Getting started</a></li>
-<li><a href="guides/demo.html">Try the packaged demo</a></li>
-<li><a href="guides/concepts.html">Concepts</a></li>
-<li><a href="guides/compatibility.html">Compatibility</a></li>
-</ul>
-</div>
-<div class="footer__col">
-<h3>Reference</h3>
-<ul>
-<li><a href="tool-reference.html">Tool reference</a></li>
-<li><a href="guides/cli-driver.html">CLI driver</a></li>
-<li><a href="guides/plugins.html">Plugins</a></li>
-<li><a href="adr/index.html">ADRs</a></li>
-</ul>
-</div>
-<div class="footer__col footer__col--wide">
-<h3>Project</h3>
-<ul>
-<li><a href="guides/security-model.html">Security model</a></li>
-<li><a href="guides/choosing-an-electron-mcp-server.html">Choosing a server</a></li>
-<li><a href="governance.html">Governance</a></li>
-<li><a href="llms.txt">llms.txt</a></li>
-<li><a href="https://www.npmjs.com/package/@electron-stagewright/core">npm package</a></li>
-<li><a href="https://github.com/electron-stagewright/electron-stagewright">GitHub</a></li>
-</ul>
-</div>
-</div>
-</div>
-</div>
-</footer>`
-    : `<div class="layout">
-<nav class="sidebar" id="sidebar" aria-label="Documentation">
-<button class="sidebar-toggle" type="button" aria-expanded="false" aria-controls="doc-nav-panel">Documentation menu <svg class="chev" viewBox="0 0 12 12" aria-hidden="true"><path d="M3 4.5l3 3 3-3" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
-<div class="sidebar-panel" id="doc-nav-panel">${navHtml}</div>
-</nav>
-<main class="content" id="top">${bodyHtml}</main>
-</div>
-<footer class="doc-footer">
-<div class="doc-footer-inner">
-<span>© 2026 Electron Stagewright · Independent open-source tooling</span>
-<nav aria-label="Footer links">
-<a href="https://github.com/electron-stagewright/electron-stagewright/blob/main/LICENSE">MIT license</a>
-<a href="${prefix}security.html">Security</a>
-<a href="${prefix}governance.html">Governance</a>
-<a href="${prefix}llms.txt">llms.txt</a>
-</nav>
-</div>
-</footer>`
-
+  const renderedBody = isHome ? renderHomePage() : bodyHtml
   return `<!doctype html>
-<html ${htmlAttrs}>
+<html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">${softwareMetas}
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
 <meta name="theme-color" media="(prefers-color-scheme: light)" content="#f8f5ed">
 <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#12110e">
@@ -1089,114 +883,175 @@ function renderTemplate(
 <meta name="twitter:image" content="${SOCIAL_CARD_URL}">
 <title>${pageTitle}</title>
 <style>${CSS}</style>
-<script>document.documentElement.classList.add('js','m-enter');setTimeout(function(){document.documentElement.classList.add('m-enter-done')},400)</script>
+<script>document.documentElement.classList.add('js')</script>
 </head>
-<body class="${isHome ? 'page-home' : 'page-doc'}">
-${renderHeader(prefix, outputRel)}
-${mainMarkup}
+<body${isHome ? ' class="page-home"' : ''}>
+<a class="skip" href="#content">Skip to content</a>
+<header class="topbar">
+<div class="topbar-left">
+<button class="hamburger" type="button" aria-label="Toggle navigation" aria-controls="sidebar" aria-expanded="false"><span></span><span></span><span></span></button>
+<a class="brand" href="${home}">${renderBrandMark()}<span>Electron Stagewright</span><span class="tag">docs</span></a>
+</div>
+<nav class="topnav" aria-label="Project links">
+<a href="${guidesIndex}">Guides</a>
+<a href="${toolRef}">Tools</a>
+<a href="https://github.com/electron-stagewright/electron-stagewright">GitHub</a>
+<a class="topnav-cta" href="https://www.npmjs.com/package/@electron-stagewright/core">View on npm</a>
+</nav>
+</header>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Documentation">${navHtml}</nav>
+<main class="content" id="content" tabindex="-1">${renderedBody}</main>
+</div>
+<div class="nav-scrim" aria-hidden="true"></div>
+<footer class="site-footer">
+<div class="site-footer-inner">
+<span>Electron Stagewright · Independent open-source tooling</span>
+<nav aria-label="Footer links">
+<a href="https://github.com/electron-stagewright/electron-stagewright/blob/main/LICENSE">MIT license</a>
+<a href="${prefix}security.html">Security</a>
+<a href="${prefix}governance.html">Governance</a>
+<a href="${prefix}llms.txt">llms.txt</a>
+<a href="https://github.com/electron-stagewright/electron-stagewright">GitHub</a>
+</nav>
+</div>
+</footer>
 <script>
-(function(){
-  var nav=document.querySelector('.nav'),toggle=document.querySelector('.nav__toggle'),sheet=document.getElementById('mobile-nav');
-  if(nav&&toggle&&sheet){
-    var bgNodes=Array.prototype.slice.call(document.querySelectorAll('main, footer, .layout'));
-    function setOpen(open){
-      nav.classList.toggle('is-open',open);
-      document.documentElement.classList.toggle('nav-locked',open);
-      document.body.classList.toggle('nav-locked',open);
-      toggle.setAttribute('aria-expanded',open?'true':'false');
-      bgNodes.forEach(function(n){n.inert=open});
-    }
-    toggle.addEventListener('click',function(){
-      var next=!nav.classList.contains('is-open');
-      setOpen(next);
-      if(next){var firstLink=sheet.querySelector('a[href]');if(firstLink)firstLink.focus()}
-    });
-    sheet.addEventListener('click',function(e){if(e.target.closest&&e.target.closest('a[href]'))setOpen(false)});
-    document.addEventListener('keydown',function(e){
-      if(e.key==='Escape'&&nav.classList.contains('is-open')){setOpen(false);toggle.focus();return}
-      if(e.key==='Escape'&&nav.contains(document.activeElement)){
-        var drop=document.activeElement.closest&&document.activeElement.closest('.nav__item');
-        if(drop&&drop.querySelector('.nav__menu')){
-          drop.classList.add('is-suppressed');
-          var trigger=drop.querySelector('.nav__link');
-          if(trigger)trigger.focus();
-          drop.addEventListener('pointerleave',function clr(){drop.classList.remove('is-suppressed');drop.removeEventListener('pointerleave',clr)});
-          drop.addEventListener('focusout',function fclr(fe){if(!drop.contains(fe.relatedTarget)){drop.classList.remove('is-suppressed');drop.removeEventListener('focusout',fclr)}});
+(function () {
+  var h = document.querySelector('.hamburger'),
+    root = document.documentElement,
+    sidebar = document.getElementById('sidebar'),
+    main = document.getElementById('content'),
+    footer = document.querySelector('.site-footer'),
+    brand = document.querySelector('.topbar .brand'),
+    topnav = document.querySelector('.topnav'),
+    skip = document.querySelector('.skip'),
+    scrim = document.querySelector('.nav-scrim')
+  function syncDrawerInert() {
+    var open = root.classList.contains('nav-open')
+    var mobile = window.innerWidth <= 860
+    if (sidebar) sidebar.inert = mobile && !open
+    ;[main, footer, brand, topnav, skip].forEach(function (el) {
+      if (el) el.inert = open
+    })
+  }
+  function closeNav(restoreFocus) {
+    if (!root.classList.contains('nav-open')) return
+    root.classList.remove('nav-open')
+    if (h) h.setAttribute('aria-expanded', 'false')
+    syncDrawerInert()
+    if (restoreFocus && h) h.focus()
+  }
+  if (h) {
+    syncDrawerInert()
+    h.addEventListener('click', function () {
+      var open = root.classList.toggle('nav-open')
+      h.setAttribute('aria-expanded', open ? 'true' : 'false')
+      syncDrawerInert()
+      if (open && sidebar) {
+        var first = sidebar.querySelector('a')
+        if (first) first.focus()
+      }
+    })
+    if (scrim) scrim.addEventListener('click', function () { closeNav(true) })
+    document.addEventListener('keydown', function (e) {
+      if (!root.classList.contains('nav-open')) return
+      if (e.key === 'Escape') {
+        closeNav(true)
+        return
+      }
+      if (e.key === 'Tab' && sidebar) {
+        var links = sidebar.querySelectorAll('a')
+        var last = links.length ? links[links.length - 1] : h
+        if (e.shiftKey && document.activeElement === h) {
+          e.preventDefault()
+          last.focus()
+        } else if (!e.shiftKey && document.activeElement === last) {
+          e.preventDefault()
+          h.focus()
         }
       }
-    });
-    window.matchMedia('(min-width:1024px)').addEventListener('change',function(e){if(e.matches)setOpen(false)});
+    })
+    if (sidebar) {
+      sidebar.querySelectorAll('a').forEach(function (a) {
+        a.addEventListener('click', function () { closeNav(false) })
+      })
+    }
+    window.addEventListener('resize', function () {
+      if (window.innerWidth > 860) closeNav(false)
+      syncDrawerInert()
+    })
   }
-  var sToggle=document.querySelector('.sidebar-toggle'),sPanel=document.getElementById('doc-nav-panel');
-  if(sToggle&&sPanel){
-    var mq=window.matchMedia('(max-width:1023px)');
-    function syncSidebar(isMobile){
-      if(isMobile){
-        sPanel.hidden=sToggle.getAttribute('aria-expanded')!=='true';
-      }else{
-        sPanel.hidden=false;
+  var tabs = Array.prototype.slice.call(document.querySelectorAll('[role="tab"]'))
+  function activateTab(btn, moveFocus) {
+    tabs.forEach(function (t) {
+      var active = t === btn
+      t.setAttribute('aria-selected', active ? 'true' : 'false')
+      t.setAttribute('tabindex', active ? '0' : '-1')
+      var panel = document.getElementById('panel-' + t.getAttribute('data-tab'))
+      if (panel) panel.hidden = !active
+    })
+    if (moveFocus) btn.focus()
+  }
+  tabs.forEach(function (btn, idx) {
+    btn.addEventListener('click', function () { activateTab(btn, false) })
+    btn.addEventListener('keydown', function (e) {
+      if (e.key === 'ArrowRight' || e.key === 'ArrowDown') {
+        e.preventDefault()
+        activateTab(tabs[(idx + 1) % tabs.length], true)
+      } else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') {
+        e.preventDefault()
+        activateTab(tabs[(idx - 1 + tabs.length) % tabs.length], true)
+      } else if (e.key === 'Home') {
+        e.preventDefault()
+        activateTab(tabs[0], true)
+      } else if (e.key === 'End') {
+        e.preventDefault()
+        activateTab(tabs[tabs.length - 1], true)
       }
-    }
-    syncSidebar(mq.matches);
-    mq.addEventListener('change',function(e){syncSidebar(e.matches)});
-    sToggle.addEventListener('click',function(){
-      var next=sToggle.getAttribute('aria-expanded')!=='true';
-      sToggle.setAttribute('aria-expanded',next?'true':'false');
-      sPanel.hidden=!next;
-    });
-  }
-  document.querySelectorAll('[role="tablist"]').forEach(function(list){
-    var tabs=Array.prototype.slice.call(list.querySelectorAll('[role="tab"]'));
-    function select(tab,moveFocus){
-      tabs.forEach(function(t){
-        var on=t===tab;
-        t.setAttribute('aria-selected',on?'true':'false');
-        t.tabIndex=on?0:-1;
-        var panel=document.getElementById(t.getAttribute('aria-controls')||'');
-        if(panel)panel.hidden=!on;
-      });
-      if(moveFocus)tab.focus();
-    }
-    tabs.forEach(function(t,i){
-      t.addEventListener('click',function(){select(t,false)});
-      t.addEventListener('keydown',function(e){
-        var step=e.key==='ArrowRight'||e.key==='ArrowDown'?1:e.key==='ArrowLeft'||e.key==='ArrowUp'?-1:0;
-        if(e.key==='Home'){e.preventDefault();select(tabs[0],true);return}
-        if(e.key==='End'){e.preventDefault();select(tabs[tabs.length-1],true);return}
-        if(!step)return;
-        e.preventDefault();
-        select(tabs[(i+step+tabs.length)%tabs.length],true);
-      });
-    });
-  });
-  var copyBtn=document.querySelector('[data-copy-target]');
-  if(copyBtn){
-    var statusEl=document.getElementById('copy-status');
-    function announceCopied(){
-      copyBtn.textContent='Copied';
-      if(statusEl)statusEl.textContent='Copied commands to clipboard';
-      setTimeout(function(){copyBtn.textContent='Copy';if(statusEl)statusEl.textContent=''},1800);
-    }
-    copyBtn.addEventListener('click',function(){
-      var src=document.getElementById(copyBtn.getAttribute('data-copy-target')||'');
-      if(!src)return;
-      var lines=src.querySelectorAll('.cl');
-      var txt=lines.length?Array.prototype.map.call(lines,function(l){return l.textContent||''}).join('\\n'):(src.textContent||'');
-      if(navigator.clipboard&&navigator.clipboard.writeText){
-        navigator.clipboard.writeText(txt).then(announceCopied).catch(function(){});
-      }else{
-        var ta=document.createElement('textarea');ta.value=txt;ta.setAttribute('readonly','');ta.style.position='fixed';ta.style.opacity='0';
-        document.body.appendChild(ta);ta.select();
-        try{if(document.execCommand('copy'))announceCopied()}catch(err){}
-        document.body.removeChild(ta);
+    })
+  })
+  var status = document.getElementById('copy-status')
+  document.querySelectorAll('[data-copy]').forEach(function (btn) {
+    var timer = 0
+    btn.addEventListener('click', function () {
+      var text = btn.getAttribute('data-copy') || ''
+      function markCopied() {
+        if (timer) clearTimeout(timer)
+        btn.setAttribute('data-copied', 'true')
+        btn.textContent = 'Copied'
+        if (status) {
+          status.textContent = ''
+          setTimeout(function () {
+            status.textContent = 'Command copied to clipboard.'
+          }, 16)
+        }
+        timer = setTimeout(function () {
+          btn.removeAttribute('data-copied')
+          btn.textContent = 'Copy'
+          if (status) status.textContent = ''
+          timer = 0
+        }, 1800)
       }
-    });
-  }
-  document.documentElement.classList.add('m-enter-done');
-  var hero=document.querySelector('.hero[data-enter]');
-  if(hero)hero.classList.add('is-entered');
-  document.documentElement.setAttribute('data-ready','1');
-})();
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(text).then(markCopied).catch(fallbackCopy)
+      } else {
+        fallbackCopy()
+      }
+      function fallbackCopy() {
+        var ta = document.createElement('textarea')
+        ta.value = text
+        ta.setAttribute('readonly', '')
+        ta.style.position = 'fixed'
+        ta.style.opacity = '0'
+        document.body.appendChild(ta)
+        ta.select()
+        try { document.execCommand('copy'); markCopied() } catch (_) {}
+        document.body.removeChild(ta)
+      }
+    })
+  })
+})()
 </script>
 </body>
 </html>
