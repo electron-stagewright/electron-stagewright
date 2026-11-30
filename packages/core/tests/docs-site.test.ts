@@ -182,7 +182,17 @@ describe('buildDocsSite (full build against the real docs)', () => {
       'Agentic UX testing for real Electron apps: launch or attach, inspect the accessibility tree',
     )
     expect(home).toContain('Inspect. Act. Assert. Evidence.')
-    expect(home).toContain('electron_trace_stop')
+    expect(home).toContain('trace_stop')
+    expect(home).not.toContain('electron_trace_stop')
+    expect(home).not.toContain('Try the demo')
+    expect(home).toContain('role="tablist"')
+    expect(home).toContain('data-copy=')
+    expect(home).toContain('playwright-electron')
+    expect(home).toContain('id="content" tabindex="-1"')
+    expect(home).toContain('budgetTokens')
+    expect(home.replace(/<[^>]+>/g, '')).toContain('&quot;retryable&quot;: false')
+    expect(home.replace(/<[^>]+>/g, '')).toContain('pw-01-surface-1')
+    expect(home).not.toContain('console + pageerror checks included')
     expect(home).toContain('class="brand-mark"')
     expect(home).toContain('aria-current="page"')
     expect(home).toContain('id="what-each-response-looks-like-the-agent-ux-detail"')
@@ -210,8 +220,14 @@ describe('buildDocsSite (full build against the real docs)', () => {
     const styleMatch = nested.match(/<style>([\s\S]*?)<\/style>/)
     expect(styleMatch?.[1]).toBeTruthy()
     const css = styleMatch?.[1] ?? ''
-    expect(css).not.toMatch(/border-(?:left|inline-start)\s*:\s*[2-9]px/)
+    expect(css).not.toMatch(/border-(?:left|inline-start)\s*:/)
     expect(css).not.toMatch(/border-(?:left|inline-start)-color/)
     expect(css).not.toMatch(/box-shadow\s*:[^;]*inset[^;]*[2-9]px\s+0/)
+    // Inline script must parse cleanly with no syntax errors.
+    const scripts = [...home.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1] ?? '')
+    expect(scripts.length).toBeGreaterThanOrEqual(2)
+    for (const src of scripts) {
+      expect(() => new Function(src)).not.toThrow()
+    }
   }, 15_000)
 })
