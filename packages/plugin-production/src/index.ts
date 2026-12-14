@@ -1,18 +1,6 @@
 /**
  * `@electron-stagewright/plugin-production` — validate packaged macOS, Windows, and Linux release
- * artifacts (ADR-012, built on the ADR-004 plugin contract). Where the rest of Stagewright drives
- * a running app, this plugin inspects the BUILD ARTIFACT on disk: macOS bundle integrity and trust
- * gates, Windows Authenticode, or an AppImage embedded signature.
- *
- * The single tool `production_validate` runs a set of checks against an `appPath` and returns
- * STRUCTURED results — each a `pass` / `fail` / `unknown` — where the load-bearing distinction is
- * `unknown` (missing evidence: a CLI/key absent, a command timeout, or the wrong host) versus
- * `fail` (verified bad). The tool envelope is `ok: true` whenever validation RAN; the artifact's
- * own verdict is the `passed` field (no failed checks). Only bad input is a tool error.
- *
- * It shells out to bounded platform validators rather than evaluating app code, so it needs no
- * `--allow-eval` and no running session. Missing tools report `unknown`, not `fail`, and the
- * inspected artifact is never executed.
+ * artifacts and inspect live Electron `webPreferences` security posture.
  *
  * @module
  */
@@ -27,7 +15,11 @@ import {
   type AnyToolDefinition,
   type StagewrightPlugin,
 } from '@electron-stagewright/core'
-import { createPluginConfigState } from '@electron-stagewright/core/plugin-sdk'
+import {
+  createPluginConfigState,
+  requireTransportCapability,
+  sessionIdField,
+} from '@electron-stagewright/core/plugin-sdk'
 import { z } from 'zod'
 
 import { CHECK_IDS } from './checks.js'
@@ -36,12 +28,21 @@ import {
   validateProductionApp,
   type ProductionValidationReport,
 } from './validate.js'
+import {
+  INSPECT_WEBPREFERENCES_BODY,
+  evaluateWebPreferencesInspection,
+  parseRawWebPreferencesInspection,
+} from './webpreferences.js'
 
 /** Plugin namespace — must match {@link productionPlugin.name}; the loader prefixes its tools. */
 const PRODUCTION_NAMESPACE = 'production'
 /** Plugin package version advertised by `electron_plugins`; read from package.json so it cannot drift. */
 const PRODUCTION_PLUGIN_VERSION = readPackageVersion(import.meta.url)
 const PRODUCTION_INTROSPECTION = {
+  requirements: {
+    evalTargets: ['main'],
+    transportCapabilities: ['supportsMainEval'],
+  },
   config: { safeFields: ['commandTimeoutMs'] },
 } as const
 
@@ -62,6 +63,21 @@ type ProductionConfig = z.infer<typeof configSchema>
 /** Defaults used until `setup` runs (mirror the schema defaults). */
 const DEFAULT_CONFIG: ProductionConfig = { commandTimeoutMs: 10_000 }
 
+const expectSecureWebPreferencesSchema = z
+  .object({
+    ...sessionIdField,
+    excludeWindowIds: z
+      .array(z.number().int().positive())
+      .max(50)
+      .optional()
+      .describe('Optional BrowserWindow ids to exclude from the check.'),
+    allowWebSecurityFalse: z
+      .boolean()
+      .optional()
+      .describe('Allow webSecurity: false without failing (default false; not recommended).'),
+  })
+  .strict()
+
 // The factory owns this parsed configuration, so each server receives an independent value.
 export function createProductionPlugin(): StagewrightPlugin {
   const config = createPluginConfigState(DEFAULT_CONFIG)
@@ -71,17 +87,15 @@ export function createProductionPlugin(): StagewrightPlugin {
     title: 'Validate a packaged Electron artifact',
     description: [
       'Validate a packaged Electron release artifact and return structured results. Artifact-aware',
-      'defaults run the existing eight bundle/signing checks for a macOS .app,',
-      'windows-authenticode for a Windows .exe/.msi, or appimage-signature for a Linux .AppImage.',
-      'A checks subset may select any check explicitly. Each result is pass (verified good), fail',
-      '(verified bad, with next_actions), or unknown (missing tool, key, platform, or evidence).',
-      'Returns: { ok, app_path, artifact_type, passed, summary: { pass, fail, unknown }, checks },',
-      'where passed is true when no check failed (unknown checks do not fail it but are reported).',
-      'Errors:',
-      'ABSOLUTE_PATH_REQUIRED (relative appPath), production.APP_NOT_FOUND (no file/dir at appPath),',
-      'production.NOT_A_BUNDLE (a .app path is not a directory), or',
-      'production.UNSUPPORTED_ARTIFACT (unsupported file type). Needs no app session and no',
-      '--allow-eval; it inspects the build artifact on disk and never executes the artifact.',
+      'defaults run the macOS bundle, fuse security-posture, and signing checks for a .app,',
+      'security-posture and windows-authenticode for a Windows .exe/.msi, or appimage-signature',
+      'for a Linux .AppImage. A checks subset selects any check explicitly. Each result is pass,',
+      'warn (advisory hardening gap, with next_actions), fail (verified bad, with next_actions), or',
+      'unknown (missing tool, key, fuse wire, or platform).',
+      'Returns: { ok, app_path, artifact_type, passed, summary: { pass, warn, fail, unknown }, checks },',
+      'where passed is true when no check failed (warn and unknown do not fail it).',
+      'Errors: ABSOLUTE_PATH_REQUIRED, production.APP_NOT_FOUND, production.NOT_A_BUNDLE,',
+      'production.UNSUPPORTED_ARTIFACT. Needs no app session and no --allow-eval; inspects disk only.',
     ].join(' '),
     inputSchema: z.object({
       appPath: z
@@ -159,6 +173,127 @@ export function createProductionPlugin(): StagewrightPlugin {
       }),
   })
 
+  const expectSecureWebPreferencesTool: AnyToolDefinition = defineTool({
+    name: 'expect_secure_webpreferences',
+    title: 'Assert secure Electron webPreferences',
+    description: [
+      'Inspect effective webPreferences of open BrowserWindow and non-DevTools webContents in the',
+      'running session (requires --allow-eval=main and supportsMainEval). Fails if any window has',
+      'nodeIntegration: true, contextIsolation: false, sandbox: false, webSecurity: false (unless',
+      'allowWebSecurityFalse is true), or uninspectable webPreferences.',
+      'Returns: { ok, session_id, passed, checked_count, insecure_count, excluded_count,',
+      'skipped_devtools, windows, findings }.',
+      'Errors: production.INSECURE_WEBPREFERENCES (with per-window findings and next_actions),',
+      'production.EVAL_REQUIRED, production.MAIN_EVAL_UNSUPPORTED, production.NO_WINDOWS,',
+      'production.INSPECTION_FAILED, NOT_RUNNING, BAD_ARGUMENT.',
+    ].join(' '),
+    inputSchema: expectSecureWebPreferencesSchema,
+    operationType: 'query',
+    requiresEvalFlag: true,
+    evalTarget: 'main',
+    handler: async (args, ctx) => {
+      const meta = { startedAt: ctx.startedAt, now: ctx.now }
+      if (!ctx.allowEval) {
+        return makePluginError('production.EVAL_REQUIRED', {
+          ...meta,
+          message:
+            'Inspecting live Electron webPreferences runs main-process JS; start the server with --allow-eval=main (or bare --allow-eval) to enable it.',
+        })
+      }
+      const managed = ctx.sessions.resolve(args.sessionId)
+      const sessionMeta = { ...meta, session_id: managed.id }
+      const capability = requireTransportCapability(
+        managed.transport.capabilities,
+        'supportsMainEval',
+        () =>
+          makePluginError('production.MAIN_EVAL_UNSUPPORTED', {
+            ...sessionMeta,
+            message:
+              'This session transport cannot evaluate in the main process; use a Playwright launch or Node Inspector session to inspect live webPreferences.',
+          }),
+      )
+      if (!capability.supported) return capability.fallback
+
+      let raw: unknown
+      try {
+        raw = await managed.session.evaluate('main', INSPECT_WEBPREFERENCES_BODY)
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error)
+        return makePluginError('production.INSPECTION_FAILED', {
+          ...sessionMeta,
+          message: `Could not inspect main-process webPreferences: ${message}`,
+        })
+      }
+
+      const parsed = parseRawWebPreferencesInspection(raw)
+      if (parsed === undefined || !parsed.ok) {
+        return makePluginError('production.INSPECTION_FAILED', {
+          ...sessionMeta,
+          message:
+            parsed?.error ??
+            'Main-process webPreferences inspection returned an unexpected payload.',
+        })
+      }
+
+      const evaluation = evaluateWebPreferencesInspection(parsed, {
+        ...(args.excludeWindowIds === undefined ? {} : { excludeWindowIds: args.excludeWindowIds }),
+        ...(args.allowWebSecurityFalse === undefined
+          ? {}
+          : { allowWebSecurityFalse: args.allowWebSecurityFalse }),
+      })
+
+      if (evaluation.checked_count === 0) {
+        return makePluginError('production.NO_WINDOWS', {
+          ...sessionMeta,
+          message:
+            'No inspectable BrowserWindow or webContents were found in the running Electron session.',
+          details: {
+            checked_count: 0,
+            excluded_count: evaluation.excluded_count,
+            skipped_devtools: evaluation.skipped_devtools,
+          },
+          next_actions: [
+            'Wait for the application to open a BrowserWindow, then retry production_expect_secure_webpreferences.',
+          ],
+        })
+      }
+
+      if (!evaluation.passed) {
+        const violatedSettings = [
+          ...new Set(evaluation.findings.map((finding) => finding.setting)),
+        ].join(', ')
+        return makePluginError('production.INSECURE_WEBPREFERENCES', {
+          ...sessionMeta,
+          message: `${evaluation.insecure_count} of ${evaluation.checked_count} inspected Electron window(s)/webContents failed the webPreferences security check (${violatedSettings}).`,
+          details: {
+            passed: false,
+            checked_count: evaluation.checked_count,
+            insecure_count: evaluation.insecure_count,
+            excluded_count: evaluation.excluded_count,
+            skipped_devtools: evaluation.skipped_devtools,
+            windows: evaluation.windows,
+            findings: evaluation.findings,
+          },
+          next_actions: evaluation.recommendations,
+        })
+      }
+
+      return makeSuccess(
+        {
+          session_id: managed.id,
+          passed: true,
+          checked_count: evaluation.checked_count,
+          insecure_count: 0,
+          excluded_count: evaluation.excluded_count,
+          skipped_devtools: evaluation.skipped_devtools,
+          windows: evaluation.windows,
+          findings: [],
+        },
+        sessionMeta,
+      )
+    },
+  })
+
   /**
    * The production validation plugin. Load with `--plugin @electron-stagewright/plugin-production` or
    * `createServer({ plugins: [productionPlugin] })`. Configure via `pluginConfigs.production`
@@ -186,8 +321,33 @@ export function createProductionPlugin(): StagewrightPlugin {
         retryable: false,
         hint: 'Pass a macOS .app directory, Windows .exe/.msi file, or Linux .AppImage file.',
       },
+      EVAL_REQUIRED: {
+        http: 403,
+        retryable: false,
+        hint: 'Start the server with --allow-eval=main (or bare --allow-eval); inspecting live webPreferences runs main-process JS.',
+      },
+      MAIN_EVAL_UNSUPPORTED: {
+        http: 409,
+        retryable: false,
+        hint: 'This session transport cannot evaluate in the main process; use a Playwright launch or Node Inspector session.',
+      },
+      NO_WINDOWS: {
+        http: 409,
+        retryable: true,
+        hint: 'Wait for a BrowserWindow to open before running production_expect_secure_webpreferences.',
+      },
+      INSPECTION_FAILED: {
+        http: 500,
+        retryable: true,
+        hint: 'Confirm the Electron session is alive and retry production_expect_secure_webpreferences.',
+      },
+      INSECURE_WEBPREFERENCES: {
+        http: 409,
+        retryable: false,
+        hint: 'Harden the reported BrowserWindow/webContents webPreferences (nodeIntegration: false, contextIsolation: true, sandbox: true, webSecurity: true) and re-run.',
+      },
     },
-    tools: [validateTool],
+    tools: [validateTool, expectSecureWebPreferencesTool],
     setup: (raw) => {
       config.set(raw as ProductionConfig)
     },
@@ -218,7 +378,7 @@ export const productionPlugin: StagewrightPlugin = {
 
 export default productionPlugin
 
-export { CHECK_IDS } from './checks.js'
+export { CHECK_IDS, checkSecurityPosture, evaluateElectronFusePosture } from './checks.js'
 export type { CheckResult, CheckStartObserver, CheckStatus, CheckId } from './checks.js'
 export type { CommandResult, RunCommand } from './command.js'
 export {
@@ -234,3 +394,17 @@ export type {
   ProductionValidationReport,
   ProductionValidationSummary,
 } from './validate.js'
+export {
+  INSPECT_WEBPREFERENCES_BODY,
+  evaluateWebPreferencesInspection,
+  parseRawWebPreferencesInspection,
+} from './webpreferences.js'
+export type {
+  InspectedWindowSecurity,
+  RawInspectedWebContents,
+  RawWebPreferencesInspection,
+  WebPreferencesEvaluation,
+  WebPreferencesEvaluationOptions,
+  WebPreferencesFinding,
+  WebPreferencesSnapshot,
+} from './webpreferences.js'

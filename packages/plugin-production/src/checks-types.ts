@@ -7,19 +7,11 @@
 import { readdir, stat } from 'node:fs/promises'
 import path from 'node:path'
 
-/** Outcome class of a check: verified good, verified bad, or could-not-determine. */
-export type CheckStatus = 'pass' | 'fail' | 'unknown'
+/** Outcome class of a check: verified good, advisory warning, verified bad, or missing evidence. */
+export type CheckStatus = 'pass' | 'warn' | 'fail' | 'unknown'
 
 /**
- * The result of one production-readiness check.
- *
- * - `status` — `pass` (verified good), `fail` (verified bad: a real defect), or `unknown` (missing
- *   evidence — a CLI absent, a command timeout, or an unavailable platform/key; never conflate
- *   with `fail`).
- * - `detail` — one human-readable sentence explaining the outcome.
- * - `evidence` — a short justifying snippet (a tool's output line, the signing authority) when one
- *   is available; omitted otherwise.
- * - `next_actions` — remediation steps; present only on `fail`.
+ * The result of one production-readiness check (`next_actions` present on `fail` and `warn`).
  */
 export interface CheckResult {
   readonly id: CheckId
@@ -31,11 +23,7 @@ export interface CheckResult {
 }
 
 /**
- * The checks this plugin runs, in a stable display order that mirrors the real build pipeline
- * (structure → Info.plist metadata → declared URL schemes → updater feed → crash machinery →
- * macOS sign → notarize → Gatekeeper → Windows Authenticode → AppImage signature):
- * configuration is validated before the platform trust gates that seal it. Doubles as the
- * `checks` argument enum.
+ * Canonical check order (configuration and security posture before platform trust gates).
  */
 export const CHECK_IDS = [
   'bundle-structure',
@@ -43,6 +31,7 @@ export const CHECK_IDS = [
   'protocol-schemes',
   'updater-feed',
   'crash-reporter',
+  'security-posture',
   'code-signing',
   'notarization',
   'gatekeeper',

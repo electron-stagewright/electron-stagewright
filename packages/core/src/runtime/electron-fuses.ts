@@ -1,5 +1,5 @@
 /**
- * Read-only Electron fuse inspection for launch compatibility.
+ * Read-only Electron fuse inspection for launch compatibility and security posture checks.
  *
  * Playwright's Electron launcher always passes `--inspect=0` to establish its main-process
  * control channel. A packaged binary with `EnableNodeCliInspectArguments` disabled cannot
@@ -22,6 +22,20 @@ import {
 /** Bounded states exposed to tools instead of raw fuse-wire bytes. */
 export type ElectronFuseState = 'enabled' | 'disabled' | 'removed' | 'unknown'
 
+/** Full Electron V1 fuse posture read from a packaged binary. */
+export interface ElectronFuseInspection {
+  readonly version: string
+  readonly run_as_node: ElectronFuseState
+  readonly enable_cookie_encryption: ElectronFuseState
+  readonly enable_node_options_environment_variable: ElectronFuseState
+  readonly enable_node_cli_inspect_arguments: ElectronFuseState
+  readonly enable_embedded_asar_integrity_validation: ElectronFuseState
+  readonly only_load_app_from_asar: ElectronFuseState
+  readonly load_browser_process_specific_v8_snapshot: ElectronFuseState
+  readonly grant_file_protocol_extra_privileges: ElectronFuseState
+  readonly wasm_trap_handlers?: ElectronFuseState
+}
+
 /** Fuse facts relevant to Playwright Electron launch. */
 export interface ElectronLaunchFuseInspection {
   readonly version: string
@@ -43,40 +57,78 @@ function readableState(value: FuseState | undefined): ElectronFuseState {
   }
 }
 
-/** Convert a raw V1 fuse wire to the stable launch-diagnostic shape. */
-export function describeElectronLaunchFuses(
+/** Convert a raw V1 fuse wire to the stable full-posture shape. */
+export function describeElectronFuses(
   wire: Awaited<ReturnType<typeof getCurrentFuseWire>>,
-): ElectronLaunchFuseInspection | undefined {
+): ElectronFuseInspection | undefined {
   if (wire.version !== FuseVersion.V1) return undefined
-  const runAsNode = readableState(wire[FuseV1Options.RunAsNode])
-  const nodeCliInspect = readableState(wire[FuseV1Options.EnableNodeCliInspectArguments])
+  const wasmTrapHandlers = wire[FuseV1Options.WasmTrapHandlers]
   return {
     version: wire.version,
-    run_as_node: runAsNode,
+    run_as_node: readableState(wire[FuseV1Options.RunAsNode]),
+    enable_cookie_encryption: readableState(wire[FuseV1Options.EnableCookieEncryption]),
+    enable_node_options_environment_variable: readableState(
+      wire[FuseV1Options.EnableNodeOptionsEnvironmentVariable],
+    ),
+    enable_node_cli_inspect_arguments: readableState(
+      wire[FuseV1Options.EnableNodeCliInspectArguments],
+    ),
+    enable_embedded_asar_integrity_validation: readableState(
+      wire[FuseV1Options.EnableEmbeddedAsarIntegrityValidation],
+    ),
+    only_load_app_from_asar: readableState(wire[FuseV1Options.OnlyLoadAppFromAsar]),
+    load_browser_process_specific_v8_snapshot: readableState(
+      wire[FuseV1Options.LoadBrowserProcessSpecificV8Snapshot],
+    ),
+    grant_file_protocol_extra_privileges: readableState(
+      wire[FuseV1Options.GrantFileProtocolExtraPrivileges],
+    ),
+    ...(wasmTrapHandlers === undefined
+      ? {}
+      : { wasm_trap_handlers: readableState(wasmTrapHandlers) }),
+  }
+}
+
+function toLaunchFuseInspection(
+  fuses: ElectronFuseInspection | undefined,
+): ElectronLaunchFuseInspection | undefined {
+  if (fuses === undefined) return undefined
+  const nodeCliInspect = fuses.enable_node_cli_inspect_arguments
+  return {
+    version: fuses.version,
+    run_as_node: fuses.run_as_node,
     node_cli_inspect_arguments: nodeCliInspect,
     blocks_playwright_launch: nodeCliInspect === 'disabled' || nodeCliInspect === 'removed',
   }
 }
 
-const inspectionCache = new Map<string, Promise<ElectronLaunchFuseInspection | undefined>>()
+/** Convert a raw V1 fuse wire to the stable launch-diagnostic shape. */
+export function describeElectronLaunchFuses(
+  wire: Awaited<ReturnType<typeof getCurrentFuseWire>>,
+): ElectronLaunchFuseInspection | undefined {
+  return toLaunchFuseInspection(describeElectronFuses(wire))
+}
+
+const inspectionCache = new Map<string, Promise<ElectronFuseInspection | undefined>>()
 const MAX_CACHED_INSPECTIONS = 64
 
 /**
- * Inspect an Electron binary or macOS app path once per server process. Failures are intentionally
- * converted to `undefined`: absence of positive evidence must never block a launch.
+ * Inspect all V1 fuses of an Electron binary or macOS app path once per server process.
+ * Failures convert to `undefined` so missing/non-Electron sentinels never throw.
  */
-export function inspectElectronLaunchFuses(
+export function inspectElectronFuses(
   executablePath: string,
-): Promise<ElectronLaunchFuseInspection | undefined> {
-  return stat(pathToFuseFile(executablePath))
+): Promise<ElectronFuseInspection | undefined> {
+  const fuseFilePath = pathToFuseFile(executablePath)
+  return stat(fuseFilePath)
     .then((metadata) => {
       // Fuses live in the Electron framework on macOS rather than the small app executable.
-      // Keying by that actual file's identity avoids stale compatibility after an in-place rebuild.
-      const cacheKey = `${executablePath}:${metadata.dev}:${metadata.ino}:${metadata.size}:${metadata.mtimeMs}`
+      // Keying by that actual file's identity avoids stale results after an in-place rebuild.
+      const cacheKey = `${fuseFilePath}:${metadata.dev}:${metadata.ino}:${metadata.size}:${metadata.mtimeMs}`
       const cached = inspectionCache.get(cacheKey)
       if (cached !== undefined) return cached
       const inspection = getCurrentFuseWire(executablePath)
-        .then(describeElectronLaunchFuses)
+        .then(describeElectronFuses)
         .catch(() => undefined)
       if (inspectionCache.size >= MAX_CACHED_INSPECTIONS) {
         const oldest = inspectionCache.keys().next().value as string | undefined
@@ -86,4 +138,15 @@ export function inspectElectronLaunchFuses(
       return inspection
     })
     .catch(() => undefined)
+}
+
+/**
+ * Inspect an Electron binary or macOS app path once per server process for launch compatibility.
+ * Failures are intentionally converted to `undefined`: absence of positive evidence must never
+ * block a launch.
+ */
+export function inspectElectronLaunchFuses(
+  executablePath: string,
+): Promise<ElectronLaunchFuseInspection | undefined> {
+  return inspectElectronFuses(executablePath).then(toLaunchFuseInspection)
 }

@@ -48,11 +48,12 @@ export const DEFAULT_CHECK_IDS_BY_ARTIFACT: Readonly<
     'protocol-schemes',
     'updater-feed',
     'crash-reporter',
+    'security-posture',
     'code-signing',
     'notarization',
     'gatekeeper',
   ],
-  'windows-artifact': ['windows-authenticode'],
+  'windows-artifact': ['security-posture', 'windows-authenticode'],
   'linux-appimage': ['appimage-signature'],
 }
 
@@ -69,9 +70,10 @@ export class ProductionValidationError extends Error {
   }
 }
 
-/** Summary counts for the three-valued evidence model. */
+/** Summary counts for the evidence model (`warn` and `unknown` do not fail the report). */
 export interface ProductionValidationSummary {
   readonly pass: number
+  readonly warn: number
   readonly fail: number
   readonly unknown: number
 }
@@ -185,6 +187,7 @@ export async function validateProductionApp(
   const checks = await runChecks(appPath, run, ids, options.onCheckStart)
   const summary = {
     pass: tally(checks, 'pass'),
+    warn: tally(checks, 'warn'),
     fail: tally(checks, 'fail'),
     unknown: tally(checks, 'unknown'),
   }

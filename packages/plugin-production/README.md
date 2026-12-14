@@ -1,17 +1,21 @@
 # @electron-stagewright/plugin-production
 
-Validate packaged **macOS, Windows, and Linux** artifacts for production readiness and get back
-structured results. Where
-the rest of Electron Stagewright drives a _running_ app, this plugin (ADR-012, built on the ADR-004
-plugin contract) inspects the **build artifact on disk**. It checks macOS bundle integrity,
-signing, notarization, and Gatekeeper; Windows Authenticode; and AppImage embedded signatures —
-the failures that only bite on a user's machine.
+Validate packaged **macOS, Windows, and Linux** artifacts for production readiness and inspect live
+Electron security posture. Built on the ADR-004 plugin contract (ADR-012), this plugin covers both
+the **build artifact on disk** — macOS bundle integrity, Electron fuses, signing, notarization, and
+Gatekeeper; Windows Authenticode; and AppImage embedded signatures — and live **`webPreferences`**
+across open `BrowserWindow` and `webContents` instances.
 
-One tool, `production_validate`, runs a set of checks against an app path and returns each as
-`pass`, `fail`, or `unknown`. The load-bearing distinction is **`unknown` (missing evidence)** —
-a required platform tool or public key is absent, or a command times out — versus **`fail`
-(verified bad)**. A green result with `unknown` checks is never silently mistaken for full
-verification: the summary discloses every category.
+`production_validate` runs a set of checks against an artifact path and returns each as `pass`,
+`warn`, `fail`, or `unknown`. The load-bearing distinction is **`unknown` (missing evidence)** — a
+required platform tool, public key, or Electron fuse wire is absent, or a command times out —
+versus **`warn` (advisory hardening gap)** and **`fail` (verified bad)**. Only `fail` flips
+`passed` to `false`; the summary discloses every category.
+
+`production_expect_secure_webpreferences` inspects a running Electron session (requiring
+`--allow-eval=main` and `supportsMainEval`) and fails if any non-DevTools window or `webContents`
+runs with `nodeIntegration: true`, `contextIsolation: false`, `sandbox: false`, or
+`webSecurity: false`.
 
 ## Use it without MCP
 
@@ -78,12 +82,14 @@ const server = await createServer({ plugins: [productionPlugin] })
 The MCP tool delegates to the same `validateProductionApp()` API used by the standalone CLI, so
 check ordering, verdicts, timeouts, and summaries cannot drift between delivery channels.
 
-It needs **no `--allow-eval`** and **no running app session**. It invokes bounded platform
-validators against a path on disk and never executes the inspected artifact.
+`production_validate` needs **no `--allow-eval`** and **no running app session**. It inspects the
+build artifact on disk (reading Electron fuses directly and invoking bounded platform validators)
+and never executes the inspected artifact. `production_expect_secure_webpreferences` inspects a
+running session and requires `--allow-eval=main` (or bare `--allow-eval`) plus `supportsMainEval`.
 
-## Tool
+## Tools
 
-The loader namespaces the tool under the plugin name `production`:
+The loader namespaces the tools under the plugin name `production`:
 
 - **`production_validate`** `{ appPath, checks? }` — validate a packaged `.app`, `.exe`, `.msi`, or
   `.AppImage` at an absolute `appPath`. `checks` optionally names a subset; omit it to run the
@@ -95,7 +101,7 @@ The loader namespaces the tool under the plugin name `production`:
     "app_path": "/path/to/My.app",
     "artifact_type": "macos-app",
     "passed": false,
-    "summary": { "pass": 5, "fail": 3, "unknown": 0 },
+    "summary": { "pass": 5, "warn": 1, "fail": 3, "unknown": 0 },
     "checks": [
       {
         "id": "bundle-structure",
@@ -132,6 +138,14 @@ The loader namespaces the tool under the plugin name `production`:
         "evidence": "Versions/A/Helpers/chrome_crashpad_handler"
       },
       {
+        "id": "security-posture",
+        "title": "Electron fuse security posture",
+        "status": "warn",
+        "detail": "…",
+        "evidence": "v1: RunAsNode=disabled, …",
+        "next_actions": ["…"]
+      },
+      {
         "id": "code-signing",
         "title": "Code signing",
         "status": "fail",
@@ -158,10 +172,22 @@ The loader namespaces the tool under the plugin name `production`:
   ```
 
   The envelope `ok` is `true` whenever validation **ran**; the app's own verdict is `passed` (no
-  failed checks — `unknown` checks do not flip it, but `summary` reports them). A `fail` carries
-  `next_actions` with remediation. Errors: `ABSOLUTE_PATH_REQUIRED` (relative `appPath`),
-  `production.APP_NOT_FOUND` (no file/dir at `appPath`), `production.NOT_A_BUNDLE` (a `.app` path
-  is not a directory), or `production.UNSUPPORTED_ARTIFACT` (unsupported file type).
+  failed checks — `warn` and `unknown` checks do not flip it, and `summary` reports every category).
+  Both `fail` and `warn` carry `next_actions` with remediation. Errors: `ABSOLUTE_PATH_REQUIRED`
+  (relative `appPath`), `production.APP_NOT_FOUND` (no file/dir at `appPath`),
+  `production.NOT_A_BUNDLE` (a `.app` path is not a directory), or
+  `production.UNSUPPORTED_ARTIFACT` (unsupported file type).
+
+- **`production_expect_secure_webpreferences`** `{ sessionId?, excludeWindowIds?, allowWebSecurityFalse? }`
+  — inspect effective `webPreferences` across all open `BrowserWindow` and non-DevTools
+  `webContents` instances in the running session. Requires `--allow-eval=main` (hidden from
+  `tools/list` otherwise) and `supportsMainEval`. Fails with `production.INSECURE_WEBPREFERENCES`
+  (including per-window findings and remediation `next_actions`) if any inspected renderer has
+  `nodeIntegration: true`, `contextIsolation: false`, `sandbox: false`, `webSecurity: false`
+  (unless `allowWebSecurityFalse: true`), or uninspectable `webPreferences`. Errors:
+  `production.INSECURE_WEBPREFERENCES`, `production.EVAL_REQUIRED`,
+  `production.MAIN_EVAL_UNSUPPORTED`, `production.NO_WINDOWS`, `production.INSPECTION_FAILED`,
+  `NOT_RUNNING`, `BAD_ARGUMENT`.
 
 ## Checks
 
@@ -172,13 +198,23 @@ The loader namespaces the tool under the plugin name `production`:
 | `protocol-schemes`     | `CFBundleURLTypes` deep-link declarations are well-formed, unique, and shadow no system scheme                 | `plutil -convert json`              | macOS (else `unknown`)   |
 | `updater-feed`         | A packaged `app-update.yml` declares a provider with its required fields and `https` URLs (absent → `unknown`) | Filesystem                          | Any host                 |
 | `crash-reporter`       | The crashpad handler ships intact and executable inside `Electron Framework.framework`                         | Filesystem                          | Any host                 |
+| `security-posture`     | Electron V1 fuses disable Node/inspector/file-protocol escape hatches and enable cookie/ASAR hardening         | `@electron/fuses` read-only scan    | Any host                 |
 | `code-signing`         | The macOS signature is present and valid                                                                       | `codesign --verify --deep --strict` | macOS (else `unknown`)   |
 | `notarization`         | A valid notarization ticket is stapled to the bundle                                                           | `xcrun stapler validate`            | macOS (else `unknown`)   |
 | `gatekeeper`           | Gatekeeper will accept the app for execution                                                                   | `spctl --assess --type execute`     | macOS (else `unknown`)   |
 | `windows-authenticode` | Windows reports a valid Authenticode signature                                                                 | `Get-AuthenticodeSignature`         | Windows (else `unknown`) |
 | `appimage-signature`   | The embedded AppImage OpenPGP signature validates against an available public key                              | AppImageKit `validate` helper       | Linux (else `unknown`)   |
 
-Two `unknown` semantics worth knowing:
+Three `unknown` / `warn` semantics worth knowing:
+
+- **`security-posture`** reads Electron V1 fuses directly from the binary without executing it.
+  Enabled dangerous fuses (`RunAsNode`, `EnableNodeCliInspectArguments`,
+  `EnableNodeOptionsEnvironmentVariable`, `GrantFileProtocolExtraPrivileges`) return `fail`. When
+  dangerous fuses are disabled but hardening fuses (`EnableCookieEncryption`,
+  `EnableEmbeddedAsarIntegrityValidation`, `OnlyLoadAppFromAsar`) are disabled, the check returns
+  `warn` with per-fuse `next_actions`. Installer/archive formats (`.msi`, `.AppImage`) or binaries
+  without an Electron fuse sentinel return `unknown`. Use `--checks` to select or omit this check
+  explicitly while adopting fuses incrementally.
 
 - **`updater-feed`** is `unknown` when no `Contents/Resources/app-update.yml` exists. If the app is
   under electron-builder's conventional `mac` / `mac-<arch>` unpacked output, the result explains
@@ -199,8 +235,8 @@ Two `unknown` semantics worth knowing:
 
 Artifact-aware defaults avoid irrelevant cross-platform failures:
 
-- a `.app` directory runs the eight macOS bundle and trust checks;
-- a `.exe` or `.msi` file runs `windows-authenticode`;
+- a `.app` directory runs the macOS bundle, `security-posture` fuse, and trust checks;
+- a `.exe` or `.msi` file runs `security-posture` and `windows-authenticode`;
 - a `.AppImage` file runs `appimage-signature`.
 
 Windows validation uses the built-in Windows PowerShell

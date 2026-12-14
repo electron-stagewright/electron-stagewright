@@ -1,12 +1,12 @@
 {
   "schemaVersion": 1,
-  "reason": "Document --app-root entry auto-detection in electron_launch",
+  "reason": "Add security-posture fuse check and production_expect_secure_webpreferences tool to plugin-production",
   "variants": {
     "core-safe": {
       "toolCount": 50,
-      "characters": 71227,
-      "utf8Bytes": 71261,
-      "bpe": 16592,
+      "characters": 71245,
+      "utf8Bytes": 71279,
+      "bpe": 16596,
       "toolNames": [
         "electron_attach",
         "electron_check",
@@ -62,9 +62,9 @@
       "topTools": [
         {
           "name": "electron_screenshot",
-          "characters": 4763,
-          "utf8Bytes": 4763,
-          "bpe": 1131
+          "characters": 4781,
+          "utf8Bytes": 4781,
+          "bpe": 1135
         },
         {
           "name": "electron_launch",
@@ -124,9 +124,9 @@
     },
     "core-eval": {
       "toolCount": 52,
-      "characters": 74184,
-      "utf8Bytes": 74218,
-      "bpe": 17285,
+      "characters": 74202,
+      "utf8Bytes": 74236,
+      "bpe": 17289,
       "toolNames": [
         "electron_attach",
         "electron_check",
@@ -184,9 +184,9 @@
       "topTools": [
         {
           "name": "electron_screenshot",
-          "characters": 4763,
-          "utf8Bytes": 4763,
-          "bpe": 1131
+          "characters": 4781,
+          "utf8Bytes": 4781,
+          "bpe": 1135
         },
         {
           "name": "electron_launch",
@@ -246,9 +246,9 @@
     },
     "essential-safe": {
       "toolCount": 30,
-      "characters": 47030,
-      "utf8Bytes": 47050,
-      "bpe": 10939,
+      "characters": 47048,
+      "utf8Bytes": 47068,
+      "bpe": 10943,
       "toolNames": [
         "electron_attach",
         "electron_check",
@@ -284,9 +284,9 @@
       "topTools": [
         {
           "name": "electron_screenshot",
-          "characters": 4763,
-          "utf8Bytes": 4763,
-          "bpe": 1131
+          "characters": 4781,
+          "utf8Bytes": 4781,
+          "bpe": 1135
         },
         {
           "name": "electron_launch",
@@ -346,9 +346,9 @@
     },
     "essential-eval": {
       "toolCount": 32,
-      "characters": 49987,
-      "utf8Bytes": 50007,
-      "bpe": 11632,
+      "characters": 50005,
+      "utf8Bytes": 50025,
+      "bpe": 11636,
       "toolNames": [
         "electron_attach",
         "electron_check",
@@ -386,9 +386,9 @@
       "topTools": [
         {
           "name": "electron_screenshot",
-          "characters": 4763,
-          "utf8Bytes": 4763,
-          "bpe": 1131
+          "characters": 4781,
+          "utf8Bytes": 4781,
+          "bpe": 1135
         },
         {
           "name": "electron_launch",
@@ -448,9 +448,9 @@
     },
     "testing-safe": {
       "toolCount": 47,
-      "characters": 68449,
-      "utf8Bytes": 68481,
-      "bpe": 15941,
+      "characters": 68467,
+      "utf8Bytes": 68499,
+      "bpe": 15945,
       "toolNames": [
         "electron_attach",
         "electron_check",
@@ -503,9 +503,9 @@
       "topTools": [
         {
           "name": "electron_screenshot",
-          "characters": 4763,
-          "utf8Bytes": 4763,
-          "bpe": 1131
+          "characters": 4781,
+          "utf8Bytes": 4781,
+          "bpe": 1135
         },
         {
           "name": "electron_launch",
@@ -565,9 +565,9 @@
     },
     "testing-eval": {
       "toolCount": 49,
-      "characters": 71406,
-      "utf8Bytes": 71438,
-      "bpe": 16634,
+      "characters": 71424,
+      "utf8Bytes": 71456,
+      "bpe": 16638,
       "toolNames": [
         "electron_attach",
         "electron_check",
@@ -622,9 +622,9 @@
       "topTools": [
         {
           "name": "electron_screenshot",
-          "characters": 4763,
-          "utf8Bytes": 4763,
-          "bpe": 1131
+          "characters": 4781,
+          "utf8Bytes": 4781,
+          "bpe": 1135
         },
         {
           "name": "electron_launch",
@@ -684,9 +684,9 @@
     },
     "debug-safe": {
       "toolCount": 44,
-      "characters": 61800,
-      "utf8Bytes": 61832,
-      "bpe": 14363,
+      "characters": 61818,
+      "utf8Bytes": 61850,
+      "bpe": 14367,
       "toolNames": [
         "electron_attach",
         "electron_check",
@@ -736,9 +736,9 @@
       "topTools": [
         {
           "name": "electron_screenshot",
-          "characters": 4763,
-          "utf8Bytes": 4763,
-          "bpe": 1131
+          "characters": 4781,
+          "utf8Bytes": 4781,
+          "bpe": 1135
         },
         {
           "name": "electron_launch",
@@ -798,9 +798,9 @@
     },
     "debug-eval": {
       "toolCount": 46,
-      "characters": 64757,
-      "utf8Bytes": 64789,
-      "bpe": 15056,
+      "characters": 64775,
+      "utf8Bytes": 64807,
+      "bpe": 15060,
       "toolNames": [
         "electron_attach",
         "electron_check",
@@ -852,9 +852,9 @@
       "topTools": [
         {
           "name": "electron_screenshot",
-          "characters": 4763,
-          "utf8Bytes": 4763,
-          "bpe": 1131
+          "characters": 4781,
+          "utf8Bytes": 4781,
+          "bpe": 1135
         },
         {
           "name": "electron_launch",
@@ -914,9 +914,9 @@
     },
     "plugin-a11y-safe": {
       "toolCount": 52,
-      "characters": 74464,
-      "utf8Bytes": 74498,
-      "bpe": 17323,
+      "characters": 74482,
+      "utf8Bytes": 74516,
+      "bpe": 17327,
       "toolNames": [
         "a11y_audit",
         "electron_attach",
@@ -974,9 +974,9 @@
       "topTools": [
         {
           "name": "electron_screenshot",
-          "characters": 4763,
-          "utf8Bytes": 4763,
-          "bpe": 1131
+          "characters": 4781,
+          "utf8Bytes": 4781,
+          "bpe": 1135
         },
         {
           "name": "electron_launch",
@@ -1036,9 +1036,9 @@
     },
     "plugin-a11y-eval": {
       "toolCount": 54,
-      "characters": 77421,
-      "utf8Bytes": 77455,
-      "bpe": 18016,
+      "characters": 77439,
+      "utf8Bytes": 77473,
+      "bpe": 18020,
       "toolNames": [
         "a11y_audit",
         "electron_attach",
@@ -1098,9 +1098,9 @@
       "topTools": [
         {
           "name": "electron_screenshot",
-          "characters": 4763,
-          "utf8Bytes": 4763,
-          "bpe": 1131
+          "characters": 4781,
+          "utf8Bytes": 4781,
+          "bpe": 1135
         },
         {
           "name": "electron_launch",
@@ -1160,9 +1160,9 @@
     },
     "plugin-budget-safe": {
       "toolCount": 52,
-      "characters": 73577,
-      "utf8Bytes": 73611,
-      "bpe": 17111,
+      "characters": 73595,
+      "utf8Bytes": 73629,
+      "bpe": 17115,
       "toolNames": [
         "budget_check",
         "electron_attach",
@@ -1220,9 +1220,9 @@
       "topTools": [
         {
           "name": "electron_screenshot",
-          "characters": 4763,
-          "utf8Bytes": 4763,
-          "bpe": 1131
+          "characters": 4781,
+          "utf8Bytes": 4781,
+          "bpe": 1135
         },
         {
           "name": "electron_launch",
@@ -1282,9 +1282,9 @@
     },
     "plugin-budget-eval": {
       "toolCount": 56,
-      "characters": 79350,
-      "utf8Bytes": 79384,
-      "bpe": 18441,
+      "characters": 79368,
+      "utf8Bytes": 79402,
+      "bpe": 18445,
       "toolNames": [
         "budget_check",
         "budget_measure",
@@ -1346,9 +1346,9 @@
       "topTools": [
         {
           "name": "electron_screenshot",
-          "characters": 4763,
-          "utf8Bytes": 4763,
-          "bpe": 1131
+          "characters": 4781,
+          "utf8Bytes": 4781,
+          "bpe": 1135
         },
         {
           "name": "electron_launch",
@@ -1408,9 +1408,9 @@
     },
     "plugin-clock-safe": {
       "toolCount": 54,
-      "characters": 74704,
-      "utf8Bytes": 74738,
-      "bpe": 17396,
+      "characters": 74722,
+      "utf8Bytes": 74756,
+      "bpe": 17400,
       "toolNames": [
         "clock_advance",
         "clock_control",
@@ -1470,9 +1470,9 @@
       "topTools": [
         {
           "name": "electron_screenshot",
-          "characters": 4763,
-          "utf8Bytes": 4763,
-          "bpe": 1131
+          "characters": 4781,
+          "utf8Bytes": 4781,
+          "bpe": 1135
         },
         {
           "name": "electron_launch",
@@ -1532,9 +1532,9 @@
     },
     "plugin-clock-eval": {
       "toolCount": 56,
-      "characters": 77661,
-      "utf8Bytes": 77695,
-      "bpe": 18089,
+      "characters": 77679,
+      "utf8Bytes": 77713,
+      "bpe": 18093,
       "toolNames": [
         "clock_advance",
         "clock_control",
@@ -1596,9 +1596,9 @@
       "topTools": [
         {
           "name": "electron_screenshot",
-          "characters": 4763,
-          "utf8Bytes": 4763,
-          "bpe": 1131
+          "characters": 4781,
+          "utf8Bytes": 4781,
+          "bpe": 1135
         },
         {
           "name": "electron_launch",
@@ -1658,9 +1658,9 @@
     },
     "plugin-ipc-safe": {
       "toolCount": 56,
-      "characters": 76979,
-      "utf8Bytes": 77021,
-      "bpe": 17894,
+      "characters": 76997,
+      "utf8Bytes": 77039,
+      "bpe": 17898,
       "toolNames": [
         "electron_attach",
         "electron_check",
@@ -1722,9 +1722,9 @@
       "topTools": [
         {
           "name": "electron_screenshot",
-          "characters": 4763,
-          "utf8Bytes": 4763,
-          "bpe": 1131
+          "characters": 4781,
+          "utf8Bytes": 4781,
+          "bpe": 1135
         },
         {
           "name": "electron_launch",
@@ -1784,9 +1784,9 @@
     },
     "plugin-ipc-eval": {
       "toolCount": 58,
-      "characters": 79936,
-      "utf8Bytes": 79978,
-      "bpe": 18587,
+      "characters": 79954,
+      "utf8Bytes": 79996,
+      "bpe": 18591,
       "toolNames": [
         "electron_attach",
         "electron_check",
@@ -1850,9 +1850,9 @@
       "topTools": [
         {
           "name": "electron_screenshot",
-          "characters": 4763,
-          "utf8Bytes": 4763,
-          "bpe": 1131
+          "characters": 4781,
+          "utf8Bytes": 4781,
+          "bpe": 1135
         },
         {
           "name": "electron_launch",
@@ -1912,9 +1912,9 @@
     },
     "plugin-native-safe": {
       "toolCount": 55,
-      "characters": 77027,
-      "utf8Bytes": 77061,
-      "bpe": 17953,
+      "characters": 77045,
+      "utf8Bytes": 77079,
+      "bpe": 17957,
       "toolNames": [
         "electron_attach",
         "electron_check",
@@ -1975,9 +1975,9 @@
       "topTools": [
         {
           "name": "electron_screenshot",
-          "characters": 4763,
-          "utf8Bytes": 4763,
-          "bpe": 1131
+          "characters": 4781,
+          "utf8Bytes": 4781,
+          "bpe": 1135
         },
         {
           "name": "electron_launch",
@@ -2037,9 +2037,9 @@
     },
     "plugin-native-eval": {
       "toolCount": 57,
-      "characters": 79984,
-      "utf8Bytes": 80018,
-      "bpe": 18646,
+      "characters": 80002,
+      "utf8Bytes": 80036,
+      "bpe": 18650,
       "toolNames": [
         "electron_attach",
         "electron_check",
@@ -2102,9 +2102,9 @@
       "topTools": [
         {
           "name": "electron_screenshot",
-          "characters": 4763,
-          "utf8Bytes": 4763,
-          "bpe": 1131
+          "characters": 4781,
+          "utf8Bytes": 4781,
+          "bpe": 1135
         },
         {
           "name": "electron_launch",
@@ -2164,9 +2164,9 @@
     },
     "plugin-network-safe": {
       "toolCount": 56,
-      "characters": 79145,
-      "utf8Bytes": 79187,
-      "bpe": 18371,
+      "characters": 79163,
+      "utf8Bytes": 79205,
+      "bpe": 18375,
       "toolNames": [
         "electron_attach",
         "electron_check",
@@ -2228,9 +2228,9 @@
       "topTools": [
         {
           "name": "electron_screenshot",
-          "characters": 4763,
-          "utf8Bytes": 4763,
-          "bpe": 1131
+          "characters": 4781,
+          "utf8Bytes": 4781,
+          "bpe": 1135
         },
         {
           "name": "electron_launch",
@@ -2290,9 +2290,9 @@
     },
     "plugin-network-eval": {
       "toolCount": 58,
-      "characters": 82102,
-      "utf8Bytes": 82144,
-      "bpe": 19064,
+      "characters": 82120,
+      "utf8Bytes": 82162,
+      "bpe": 19068,
       "toolNames": [
         "electron_attach",
         "electron_check",
@@ -2356,9 +2356,9 @@
       "topTools": [
         {
           "name": "electron_screenshot",
-          "characters": 4763,
-          "utf8Bytes": 4763,
-          "bpe": 1131
+          "characters": 4781,
+          "utf8Bytes": 4781,
+          "bpe": 1135
         },
         {
           "name": "electron_launch",
@@ -2418,9 +2418,9 @@
     },
     "plugin-production-safe": {
       "toolCount": 52,
-      "characters": 73705,
-      "utf8Bytes": 73739,
-      "bpe": 17154,
+      "characters": 73643,
+      "utf8Bytes": 73677,
+      "bpe": 17145,
       "toolNames": [
         "electron_attach",
         "electron_check",
@@ -2478,9 +2478,9 @@
       "topTools": [
         {
           "name": "electron_screenshot",
-          "characters": 4763,
-          "utf8Bytes": 4763,
-          "bpe": 1131
+          "characters": 4781,
+          "utf8Bytes": 4781,
+          "bpe": 1135
         },
         {
           "name": "electron_launch",
@@ -2539,10 +2539,10 @@
       ]
     },
     "plugin-production-eval": {
-      "toolCount": 54,
-      "characters": 76662,
-      "utf8Bytes": 76696,
-      "bpe": 17847,
+      "toolCount": 55,
+      "characters": 78014,
+      "utf8Bytes": 78048,
+      "bpe": 18142,
       "toolNames": [
         "electron_attach",
         "electron_check",
@@ -2597,14 +2597,15 @@
         "electron_wait_for_selector",
         "electron_wait_for_state",
         "electron_windows_list",
+        "production_expect_secure_webpreferences",
         "production_validate"
       ],
       "topTools": [
         {
           "name": "electron_screenshot",
-          "characters": 4763,
-          "utf8Bytes": 4763,
-          "bpe": 1131
+          "characters": 4781,
+          "utf8Bytes": 4781,
+          "bpe": 1135
         },
         {
           "name": "electron_launch",
@@ -2664,9 +2665,9 @@
     },
     "plugin-storage-safe": {
       "toolCount": 54,
-      "characters": 75745,
-      "utf8Bytes": 75787,
-      "bpe": 17656,
+      "characters": 75763,
+      "utf8Bytes": 75805,
+      "bpe": 17660,
       "toolNames": [
         "electron_attach",
         "electron_check",
@@ -2726,9 +2727,9 @@
       "topTools": [
         {
           "name": "electron_screenshot",
-          "characters": 4763,
-          "utf8Bytes": 4763,
-          "bpe": 1131
+          "characters": 4781,
+          "utf8Bytes": 4781,
+          "bpe": 1135
         },
         {
           "name": "electron_launch",
@@ -2788,9 +2789,9 @@
     },
     "plugin-storage-eval": {
       "toolCount": 58,
-      "characters": 82341,
-      "utf8Bytes": 82383,
-      "bpe": 19216,
+      "characters": 82359,
+      "utf8Bytes": 82401,
+      "bpe": 19220,
       "toolNames": [
         "electron_attach",
         "electron_check",
@@ -2854,9 +2855,9 @@
       "topTools": [
         {
           "name": "electron_screenshot",
-          "characters": 4763,
-          "utf8Bytes": 4763,
-          "bpe": 1131
+          "characters": 4781,
+          "utf8Bytes": 4781,
+          "bpe": 1135
         },
         {
           "name": "electron_launch",
@@ -2916,9 +2917,9 @@
     },
     "plugin-trace-safe": {
       "toolCount": 57,
-      "characters": 86234,
-      "utf8Bytes": 86276,
-      "bpe": 20028,
+      "characters": 86280,
+      "utf8Bytes": 86322,
+      "bpe": 20087,
       "toolNames": [
         "electron_attach",
         "electron_check",
@@ -2981,15 +2982,15 @@
       "topTools": [
         {
           "name": "electron_screenshot",
-          "characters": 4763,
-          "utf8Bytes": 4763,
-          "bpe": 1131
+          "characters": 4781,
+          "utf8Bytes": 4781,
+          "bpe": 1135
         },
         {
           "name": "trace_promote",
-          "characters": 4158,
-          "utf8Bytes": 4158,
-          "bpe": 940
+          "characters": 4150,
+          "utf8Bytes": 4150,
+          "bpe": 987
         },
         {
           "name": "electron_launch",
@@ -2999,15 +3000,15 @@
         },
         {
           "name": "trace_view",
-          "characters": 2946,
-          "utf8Bytes": 2946,
-          "bpe": 703
+          "characters": 2964,
+          "utf8Bytes": 2964,
+          "bpe": 707
         },
         {
           "name": "trace_stop",
-          "characters": 2793,
-          "utf8Bytes": 2793,
-          "bpe": 662
+          "characters": 2811,
+          "utf8Bytes": 2811,
+          "bpe": 666
         },
         {
           "name": "electron_snapshot",
@@ -3043,9 +3044,9 @@
     },
     "plugin-trace-eval": {
       "toolCount": 59,
-      "characters": 89191,
-      "utf8Bytes": 89233,
-      "bpe": 20721,
+      "characters": 89237,
+      "utf8Bytes": 89279,
+      "bpe": 20780,
       "toolNames": [
         "electron_attach",
         "electron_check",
@@ -3110,15 +3111,15 @@
       "topTools": [
         {
           "name": "electron_screenshot",
-          "characters": 4763,
-          "utf8Bytes": 4763,
-          "bpe": 1131
+          "characters": 4781,
+          "utf8Bytes": 4781,
+          "bpe": 1135
         },
         {
           "name": "trace_promote",
-          "characters": 4158,
-          "utf8Bytes": 4158,
-          "bpe": 940
+          "characters": 4150,
+          "utf8Bytes": 4150,
+          "bpe": 987
         },
         {
           "name": "electron_launch",
@@ -3128,15 +3129,15 @@
         },
         {
           "name": "trace_view",
-          "characters": 2946,
-          "utf8Bytes": 2946,
-          "bpe": 703
+          "characters": 2964,
+          "utf8Bytes": 2964,
+          "bpe": 707
         },
         {
           "name": "trace_stop",
-          "characters": 2793,
-          "utf8Bytes": 2793,
-          "bpe": 662
+          "characters": 2811,
+          "utf8Bytes": 2811,
+          "bpe": 666
         },
         {
           "name": "electron_snapshot",
@@ -3172,9 +3173,9 @@
     },
     "plugin-visual-safe": {
       "toolCount": 54,
-      "characters": 78315,
-      "utf8Bytes": 78349,
-      "bpe": 18167,
+      "characters": 78333,
+      "utf8Bytes": 78367,
+      "bpe": 18171,
       "toolNames": [
         "electron_attach",
         "electron_check",
@@ -3234,9 +3235,9 @@
       "topTools": [
         {
           "name": "electron_screenshot",
-          "characters": 4763,
-          "utf8Bytes": 4763,
-          "bpe": 1131
+          "characters": 4781,
+          "utf8Bytes": 4781,
+          "bpe": 1135
         },
         {
           "name": "electron_launch",
@@ -3296,9 +3297,9 @@
     },
     "plugin-visual-eval": {
       "toolCount": 56,
-      "characters": 81272,
-      "utf8Bytes": 81306,
-      "bpe": 18860,
+      "characters": 81290,
+      "utf8Bytes": 81324,
+      "bpe": 18864,
       "toolNames": [
         "electron_attach",
         "electron_check",
@@ -3360,9 +3361,9 @@
       "topTools": [
         {
           "name": "electron_screenshot",
-          "characters": 4763,
-          "utf8Bytes": 4763,
-          "bpe": 1131
+          "characters": 4781,
+          "utf8Bytes": 4781,
+          "bpe": 1135
         },
         {
           "name": "electron_launch",
@@ -3422,9 +3423,9 @@
     },
     "all-safe": {
       "toolCount": 83,
-      "characters": 121877,
-      "utf8Bytes": 121943,
-      "bpe": 28222,
+      "characters": 121843,
+      "utf8Bytes": 121909,
+      "bpe": 28268,
       "toolNames": [
         "a11y_audit",
         "budget_check",
@@ -3513,15 +3514,15 @@
       "topTools": [
         {
           "name": "electron_screenshot",
-          "characters": 4763,
-          "utf8Bytes": 4763,
-          "bpe": 1131
+          "characters": 4781,
+          "utf8Bytes": 4781,
+          "bpe": 1135
         },
         {
           "name": "trace_promote",
-          "characters": 4158,
-          "utf8Bytes": 4158,
-          "bpe": 940
+          "characters": 4150,
+          "utf8Bytes": 4150,
+          "bpe": 987
         },
         {
           "name": "electron_launch",
@@ -3531,15 +3532,15 @@
         },
         {
           "name": "trace_view",
-          "characters": 2946,
-          "utf8Bytes": 2946,
-          "bpe": 703
+          "characters": 2964,
+          "utf8Bytes": 2964,
+          "bpe": 707
         },
         {
           "name": "trace_stop",
-          "characters": 2793,
-          "utf8Bytes": 2793,
-          "bpe": 662
+          "characters": 2811,
+          "utf8Bytes": 2811,
+          "bpe": 666
         },
         {
           "name": "electron_snapshot",
@@ -3574,10 +3575,10 @@
       ]
     },
     "all-eval": {
-      "toolCount": 89,
-      "characters": 131289,
-      "utf8Bytes": 131355,
-      "bpe": 30419,
+      "toolCount": 90,
+      "characters": 132669,
+      "utf8Bytes": 132735,
+      "bpe": 30769,
       "toolNames": [
         "a11y_audit",
         "budget_check",
@@ -3653,6 +3654,7 @@
         "network_captured",
         "network_stub",
         "network_unstub",
+        "production_expect_secure_webpreferences",
         "production_validate",
         "storage_cookies",
         "storage_idb_read",
@@ -3672,15 +3674,15 @@
       "topTools": [
         {
           "name": "electron_screenshot",
-          "characters": 4763,
-          "utf8Bytes": 4763,
-          "bpe": 1131
+          "characters": 4781,
+          "utf8Bytes": 4781,
+          "bpe": 1135
         },
         {
           "name": "trace_promote",
-          "characters": 4158,
-          "utf8Bytes": 4158,
-          "bpe": 940
+          "characters": 4150,
+          "utf8Bytes": 4150,
+          "bpe": 987
         },
         {
           "name": "electron_launch",
@@ -3690,15 +3692,15 @@
         },
         {
           "name": "trace_view",
-          "characters": 2946,
-          "utf8Bytes": 2946,
-          "bpe": 703
+          "characters": 2964,
+          "utf8Bytes": 2964,
+          "bpe": 707
         },
         {
           "name": "trace_stop",
-          "characters": 2793,
-          "utf8Bytes": 2793,
-          "bpe": 662
+          "characters": 2811,
+          "utf8Bytes": 2811,
+          "bpe": 666
         },
         {
           "name": "electron_snapshot",
