@@ -33,18 +33,9 @@
  * - **`markRecentlyChanged` matches by object identity.** It must be called with
  *   the exact `curr` object that was passed to `diffSnapshots` — a
  *   reconstructed/cloned `curr` will not match and the flags will not apply.
- * - **`detectRendererReload` returns `false` when either url is empty.** A
- *   missing url (some transports may not capture it) is treated as
- *   "cannot conclude a reload" rather than asserting one.
- * - **`detectRendererReload` also fires on SPA route changes.** A client-side
- *   `history.pushState` route change updates the url without recreating the
- *   document, so `navigation_started_at_ms` is unchanged but the url differs —
- *   this reports `true`. That is intentional and conservative-safe: a route
- *   change usually swaps enough of the DOM to invalidate the agent's refMap, so
- *   nudging the agent to re-snapshot is the safe default. A same-url hard reload
- *   (F5) is caught by the `navigation_started_at_ms` change even though the url
- *   is identical. The combination means: hard reload OR route change → true;
- *   in-place DOM mutation under the same url and navigation start → false.
+ * - **Document reloads vs. SPA URL transitions.** When both snapshots report
+ *   `navigation_started_at_ms > 0`, `detectRendererReload` compares those document
+ *   timestamps; `detectUrlChange` tracks URL/query changes separately.
  *
  * @module
  */
@@ -383,24 +374,37 @@ export function markRecentlyChanged(curr: Snapshot, diff: SnapshotDiff): Snapsho
 }
 
 /**
- * Detect whether the renderer reloaded between two snapshots. A navigation
- * start change catches same-URL reloads; URL change is the fallback signal. A
- * title change alone is NOT a reload (apps update the title constantly).
- * Returns true when the snapshots come from different documents.
+ * Detect whether the renderer URL changed between two snapshots. Returns false
+ * when either URL is empty (missing metadata cannot prove a change).
  */
-export function detectRendererReload(prev: Snapshot, curr: Snapshot): boolean {
-  if (
-    prev.meta.navigation_started_at_ms > 0 &&
-    curr.meta.navigation_started_at_ms > 0 &&
-    prev.meta.navigation_started_at_ms !== curr.meta.navigation_started_at_ms
-  ) {
+export function detectUrlChange(prev: Snapshot, curr: Snapshot): boolean {
+  if (prev.meta.url === '' || curr.meta.url === '') return false
+  return prev.meta.url !== curr.meta.url
+}
+
+function sameDocumentOrigin(prevUrl: string, currUrl: string): boolean {
+  if (prevUrl === '' || currUrl === '' || prevUrl === currUrl) return true
+  try {
+    const prevParsed = new URL(prevUrl)
+    const currParsed = new URL(currUrl)
+    if (prevParsed.protocol !== currParsed.protocol) return false
+    if (prevParsed.origin !== 'null' && currParsed.origin !== 'null') {
+      return prevParsed.origin === currParsed.origin
+    }
+    return prevParsed.host === currParsed.host
+  } catch {
     return true
   }
-  if (prev.meta.url === '' || curr.meta.url === '') {
-    // No URL captured on one side — cannot conclude a reload happened.
-    return false
+}
+
+/** Detect whether the renderer replaced its document (falling back to URL when `navigation_started_at_ms` is 0). */
+export function detectRendererReload(prev: Snapshot, curr: Snapshot): boolean {
+  if (prev.meta.navigation_started_at_ms > 0 && curr.meta.navigation_started_at_ms > 0) {
+    if (prev.meta.navigation_started_at_ms !== curr.meta.navigation_started_at_ms) return true
+    // Same-document SPA transitions (pushState/replaceState/hash) cannot cross origins or schemes.
+    return !sameDocumentOrigin(prev.meta.url, curr.meta.url)
   }
-  return prev.meta.url !== curr.meta.url
+  return detectUrlChange(prev, curr)
 }
 
 /**

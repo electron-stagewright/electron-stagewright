@@ -19,6 +19,8 @@ export type {
   StopOptions,
   StopResult,
   ReloadOptions,
+  NavigateRequest,
+  NavigateResult,
   WindowSize,
   WindowSizeRequest,
   WindowSizeResult,
