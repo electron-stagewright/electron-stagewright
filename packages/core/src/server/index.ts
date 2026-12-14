@@ -24,6 +24,7 @@ export {
   type SessionEndReason,
   type SessionEndingEvent,
   type SessionEndingListener,
+  type SessionLaunchMetadata,
   type SessionManagerOptions,
 } from './session-manager.js'
 

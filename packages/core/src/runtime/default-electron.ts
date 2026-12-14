@@ -22,7 +22,7 @@ export const NPX_PREFIX_REMEDY =
   'If the server runs through npx inside a project that already has this package, add --prefix ~/ after -y in every npx command for this server so npx installs it beside the server.'
 
 export type DefaultElectronStatus =
-  | { readonly ok: true; readonly version?: string }
+  | { readonly ok: true; readonly version?: string; readonly executablePath?: string }
   | {
       readonly ok: false
       readonly reason: 'package_missing' | 'binary_missing'
@@ -88,12 +88,22 @@ export async function inspectDefaultElectron(
     })
     .catch(() => undefined)
   const withVersion = version !== undefined ? { version } : {}
-  const override = env['ELECTRON_OVERRIDE_DIST_PATH']
-  if (override !== undefined && override !== '') return { ok: true, ...withVersion }
-
   const recordedPath = await read(join(packageDirectory, 'path.txt'), 'utf8').catch(() => '')
+  const override = env['ELECTRON_OVERRIDE_DIST_PATH']
+  if (override !== undefined && override !== '') {
+    return {
+      ok: true,
+      executablePath: join(override, recordedPath || 'electron'),
+      ...withVersion,
+    }
+  }
+
   if (recordedPath !== '' && (await exists(join(packageDirectory, 'dist', recordedPath)))) {
-    return { ok: true, ...withVersion }
+    return {
+      ok: true,
+      executablePath: join(packageDirectory, 'dist', recordedPath),
+      ...withVersion,
+    }
   }
   return {
     ok: false,

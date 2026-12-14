@@ -51,12 +51,17 @@ describe('inspectDefaultElectron', () => {
   it('accepts a downloaded binary', async () => {
     await installBinary()
 
-    await expect(inspect()).resolves.toEqual({ ok: true, version: '42.11.10' })
+    await expect(inspect()).resolves.toEqual({
+      ok: true,
+      version: '42.11.10',
+      executablePath: join(root, 'dist', EXECUTABLE),
+    })
   })
 
   it('accepts ELECTRON_OVERRIDE_DIST_PATH, which Electron never downloads for', async () => {
     await expect(inspect({ ELECTRON_OVERRIDE_DIST_PATH: '/opt/electron' })).resolves.toMatchObject({
       ok: true,
+      executablePath: join('/opt/electron', 'electron'),
     })
   })
 

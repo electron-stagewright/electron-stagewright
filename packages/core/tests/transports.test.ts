@@ -833,6 +833,27 @@ describe('PlaywrightElectronTransport', () => {
     expect(received?.args).toEqual(['/abs/main.js', '--password-store=basic', '--dev'])
   })
 
+  it.each([
+    { platform: 'linux', opts: {}, expected: ['--no-sandbox', '--password-store=basic'] },
+    { platform: 'darwin', opts: {}, expected: ['--use-mock-keychain'] },
+    { platform: 'darwin', opts: { args: ['--use-mock-keychain'] }, expected: [] },
+    { platform: 'darwin', opts: { credentialStore: 'system' }, expected: [] },
+    { platform: 'win32', opts: {}, expected: [] },
+  ] as const)(
+    'records only the switches it added to the $platform launch',
+    async ({ platform, opts, expected }) => {
+      const app = createFakeElectronApp([createFakePage('A')])
+      const transport = new PlaywrightElectronTransport({
+        platform,
+        loadElectron: async () => ({ launch: async () => app }),
+      })
+
+      const session = await transport.launch({ appPath: '/abs/main.js', ...opts })
+
+      expect(session.launchSwitches).toEqual(expected)
+    },
+  )
+
   it('gives firstWindow only the part of timeoutMs that launch left', async () => {
     const app = createFakeElectronApp([createFakePage('A')])
     const page = await app.firstWindow()

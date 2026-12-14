@@ -261,10 +261,12 @@ describe('CDPTransport.launch', () => {
     const launches: readonly {
       readonly options: Parameters<CDPTransport['launch']>[0]
       readonly expectedStoreArg: string | undefined
+      readonly expectedLaunchSwitches: readonly string[]
     }[] = [
       {
         options: { executablePath: '/opt/App/app' },
         expectedStoreArg: '--password-store=basic',
+        expectedLaunchSwitches: ['--password-store=basic'],
       },
       {
         options: {
@@ -272,6 +274,7 @@ describe('CDPTransport.launch', () => {
           args: ['--password-store=gnome-libsecret'],
         },
         expectedStoreArg: '--password-store=gnome-libsecret',
+        expectedLaunchSwitches: [],
       },
       {
         options: {
@@ -279,6 +282,7 @@ describe('CDPTransport.launch', () => {
           credentialStore: 'system',
         },
         expectedStoreArg: undefined,
+        expectedLaunchSwitches: [],
       },
     ]
 
@@ -312,6 +316,8 @@ describe('CDPTransport.launch', () => {
       expect(storeArgs).toEqual(
         scenario.expectedStoreArg === undefined ? [] : [scenario.expectedStoreArg],
       )
+      // CDP never adds --no-sandbox, so second-instance must not replay one.
+      expect(session.launchSwitches).toEqual(scenario.expectedLaunchSwitches)
       child.exit(0)
       await session.dispose()
     }

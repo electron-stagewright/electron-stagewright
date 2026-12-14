@@ -4,7 +4,7 @@
  * existing app. Cleanup must preserve the original initialization error.
  */
 
-import type { ManagedSession } from '../../server/session-manager.js'
+import type { ManagedSession, SessionLaunchMetadata } from '../../server/session-manager.js'
 import type { ITransport, TransportSession, WindowDescriptor } from '../../transports/index.js'
 import type { ToolContext } from '../types.js'
 
@@ -15,6 +15,7 @@ export async function registerWithWindows(
   session: TransportSession,
   failureCleanup: 'stop' | 'detach',
   prepare?: () => Promise<void>,
+  launch?: SessionLaunchMetadata,
 ): Promise<{ readonly managed: ManagedSession; readonly windows: readonly WindowDescriptor[] }> {
   let managed: ManagedSession | undefined
   let cleanupPromise: Promise<unknown> | undefined
@@ -37,7 +38,7 @@ export async function registerWithWindows(
     ctx.signal?.throwIfAborted()
     await prepare?.()
     ctx.signal?.throwIfAborted()
-    managed = ctx.sessions.register(transport, session)
+    managed = ctx.sessions.register(transport, session, launch)
     return { managed, windows }
   } catch (err) {
     unregister?.()

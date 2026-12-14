@@ -63,6 +63,17 @@ export interface SessionEndEvent {
 /** An asynchronous observer that may discard state associated with a released session. */
 export type SessionEndListener = (event: SessionEndEvent) => void | Promise<void>
 
+/** Launch parameters retained for a launched session (e.g. spawning a second instance). */
+export interface SessionLaunchMetadata {
+  readonly executablePath?: string
+  readonly appPath?: string
+  readonly args?: readonly string[]
+  readonly env?: Readonly<Record<string, string>>
+  readonly cwd?: string
+  /** Switches the transport added to the primary launch; replayed verbatim, never agent-supplied. */
+  readonly transportArgs?: readonly string[]
+}
+
 /** Optional settings for {@link SessionManager}. */
 export interface SessionManagerOptions {
   /** Optional logger for best-effort lifecycle hook warnings. */
@@ -76,6 +87,8 @@ export interface ManagedSession {
   readonly id: SessionId
   readonly transport: ITransport
   readonly session: TransportSession
+  /** Present for sessions created by `electron_launch`; absent for attach/inject. */
+  readonly launch?: SessionLaunchMetadata
 }
 
 /** Upper bound for detaching a non-owned session during server shutdown. */
@@ -145,7 +158,11 @@ export class SessionManager {
    * duplicate id (transport contract violations) so the bug surfaces loudly
    * rather than silently overwriting a live session.
    */
-  register(transport: ITransport, session: TransportSession): ManagedSession {
+  register(
+    transport: ITransport,
+    session: TransportSession,
+    launch?: SessionLaunchMetadata,
+  ): ManagedSession {
     if (session.id === '') {
       throw new StagewrightError(
         'INTERNAL_ERROR',
@@ -160,7 +177,12 @@ export class SessionManager {
         { sessionId: session.id, transport: transport.id },
       )
     }
-    const managed: ManagedSession = { id: session.id, transport, session }
+    const managed: ManagedSession = {
+      id: session.id,
+      transport,
+      session,
+      ...(launch !== undefined ? { launch } : {}),
+    }
     this.#sessions.set(session.id, managed)
     const unsubscribe = session.onReconnect?.(() => {
       if (this.#sessions.get(session.id)?.session !== session) return

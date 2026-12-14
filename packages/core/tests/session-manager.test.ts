@@ -201,6 +201,24 @@ describe('SessionManager teardown', () => {
     await manager.disposeAll()
     expect(transport.stopCount).toBe(2)
   })
+
+  it('retains launch metadata including env on registered sessions', () => {
+    const { manager, transport } = setup()
+    const managed = manager.register(transport, new FakeSession({ id: 'meta-1' }), {
+      executablePath: '/app/Electron',
+      appPath: '/app/main.js',
+      args: ['--flag'],
+      env: { NODE_ENV: 'test', APP_PROFILE: 'iso' },
+      cwd: '/app',
+    })
+    expect(managed.launch).toEqual({
+      executablePath: '/app/Electron',
+      appPath: '/app/main.js',
+      args: ['--flag'],
+      env: { NODE_ENV: 'test', APP_PROFILE: 'iso' },
+      cwd: '/app',
+    })
+  })
 })
 
 describe('SessionManager.onSessionEnding', () => {

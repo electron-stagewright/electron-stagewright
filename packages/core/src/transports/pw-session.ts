@@ -149,6 +149,7 @@ export class PlaywrightSession implements TransportSession {
   private readonly instrumented: boolean
   /** Temp dir holding the launch shim, removed on dispose; undefined when not instrumented. */
   private readonly shimDir: string | undefined
+  readonly launchSwitches?: readonly string[]
 
   /** Max console entries retained; older ones are dropped and counted in `#consoleOverflow`. */
   static readonly #CONSOLE_CAP = 1000
@@ -199,13 +200,20 @@ export class PlaywrightSession implements TransportSession {
     app: PWElectronApp,
     initialPage?: PWPage,
     windowRecoveryBudgetMs?: number,
-    instrumentation?: { readonly instrumented: boolean; readonly shimDir?: string },
+    instrumentation?: {
+      readonly instrumented: boolean
+      readonly shimDir?: string
+      readonly launchSwitches?: readonly string[]
+    },
     private readonly killTree: KillProcessTree = killProcessTree,
   ) {
     this.id = `pw-${randomUUID()}`
     this.app = app
     this.instrumented = instrumentation?.instrumented ?? false
     this.shimDir = instrumentation?.shimDir
+    if (instrumentation?.launchSwitches !== undefined) {
+      this.launchSwitches = instrumentation.launchSwitches
+    }
     this.windowRecoveryBudgetMs =
       windowRecoveryBudgetMs ?? PlaywrightSession.#WINDOW_RECOVERY_BUDGET_MS
     // Best-effort console + dialog capture across EVERY window: the launch-time

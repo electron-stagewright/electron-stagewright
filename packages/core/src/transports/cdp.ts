@@ -209,10 +209,15 @@ export class CDPTransport implements ITransport {
         { transport: TRANSPORT_ID, executable_path: opts.executablePath },
       )
     }
+    const storeArgs = credentialStoreArgs(
+      callerArgs,
+      opts.credentialStore ?? 'testing',
+      this.#deps.platform,
+    )
     const launchArgs = [
       `--remote-debugging-address=127.0.0.1`,
       `--remote-debugging-port=${port}`,
-      ...credentialStoreArgs(callerArgs, opts.credentialStore ?? 'testing', this.#deps.platform),
+      ...storeArgs,
       ...callerArgs,
     ]
     let child: ChildProcess
@@ -275,6 +280,7 @@ export class CDPTransport implements ITransport {
           kill: killChild,
           release,
           waitForExit: (budgetMs) => waitForProcessExit(child, budgetMs),
+          launchSwitches: storeArgs,
         },
       )
     } catch (error) {

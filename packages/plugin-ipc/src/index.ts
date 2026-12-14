@@ -38,10 +38,19 @@ import {
   createSessionCleanup,
   requireTransportCapability,
   sessionIdField,
+  type PluginSessionEndingEvent,
 } from '@electron-stagewright/core/plugin-sdk'
 import { z } from 'zod'
 
 import { INSTRUMENT_BODY, filterEvents, redactEvents, type IpcEvent } from './instrument.js'
+import {
+  MAIN_STUB_ALLOWLIST,
+  MAIN_STUB_BODY,
+  isAllowedMainStubModule,
+  isAllowedMainStubTarget,
+  redactMainStubCalls,
+  type MainStubCall,
+} from './main-stub.js'
 
 /** Plugin namespace — must match {@link ipcPlugin.name}; the loader prefixes its tools with it. */
 const IPC_NAMESPACE = 'ipc'
@@ -102,6 +111,39 @@ interface PendingInstall {
   aborted: boolean
 }
 
+/** Per-session timeout (ms) for best-effort main-stub restoration during detach/stop/teardown. */
+const MAIN_STUB_RESTORE_TIMEOUT_MS = 2_000
+
+/** Wait for `promise` or `ms`, whichever comes first. */
+async function settleWithin(promise: Promise<unknown>, ms: number): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    await Promise.race([
+      promise,
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, ms)
+        timer.unref?.()
+      }),
+    ])
+  } finally {
+    if (timer !== undefined) clearTimeout(timer)
+  }
+}
+
+// Main stubs are owned by the (globally unique) transport session id, so one session never sees or
+// restores another's stubs in a shared app process.
+async function restoreMainStubsBounded(
+  sessionId: string,
+  session: TransportSession,
+): Promise<void> {
+  await settleWithin(
+    session
+      .evaluate('main', MAIN_STUB_BODY, { op: 'clear', owner: sessionId })
+      .catch(() => undefined),
+    MAIN_STUB_RESTORE_TIMEOUT_MS,
+  )
+}
+
 // Capture state is created inside `createIpcPlugin`, keyed by the transport's globally-unique
 // session id. Each server receives a fresh plugin instance, so co-resident servers cannot share
 // config or capture flags. The main-process `__swIpc` state remains per app process; this map only
@@ -112,6 +154,11 @@ export function createIpcPlugin(): StagewrightPlugin {
   const pendingInstalls = new Map<string, PendingInstall>()
   const endingSessions = new Set<string>()
   let installSeq = 0
+  // Sessions with active (or in-flight) main-process module stubs; restored before detach/stop/teardown.
+  const mainStubSessions = new Map<string, TransportSession>()
+  // Sessions whose ending hook is running, so an in-flight `set` undoes itself.
+  const mainStubEndingSessions = new Set<string>()
+  const mainStubSetsInFlight = new Map<string, Set<Promise<unknown>>>()
   const sessionCleanup = createSessionCleanup(
     (sessionId) => {
       const pending = pendingInstalls.get(sessionId)
@@ -121,6 +168,8 @@ export function createIpcPlugin(): StagewrightPlugin {
       }
       endingSessions.delete(sessionId)
       captures.delete(sessionId)
+      mainStubSessions.delete(sessionId)
+      mainStubEndingSessions.delete(sessionId)
     },
     () => {
       for (const pending of pendingInstalls.values()) {
@@ -129,43 +178,74 @@ export function createIpcPlugin(): StagewrightPlugin {
       pendingInstalls.clear()
       endingSessions.clear()
       captures.clear()
+      mainStubSessions.clear()
+      mainStubEndingSessions.clear()
       config.reset()
     },
     {
       onSessionEnding: async (event) => {
-        endingSessions.add(event.sessionId)
-        try {
-          const pending = pendingInstalls.get(event.sessionId)
-          if (pending !== undefined) {
-            pending.aborted = true
-          }
-          if (event.ownsProcess) return
-          const capture = captures.get(event.sessionId)
-          let stopTarget: { session: TransportSession; owner: string } | undefined =
-            capture !== undefined ? { session: capture.session, owner: capture.owner } : undefined
-          if (stopTarget === undefined && pending !== undefined) {
-            // Wait for an in-flight install to settle so instrumentation is undone before disconnect.
-            const installed = await pending.promise
-            if (installed) {
-              stopTarget = { session: pending.session, owner: pending.owner }
-            }
-          }
-          if (stopTarget === undefined) return
-          // Restore ipcMain/webContents wrappers and clear stubs before disconnecting a non-owned
-          // (attached/injected) app so instrumentation does not outlive the session.
-          await stopTarget.session.evaluate('main', INSTRUMENT_BODY, {
-            op: 'stop',
-            owner: stopTarget.owner,
-          })
-          if (captures.get(event.sessionId)?.owner === stopTarget.owner) {
-            captures.delete(event.sessionId)
-          }
-        } finally {
-          endingSessions.delete(event.sessionId)
+        const results = await Promise.allSettled([
+          restoreCaptureOnEnding(event),
+          restoreMainStubsOnEnding(event),
+        ])
+        for (const result of results) {
+          if (result.status === 'rejected') throw result.reason
         }
       },
     },
   )
+
+  async function restoreCaptureOnEnding(event: PluginSessionEndingEvent): Promise<void> {
+    endingSessions.add(event.sessionId)
+    try {
+      const pending = pendingInstalls.get(event.sessionId)
+      if (pending !== undefined) {
+        pending.aborted = true
+      }
+      if (event.ownsProcess) return
+      const capture = captures.get(event.sessionId)
+      let stopTarget: { session: TransportSession; owner: string } | undefined =
+        capture !== undefined ? { session: capture.session, owner: capture.owner } : undefined
+      if (stopTarget === undefined && pending !== undefined) {
+        // Wait for an in-flight install to settle so instrumentation is undone before disconnect.
+        const installed = await pending.promise
+        if (installed) {
+          stopTarget = { session: pending.session, owner: pending.owner }
+        }
+      }
+      if (stopTarget === undefined) return
+      // Restore ipcMain/webContents wrappers and clear stubs before disconnecting a non-owned
+      // (attached/injected) app so instrumentation does not outlive the session.
+      await stopTarget.session.evaluate('main', INSTRUMENT_BODY, {
+        op: 'stop',
+        owner: stopTarget.owner,
+      })
+      if (captures.get(event.sessionId)?.owner === stopTarget.owner) {
+        captures.delete(event.sessionId)
+      }
+    } finally {
+      endingSessions.delete(event.sessionId)
+    }
+  }
+
+  async function restoreMainStubsOnEnding(event: PluginSessionEndingEvent): Promise<void> {
+    // A killed or stopped owned app takes its stubs with it, and an owned session cannot detach.
+    if (event.reason === 'force_kill' || event.ownsProcess) return
+    mainStubEndingSessions.add(event.sessionId)
+    try {
+      // A failed detach keeps the session live, so the ending flag must not outlive this hook.
+      await settleWithin(
+        Promise.allSettled([...(mainStubSetsInFlight.get(event.sessionId) ?? [])]),
+        MAIN_STUB_RESTORE_TIMEOUT_MS,
+      )
+      const session = mainStubSessions.get(event.sessionId)
+      if (session === undefined) return
+      mainStubSessions.delete(event.sessionId)
+      await restoreMainStubsBounded(event.sessionId, session)
+    } finally {
+      mainStubEndingSessions.delete(event.sessionId)
+    }
+  }
 
   /** The envelope meta a plugin tool threads into `makeSuccess` / `makePluginError`. */
   interface PluginMeta {
@@ -510,6 +590,263 @@ export function createIpcPlugin(): StagewrightPlugin {
     },
   })
 
+  const mainStubTool: AnyToolDefinition = defineTool({
+    name: 'main_stub',
+    title: 'Stub allowed main-process Electron APIs',
+    description: [
+      'Mock allowlisted main-process Electron APIs (shell, dialog, app, Notification) for the',
+      'session (stubs and calls are scoped to it), record their calls, and restore originals on action "clear" or session end',
+      '(electron_stop / electron_detach). Requires --allow-eval=main and supportsMainEval.',
+      'Actions: "set" (default; needs module + method, optional response or rejectWith, once),',
+      '"calls" (read recorded calls, optional module/method filter; redacts configured keys),',
+      '"clear" (restore matching or all stubs). Closed allowlist — other modules/methods are',
+      'rejected. Returns: { ok, ... }. Errors: ipc.EVAL_REQUIRED, ipc.MAIN_EVAL_UNSUPPORTED,',
+      'ipc.MAIN_STUB_NOT_ALLOWED, ipc.MAIN_STUB_FAILED, NOT_RUNNING, BAD_ARGUMENT.',
+    ].join(' '),
+    inputSchema: z
+      .object({
+        action: z
+          .enum(['set', 'calls', 'clear'])
+          .default('set')
+          .describe(
+            'Action: "set" (install stub, default), "calls" (read calls), or "clear" (restore).',
+          ),
+        module: z
+          .string()
+          .min(1)
+          .optional()
+          .describe('Allowlisted Electron module: shell, dialog, app, or Notification.'),
+        method: z
+          .string()
+          .min(1)
+          .optional()
+          .describe('Allowlisted method/property name on module (e.g. openExternal, getPath).'),
+        response: z.unknown().optional().describe('Canned return value for action "set".'),
+        rejectWith: z
+          .string()
+          .min(1)
+          .optional()
+          .describe(
+            'Error message to reject (async) or throw (sync) instead of returning response.',
+          ),
+        once: z
+          .boolean()
+          .optional()
+          .describe('Restore the original method automatically after the first invocation.'),
+        ...sessionIdField,
+      })
+      .strict(),
+    operationType: 'command',
+    handler: async (args, ctx) => {
+      const meta = { startedAt: ctx.startedAt, now: ctx.now }
+      const guard = requireMainEval(ctx, args.sessionId, meta)
+      if ('error' in guard) return guard.error
+
+      if (args.action === 'set') {
+        if (args.module === undefined || args.method === undefined) {
+          return makeError('BAD_ARGUMENT', {
+            ...meta,
+            message: 'ipc_main_stub with action "set" requires both module and method.',
+            details: { allowed: MAIN_STUB_ALLOWLIST },
+          })
+        }
+        if (args.rejectWith !== undefined && args.response !== undefined) {
+          return makeError('BAD_ARGUMENT', {
+            ...meta,
+            message: 'Specify either response or rejectWith, not both.',
+          })
+        }
+        if (!isAllowedMainStubTarget(args.module, args.method)) {
+          return makePluginError('ipc.MAIN_STUB_NOT_ALLOWED', {
+            ...meta,
+            message: `Main-process stub "${args.module}.${args.method}" is not in the closed allowlist.`,
+            details: {
+              module: args.module,
+              method: args.method,
+              allowed: MAIN_STUB_ALLOWLIST,
+            },
+          })
+        }
+        if (mainStubEndingSessions.has(guard.sessionId)) {
+          return makeError('NOT_RUNNING', {
+            ...meta,
+            message: `Session "${guard.sessionId}" is ending; cannot install a main-process stub.`,
+            details: { sessionId: guard.sessionId },
+          })
+        }
+        // Track the session BEFORE awaiting evaluate so a concurrent detach/stop/teardown
+        // queues restoration even if `set` is still in flight or times out mid-install.
+        const wasTracked = mainStubSessions.has(guard.sessionId)
+        mainStubSessions.set(guard.sessionId, guard.session)
+        const evaluation = guard.session.evaluate<unknown>('main', MAIN_STUB_BODY, {
+          op: 'set',
+          owner: guard.sessionId,
+          module: args.module,
+          method: args.method,
+          response: args.response,
+          hasReject: args.rejectWith !== undefined,
+          rejectWith: args.rejectWith,
+          once: args.once === true,
+          maxCalls: config.current.maxEvents,
+        })
+        const inFlight = mainStubSetsInFlight.get(guard.sessionId) ?? new Set<Promise<unknown>>()
+        mainStubSetsInFlight.set(guard.sessionId, inFlight)
+        inFlight.add(evaluation)
+        let rawRes: unknown
+        try {
+          rawRes = await evaluation
+        } finally {
+          inFlight.delete(evaluation)
+          if (inFlight.size === 0 && mainStubSetsInFlight.get(guard.sessionId) === inFlight) {
+            mainStubSetsInFlight.delete(guard.sessionId)
+          }
+        }
+        const res =
+          typeof rawRes === 'object' && rawRes !== null
+            ? (rawRes as { ok?: unknown; stubbed?: unknown; error?: unknown })
+            : undefined
+        if (res?.ok !== true) {
+          if (!wasTracked) mainStubSessions.delete(guard.sessionId)
+          return makePluginError('ipc.MAIN_STUB_FAILED', {
+            ...meta,
+            message:
+              typeof res?.error === 'string'
+                ? res.error
+                : `Failed to stub ${args.module}.${args.method}.`,
+            details: { module: args.module, method: args.method },
+          })
+        }
+        // If session teardown started while `set` was in flight, immediately undo the stub
+        // rather than leaving a detached app patched or retaining a dead session handle.
+        if (mainStubEndingSessions.has(guard.sessionId)) {
+          mainStubSessions.delete(guard.sessionId)
+          await restoreMainStubsBounded(guard.sessionId, guard.session)
+        }
+        return makeSuccess(
+          {
+            stubbed:
+              typeof res.stubbed === 'string' ? res.stubbed : `${args.module}.${args.method}`,
+            module: args.module,
+            method: args.method,
+            once: args.once === true,
+          },
+          meta,
+        )
+      }
+
+      if (args.response !== undefined || args.rejectWith !== undefined || args.once !== undefined) {
+        return makeError('BAD_ARGUMENT', {
+          ...meta,
+          message: `response, rejectWith, and once are only supported for action "set" (received action "${args.action}").`,
+        })
+      }
+
+      if (args.method !== undefined && args.module === undefined) {
+        return makeError('BAD_ARGUMENT', {
+          ...meta,
+          message: 'method requires module to be specified as well.',
+        })
+      }
+      if (args.module !== undefined) {
+        const valid =
+          args.method !== undefined
+            ? isAllowedMainStubTarget(args.module, args.method)
+            : isAllowedMainStubModule(args.module)
+        if (!valid) {
+          return makePluginError('ipc.MAIN_STUB_NOT_ALLOWED', {
+            ...meta,
+            message: `Main-process target "${args.module}${
+              args.method !== undefined ? `.${args.method}` : ''
+            }" is not in the closed allowlist.`,
+            details: {
+              module: args.module,
+              ...(args.method !== undefined ? { method: args.method } : {}),
+              allowed: MAIN_STUB_ALLOWLIST,
+            },
+          })
+        }
+      }
+
+      if (args.action === 'calls') {
+        const rawRes = await guard.session.evaluate<unknown>('main', MAIN_STUB_BODY, {
+          op: 'calls',
+          owner: guard.sessionId,
+          ...(args.module !== undefined ? { module: args.module } : {}),
+          ...(args.method !== undefined ? { method: args.method } : {}),
+        })
+        const res =
+          typeof rawRes === 'object' && rawRes !== null
+            ? (rawRes as {
+                ok?: unknown
+                calls?: unknown
+                activeStubs?: unknown
+                droppedCalls?: unknown
+                error?: unknown
+              })
+            : undefined
+        if (res?.ok !== true || !Array.isArray(res.calls)) {
+          return makePluginError('ipc.MAIN_STUB_FAILED', {
+            ...meta,
+            message:
+              typeof res?.error === 'string'
+                ? res.error
+                : 'Failed to read recorded main-process stub calls.',
+          })
+        }
+        const calls = redactMainStubCalls(res.calls as MainStubCall[], config.current.redact)
+        const activeStubs = Array.isArray(res.activeStubs) ? (res.activeStubs as string[]) : []
+        const droppedCalls = typeof res.droppedCalls === 'number' ? res.droppedCalls : 0
+        return makeSuccess(
+          {
+            count: calls.length,
+            calls,
+            active_stubs: activeStubs,
+            ...(droppedCalls > 0 ? { dropped_calls: droppedCalls } : {}),
+          },
+          meta,
+        )
+      }
+
+      const rawRes = await guard.session.evaluate<unknown>('main', MAIN_STUB_BODY, {
+        op: 'clear',
+        owner: guard.sessionId,
+        ...(args.module !== undefined ? { module: args.module } : {}),
+        ...(args.method !== undefined ? { method: args.method } : {}),
+      })
+      const res =
+        typeof rawRes === 'object' && rawRes !== null
+          ? (rawRes as {
+              ok?: unknown
+              restored?: unknown
+              failed?: unknown
+              activeStubs?: unknown
+              callsCleared?: unknown
+              error?: unknown
+            })
+          : undefined
+      if (res?.ok !== true) {
+        return makePluginError('ipc.MAIN_STUB_FAILED', {
+          ...meta,
+          message:
+            typeof res?.error === 'string' ? res.error : 'Failed to restore main-process stubs.',
+          ...(Array.isArray(res?.failed) ? { details: { failed: res.failed } } : {}),
+        })
+      }
+      const activeStubs = Array.isArray(res.activeStubs) ? (res.activeStubs as string[]) : []
+      if (activeStubs.length === 0) {
+        mainStubSessions.delete(guard.sessionId)
+      }
+      return makeSuccess(
+        {
+          restored: Array.isArray(res.restored) ? (res.restored as string[]) : [],
+          active_stubs: activeStubs,
+          calls_cleared: typeof res.callsCleared === 'number' ? res.callsCleared : 0,
+        },
+        meta,
+      )
+    },
+  })
+
   /**
    * The IPC plugin. Load with `--plugin @electron-stagewright/plugin-ipc --allow-eval=main` or
    * `createServer({ plugins: [ipcPlugin], allowEval: { main: true, renderer: false } })`.
@@ -552,15 +889,32 @@ export function createIpcPlugin(): StagewrightPlugin {
         retryable: false,
         hint: 'The channel had no handler, the handler threw, or it timed out.',
       },
+      MAIN_STUB_NOT_ALLOWED: {
+        http: 403,
+        retryable: false,
+        hint: 'Only methods in the closed allowlist (shell, dialog, app, Notification) may be stubbed.',
+      },
+      MAIN_STUB_FAILED: {
+        http: 422,
+        retryable: false,
+        hint: 'The main-process module or method could not be stubbed or restored.',
+      },
     },
-    tools: [captureStartTool, capturedTool, captureStopTool, invokeTool, stubTool],
+    tools: [captureStartTool, capturedTool, captureStopTool, invokeTool, stubTool, mainStubTool],
     setup: (raw, context) => {
       config.set(raw as IpcConfig)
       sessionCleanup.setup(context)
     },
     teardown: async () => {
-      // Non-owned sessions are restored via onSessionEnding before disconnect; teardown is the
-      // final per-server backstop for clearing local capture state and config.
+      // Non-owned sessions are restored via onSessionEnding before disconnect; restore any main
+      // stubs still tracked (teardown without an ending notification) before clearing local state.
+      const remaining = [...mainStubSessions.entries()]
+      mainStubSessions.clear()
+      if (remaining.length > 0) {
+        await Promise.allSettled(
+          remaining.map(([sessionId, session]) => restoreMainStubsBounded(sessionId, session)),
+        )
+      }
       sessionCleanup.teardown()
     },
   }
@@ -588,3 +942,11 @@ export default ipcPlugin
 
 export { INSTRUMENT_BODY, filterEvents, redactEvents } from './instrument.js'
 export type { IpcEvent, IpcOp } from './instrument.js'
+export {
+  MAIN_STUB_ALLOWLIST,
+  MAIN_STUB_BODY,
+  isAllowedMainStubModule,
+  isAllowedMainStubTarget,
+  redactMainStubCalls,
+} from './main-stub.js'
+export type { MainStubCall, MainStubMethod, MainStubModule, MainStubOp } from './main-stub.js'

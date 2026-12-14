@@ -55,9 +55,23 @@ The loader namespaces each tool under the plugin name `ipc`:
 - **`ipc_stub`** `{ channel, response, sessionId? }` — make a captured channel's handler return
   `response` instead of running the app's handler, for the duration of the capture. The channel must
   be in the active allowlist; cleared when `ipc_capture_stop` restores the originals.
+- **`ipc_main_stub`** `{ action?, module?, method?, response?, rejectWith?, once?, sessionId? }` —
+  stub an allowlisted Electron main-process API for the session, record every invocation, and
+  restore the original descriptor on `action: "clear"` or automatically before `electron_stop`,
+  `electron_detach`, or server close (a stopped launched app simply exits with its stubs). Stubs and recorded calls are scoped to the calling session; a
+  stub another hook has since wrapped turns inert instead of unwinding that hook. Allowed modules and methods (closed allowlist):
+  - `shell`: `openExternal`, `openPath`, `showItemInFolder`, `beep`, `trashItem`
+  - `dialog`: `showOpenDialog`, `showOpenDialogSync`, `showSaveDialog`, `showSaveDialogSync`,
+    `showMessageBox`, `showMessageBoxSync`, `showErrorBox`
+  - `app`: `getPath`, `getVersion`, `getName`, `isPackaged`, `getLocale`
+  - `Notification`: `isSupported`, `show`
+    `action` defaults to `"set"` (install stub); use `"calls"` to read recorded calls (with `redact`
+    keys applied) and `"clear"` to restore matching or all stubs. Pass `rejectWith` to reject (async)
+    or throw (sync) instead of returning `response`, and `once: true` to restore after one call.
 
 Error codes: `ipc.EVAL_REQUIRED`, `ipc.MAIN_EVAL_UNSUPPORTED`, `ipc.ALREADY_CAPTURING`,
-`ipc.NOT_CAPTURING`, `ipc.CHANNEL_NOT_ALLOWED`, `ipc.INVOKE_FAILED`.
+`ipc.NOT_CAPTURING`, `ipc.CHANNEL_NOT_ALLOWED`, `ipc.INVOKE_FAILED`, `ipc.MAIN_STUB_NOT_ALLOWED`,
+`ipc.MAIN_STUB_FAILED`.
 
 ## Config
 

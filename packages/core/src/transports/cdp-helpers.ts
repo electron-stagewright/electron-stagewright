@@ -164,6 +164,8 @@ export interface ProcessControl {
   /** Called once the session no longer owns the process. */
   readonly release?: () => void
   readonly waitForExit?: (timeoutMs: number) => Promise<boolean>
+  /** Switches the transport added to a process it launched. */
+  readonly launchSwitches?: readonly string[]
 }
 
 export function formatLoopbackHostForHttp(host: string): string {

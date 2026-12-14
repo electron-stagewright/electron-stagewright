@@ -112,6 +112,96 @@ describe('ipc plugin smoke (real Electron)', () => {
   )
 
   it.skipIf(!RUN_E2E)(
+    'delivers a deep link via electron_open_url and stubs shell.openExternal via ipc_main_stub',
+    async () => {
+      const server = await createServer({
+        toolProfile: 'testing',
+        plugins: [ipcPlugin],
+        allowEval: { main: true, renderer: false },
+      })
+      closers.push(() => server.close())
+
+      const launched = (await server.dispatcher.dispatch('electron_launch', {
+        main: FIXTURE_MAIN,
+      })) as { ok: boolean; session_id?: string; _meta?: { session_id?: string } }
+      expect(launched.ok).toBe(true)
+      const sessionId = launched.session_id ?? launched._meta?.session_id
+      if (typeof sessionId !== 'string') throw new Error('launch returned no session id')
+
+      // 1) Deep link delivery updates the renderer DOM without ad hoc eval.
+      expect(
+        await server.dispatcher.dispatch('electron_open_url', {
+          sessionId,
+          url: 'stagewright-test://open/item/42',
+          mode: 'event',
+          skipProtocolCheck: true,
+        }),
+      ).toMatchObject({
+        ok: true,
+        handled: true,
+        mode: 'event',
+        scheme: 'stagewright-test',
+      })
+
+      expect(
+        await server.dispatcher.dispatch('electron_expect_text', {
+          sessionId,
+          selector: '#deep-link',
+          equals: 'stagewright-test://open/item/42',
+          timeoutMs: 5000,
+        }),
+      ).toMatchObject({ ok: true })
+
+      // 2) Stub shell.openExternal so no real browser opens, record the call, then clear.
+      expect(
+        await server.dispatcher.dispatch('ipc_main_stub', {
+          sessionId,
+          module: 'shell',
+          method: 'openExternal',
+          response: null,
+        }),
+      ).toMatchObject({ ok: true, stubbed: 'shell.openExternal' })
+
+      expect(
+        await server.dispatcher.dispatch('ipc_invoke', {
+          sessionId,
+          channel: 'open-external',
+          args: ['https://example.com/no-browser'],
+        }),
+      ).toMatchObject({ ok: true, result: { opened: 'https://example.com/no-browser' } })
+
+      expect(
+        await server.dispatcher.dispatch('ipc_main_stub', {
+          sessionId,
+          action: 'calls',
+          module: 'shell',
+          method: 'openExternal',
+        }),
+      ).toMatchObject({
+        ok: true,
+        count: 1,
+        calls: [
+          {
+            module: 'shell',
+            method: 'openExternal',
+            args: ['https://example.com/no-browser'],
+          },
+        ],
+      })
+
+      expect(
+        await server.dispatcher.dispatch('ipc_main_stub', {
+          sessionId,
+          action: 'clear',
+        }),
+      ).toMatchObject({ ok: true, restored: ['shell.openExternal'], active_stubs: [] })
+
+      expect((await server.dispatcher.dispatch('electron_stop', { sessionId })).ok).toBe(true)
+    },
+    60_000,
+  )
+
+  it.skipIf(!RUN_E2E)(
     'restores ipcMain handlers and clears stubs when detaching an injected app',
     async () => {
       const proc = await spawnReadyFixture()

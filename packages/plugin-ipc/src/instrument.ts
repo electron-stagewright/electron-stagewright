@@ -301,7 +301,7 @@ export function filterEvents(events: readonly IpcEvent[], channel?: string): Ipc
 }
 
 /** Recursively replace any property whose key is in `keys` with `'[redacted]'`. */
-function redactValue(value: unknown, keys: ReadonlySet<string>): unknown {
+export function redactValue(value: unknown, keys: ReadonlySet<string>): unknown {
   if (Array.isArray(value)) return value.map((item) => redactValue(item, keys))
   if (value !== null && typeof value === 'object') {
     const out: Record<string, unknown> = {}

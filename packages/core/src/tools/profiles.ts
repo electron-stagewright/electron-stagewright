@@ -63,6 +63,7 @@ export const ESSENTIAL_CORE_TOOL_NAMES = [
 export const TESTING_CORE_TOOL_NAMES = [
   ...ESSENTIAL_CORE_TOOL_NAMES,
   'electron_set_window_size',
+  'electron_open_url',
   'electron_surfaces_list',
   'electron_switch_surface',
   'electron_hover',
@@ -86,6 +87,7 @@ export const DEBUG_CORE_TOOL_NAMES = [
   'electron_doctor',
   'electron_inject',
   'electron_set_window_size',
+  'electron_open_url',
   'electron_surfaces_list',
   'electron_switch_surface',
   'electron_discover_running',

@@ -80,6 +80,11 @@ export interface TransportSession {
   readonly transport: TransportId
   /** True when this session launched and owns the Electron process; false for attach/inject. */
   readonly ownsProcess: boolean
+  /**
+   * Switches the transport itself added to a launched process (never caller args), so a second
+   * instance can be spawned the same way. Absent for attach/inject.
+   */
+  readonly launchSwitches?: readonly string[] | undefined
 
   /** Evaluate a JavaScript body in the main process or a renderer. */
   evaluate<T = unknown>(target: 'main' | 'renderer', body: string, arg?: unknown): Promise<T>

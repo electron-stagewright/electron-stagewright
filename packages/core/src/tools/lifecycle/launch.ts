@@ -590,6 +590,16 @@ export function makeLaunchTool(deps: LaunchToolDeps = {}): AnyToolDefinition {
               refreshedWindows = await refreshWindowsBounded(session, ctx.signal)
             }
           },
+          {
+            ...(executablePath !== undefined ? { executablePath } : {}),
+            ...(main !== undefined ? { appPath: main } : {}),
+            ...(args.args !== undefined ? { args: args.args } : {}),
+            ...(args.env !== undefined ? { env: args.env } : {}),
+            ...(args.cwd !== undefined ? { cwd: args.cwd } : {}),
+            ...(session.launchSwitches !== undefined && session.launchSwitches.length > 0
+              ? { transportArgs: session.launchSwitches }
+              : {}),
+          },
         )
 
         const sessionMeta = { ...meta, session_id: managed.id }
