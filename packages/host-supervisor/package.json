@@ -54,6 +54,6 @@
     "access": "public"
   },
   "devDependencies": {
-    "electron": "^42.11.10"
+    "electron": "^45.7.0"
   }
 }

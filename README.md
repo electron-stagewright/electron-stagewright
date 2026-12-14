@@ -55,7 +55,7 @@ runs `doctor`, and writes the config for `claude-code`, `cursor`, `codex`, `vsco
 `claude-desktop`:
 
 ```bash
-pnpm add --save-dev --save-exact @electron-stagewright/core@0.11.0 playwright@1.63.0
+pnpm add --save-dev --save-exact @electron-stagewright/core@0.11.0 playwright@1.66.0
 pnpm exec electron-stagewright init --client claude-code --app-root "$PWD" --write
 ```
 
@@ -63,7 +63,7 @@ pnpm exec electron-stagewright init --client claude-code --app-root "$PWD" --wri
 >
 > ```bash
 > npx -y --prefix ~/ --package @electron-stagewright/core@0.11.0 \
->   --package playwright@1.63.0 --package electron@42.11.10 \
+>   --package playwright@1.66.0 --package electron@45.7.0 \
 >   electron-stagewright init --client claude-code --app-root "$PWD" --write
 > ```
 
@@ -92,12 +92,12 @@ If you prefer explicit steps instead of `init`:
 
 ```bash
 npx -y --prefix ~/ --package @electron-stagewright/core@0.11.0 \
-  --package playwright@1.63.0 --package electron@42.11.10 install-electron
+  --package playwright@1.66.0 --package electron@45.7.0 install-electron
 npx -y --prefix ~/ --package @electron-stagewright/core@0.11.0 \
-  --package playwright@1.63.0 --package electron@42.11.10 electron-stagewright doctor --json
+  --package playwright@1.66.0 --package electron@45.7.0 electron-stagewright doctor --json
 claude mcp add electron-stagewright -- \
   npx -y --prefix ~/ --package @electron-stagewright/core@0.11.0 \
-  --package playwright@1.63.0 --package electron@42.11.10 \
+  --package playwright@1.66.0 --package electron@45.7.0 \
   electron-stagewright --tool-profile essential --app-root "$PWD"
 ```
 
@@ -148,9 +148,9 @@ Shared project `.mcp.json` shape:
         "--package",
         "@electron-stagewright/core@0.11.0",
         "--package",
-        "playwright@1.63.0",
+        "playwright@1.66.0",
         "--package",
-        "electron@42.11.10",
+        "electron@45.7.0",
         "electron-stagewright",
         "--tool-profile",
         "essential"

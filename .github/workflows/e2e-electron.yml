@@ -8,9 +8,10 @@
 # smoke launching a non-existent binary, surfacing as ~20 opaque LAUNCH_TIMEOUTs.
 #
 # Mitigations:
-# - When the binary is absent we install it deterministically from the official
-#   GitHub release (download + unzip + write path.txt) instead of trusting
-#   install.js. ~/.cache/electron caches that release zip across runs.
+# - When the binary is absent or its dist/version disagrees we install it deterministically
+#   from the official GitHub release (download + SHA-256 verification against SHASUMS256.txt
+#   + atomic cache write + unzip + write path.txt) via scripts/ensure-linux-electron-binary.mjs
+#   instead of trusting install.js. ~/.cache/electron caches the verified release zip across runs.
 # - A hard gate then re-requires electron: if path.txt is still absent the job
 #   fails loudly at this step instead of degrading into opaque LAUNCH_TIMEOUTs
 #   across every smoke.
@@ -68,38 +69,12 @@ jobs:
 
       - run: pnpm install --frozen-lockfile
 
-      # require('electron') throws when the package's path.txt is absent, so it doubles as the
-      # binary-presence probe. When absent we install the binary directly rather than via the
-      # unreliable packaged install.js (see the header comment).
+      # Verify the extracted binary and dist/version; download with SHA-256 verification and
+      # atomic cache write when absent instead of trusting Electron's postinstall script.
       - name: Ensure the Electron binary is present
-        shell: bash
         env:
           ELECTRON_VERSION: ${{ steps.electron.outputs.version }}
-        run: |
-          electron_dir="$(node -p "require('path').dirname(require.resolve('electron/package.json'))")"
-          if node -e "require('electron')" 2>/dev/null; then
-            echo "Electron binary already present."
-          else
-            # This job runs only on ubuntu, so the artifact is the linux-x64 build and the in-dist
-            # executable that path.txt must point at is named "electron".
-            zip="electron-v${ELECTRON_VERSION}-linux-x64.zip"
-            cache_zip="${HOME}/.cache/electron/${zip}"
-            echo "Electron binary missing — installing ${zip} directly from the official release."
-            if [ ! -s "${cache_zip}" ]; then
-              mkdir -p "${HOME}/.cache/electron"
-              curl -fsSL --retry 3 --retry-all-errors \
-                "https://github.com/electron/electron/releases/download/v${ELECTRON_VERSION}/${zip}" \
-                -o "${cache_zip}"
-            fi
-            rm -rf "${electron_dir}/dist" "${electron_dir}/path.txt"
-            mkdir -p "${electron_dir}/dist"
-            unzip -q "${cache_zip}" -d "${electron_dir}/dist"
-            printf 'electron' > "${electron_dir}/path.txt"
-          fi
-          # Hard gate: re-require electron (unsuppressed) so a genuine install failure fails loudly
-          # here with a clear error rather than as opaque LAUNCH_TIMEOUTs across every smoke below.
-          node -e "console.log('Electron resolved to:', require('electron'))"
-        working-directory: packages/core
+        run: node scripts/ensure-linux-electron-binary.mjs ensure --version "${ELECTRON_VERSION}"
 
       - name: Prepare native addon fixture inputs
         run: node scripts/prepare-native-addon-fixture.mjs >> "$GITHUB_ENV"
@@ -280,30 +255,9 @@ jobs:
       - run: pnpm install --frozen-lockfile
 
       - name: Ensure the Electron binary is present
-        shell: bash
         env:
           ELECTRON_VERSION: ${{ steps.electron.outputs.version }}
-        run: |
-          electron_dir="$(node -p "require('path').dirname(require.resolve('electron/package.json'))")"
-          if node -e "require('electron')" 2>/dev/null; then
-            echo "Electron binary already present."
-          else
-            zip="electron-v${ELECTRON_VERSION}-linux-x64.zip"
-            cache_zip="${HOME}/.cache/electron/${zip}"
-            echo "Electron binary missing — installing ${zip} directly from the official release."
-            if [ ! -s "${cache_zip}" ]; then
-              mkdir -p "${HOME}/.cache/electron"
-              curl -fsSL --retry 3 --retry-all-errors \
-                "https://github.com/electron/electron/releases/download/v${ELECTRON_VERSION}/${zip}" \
-                -o "${cache_zip}"
-            fi
-            rm -rf "${electron_dir}/dist" "${electron_dir}/path.txt"
-            mkdir -p "${electron_dir}/dist"
-            unzip -q "${cache_zip}" -d "${electron_dir}/dist"
-            printf 'electron' > "${electron_dir}/path.txt"
-          fi
-          node -e "console.log('Electron resolved to:', require('electron'))"
-        working-directory: packages/core
+        run: node scripts/ensure-linux-electron-binary.mjs ensure --version "${ELECTRON_VERSION}"
 
       - run: pnpm build
 
@@ -322,3 +276,140 @@ jobs:
           path: output/benchmark.json
           if-no-files-found: warn
           retention-days: 14
+
+  # Verify the three Electron lines maintained upstream (43, 44, 45) against the focused
+  # real-Electron smoke suite covering Playwright launch, snapshot/refs, assertions, eval,
+  # CDP attach, Node inspector inject, surface targeting, utilityProcess, and origin migration.
+  # macOS and Windows stay on the lockfile's latest stable (45.x) to keep runner cost bounded.
+  e2e-electron-matrix:
+    name: Real-Electron compatibility (ubuntu, Electron ${{ matrix.electron }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        electron: [43, 44, 45]
+    env:
+      ELECTRON_DISABLE_SANDBOX: '1'
+      ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+    steps:
+      - uses: actions/checkout@v6
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version-file: .nvmrc
+          check-latest: true
+          cache: pnpm
+
+      - run: pnpm install --frozen-lockfile
+
+      - name: Install Electron ${{ matrix.electron }}.x across workspace packages
+        env:
+          ELECTRON_LINE: ${{ matrix.electron }}
+        run: |
+          pnpm \
+            --filter @electron-stagewright/core \
+            --filter @electron-stagewright/host-supervisor \
+            --filter @electron-stagewright/origin-migration \
+            --filter @electron-stagewright/demo \
+            add -D "electron@${ELECTRON_LINE}"
+
+      - name: Resolve and verify installed Electron version
+        id: electron
+        env:
+          ELECTRON_LINE: ${{ matrix.electron }}
+        run: |
+          version="$(node scripts/ensure-linux-electron-binary.mjs verify-workspace --line "${ELECTRON_LINE}")"
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+          echo "Resolved Electron ${ELECTRON_LINE}.x -> ${version}"
+
+      - name: Cache the Electron release zip
+        uses: actions/cache@v5
+        with:
+          path: ~/.cache/electron
+          key: electron-binary-${{ runner.os }}-${{ steps.electron.outputs.version }}
+
+      - name: Ensure the Electron binary is present
+        env:
+          ELECTRON_VERSION: ${{ steps.electron.outputs.version }}
+        run: node scripts/ensure-linux-electron-binary.mjs ensure --version "${ELECTRON_VERSION}"
+
+      - run: pnpm build
+
+      - name: Run focused real-Electron compatibility smokes under Xvfb
+        id: compat_tests
+        run: xvfb-run --auto-servernum pnpm test:real:compat
+        env:
+          STAGEWRIGHT_E2E: '1'
+
+      - name: Preserve compatibility execution inventory
+        if: always() && (steps.compat_tests.outcome == 'success' || hashFiles('output/real-electron-compat/results.json') != '')
+        uses: actions/upload-artifact@v7
+        with:
+          name: real-electron-compat-${{ matrix.electron }}-${{ github.sha }}-${{ github.run_attempt }}
+          path: output/real-electron-compat/results.json
+          if-no-files-found: error
+
+  # Non-blocking early warning for the next Electron prerelease channel (electron@beta).
+  # Catches upstream changes to utilityProcess, inspector evaluation, or CDP behavior before stable release.
+  e2e-electron-beta:
+    name: Real-Electron beta watch (ubuntu, electron@beta)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    continue-on-error: true
+    env:
+      ELECTRON_DISABLE_SANDBOX: '1'
+      ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+    steps:
+      - uses: actions/checkout@v6
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version-file: .nvmrc
+          check-latest: true
+          cache: pnpm
+
+      - run: pnpm install --frozen-lockfile
+
+      - name: Install electron@beta across workspace packages
+        run: |
+          pnpm \
+            --filter @electron-stagewright/core \
+            --filter @electron-stagewright/host-supervisor \
+            --filter @electron-stagewright/origin-migration \
+            --filter @electron-stagewright/demo \
+            add -D electron@beta
+
+      - name: Resolve and verify installed Electron beta version
+        id: electron
+        run: |
+          version="$(node scripts/ensure-linux-electron-binary.mjs verify-workspace)"
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+          echo "Resolved electron@beta -> ${version}"
+
+      - name: Cache the Electron release zip
+        uses: actions/cache@v5
+        with:
+          path: ~/.cache/electron
+          key: electron-binary-${{ runner.os }}-${{ steps.electron.outputs.version }}
+
+      - name: Ensure the Electron binary is present
+        env:
+          ELECTRON_VERSION: ${{ steps.electron.outputs.version }}
+        run: node scripts/ensure-linux-electron-binary.mjs ensure --version "${ELECTRON_VERSION}"
+
+      - run: pnpm build
+
+      - name: Run focused real-Electron compatibility smokes under Xvfb
+        id: compat_tests
+        run: xvfb-run --auto-servernum pnpm test:real:compat
+        env:
+          STAGEWRIGHT_E2E: '1'
+
+      - name: Preserve beta execution inventory
+        if: always() && (steps.compat_tests.outcome == 'success' || hashFiles('output/real-electron-compat/results.json') != '')
+        uses: actions/upload-artifact@v7
+        with:
+          name: real-electron-beta-${{ github.sha }}-${{ github.run_attempt }}
+          path: output/real-electron-compat/results.json
+          if-no-files-found: warn

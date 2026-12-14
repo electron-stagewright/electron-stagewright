@@ -15,16 +15,33 @@ verified” means a required hosted job launches Electron and drives the complet
 The package requires Node 26.13.1 or newer. CI runs the newest Node 26 release; newer lines may work
 but are not yet part of the maintained matrix.
 
+### Electron version support
+
+Electron maintains its latest three major release lines (currently **43**, **44**, and **45**).
+Lines that Electron no longer maintains (**42 and earlier**) are unsupported: they no longer receive
+Chromium security patches, and Electron Stagewright does not accept regressions specific to them.
+
+| Electron line         | Support status | Hosted CI coverage                                                                                |
+| --------------------- | -------------- | ------------------------------------------------------------------------------------------------- |
+| `45` (latest stable)  | Supported      | Full real-Electron suite on Ubuntu, macOS, and Windows, plus compatibility matrix on Ubuntu.      |
+| `44` (maintained)     | Supported      | Real-Electron compatibility smoke suite on Ubuntu (Xvfb).                                         |
+| `43` (maintained)     | Supported      | Real-Electron compatibility smoke suite on Ubuntu (Xvfb).                                         |
+| `46` (`beta` channel) | Preview watch  | Non-blocking (`continue-on-error`) real-Electron compatibility smoke suite on Ubuntu (Xvfb).      |
+| `42` and earlier      | Unsupported    | None. End-of-life upstream; regressions specific to unmaintained Electron lines are not accepted. |
+
 ### Source resolution (not a qualification claim)
 
-Source-resolved Electron: `42.11.10`; Playwright: `1.63.0`.
+Source-resolved Electron: `45.7.0`; Playwright: `1.66.0`.
 
 These exact development versions come from the `packages/core` importer in the frozen lockfile.
 A unit consistency test checks only this source-resolution field. Installation or source checking
 does not promote a combination to real-runtime verified compatibility.
 
-The install commands in the README and guides pin this same pair (`electron@42.11.10`,
-`playwright@1.63.0`), so a documented install uses the versions the real-Electron CI jobs run.
+The install commands in the README and guides pin this same pair (`electron@45.7.0`,
+`playwright@1.66.0`), so a documented install uses the versions the real-Electron CI jobs run.
+Playwright `1.66` requires Electron 32 or newer; projects pinned to an older Electron major must
+stay on a compatible Playwright release (note that Playwright `< 1.64.1` can miss startup windows
+that have not navigated yet).
 
 ### Qualified compatibility evidence
 
@@ -32,9 +49,9 @@ The install commands in the README and guides pin this same pair (`electron@42.1
   Electron 42 / Playwright 1.61
 - Last qualified SHA and hosted run: **not recorded in the previous guide**. The source SHA above
   identifies the historical wording, not a recovered exact-head qualification certificate
-- Qualified review head: `fbb7e6af10de50e07bd1741b281e4573615ffc36` (PR #86),
-  Electron 42.11.10 / Playwright 1.63.0. Hosted checkout
-  `8a10fa13e4b57846e60a6333b340ceed9fed7291` has the same tree
+- Historical qualified review head (now-unsupported Electron 42 line):
+  `fbb7e6af10de50e07bd1741b281e4573615ffc36` (PR #86), Electron 42.11.10 / Playwright 1.63.0.
+  Hosted checkout `8a10fa13e4b57846e60a6333b340ceed9fed7291` has the same tree
   `e34dccac316ff807b971601b31c8c678dee4a49f` as that head.
 - [Real-Electron run 37556388351](https://github.com/electron-stagewright/electron-stagewright/actions/runs/37556388351)
   passed: Linux/macOS each executed 34 scenarios; Windows executed 33 and explicitly skipped
@@ -42,14 +59,15 @@ The install commands in the README and guides pin this same pair (`electron@42.1
   matrix passed vanilla, React, Vue and Angular with 10 MCP round-trips each.
 - [CI run 37556388404](https://github.com/electron-stagewright/electron-stagewright/actions/runs/37556388404)
   and [docs run 37556388443](https://github.com/electron-stagewright/electron-stagewright/actions/runs/37556388443)
-  also passed. These results certify that review tree, not every later edit, sibling-PR
-  combination, or release. PR #86 was subsequently merged.
+  also passed. These results certify that historical review tree, not every later edit,
+  sibling-PR combination, or release. PR #86 was subsequently merged.
 
-For a new tree, qualification remains pending until its own required Ubuntu/macOS/Windows
-real-Electron results, packed-CLI evidence and four-framework real-MCP result are recorded.
-Every reviewed scenario, including native-addon recovery, must execute on all three platforms; the
-runner rejects a skip on any of them. No successful unit result, fixture build or peer-range
-declaration replaces those checks.
+For the Electron 45.7.0 / Playwright 1.66.0 tree (and any later tree), qualification remains pending until
+its own required Ubuntu/macOS/Windows real-Electron results, Electron 43/44/45 compatibility
+matrix results, packed-CLI evidence and four-framework real-MCP result are recorded. Every reviewed
+scenario, including native-addon recovery, must execute on all three platforms; the runner rejects a
+skip on any of them. No successful unit result, fixture build or peer-range declaration replaces
+those checks.
 
 Published peer ranges declare `electron >= 32.0.0` alongside `playwright >= 1.49.0`, but those
 ranges are not a claim that every Electron/Playwright pair has been exercised. Starting with

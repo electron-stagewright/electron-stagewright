@@ -59,7 +59,7 @@ Load the repository directly as a plugin in Claude Code:
 ```sh
 # Prime Electron once outside MCP stdio so first launch does not print download progress to stdout:
 npx -y --prefix ~/ --package @electron-stagewright/core@0.11.0 \
-  --package playwright@1.63.0 --package electron@42.11.10 install-electron
+  --package playwright@1.66.0 --package electron@45.7.0 install-electron
 
 # Run Claude Code with the plugin manifest and all four bundled skills:
 claude --plugin-dir /absolute/path/to/electron-stagewright
@@ -88,9 +88,9 @@ and gives `--app-root` a stable security boundary.
 
   ```sh
   cd /absolute/path/to/your-electron-app
-  pnpm add --save-dev --save-exact @electron-stagewright/core@0.11.0 playwright@1.63.0
+  pnpm add --save-dev --save-exact @electron-stagewright/core@0.11.0 playwright@1.66.0
   # Only when the project does not already pin a compatible Electron:
-  pnpm add --save-dev --save-exact electron@42.11.10
+  pnpm add --save-dev --save-exact electron@45.7.0
   # Electron fetches its binary on first use; download it now, outside any MCP session:
   pnpm exec install-electron
   pnpm exec electron-stagewright doctor --json --app-root "$PWD"
@@ -134,9 +134,9 @@ and gives `--app-root` a stable security boundary.
       "--package",
       "@electron-stagewright/core@0.11.0",
       "--package",
-      "playwright@1.63.0",
+      "playwright@1.66.0",
       "--package",
-      "electron@42.11.10",
+      "electron@45.7.0",
       "electron-stagewright",
       "--tool-profile",
       "essential",
@@ -162,9 +162,9 @@ and gives `--app-root` a stable security boundary.
       "--package",
       "@electron-stagewright/core@0.11.0",
       "--package",
-      "playwright@1.63.0",
+      "playwright@1.66.0",
       "--package",
-      "electron@42.11.10",
+      "electron@45.7.0",
       "electron-stagewright",
       "--tool-profile",
       "essential",
@@ -179,9 +179,9 @@ and gives `--app-root` a stable security boundary.
 
   ```sh
   npx -y --prefix ~/ --package @electron-stagewright/core@0.11.0 \
-    --package playwright@1.63.0 --package electron@42.11.10 install-electron
+    --package playwright@1.66.0 --package electron@45.7.0 install-electron
   npx -y --prefix ~/ --package @electron-stagewright/core@0.11.0 \
-    --package playwright@1.63.0 --package electron@42.11.10 \
+    --package playwright@1.66.0 --package electron@45.7.0 \
     electron-stagewright doctor --json \
     --app-root /absolute/path/to/your-electron-app
   ```
@@ -206,7 +206,7 @@ and gives `--app-root` a stable security boundary.
 
   ```sh
   pnpm add --global --save-exact @electron-stagewright/core@0.11.0 \
-    playwright@1.63.0 electron@42.11.10
+    playwright@1.66.0 electron@45.7.0
   install-electron
   ```
 
@@ -253,7 +253,7 @@ picked above:
 ```sh
 claude mcp add electron-stagewright -- \
   npx -y --prefix ~/ --package @electron-stagewright/core@0.11.0 \
-  --package playwright@1.63.0 --package electron@42.11.10 \
+  --package playwright@1.66.0 --package electron@45.7.0 \
   electron-stagewright --tool-profile essential
 ```
 
@@ -269,7 +269,7 @@ Run the terminal bootstrap above first, then register the server with `codex mcp
 ```sh
 codex mcp add electron-stagewright -- \
   npx -y --prefix ~/ --package @electron-stagewright/core@0.11.0 \
-  --package playwright@1.63.0 --package electron@42.11.10 \
+  --package playwright@1.66.0 --package electron@45.7.0 \
   electron-stagewright --tool-profile essential
 ```
 
@@ -283,8 +283,8 @@ args = [
   "-y",
   "--prefix", "~/",
   "--package", "@electron-stagewright/core@0.11.0",
-  "--package", "playwright@1.63.0",
-  "--package", "electron@42.11.10",
+  "--package", "playwright@1.66.0",
+  "--package", "electron@45.7.0",
   "electron-stagewright",
   "--tool-profile", "essential",
 ]
@@ -363,9 +363,9 @@ VS Code reads `.vscode/mcp.json` in the workspace. Its top-level key is `servers
         "--package",
         "@electron-stagewright/core@0.11.0",
         "--package",
-        "playwright@1.63.0",
+        "playwright@1.66.0",
         "--package",
-        "electron@42.11.10",
+        "electron@45.7.0",
         "electron-stagewright",
         "--tool-profile",
         "essential"
@@ -398,9 +398,9 @@ one array:
         "--package",
         "@electron-stagewright/core@0.11.0",
         "--package",
-        "playwright@1.63.0",
+        "playwright@1.66.0",
         "--package",
-        "electron@42.11.10",
+        "electron@45.7.0",
         "electron-stagewright",
         "--tool-profile",
         "essential"
@@ -496,9 +496,9 @@ With `npx`, server flags follow the `electron-stagewright` bin name:
     "--package",
     "@electron-stagewright/core@0.11.0",
     "--package",
-    "playwright@1.63.0",
+    "playwright@1.66.0",
     "--package",
-    "electron@42.11.10",
+    "electron@45.7.0",
     "electron-stagewright",
     "--tool-profile",
     "essential",

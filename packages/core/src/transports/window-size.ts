@@ -94,10 +94,39 @@ ${MAIN_RESIZE_BODY}
 export const RENDERER_RESIZE_BODY = `
 ${SETTLE_FN}
 const { width, height, content } = arg.request;
-const frame = (globalThis.__stagewrightWindowFrame ??= [
-  outerWidth - innerWidth,
-  outerHeight - innerHeight,
-]);
+if (globalThis.__stagewrightWindowFrame === undefined) {
+  const layoutReady = () =>
+    outerWidth > 0 &&
+    outerHeight > 0 &&
+    innerWidth > 0 &&
+    innerHeight > 0 &&
+    outerWidth >= innerWidth &&
+    outerHeight >= innerHeight &&
+    (typeof document === 'undefined' || document.readyState === 'complete');
+  const layoutStart = Date.now();
+  while (!layoutReady() && Date.now() - layoutStart < 500) {
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  // On Linux/Xvfb, GTK menu-bar chrome can report outerHeight === innerHeight briefly after boot.
+  const chromeStart = Date.now();
+  while (
+    layoutReady() &&
+    outerWidth === innerWidth &&
+    outerHeight === innerHeight &&
+    Date.now() - chromeStart < 250
+  ) {
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+}
+const measuredFrame = [
+  Math.max(0, outerWidth - innerWidth),
+  Math.max(0, outerHeight - innerHeight),
+];
+const frame =
+  globalThis.__stagewrightWindowFrame ??
+  (outerWidth > 0 && outerHeight > 0 && innerWidth > 0 && innerHeight > 0
+    ? (globalThis.__stagewrightWindowFrame = measuredFrame)
+    : measuredFrame);
 const read = () =>
   content ? [innerWidth, innerHeight] : [innerWidth + frame[0], innerHeight + frame[1]];
 const before = read();

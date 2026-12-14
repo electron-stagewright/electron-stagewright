@@ -39,6 +39,12 @@ const FIXTURE_MAIN = path.join(
   'minimal-electron',
   'main.js',
 )
+const UNNAVIGATED_FIXTURE_MAIN = path.join(
+  path.dirname(fileURLToPath(import.meta.url)),
+  'fixtures',
+  'unnavigated-window-electron',
+  'main.js',
+)
 
 const sessions = new SessionManager()
 
@@ -159,6 +165,37 @@ describe('lifecycle smoke (real Electron)', () => {
         (snapshot as SuccessResponse & { snapshot: { entries: readonly unknown[] } }).snapshot
           .entries.length,
       ).toBeGreaterThan(0)
+
+      const stopped = await dispatcher.dispatch('electron_stop', { sessionId })
+      expect(stopped.ok).toBe(true)
+      expect(sessions.size).toBe(0)
+    },
+    60_000,
+  )
+
+  it.skipIf(!RUN_E2E)(
+    'lists a startup BrowserWindow that defers loadFile until after creation',
+    async () => {
+      const transports = new TransportRegistry({ transports: [new PlaywrightElectronTransport()] })
+      const dispatcher = new Dispatcher({ sessions, transports })
+      dispatcher.registerAll([launchTool, windowsListTool, stopTool])
+
+      const launched = await dispatcher.dispatch('electron_launch', {
+        main: UNNAVIGATED_FIXTURE_MAIN,
+      })
+      expect(launched.ok).toBe(true)
+      const sessionId = (launched as SuccessResponse & { session_id: string }).session_id
+
+      const windows = (await dispatcher.dispatch('electron_windows_list', {
+        sessionId,
+      })) as SuccessResponse & {
+        readonly count: number
+        readonly windows: readonly { readonly id: string; readonly url?: string }[]
+      }
+      expect(windows.ok).toBe(true)
+      expect(windows.count).toBeGreaterThanOrEqual(1)
+      expect(windows.windows[0]?.id).toBeTruthy()
+      expect(windows.windows[0]?.url).toMatch(/unnavigated-window-electron\/index\.html$/)
 
       const stopped = await dispatcher.dispatch('electron_stop', { sessionId })
       expect(stopped.ok).toBe(true)

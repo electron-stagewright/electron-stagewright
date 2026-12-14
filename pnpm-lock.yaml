@@ -235,8 +235,8 @@ importers:
         specifier: workspace:*
         version: link:../demo
       electron:
-        specifier: ^42.11.10
-        version: 42.11.10
+        specifier: ^45.7.0
+        version: 45.7.0
       esbuild:
         specifier: ^0.28.1
         version: 0.28.2
@@ -253,8 +253,8 @@ importers:
         specifier: ^2.2.4
         version: 2.2.4(marked@18.0.14)
       playwright:
-        specifier: ^1.63.0
-        version: 1.63.0
+        specifier: ^1.66.0
+        version: 1.66.0
       prettier:
         specifier: ^3.9.5
         version: 3.9.9
@@ -266,13 +266,13 @@ importers:
     dependencies:
       electron:
         specifier: '>=32.0.0'
-        version: 42.11.10
+        version: 45.7.0
 
   packages/host-supervisor:
     devDependencies:
       electron:
-        specifier: ^42.11.10
-        version: 42.11.10
+        specifier: ^45.7.0
+        version: 45.7.0
 
   packages/origin-migration:
     devDependencies:
@@ -280,8 +280,8 @@ importers:
         specifier: workspace:*
         version: link:../core
       electron:
-        specifier: ^42.11.10
-        version: 42.11.10
+        specifier: ^45.7.0
+        version: 45.7.0
 
   packages/plugin-a11y:
     dependencies:
@@ -1269,8 +1269,8 @@ packages:
     engines: {node: '>=18'}
     hasBin: true
 
-  electron@42.11.10:
-    resolution: {integrity: sha512-dLf7r2yitgUxZDXSFBGttBfG5CqNDKM+A82Sh2pFighhwsfarWU6bBzXhF6ctsS0a8xhxfoBkMQ9xkCOP5sTWg==}
+  electron@45.7.0:
+    resolution: {integrity: sha512-NLIUxheb2Q0rw7f046PrNmL/ZcS16PVq3baFNS2qBkfnvB6W2KQc6vYxaUlbmWHHlQI7zagLGajCxzaXRwCxxw==}
     engines: {node: '>= 22.12.0'}
     hasBin: true
 
@@ -1818,8 +1818,18 @@ packages:
     engines: {node: '>=20'}
     hasBin: true
 
+  playwright-core@1.66.0:
+    resolution: {integrity: sha512-VjAtmvoI0E5oNYeas7l4sVNybr2Q0fW67YLQGdXQgYvG4YV2DivtSDRaKnVuJuRYhqE6lBs/Mbq7B0FELupSjA==}
+    engines: {node: '>=20'}
+    hasBin: true
+
   playwright@1.63.0:
     resolution: {integrity: sha512-+7ziBLidS4NaNCdt57SUDT+wYmmd5fmiQejUic/kb+YsYSCPyOOE9sebzMjNmQrsnNpDJqd4WHvV/8lfKfUDUg==}
+    engines: {node: '>=20'}
+    hasBin: true
+
+  playwright@1.66.0:
+    resolution: {integrity: sha512-GG19jftmeefQi14e+ovv4xQP+ZSZubqV7ZMcszvP27vE9Ke2SX/RlwmToHvq+IWCTZnidHuEWgdG3j8tqgwTfg==}
     engines: {node: '>=20'}
     hasBin: true
 
@@ -2960,7 +2970,7 @@ snapshots:
       - supports-color
       - zod
 
-  electron@42.11.10:
+  electron@45.7.0:
     dependencies:
       '@electron-internal/extract-zip': 1.0.5
       '@electron/get': 5.1.0
@@ -3503,9 +3513,15 @@ snapshots:
 
   playwright-core@1.63.0: {}
 
+  playwright-core@1.66.0: {}
+
   playwright@1.63.0:
     dependencies:
       playwright-core: 1.63.0
+
+  playwright@1.66.0:
+    dependencies:
+      playwright-core: 1.66.0
 
   pngjs@7.0.0: {}
 
