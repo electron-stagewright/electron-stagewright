@@ -129,7 +129,7 @@
   },
   {
     "path": "packages/plugin-production/tests/smoke.test.ts",
-    "tests": 1
+    "tests": 3
   },
   {
     "path": "packages/plugin-storage/tests/storage-smoke.test.ts",

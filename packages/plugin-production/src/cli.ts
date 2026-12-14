@@ -231,7 +231,7 @@ function formatHumanReport(report: ProductionCliReport): string {
   if (summary === undefined) return 'ERROR [VALIDATION_ERROR] report has no summary'
   const lines = [
     `${report.passed ? 'PASS' : 'FAIL'} ${report.app_path}`,
-    `${summary.pass} passed, ${summary.fail} failed, ${summary.unknown} unknown`,
+    `${summary.pass} passed, ${summary.warn} warned, ${summary.fail} failed, ${summary.unknown} unknown`,
   ]
   for (const check of report.checks ?? []) {
     lines.push(`[${check.status.toUpperCase()}] ${check.id}: ${check.detail}`)

@@ -41,7 +41,7 @@ const passingReport: ProductionValidationReport = {
   app_path: '/tmp/Demo.app',
   artifact_type: 'macos-app',
   passed: true,
-  summary: { pass: 1, fail: 0, unknown: 0 },
+  summary: { pass: 1, warn: 0, fail: 0, unknown: 0 },
   checks: [
     {
       id: 'bundle-structure',
@@ -117,7 +117,7 @@ describe('runProductionCli', () => {
       dependencies({
         ...passingReport,
         passed: false,
-        summary: { pass: 0, fail: 1, unknown: 0 },
+        summary: { pass: 0, warn: 0, fail: 1, unknown: 0 },
         checks: [
           {
             id: 'bundle-structure',
@@ -132,6 +132,33 @@ describe('runProductionCli', () => {
     expect(result.exitCode).toBe(PRODUCTION_EXIT_CODES.VALIDATION_FAILED)
     expect(stdout.join('')).toContain('FAIL /tmp/Demo.app')
     expect(stdout.join('')).toContain('[FAIL] bundle-structure')
+  })
+
+  it('exits zero and prints warning details when a check warns', async () => {
+    const { io, stdout } = captureIo()
+    const result = await runProductionCli(
+      { command: 'validate', appPath: '/tmp/Demo.app', json: false },
+      io,
+      dependencies({
+        ...passingReport,
+        passed: true,
+        summary: { pass: 0, warn: 1, fail: 0, unknown: 0 },
+        checks: [
+          {
+            id: 'security-posture',
+            title: 'Electron fuse security posture',
+            status: 'warn',
+            detail: 'Hardening fuse disabled: OnlyLoadAppFromAsar.',
+            next_actions: ['Enable OnlyLoadAppFromAsar.'],
+          },
+        ],
+      }),
+    )
+
+    expect(result.exitCode).toBe(PRODUCTION_EXIT_CODES.SUCCESS)
+    expect(stdout.join('')).toContain('1 warned')
+    expect(stdout.join('')).toContain('[WARN] security-posture')
+    expect(stdout.join('')).toContain('next: Enable OnlyLoadAppFromAsar.')
   })
 
   it('writes non-JSON input errors only to stderr', async () => {
