@@ -9,6 +9,7 @@
  * @module
  */
 
+import type { Dirent } from 'node:fs'
 import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 
@@ -117,8 +118,8 @@ export const PLUGIN_SKILL_SPECS: readonly PluginSkillSpec[] = [
     source: 'docs/guides/verify-desktop-change.md',
     marker: 'stagewright-resource',
     preamble: [
-      'Default `--tool-profile essential` covers launch, snapshot, find, click, type, assertions, console logs, dialog handler, screenshot, and stop.',
-      'For settings seeding, window resize, keyboard typing, file dialogs, or native menus, start the server with `--tool-profile testing --plugin storage --plugin native-ui` (and optional `--plugin trace` for `trace_start` / `trace_stop` / `trace_view`).',
+      `Default \`--tool-profile ${DEFAULT_TOOL_PROFILE}\` covers launch, snapshot, find, waits (\`electron_wait_for_selector\` / \`electron_wait_for_state\`), click, type, assertions, console logs, dialog handler, screenshot, and stop.`,
+      'For page reload (`electron_reload`), settings seeding (`storage_kv`), window resize, keyboard typing, file dialogs, or native menus, start the server with `--tool-profile testing --plugin storage --plugin native-ui` (and optional `--plugin trace` for `trace_start` / `trace_stop` / `trace_view`).',
     ].join(' '),
   },
 ] as const
@@ -129,14 +130,38 @@ export const PLUGIN_NAME = 'electron-stagewright'
 export const PLUGIN_SERVER_NAME = 'electron-stagewright'
 export const PLUGIN_REPOSITORY_URL = 'https://github.com/electron-stagewright/electron-stagewright'
 
+/** Environment overrides that keep npm/npx output off the MCP JSON-RPC stdout stream. */
+export const PLUGIN_MCP_SERVER_ENV: Readonly<Record<string, string>> = {
+  npm_config_loglevel: 'silent',
+  npm_config_foreground_scripts: 'false',
+}
+
+const MAX_SKILL_NAME_LENGTH = 64
+const MAX_SKILL_DESCRIPTION_LENGTH = 1024
 const SKILL_NAME_PATTERN = /^[a-z0-9]+(?:-[a-z0-9]+)*$/
+const HTML_COMMENT_PATTERN = /<!--[\s\S]*?-->/g
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
+function compareCodeUnits(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0
+}
+
+const TOOL_NAMESPACES = ['electron', ...FIRST_PARTY_PLUGINS.map((plugin) => plugin.name)] as const
+const TOOL_NAMESPACE_ALT = TOOL_NAMESPACES.map(escapeRegExp).join('|')
 
 /**
- * Namespaced Stagewright tool mentions; trailing underscores (from wildcard families such as
- * `electron_expect_*`) are preserved and validated as prefixes against the live manifest.
+ * Namespaced Stagewright tool mentions derived from core (`electron`) plus every first-party
+ * plugin. Supports exact names, explicit `*` wildcard prefixes (`electron_*`, `electron_expect_*`,
+ * `electron_expect_text*`), MCP-qualified names (`mcp__electron-stagewright__electron_click`), and
+ * markdown emphasis (`_electron_click_`) without swallowing closing italic underscores.
  */
-const TOOL_MENTION_PATTERN =
-  /\b(?:electron|a11y|budget|visual|trace|ipc|network|production|clock|storage|native)_[a-z][a-z0-9_]*/g
+const TOOL_MENTION_PATTERN = new RegExp(
+  `(?:(?<=(?:^|[\\s([{"'\`])_)(?<italic>(?:${TOOL_NAMESPACE_ALT})_(?:[a-z][a-z0-9_]*\\*|[a-z][a-z0-9_]*[a-z0-9]|[a-z]|\\*))(?=_))|(?:(?<![a-z0-9_])|(?<=__))(?<plain>(?:${TOOL_NAMESPACE_ALT})_(?:[a-z][a-z0-9_]*\\*?|\\*))`,
+  'g',
+)
 
 export interface SkillFrontmatter {
   readonly name: string
@@ -181,7 +206,18 @@ function normaliseNewlines(text: string): string {
   return text.replace(/\r\n/g, '\n')
 }
 
-/** Extract the single marked section (`<!-- <marker>:begin --> ... <!-- <marker>:end -->`). */
+function errorCode(err: unknown): string | undefined {
+  if (err !== null && typeof err === 'object' && 'code' in err && typeof err.code === 'string') {
+    return err.code
+  }
+  return undefined
+}
+
+function errorMessage(err: unknown): string {
+  return err instanceof Error ? err.message : String(err)
+}
+
+/** Extract the single non-empty marked section (`<!-- <marker>:begin --> ... <!-- <marker>:end -->`). */
 export function extractMarkedSection(
   source: string,
   text: string,
@@ -190,36 +226,160 @@ export function extractMarkedSection(
   const startMarker = `<!-- ${marker}:begin -->`
   const endMarker = `<!-- ${marker}:end -->`
   const start = text.indexOf(startMarker)
-  const end = text.indexOf(endMarker)
-  if (start === -1 || end === -1 || end <= start) {
+  if (start === -1) {
     throw new Error(`${source} must contain one ${startMarker} … ${endMarker} section.`)
   }
   if (text.indexOf(startMarker, start + startMarker.length) !== -1) {
     throw new Error(`${source} must contain only one ${startMarker} section.`)
   }
-  return `${text.slice(start + startMarker.length, end).trim()}\n`
+  const end = text.indexOf(endMarker, start + startMarker.length)
+  if (end === -1) {
+    throw new Error(`${source} must contain one ${startMarker} … ${endMarker} section.`)
+  }
+  if (text.indexOf(endMarker, end + endMarker.length) !== -1) {
+    throw new Error(`${source} must contain only one ${endMarker} section.`)
+  }
+  const body = text.slice(start + startMarker.length, end).trim()
+  if (body.length === 0) {
+    throw new Error(`${source} marked section ${startMarker} … ${endMarker} must not be empty.`)
+  }
+  return `${body}\n`
 }
 
-/** Extract every Stagewright tool mention (or wildcard prefix) in order of first appearance. */
+/** Extract every Stagewright tool mention (or `*` wildcard prefix) in order of first appearance. */
 export function extractToolMentions(markdown: string): readonly string[] {
-  const matches = normaliseNewlines(markdown).match(TOOL_MENTION_PATTERN) ?? []
-  return [...new Set(matches)]
+  const stripped = normaliseNewlines(markdown).replace(HTML_COMMENT_PATTERN, '')
+  const mentions = new Set<string>()
+  for (const match of stripped.matchAll(TOOL_MENTION_PATTERN)) {
+    const value = match.groups?.['italic'] ?? match.groups?.['plain']
+    if (value !== undefined) mentions.add(value)
+  }
+  return [...mentions]
 }
 
-function unquoteYamlScalar(raw: string): string {
+function parseQuotedYamlScalar(
+  raw: string,
+  key: string,
+): { readonly ok: true; readonly value: string } | { readonly ok: false; readonly error: string } {
   const trimmed = raw.trim()
-  if (trimmed.length >= 2 && trimmed.startsWith('"') && trimmed.endsWith('"')) {
+  if (trimmed.startsWith('"')) {
+    if (trimmed.length < 2 || !trimmed.endsWith('"')) {
+      return { ok: false, error: `Unterminated double-quoted YAML scalar for "${key}".` }
+    }
     try {
       const parsed: unknown = JSON.parse(trimmed)
-      if (typeof parsed === 'string') return parsed
+      if (typeof parsed === 'string') return { ok: true, value: parsed }
     } catch {
-      return trimmed.slice(1, -1)
+      return { ok: false, error: `Invalid double-quoted YAML scalar for "${key}".` }
     }
   }
-  if (trimmed.length >= 2 && trimmed.startsWith("'") && trimmed.endsWith("'")) {
-    return trimmed.slice(1, -1).replace(/''/g, "'")
+  if (trimmed.startsWith("'")) {
+    if (trimmed.length < 2 || !trimmed.endsWith("'")) {
+      return { ok: false, error: `Unterminated single-quoted YAML scalar for "${key}".` }
+    }
+    const inner = trimmed.slice(1, -1)
+    if (/(?:^|[^'])'(?:[^']|$)/.test(inner.replace(/''/g, ''))) {
+      return { ok: false, error: `Unescaped single quote in YAML scalar for "${key}".` }
+    }
+    return { ok: true, value: inner.replace(/''/g, "'") }
   }
-  return trimmed
+  return { ok: false, error: `Expected quoted YAML scalar for "${key}".` }
+}
+
+function parsePlainYamlScalar(
+  raw: string,
+  key: string,
+): { readonly ok: true; readonly value: string } | { readonly ok: false; readonly error: string } {
+  const trimmed = raw.trim()
+  if (
+    /^[[{&*!%@`>|]/.test(trimmed) ||
+    trimmed.startsWith('- ') ||
+    trimmed.startsWith('? ') ||
+    trimmed === '-' ||
+    trimmed === '?'
+  ) {
+    return { ok: false, error: `YAML frontmatter field "${key}" must be a plain or quoted string.` }
+  }
+  if (/:(?:\s|$)/.test(trimmed) || /\s#/.test(trimmed)) {
+    return {
+      ok: false,
+      error: `YAML frontmatter plain scalar for "${key}" contains unquoted ": " or " #"; quote the value.`,
+    }
+  }
+  return { ok: true, value: trimmed }
+}
+
+function parseBlockYamlScalar(
+  indicator: string,
+  continuations: readonly string[],
+  key: string,
+): { readonly ok: true; readonly value: string } | { readonly ok: false; readonly error: string } {
+  const style = indicator[0]
+  const chomp = indicator[1]
+  const nonEmptyLines = continuations.filter((line) => line.trim() !== '')
+  if (nonEmptyLines.length === 0) {
+    return {
+      ok: false,
+      error: `YAML frontmatter block scalar for "${key}" must have an indented body.`,
+    }
+  }
+  let minIndent = Number.POSITIVE_INFINITY
+  for (const line of nonEmptyLines) {
+    const indent = /^[ \t]*/.exec(line)?.[0].length ?? 0
+    if (indent < minIndent) minIndent = indent
+  }
+  if (minIndent === 0 || !Number.isFinite(minIndent)) {
+    return {
+      ok: false,
+      error: `YAML frontmatter block scalar for "${key}" must have an indented body.`,
+    }
+  }
+
+  const dedented = continuations.map((line) =>
+    line.trim() === '' ? '' : line.slice(Math.min(minIndent, line.length)),
+  )
+  while (dedented.length > 0 && dedented[dedented.length - 1] === '' && chomp !== '+') {
+    dedented.pop()
+  }
+
+  let value: string
+  if (style === '|') {
+    value = dedented.join('\n')
+  } else {
+    // Folded scalar (`>`): join single line breaks with spaces, preserve blank-line paragraphs.
+    const paragraphs: string[] = []
+    let current: string[] = []
+    for (const line of dedented) {
+      if (line === '') {
+        if (current.length > 0) {
+          paragraphs.push(current.join(' '))
+          current = []
+        } else {
+          paragraphs.push('')
+        }
+      } else {
+        current.push(line)
+      }
+    }
+    if (current.length > 0) paragraphs.push(current.join(' '))
+    value = paragraphs.join('\n\n')
+  }
+
+  return { ok: true, value: value.trim() }
+}
+
+function findFrontmatterClose(normalised: string): number {
+  let searchFrom = 3
+  while (searchFrom < normalised.length) {
+    const idx = normalised.indexOf('\n---', searchFrom)
+    if (idx === -1) return -1
+    const after = idx + 4
+    if (after === normalised.length || normalised[after] === '\n') {
+      return idx
+    }
+    searchFrom = after
+  }
+  return -1
 }
 
 /** Parse YAML frontmatter (`name`, `description`) and body from a `SKILL.md` file. */
@@ -232,36 +392,131 @@ export function parseSkillFrontmatter(
   if (!normalised.startsWith('---\n')) {
     return { ok: false, error: 'Missing opening YAML frontmatter delimiter (`---`).' }
   }
-  const endIdx = normalised.indexOf('\n---\n', 4)
+  const endIdx = findFrontmatterClose(normalised)
   if (endIdx === -1) {
     return { ok: false, error: 'Missing closing YAML frontmatter delimiter (`---`).' }
   }
-  const header = normalised.slice(4, endIdx)
-  const body = normalised.slice(endIdx + 5).trim()
+  const header = endIdx === 3 ? '' : normalised.slice(4, endIdx)
+  const body = normalised
+    .slice(endIdx + 4)
+    .replace(/^\n/, '')
+    .trim()
   const fields = new Map<string, string>()
 
-  for (const rawLine of header.split('\n')) {
-    const line = rawLine.trim()
-    if (line === '' || line.startsWith('#')) continue
-    const sep = line.indexOf(':')
-    if (sep <= 0) {
+  const headerLines = header === '' ? [] : header.split('\n')
+  for (let i = 0; i < headerLines.length; i += 1) {
+    const rawLine = headerLines[i] ?? ''
+    const trimmed = rawLine.trim()
+    if (trimmed === '' || trimmed.startsWith('#')) continue
+    if (/^[ \t]/.test(rawLine)) {
       return { ok: false, error: `Invalid YAML frontmatter line: ${rawLine}` }
     }
-    const key = line.slice(0, sep).trim()
-    const value = unquoteYamlScalar(line.slice(sep + 1))
-    fields.set(key, value)
+    const keyMatch = /^([A-Za-z0-9_-]+)\s*:(?:\s*(.*))?$/.exec(rawLine)
+    if (keyMatch?.[1] === undefined) {
+      return { ok: false, error: `Invalid YAML frontmatter line: ${rawLine}` }
+    }
+    const key = keyMatch[1]
+    const rest = (keyMatch[2] ?? '').trim()
+
+    const continuations: string[] = []
+    while (i + 1 < headerLines.length) {
+      const nextLine = headerLines[i + 1] ?? ''
+      if (nextLine.trim() === '' || /^[ \t]+/.test(nextLine)) {
+        continuations.push(nextLine)
+        i += 1
+      } else {
+        break
+      }
+    }
+
+    if (/^[>|][-+]?$/.test(rest)) {
+      const block = parseBlockYamlScalar(rest, continuations, key)
+      if (!block.ok) return block
+      fields.set(key, block.value)
+      continue
+    }
+
+    const activeContinuations = continuations
+      .map((line) => line.trim())
+      .filter((line) => line !== '')
+    const combined =
+      rest === ''
+        ? activeContinuations.join(' ')
+        : activeContinuations.length > 0
+          ? `${rest} ${activeContinuations.join(' ')}`
+          : rest
+
+    if (combined === '') {
+      fields.set(key, '')
+      continue
+    }
+
+    if (
+      rest === '' &&
+      activeContinuations.length > 0 &&
+      (activeContinuations[0]?.startsWith('- ') === true ||
+        /^[A-Za-z0-9_-]+\s*:/.test(activeContinuations[0] ?? ''))
+    ) {
+      return { ok: false, error: `YAML frontmatter field "${key}" must be a string scalar.` }
+    }
+
+    const parsedScalar =
+      combined.startsWith('"') || combined.startsWith("'")
+        ? parseQuotedYamlScalar(combined, key)
+        : parsePlainYamlScalar(combined, key)
+    if (!parsedScalar.ok) return parsedScalar
+    fields.set(key, parsedScalar.value)
   }
 
   const name = fields.get('name') ?? ''
   const description = fields.get('description') ?? ''
   if (name === '') return { ok: false, error: 'YAML frontmatter must declare a non-empty `name`.' }
+  if (name.length > MAX_SKILL_NAME_LENGTH) {
+    return {
+      ok: false,
+      error: `Skill name "${name}" exceeds the ${MAX_SKILL_NAME_LENGTH}-character limit.`,
+    }
+  }
   if (!SKILL_NAME_PATTERN.test(name)) {
     return { ok: false, error: `Skill name "${name}" must be lowercase kebab-case.` }
   }
   if (description === '') {
     return { ok: false, error: 'YAML frontmatter must declare a non-empty `description`.' }
   }
+  if (description.length > MAX_SKILL_DESCRIPTION_LENGTH) {
+    return {
+      ok: false,
+      error: `Skill description exceeds the ${MAX_SKILL_DESCRIPTION_LENGTH}-character limit.`,
+    }
+  }
   return { ok: true, frontmatter: { name, description, body } }
+}
+
+/** Validate every cited Stagewright tool name (or `*` wildcard prefix) in a markdown document. */
+export function validateToolMentions(
+  label: string,
+  markdown: string,
+  knownToolNames: ReadonlySet<string>,
+  opts: { readonly requireAtLeastOne?: boolean } = {},
+): { readonly errors: readonly string[]; readonly toolMentions: readonly string[] } {
+  const errors: string[] = []
+  const toolMentions = extractToolMentions(markdown)
+  if (opts.requireAtLeastOne === true && toolMentions.length === 0) {
+    errors.push(`${label}: skill must reference at least one registered Stagewright tool.`)
+  }
+  for (const mention of toolMentions) {
+    const isWildcardPrefix = mention.endsWith('*')
+    const prefix = isWildcardPrefix ? mention.slice(0, -1) : mention
+    const resolves = isWildcardPrefix
+      ? [...knownToolNames].some((name) => name.startsWith(prefix))
+      : knownToolNames.has(mention)
+    if (!resolves) {
+      errors.push(
+        `${label}: cites unknown tool "${mention}" not present in the registered manifest.`,
+      )
+    }
+  }
+  return { errors, toolMentions }
 }
 
 /**
@@ -288,78 +543,96 @@ export function validateSkillContent(
     }
   }
 
-  const toolMentions = extractToolMentions(markdown)
-  if (toolMentions.length === 0) {
-    errors.push(
-      `${expectedSkillName}: skill must reference at least one registered Stagewright tool.`,
-    )
-  }
-  for (const mention of toolMentions) {
-    const isWildcardPrefix = mention.endsWith('_')
-    const resolves = isWildcardPrefix
-      ? [...knownToolNames].some((name) => name.startsWith(mention))
-      : knownToolNames.has(mention)
-    if (!resolves) {
-      errors.push(
-        `${expectedSkillName}: cites unknown tool "${isWildcardPrefix ? `${mention}*` : mention}" not present in the registered manifest.`,
-      )
-    }
-  }
+  const mentionsResult = validateToolMentions(expectedSkillName, markdown, knownToolNames, {
+    requireAtLeastOne: true,
+  })
+  errors.push(...mentionsResult.errors)
 
-  return { ok: errors.length === 0, errors, toolMentions }
+  return { ok: errors.length === 0, errors, toolMentions: mentionsResult.toolMentions }
 }
 
-/** Collect every registered core tool (including eval-gated and `electron_plugins`) and first-party plugin tool. */
+/**
+ * Collect every registered core tool (including eval-gated and `electron_plugins`) and every
+ * first-party plugin tool directly from a single live server manifest.
+ */
 export async function collectLiveToolNames(): Promise<ReadonlySet<string>> {
   const known = new Set<string>()
-  const coreServer = await createServer({
+  const server = await createServer({
     toolProfile: 'full',
     allowEval: true,
     logger: NOOP_LOGGER,
+    plugins: [...FIRST_PARTY_PLUGINS],
   })
   try {
-    for (const entry of coreServer.dispatcher.listManifest()) known.add(entry.name)
+    for (const entry of server.dispatcher.listManifest()) known.add(entry.name)
   } finally {
-    await coreServer.close().catch(() => undefined)
-  }
-  // Include conditional plugin-introspection (`electron_plugins`) via a real loaded plugin.
-  const pluginServer = await createServer({
-    toolProfile: 'full',
-    allowEval: true,
-    logger: NOOP_LOGGER,
-    plugins: [tracePlugin],
-  })
-  try {
-    for (const entry of pluginServer.dispatcher.listManifest()) known.add(entry.name)
-  } finally {
-    await pluginServer.close().catch(() => undefined)
-  }
-  for (const plugin of FIRST_PARTY_PLUGINS) {
-    for (const tool of plugin.tools ?? []) known.add(`${plugin.name}_${tool.name}`)
+    await server.close().catch(() => undefined)
   }
   return known
 }
 
-function parseAuthorField(raw: unknown): { readonly name: string; readonly email?: string } {
+/** Parse npm's string (`Name <email> (url)`) or object (`{ name, email? }`) author field. */
+export function parseAuthorField(raw: unknown): { readonly name: string; readonly email?: string } {
   if (typeof raw === 'string') {
-    const match = /^(.+?)\s*<([^>]+)>$/.exec(raw.trim())
+    const trimmed = raw.trim()
+    const match = /^(.+?)\s*<([^>]+)>(?:\s*\([^)]+\))?$/.exec(trimmed)
     if (match?.[1] !== undefined && match[2] !== undefined) {
-      return { name: match[1].trim(), email: match[2].trim() }
+      const name = match[1].trim()
+      const email = match[2].trim()
+      if (name !== '' && email !== '') return { name, email }
     }
-    if (raw.trim() !== '') return { name: raw.trim() }
+    const nameOnly = trimmed.replace(/\s*\([^)]+\)$/, '').trim()
+    if (nameOnly !== '') return { name: nameOnly }
   }
-  if (raw !== null && typeof raw === 'object' && 'name' in raw && typeof raw.name === 'string') {
-    const email = 'email' in raw && typeof raw.email === 'string' ? raw.email : undefined
-    return email !== undefined ? { name: raw.name, email } : { name: raw.name }
+  if (
+    raw !== null &&
+    typeof raw === 'object' &&
+    !Array.isArray(raw) &&
+    'name' in raw &&
+    typeof raw.name === 'string'
+  ) {
+    const name = raw.name.trim()
+    if (name === '') {
+      throw new Error('packages/core/package.json must declare a non-empty "author.name".')
+    }
+    const rawEmail = 'email' in raw && typeof raw.email === 'string' ? raw.email.trim() : undefined
+    if (rawEmail !== undefined && rawEmail !== '') return { name, email: rawEmail }
+    return { name }
   }
   throw new Error('packages/core/package.json must declare a valid "author".')
+}
+
+/** Build the canonical pinned `npx` launch arguments shared by the manifest renderer and validator. */
+export function buildPluginMcpServerArgs(expected: {
+  readonly version: string
+  readonly playwrightPin: string
+  readonly electronPin: string
+  readonly defaultProfile: ToolProfile
+}): readonly string[] {
+  return [
+    '-y',
+    '--prefix',
+    '~/',
+    '--package',
+    `@electron-stagewright/core@${expected.version}`,
+    '--package',
+    `playwright@${expected.playwrightPin}`,
+    '--package',
+    `electron@${expected.electronPin}`,
+    '--',
+    'electron-stagewright',
+    '--tool-profile',
+    expected.defaultProfile,
+    '--app-root',
+    '.',
+  ]
 }
 
 /** Build the deterministic `.claude-plugin/plugin.json` manifest object. */
 export function renderPluginManifestObject(
   input: PluginManifestInput,
 ): Readonly<Record<string, unknown>> {
-  const sortedSkills = [...input.skillNames].sort((a, b) => a.localeCompare(b))
+  const sortedSkills = [...input.skillNames].sort(compareCodeUnits)
   return {
     name: PLUGIN_NAME,
     version: input.version,
@@ -381,22 +654,8 @@ export function renderPluginManifestObject(
     mcpServers: {
       [PLUGIN_SERVER_NAME]: {
         command: 'npx',
-        args: [
-          '-y',
-          '--prefix',
-          '~/',
-          '--package',
-          `@electron-stagewright/core@${input.version}`,
-          '--package',
-          `playwright@${input.playwrightPin}`,
-          '--package',
-          `electron@${input.electronPin}`,
-          'electron-stagewright',
-          '--tool-profile',
-          input.defaultProfile,
-          '--app-root',
-          '.',
-        ],
+        args: [...buildPluginMcpServerArgs(input)],
+        env: { ...PLUGIN_MCP_SERVER_ENV },
       },
     },
   }
@@ -407,6 +666,7 @@ export function validatePluginManifest(
   rawJson: string,
   expected: {
     readonly version: string
+    readonly license?: string
     readonly playwrightPin: string
     readonly electronPin: string
     readonly defaultProfile: ToolProfile
@@ -420,13 +680,14 @@ export function validatePluginManifest(
   } catch (err) {
     return {
       ok: false,
-      errors: [`Invalid plugin manifest JSON: ${err instanceof Error ? err.message : String(err)}`],
+      errors: [`Invalid plugin manifest JSON: ${errorMessage(err)}`],
     }
   }
   if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
     return { ok: false, errors: ['Plugin manifest root must be a JSON object.'] }
   }
   const manifest = parsed as Record<string, unknown>
+  const expectedLicense = expected.license ?? 'MIT'
 
   if (manifest['name'] !== PLUGIN_NAME) {
     errors.push(
@@ -441,17 +702,22 @@ export function validatePluginManifest(
   if (typeof manifest['description'] !== 'string' || manifest['description'].trim() === '') {
     errors.push('Plugin manifest "description" must be a non-empty string.')
   }
-  if (manifest['license'] !== 'MIT') {
-    errors.push(`Plugin manifest "license" must be "MIT" (got ${String(manifest['license'])}).`)
+  if (manifest['license'] !== expectedLicense) {
+    errors.push(
+      `Plugin manifest "license" must be "${expectedLicense}" (got ${String(manifest['license'])}).`,
+    )
   }
 
   const expectedSkillPaths = [...expected.skillNames]
-    .sort((a, b) => a.localeCompare(b))
+    .sort(compareCodeUnits)
     .map((name) => `./skills/${name}`)
   const skills = manifest['skills']
   if (!Array.isArray(skills) || !skills.every((item) => typeof item === 'string')) {
     errors.push('Plugin manifest "skills" must be an array of skill directory paths.')
   } else {
+    if (new Set(skills).size !== skills.length) {
+      errors.push('Plugin manifest "skills" must not contain duplicate entries.')
+    }
     const missing = expectedSkillPaths.filter((entry) => !skills.includes(entry))
     const extra = skills.filter((entry) => !expectedSkillPaths.includes(entry))
     if (missing.length > 0) {
@@ -475,22 +741,7 @@ export function validatePluginManifest(
         errors.push(`MCP server command must be "npx" (got ${String(server['command'])}).`)
       }
       const args = server['args']
-      const expectedArgs = [
-        '-y',
-        '--prefix',
-        '~/',
-        '--package',
-        `@electron-stagewright/core@${expected.version}`,
-        '--package',
-        `playwright@${expected.playwrightPin}`,
-        '--package',
-        `electron@${expected.electronPin}`,
-        'electron-stagewright',
-        '--tool-profile',
-        expected.defaultProfile,
-        '--app-root',
-        '.',
-      ]
+      const expectedArgs = buildPluginMcpServerArgs(expected)
       if (
         !Array.isArray(args) ||
         args.length !== expectedArgs.length ||
@@ -499,6 +750,24 @@ export function validatePluginManifest(
         errors.push(
           `MCP server args must match the pinned npx launch spec (${JSON.stringify(expectedArgs)}).`,
         )
+      }
+      const env = server['env']
+      const expectedEnvEntries = Object.entries(PLUGIN_MCP_SERVER_ENV)
+      if (env === null || typeof env !== 'object' || Array.isArray(env)) {
+        errors.push(
+          `MCP server env must configure stdio protection (${JSON.stringify(PLUGIN_MCP_SERVER_ENV)}).`,
+        )
+      } else {
+        const envRecord = env as Record<string, unknown>
+        const envKeys = Object.keys(envRecord)
+        if (
+          envKeys.length !== expectedEnvEntries.length ||
+          expectedEnvEntries.some(([k, v]) => envRecord[k] !== v)
+        ) {
+          errors.push(
+            `MCP server env must configure stdio protection (${JSON.stringify(PLUGIN_MCP_SERVER_ENV)}).`,
+          )
+        }
       }
     }
   }
@@ -511,9 +780,65 @@ async function formatWithPrettier(absPath: string, content: string): Promise<str
   return format(content, { ...prettierConfig, filepath: absPath })
 }
 
+/**
+ * Uniformly shift all non-fenced ATX headings in a guide excerpt so the highest-level heading
+ * starts at H2 (`## `) under the skill's H1 title while preserving sibling and nested hierarchy.
+ */
+export function promoteSectionHeadings(section: string): string {
+  const lines = normaliseNewlines(section.trim()).split('\n')
+  let activeFence: string | undefined
+  let minHeadingLevel: number | undefined
+
+  for (const line of lines) {
+    const fenceMatch = /^\s*(`{3,}|~{3,})/.exec(line)
+    if (fenceMatch?.[1] !== undefined) {
+      const marker = fenceMatch[1]
+      if (activeFence === undefined) {
+        activeFence = marker
+      } else if (marker[0] === activeFence[0] && marker.length >= activeFence.length) {
+        activeFence = undefined
+      }
+      continue
+    }
+    if (activeFence !== undefined) continue
+    const headingMatch = /^(#{1,6})\s+/.exec(line)
+    if (headingMatch?.[1] !== undefined) {
+      const level = headingMatch[1].length
+      if (minHeadingLevel === undefined || level < minHeadingLevel) {
+        minHeadingLevel = level
+      }
+    }
+  }
+
+  if (minHeadingLevel === undefined || minHeadingLevel === 2) {
+    return lines.join('\n')
+  }
+
+  const delta = 2 - minHeadingLevel
+  activeFence = undefined
+  return lines
+    .map((line) => {
+      const fenceMatch = /^\s*(`{3,}|~{3,})/.exec(line)
+      if (fenceMatch?.[1] !== undefined) {
+        const marker = fenceMatch[1]
+        if (activeFence === undefined) {
+          activeFence = marker
+        } else if (marker[0] === activeFence[0] && marker.length >= activeFence.length) {
+          activeFence = undefined
+        }
+        return line
+      }
+      if (activeFence !== undefined) return line
+      const headingMatch = /^(#{1,6})(\s+.*)$/.exec(line)
+      if (headingMatch?.[1] === undefined || headingMatch[2] === undefined) return line
+      const nextLevel = Math.min(6, Math.max(2, headingMatch[1].length + delta))
+      return `${'#'.repeat(nextLevel)}${headingMatch[2]}`
+    })
+    .join('\n')
+}
+
 function renderSkillMarkdown(spec: PluginSkillSpec, section: string): string {
-  // Promote a leading H3 subsection (from a nested guide heading) to H2 under the skill's H1.
-  const normalizedSection = section.trim().replace(/^### /, '## ')
+  const normalizedSection = promoteSectionHeadings(section)
   const lines = [
     '---',
     `name: ${spec.name}`,
@@ -532,26 +857,29 @@ function renderSkillMarkdown(spec: PluginSkillSpec, section: string): string {
   return lines.join('\n')
 }
 
-async function readCorePackageMetadata(repoRoot: string): Promise<{
+interface CorePackageMetadata {
   readonly version: string
   readonly description: string
   readonly homepage: string
   readonly license: string
   readonly author: { readonly name: string; readonly email?: string }
-}> {
+}
+
+async function readCorePackageMetadata(repoRoot: string): Promise<CorePackageMetadata> {
   const pkgPath = path.join(repoRoot, 'packages', 'core', 'package.json')
-  const parsed = JSON.parse(await readFile(pkgPath, 'utf8')) as Record<string, unknown>
-  const version = parsed['version']
-  const description = parsed['description']
-  const homepage = parsed['homepage']
-  const license = parsed['license']
-  if (
-    typeof version !== 'string' ||
-    typeof description !== 'string' ||
-    typeof homepage !== 'string' ||
-    typeof license !== 'string'
-  ) {
-    throw new Error('packages/core/package.json is missing required string metadata fields.')
+  const raw: unknown = JSON.parse(await readFile(pkgPath, 'utf8'))
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new Error('packages/core/package.json root must be a JSON object.')
+  }
+  const parsed = raw as Record<string, unknown>
+  const version = typeof parsed['version'] === 'string' ? parsed['version'].trim() : ''
+  const description = typeof parsed['description'] === 'string' ? parsed['description'].trim() : ''
+  const homepage = typeof parsed['homepage'] === 'string' ? parsed['homepage'].trim() : ''
+  const license = typeof parsed['license'] === 'string' ? parsed['license'].trim() : ''
+  if (version === '' || description === '' || homepage === '' || license === '') {
+    throw new Error(
+      'packages/core/package.json is missing required non-empty string metadata fields.',
+    )
   }
   return {
     version,
@@ -562,9 +890,17 @@ async function readCorePackageMetadata(repoRoot: string): Promise<{
   }
 }
 
-/** Render all generated agent resources, skills, and plugin manifest in memory. */
-export async function renderAgentArtifacts(repoRoot: string): Promise<readonly RenderedArtifact[]> {
-  const documents = await Promise.all(
+interface RenderedResourceDoc {
+  readonly uri: string
+  readonly name: string
+  readonly title: string
+  readonly description: string
+  readonly source: string
+  readonly text: string
+}
+
+async function renderResourceDocuments(repoRoot: string): Promise<readonly RenderedResourceDoc[]> {
+  return Promise.all(
     AGENT_RESOURCE_DOCUMENTS.map(async (document) => ({
       ...document,
       text: extractMarkedSection(
@@ -574,6 +910,11 @@ export async function renderAgentArtifacts(repoRoot: string): Promise<readonly R
       ),
     })),
   )
+}
+
+/** Render all generated agent resources, skills, and plugin manifest in memory. */
+export async function renderAgentArtifacts(repoRoot: string): Promise<readonly RenderedArtifact[]> {
+  const documents = await renderResourceDocuments(repoRoot)
 
   const generatedDocsAbs = path.join(repoRoot, GENERATED_DOCUMENTS_REL_PATH)
   const generatedDocsUnformatted = [
@@ -619,15 +960,21 @@ export async function renderAgentArtifacts(repoRoot: string): Promise<readonly R
   return artifacts
 }
 
-/** Validate generated skills and write all generated resources, skills, and plugin manifest. */
+/** Validate generated resources, skills, and manifest, then write all generated files. */
 export async function writeAgentArtifacts(
   repoRoot: string,
   knownToolNames?: ReadonlySet<string>,
 ): Promise<readonly RenderedArtifact[]> {
+  const documents = await renderResourceDocuments(repoRoot)
   const artifacts = await renderAgentArtifacts(repoRoot)
+  const coreMeta = await readCorePackageMetadata(repoRoot)
   const known = knownToolNames ?? (await collectLiveToolNames())
 
   const errors: string[] = []
+  for (const document of documents) {
+    const resourceValidation = validateToolMentions(document.uri, document.text, known)
+    errors.push(...resourceValidation.errors)
+  }
   for (const spec of PLUGIN_SKILL_SPECS) {
     const relPath = `skills/${spec.name}/SKILL.md`
     const artifact = artifacts.find((entry) => entry.relPath === relPath)
@@ -638,8 +985,22 @@ export async function writeAgentArtifacts(
     const validation = validateSkillContent(spec.name, artifact.content, known)
     if (!validation.ok) errors.push(...validation.errors)
   }
+  const manifestArtifact = artifacts.find((entry) => entry.relPath === PLUGIN_MANIFEST_REL_PATH)
+  if (manifestArtifact === undefined) {
+    errors.push(`Missing rendered plugin manifest artifact "${PLUGIN_MANIFEST_REL_PATH}".`)
+  } else {
+    const manifestValidation = validatePluginManifest(manifestArtifact.content, {
+      version: coreMeta.version,
+      license: coreMeta.license,
+      playwrightPin: DEFAULT_PLAYWRIGHT_PIN,
+      electronPin: DEFAULT_ELECTRON_PIN,
+      defaultProfile: DEFAULT_TOOL_PROFILE,
+      skillNames: PLUGIN_SKILL_SPECS.map((skill) => skill.name),
+    })
+    if (!manifestValidation.ok) errors.push(...manifestValidation.errors)
+  }
   if (errors.length > 0) {
-    throw new Error(`Generated skills failed validation:\n${errors.join('\n')}`)
+    throw new Error(`Generated agent artifacts failed validation:\n${errors.join('\n')}`)
   }
 
   for (const artifact of artifacts) {
@@ -659,19 +1020,40 @@ export async function checkAgentArtifacts(
   knownToolNames?: ReadonlySet<string>,
 ): Promise<AgentArtifactsCheckResult> {
   const errors: string[] = []
-  const expectedArtifacts = await renderAgentArtifacts(repoRoot)
-  const known = knownToolNames ?? (await collectLiveToolNames())
-  const coreMeta = await readCorePackageMetadata(repoRoot)
+
+  let documents: readonly RenderedResourceDoc[] | undefined
+  let expectedArtifacts: readonly RenderedArtifact[] | undefined
+  let coreMeta: CorePackageMetadata | undefined
+  let known: ReadonlySet<string> | undefined
+
+  try {
+    documents = await renderResourceDocuments(repoRoot)
+    expectedArtifacts = await renderAgentArtifacts(repoRoot)
+    coreMeta = await readCorePackageMetadata(repoRoot)
+    known = knownToolNames ?? (await collectLiveToolNames())
+  } catch (err) {
+    errors.push(`Failed to render or collect agent artifacts: ${errorMessage(err)}`)
+    return { ok: false, errors }
+  }
+
+  for (const document of documents) {
+    const resourceValidation = validateToolMentions(document.uri, document.text, known)
+    errors.push(...resourceValidation.errors)
+  }
 
   for (const artifact of expectedArtifacts) {
     const absPath = path.join(repoRoot, artifact.relPath)
     let onDisk: string | undefined
     try {
       onDisk = normaliseNewlines(await readFile(absPath, 'utf8'))
-    } catch {
-      errors.push(
-        `Missing generated artifact "${artifact.relPath}". Run pnpm --filter @electron-stagewright/core build:resources.`,
-      )
+    } catch (err) {
+      if (errorCode(err) === 'ENOENT') {
+        errors.push(
+          `Missing generated artifact "${artifact.relPath}". Run pnpm --filter @electron-stagewright/core build:resources.`,
+        )
+      } else {
+        errors.push(`Failed to read generated artifact "${artifact.relPath}": ${errorMessage(err)}`)
+      }
       continue
     }
     if (onDisk !== normaliseNewlines(artifact.content)) {
@@ -681,12 +1063,28 @@ export async function checkAgentArtifacts(
     }
   }
 
-  // Validate actual on-disk skills and flag any unexpected extra skill directories.
+  // Validate actual on-disk skills and flag any unexpected extra skill directories or symlinks.
   const skillsDir = path.join(repoRoot, 'skills')
   const expectedSkillNames = new Set(PLUGIN_SKILL_SPECS.map((skill) => skill.name))
+  let entries: readonly Dirent[] | undefined
   try {
-    const entries = await readdir(skillsDir, { withFileTypes: true })
+    entries = await readdir(skillsDir, { withFileTypes: true })
+  } catch (err) {
+    if (errorCode(err) === 'ENOENT') {
+      errors.push('Missing skills/ directory at repository root.')
+    } else {
+      errors.push(`Failed to read skills/ directory: ${errorMessage(err)}`)
+    }
+  }
+
+  if (entries !== undefined) {
     for (const entry of entries) {
+      if (entry.isSymbolicLink()) {
+        errors.push(
+          `Unexpected symbolic link "skills/${entry.name}"; bundled skills must be regular directories.`,
+        )
+        continue
+      }
       if (!entry.isDirectory()) continue
       if (!expectedSkillNames.has(entry.name)) {
         errors.push(
@@ -694,31 +1092,45 @@ export async function checkAgentArtifacts(
         )
       }
       const skillFile = path.join(skillsDir, entry.name, 'SKILL.md')
+      let content: string | undefined
       try {
-        const content = await readFile(skillFile, 'utf8')
-        const validation = validateSkillContent(entry.name, content, known)
-        if (!validation.ok) errors.push(...validation.errors)
-      } catch {
-        errors.push(`Skill directory "skills/${entry.name}" is missing SKILL.md.`)
+        content = await readFile(skillFile, 'utf8')
+      } catch (err) {
+        if (errorCode(err) === 'ENOENT') {
+          errors.push(`Skill directory "skills/${entry.name}" is missing SKILL.md.`)
+        } else {
+          errors.push(`Failed to read "skills/${entry.name}/SKILL.md": ${errorMessage(err)}`)
+        }
+        continue
       }
+      const validation = validateSkillContent(entry.name, content, known)
+      if (!validation.ok) errors.push(...validation.errors)
     }
-  } catch {
-    errors.push('Missing skills/ directory at repository root.')
   }
 
   const manifestAbs = path.join(repoRoot, PLUGIN_MANIFEST_REL_PATH)
+  let manifestRaw: string | undefined
   try {
-    const manifestRaw = await readFile(manifestAbs, 'utf8')
+    manifestRaw = await readFile(manifestAbs, 'utf8')
+  } catch (err) {
+    if (errorCode(err) === 'ENOENT') {
+      errors.push(`Missing plugin manifest at "${PLUGIN_MANIFEST_REL_PATH}".`)
+    } else {
+      errors.push(
+        `Failed to read plugin manifest at "${PLUGIN_MANIFEST_REL_PATH}": ${errorMessage(err)}`,
+      )
+    }
+  }
+  if (manifestRaw !== undefined) {
     const manifestValidation = validatePluginManifest(manifestRaw, {
       version: coreMeta.version,
+      license: coreMeta.license,
       playwrightPin: DEFAULT_PLAYWRIGHT_PIN,
       electronPin: DEFAULT_ELECTRON_PIN,
       defaultProfile: DEFAULT_TOOL_PROFILE,
       skillNames: PLUGIN_SKILL_SPECS.map((skill) => skill.name),
     })
     if (!manifestValidation.ok) errors.push(...manifestValidation.errors)
-  } catch {
-    errors.push(`Missing plugin manifest at "${PLUGIN_MANIFEST_REL_PATH}".`)
   }
 
   return { ok: errors.length === 0, errors }

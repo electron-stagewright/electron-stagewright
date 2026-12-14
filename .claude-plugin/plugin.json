@@ -37,12 +37,17 @@
         "playwright@1.63.0",
         "--package",
         "electron@42.11.10",
+        "--",
         "electron-stagewright",
         "--tool-profile",
         "essential",
         "--app-root",
         "."
-      ]
+      ],
+      "env": {
+        "npm_config_loglevel": "silent",
+        "npm_config_foreground_scripts": "false"
+      }
     }
   }
 }

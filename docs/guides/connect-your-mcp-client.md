@@ -66,10 +66,15 @@ claude --plugin-dir /absolute/path/to/electron-stagewright
 ```
 
 The plugin manifest configures `electron-stagewright` with the same pinned
-`npx -y --prefix ~/ --package …` stack, `--tool-profile essential`, and `--app-root .`. For any client that supports the Agent
-Skills layout (`skills/<name>/SKILL.md`), copy or link the `skills/` folders alongside your
-`electron-stagewright init` MCP configuration. Keep `electron-stagewright init` when you want a
-project-local `node_modules` install, custom `--plugin` flags, or a client-specific config file.
+`npx -y --prefix ~/ --package …` stack, `--tool-profile essential`, and `--app-root .` (with
+`npm_config_loglevel=silent` and `npm_config_foreground_scripts=false` to keep MCP stdio clean).
+Prime Electron once with `install-electron` above so the first launch does not hit a cold-download
+MCP startup timeout. On native Windows (where `npx` is `npx.cmd` and hosts spawn without a shell),
+use `electron-stagewright init --client <client> --write` or the `cmd.exe /d /c npx.cmd` wrapper
+below. For any client that supports the Agent Skills layout (`skills/<name>/SKILL.md`), copy or
+link the `skills/` folders alongside your `electron-stagewright init` MCP configuration. Keep
+`electron-stagewright init` when you want a project-local `node_modules` install, custom `--plugin`
+flags, or a client-specific config file.
 
 ## Pick how the client launches the server
 
@@ -548,9 +553,10 @@ client over stdio without any host, which is a quick way to confirm the server i
 
 1. **Run the standalone preflight first** (outside MCP stdio, with the exact flags the host uses):
    - Project-local install: `pnpm exec electron-stagewright doctor --json --app-root "$PWD"`
-   - Pinned `npx` install: run `install-electron` first, then `electron-stagewright doctor --json`
-     with the exact same `--prefix ~/` and `--package` list. Never append `doctor` to MCP server
-     `args`.
+   - Pinned `npx` install: run `install-electron` first, then run
+     `npx -y --prefix ~/ --package … -- electron-stagewright doctor --json` with the exact same
+     `--prefix ~/` and `--package` list as the host config (placing `--prefix` and `--package`
+     before `electron-stagewright`). Never append `doctor` to MCP server `args`.
 2. **Inspect live session diagnostics when connected.**
    - Call `electron_doctor` (available under `--tool-profile debug` or `--tool-profile full`) to
      read `{ doctor_ok, checks, runtime }` inside a session without launching an app.
@@ -563,6 +569,10 @@ client over stdio without any host, which is a quick way to confirm the server i
      never corrupts MCP stdout.
    - `playwright` or `electron` not found under `npx`: pass `--prefix ~/` right after `-y` and keep
      the `--package` list identical across `install-electron`, `doctor`, and host config.
+   - `npx` fails with `ENOENT` on native Windows or times out on first start: on Windows, wrap
+     `npx.cmd` with `cmd.exe /d /c npx.cmd` (or run `electron-stagewright init --write` for a
+     project-local `node` launch); on cold caches, pre-warm with `install-electron` or raise the
+     client startup timeout.
    - `display` failed on Linux: forward `DISPLAY`, `WAYLAND_DISPLAY`, and `XAUTHORITY` into the MCP
      host, or wrap startup with `xvfb-run -a`.
    - `project_runtime` warned about ABI or native addons: configure `--app-root <project>` so

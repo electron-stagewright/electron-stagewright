@@ -11,9 +11,10 @@ description: 'Run standalone and in-session Stagewright environment preflight ch
 
 1. **Run the standalone preflight first** (outside MCP stdio, with the exact flags the host uses):
    - Project-local install: `pnpm exec electron-stagewright doctor --json --app-root "$PWD"`
-   - Pinned `npx` install: run `install-electron` first, then `electron-stagewright doctor --json`
-     with the exact same `--prefix ~/` and `--package` list. Never append `doctor` to MCP server
-     `args`.
+   - Pinned `npx` install: run `install-electron` first, then run
+     `npx -y --prefix ~/ --package … -- electron-stagewright doctor --json` with the exact same
+     `--prefix ~/` and `--package` list as the host config (placing `--prefix` and `--package`
+     before `electron-stagewright`). Never append `doctor` to MCP server `args`.
 2. **Inspect live session diagnostics when connected.**
    - Call `electron_doctor` (available under `--tool-profile debug` or `--tool-profile full`) to
      read `{ doctor_ok, checks, runtime }` inside a session without launching an app.
@@ -26,6 +27,10 @@ description: 'Run standalone and in-session Stagewright environment preflight ch
      never corrupts MCP stdout.
    - `playwright` or `electron` not found under `npx`: pass `--prefix ~/` right after `-y` and keep
      the `--package` list identical across `install-electron`, `doctor`, and host config.
+   - `npx` fails with `ENOENT` on native Windows or times out on first start: on Windows, wrap
+     `npx.cmd` with `cmd.exe /d /c npx.cmd` (or run `electron-stagewright init --write` for a
+     project-local `node` launch); on cold caches, pre-warm with `install-electron` or raise the
+     client startup timeout.
    - `display` failed on Linux: forward `DISPLAY`, `WAYLAND_DISPLAY`, and `XAUTHORITY` into the MCP
      host, or wrap startup with `xvfb-run -a`.
    - `project_runtime` warned about ABI or native addons: configure `--app-root <project>` so
