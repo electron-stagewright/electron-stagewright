@@ -33,10 +33,16 @@ export interface PluginSessionEndEvent {
 /**
  * A pre-release notification observed by a plugin while the session's transport connection is
  * still live, allowing best-effort in-process restoration before graceful stop or detach.
+ *
+ * The session has already been removed from the server registry so new tool calls cannot race
+ * teardown; listeners must use their retained handle rather than looking up `sessionId`.
+ * Listeners must also be idempotent because a failed `detach()` can keep the session live and
+ * trigger a later release. `signal` aborts if the pre-release budget expires.
  */
 export interface PluginBeforeSessionEndEvent {
   readonly sessionId: string
   readonly reason: PluginSessionEndReason
+  readonly signal?: AbortSignal
 }
 
 /**
@@ -45,8 +51,9 @@ export interface PluginBeforeSessionEndEvent {
  */
 export interface PluginServerContext {
   /**
-   * Run best-effort cleanup BEFORE a session disconnects (graceful stop, detach, or server close;
-   * skipped on SIGKILL). Bounded by a short timeout; returns an idempotent unsubscribe.
+   * Run best-effort, idempotent cleanup BEFORE a session disconnects (graceful stop, detach, or
+   * server close; skipped on SIGKILL). Bounded by a short timeout whose expiry aborts
+   * `event.signal`; returns an idempotent unsubscribe.
    */
   onBeforeSessionEnd?(
     listener: (event: PluginBeforeSessionEndEvent) => void | Promise<void>,

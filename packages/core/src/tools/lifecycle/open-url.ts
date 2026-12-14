@@ -23,7 +23,9 @@ import type { EventEmitter } from 'node:events'
 import { z } from 'zod'
 
 import { makeError, makeSuccess } from '../../errors/envelope.js'
+import { inspectDefaultElectron } from '../../runtime/default-electron.js'
 import { assertCapability } from '../../transports/index.js'
+import { findDeniedLaunchArgs, isDeniedEnvKey } from '../../transports/launch-args.js'
 import { sessionIdField } from '../schema.js'
 import { type AnyToolDefinition, defineTool } from '../types.js'
 
@@ -31,11 +33,15 @@ import { type AnyToolDefinition, defineTool } from '../types.js'
 const DEFAULT_SECOND_INSTANCE_TIMEOUT_MS = 5_000
 /** Upper bound (ms) for `second-instance` wait so it stays well under the dispatch backstop. */
 const MAX_SECOND_INSTANCE_TIMEOUT_MS = 30_000
+/** Grace window (ms) after SIGTERM before escalating a hung secondary instance to SIGKILL. */
+const SECOND_INSTANCE_KILL_GRACE_MS = 1_000
+/** Upper bound on deep link URL length (well below Windows' 32 KiB CreateProcess limit). */
+const MAX_DEEP_LINK_URL_LENGTH = 8_192
 
 /** RFC 3986 URL scheme syntax. */
 const SCHEME_PATTERN = /^[a-z][a-z0-9+.-]*$/
-/** ASCII control characters (including NUL, CR, LF) that must never reach argv or events. */
-const CONTROL_CHAR_PATTERN = /[\u0000-\u001f\u007f]/
+/** ASCII C0/DEL, C1 controls, line/paragraph separators, and bidi override/isolate characters. */
+const CONTROL_CHAR_PATTERN = /[\u0000-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069]/
 
 /**
  * Schemes that can never be legitimate application deep links and carry direct
@@ -50,10 +56,18 @@ const DISALLOWED_SCHEMES: ReadonlySet<string> = new Set([
   'about',
   'chrome',
   'chrome-extension',
+  'chrome-untrusted',
+  'chrome-devtools',
   'devtools',
   'view-source',
   'filesystem',
 ])
+
+/** Strip query/fragment from a URL before echoing it in error messages or details (avoids leaking OAuth tokens). */
+function sanitizeUrlForDetails(url: string): string {
+  const cut = url.search(/[?#]/)
+  return cut === -1 ? url : url.slice(0, cut)
+}
 
 /** Result of {@link validateDeepLinkUrl}. */
 export type DeepLinkValidation =
@@ -61,25 +75,32 @@ export type DeepLinkValidation =
   | { readonly ok: false; readonly reason: string; readonly scheme?: string }
 
 /**
- * Validate a caller-supplied deep link URL. Rejects empty strings, control characters,
- * malformed URLs, non-RFC-3986 schemes, and dangerous/browser-internal schemes.
+ * Validate a caller-supplied deep link URL. Rejects empty strings, excessive lengths, whitespace,
+ * control/bidi characters, malformed URLs, non-RFC-3986 schemes, and dangerous/browser-internal schemes.
  */
 export function validateDeepLinkUrl(rawUrl: string): DeepLinkValidation {
   const trimmed = rawUrl.trim()
   if (trimmed.length === 0) {
     return { ok: false, reason: 'URL must not be empty.' }
   }
-  if (trimmed !== rawUrl || CONTROL_CHAR_PATTERN.test(rawUrl)) {
+  if (rawUrl.length > MAX_DEEP_LINK_URL_LENGTH) {
     return {
       ok: false,
-      reason: 'URL must not contain leading/trailing whitespace or control characters.',
+      reason: `URL exceeds maximum length of ${MAX_DEEP_LINK_URL_LENGTH} characters.`,
+    }
+  }
+  if (trimmed !== rawUrl || /\s/.test(rawUrl) || CONTROL_CHAR_PATTERN.test(rawUrl)) {
+    return {
+      ok: false,
+      reason: 'URL must not contain whitespace or control characters.',
     }
   }
   let parsed: URL
   try {
     parsed = new URL(rawUrl)
   } catch {
-    return { ok: false, reason: `Malformed URL: "${rawUrl}".` }
+    const safePreview = sanitizeUrlForDetails(rawUrl).slice(0, 120)
+    return { ok: false, reason: `Malformed URL: "${safePreview}".` }
   }
   const scheme = parsed.protocol.endsWith(':')
     ? parsed.protocol.slice(0, -1).toLowerCase()
@@ -100,34 +121,57 @@ export function validateDeepLinkUrl(rawUrl: string): DeepLinkValidation {
 /**
  * Self-contained main-process body for `mode: "event"`. Checks whether `scheme` is
  * registered via `app.isDefaultProtocolClient` (also checking Electron's dev-mode
- * `(scheme, process.execPath, [entry])` signature when unpackaged) and emits the
+ * `(scheme, process.execPath, [entry])` signature when unpackaged; skipped entirely
+ * when `skipProtocolCheck: true` to avoid synchronous OS probes) and emits the
  * platform's native deep-link event (`open-url` on macOS, `second-instance` on
  * Windows/Linux).
  */
 export const OPEN_URL_EVENT_BODY = `
+'use strict';
 const app = electronApp && electronApp.app;
 if (!app) return { ok: false, reason: 'app_unavailable', error: 'electron.app is unavailable in this main process.' };
 const scheme = arg.scheme;
 const url = arg.url;
 const platform = process.platform;
+const firstEntryArg = (() => {
+  if (!Array.isArray(process.argv)) return '';
+  for (let i = 1; i < process.argv.length; i += 1) {
+    const item = process.argv[i];
+    if (typeof item === 'string' && item !== '' && !item.startsWith('-')) return item;
+  }
+  return '';
+})();
+const appPath = (() => {
+  if (typeof app.getAppPath !== 'function') return '';
+  try {
+    const p = app.getAppPath();
+    return typeof p === 'string' ? p : '';
+  } catch {
+    return '';
+  }
+})();
 let registered = false;
-if (typeof app.isDefaultProtocolClient === 'function') {
+if (!arg.skipProtocolCheck && typeof app.isDefaultProtocolClient === 'function') {
   try {
     registered = !!app.isDefaultProtocolClient(scheme);
   } catch {}
   if (!registered && !app.isPackaged) {
     const candidates = [];
-    if (Array.isArray(process.argv) && typeof process.argv[1] === 'string' && process.argv[1] !== '') {
-      candidates.push(process.argv[1]);
-    }
-    if (typeof app.getAppPath === 'function') {
+    const addCandidate = (p) => {
+      if (typeof p === 'string' && p !== '' && candidates.indexOf(p) < 0) candidates.push(p);
+    };
+    addCandidate(firstEntryArg);
+    if (firstEntryArg !== '') {
       try {
-        const appPath = app.getAppPath();
-        if (typeof appPath === 'string' && appPath !== '' && candidates.indexOf(appPath) < 0) {
-          candidates.push(appPath);
+        if (typeof require === 'function') {
+          const pathMod = require('path');
+          if (pathMod && typeof pathMod.resolve === 'function') {
+            addCandidate(pathMod.resolve(firstEntryArg));
+          }
         }
       } catch {}
     }
+    addCandidate(appPath);
     for (const candidate of candidates) {
       try {
         if (app.isDefaultProtocolClient(scheme, process.execPath, [candidate])) {
@@ -157,10 +201,12 @@ const event = {
   },
 };
 const eventName = platform === 'darwin' ? 'open-url' : 'second-instance';
+const devEntry = !app.isPackaged ? (firstEntryArg || appPath) : '';
+const secondInstanceArgv = devEntry !== '' ? [process.execPath, devEntry, url] : [process.execPath, url];
 const handled =
   platform === 'darwin'
     ? app.emit('open-url', event, url)
-    : app.emit('second-instance', event, [process.execPath, url], process.cwd(), {});
+    : app.emit('second-instance', event, secondInstanceArgv, process.cwd(), {});
 return {
   ok: true,
   handled: !!handled,
@@ -169,11 +215,6 @@ return {
   platform,
   registered,
 };
-`
-
-/** Fixed read-only main-process probe to recover `process.execPath` for default-runtime launches. */
-const EXEC_PATH_PROBE_BODY = `
-return typeof process.execPath === 'string' && process.execPath !== '' ? process.execPath : null;
 `
 
 interface OpenUrlEventEvalResult {
@@ -204,6 +245,10 @@ export type OpenUrlSpawnProcess = (
 export interface OpenUrlToolDeps {
   /** Process spawner for `second-instance` mode. Defaults to `node:child_process.spawn`. */
   readonly spawnProcess?: OpenUrlSpawnProcess
+  /** Resolver for the server's default Electron binary when a session has no explicit executablePath. */
+  readonly resolveDefaultExecutablePath?: () => Promise<string | undefined>
+  /** Grace window (ms) before escalating a timed-out/aborted secondary process to SIGKILL. */
+  readonly killGraceMs?: number
 }
 
 const inputSchema = z
@@ -211,6 +256,7 @@ const inputSchema = z
     url: z
       .string()
       .min(1)
+      .max(MAX_DEEP_LINK_URL_LENGTH)
       .describe(
         'Deep link URL with a custom/registered scheme (e.g. "myapp://callback?code=123").',
       ),
@@ -224,7 +270,7 @@ const inputSchema = z
       .boolean()
       .optional()
       .describe(
-        'Skip the app.isDefaultProtocolClient(scheme) check in "event" mode (for unsigned dev builds where the OS does not persist protocol handlers). Default false.',
+        'Skip the app.isDefaultProtocolClient(scheme) check in "event" mode (for unsigned dev builds or headless CI). Default false.',
       ),
     timeoutMs: z
       .number()
@@ -249,7 +295,7 @@ const DESCRIPTION = [
   'Dangerous schemes (javascript:, file:, data:, etc.) are always rejected.',
   'Returns: { ok, session_id, url, scheme, mode, ... }.',
   'Errors: EVAL_REQUIRED (event mode without --allow-eval=main), PROTOCOL_NOT_REGISTERED (scheme not',
-  'registered by the app), TRANSPORT_UNSUPPORTED, LAUNCH_FAILED, NOT_RUNNING, BAD_ARGUMENT.',
+  'registered by the app), WAIT_TIMEOUT, TRANSPORT_UNSUPPORTED, LAUNCH_FAILED, NOT_RUNNING, BAD_ARGUMENT.',
 ].join(' ')
 
 interface SecondInstanceWaitOutcome {
@@ -262,10 +308,41 @@ interface SecondInstanceWaitOutcome {
 function waitForSecondInstance(
   child: SpawnedSecondInstance,
   timeoutMs: number,
-  abortSignal?: AbortSignal,
+  abortSignal: AbortSignal | undefined,
+  killGraceMs: number,
 ): Promise<SecondInstanceWaitOutcome> {
   return new Promise((resolve) => {
     let settled = false
+    let exited = false
+    let killTimer: ReturnType<typeof setTimeout> | undefined
+
+    const clearKillTimer = () => {
+      if (killTimer !== undefined) {
+        clearTimeout(killTimer)
+        killTimer = undefined
+      }
+    }
+
+    const terminateChild = () => {
+      try {
+        child.kill()
+      } catch {
+        // Best-effort cleanup of a secondary instance on timeout/abort.
+      }
+      if (!exited && killTimer === undefined) {
+        killTimer = setTimeout(() => {
+          killTimer = undefined
+          if (exited) return
+          try {
+            child.kill('SIGKILL')
+          } catch {
+            // Child may have exited before escalation fired.
+          }
+        }, killGraceMs)
+        killTimer.unref?.()
+      }
+    }
+
     const finish = (outcome: SecondInstanceWaitOutcome) => {
       if (settled) return
       settled = true
@@ -273,28 +350,39 @@ function waitForSecondInstance(
       abortSignal?.removeEventListener('abort', onAbort)
       child.off('exit', onExit)
       child.off('error', onError)
+      // Keep a no-op error listener so an async spawn failure emitted after timeout/abort
+      // never crashes the server with Node's uncaught "Unhandled 'error' event".
+      if (outcome.kind !== 'error') {
+        child.once('error', () => {
+          exited = true
+          clearKillTimer()
+        })
+      }
+      if (!exited && outcome.kind === 'timeout') {
+        child.once('exit', () => {
+          exited = true
+          clearKillTimer()
+        })
+      }
       resolve(outcome)
     }
+
     const onExit = (code: number | null, signal: NodeJS.Signals | null) => {
+      exited = true
+      clearKillTimer()
       finish({ kind: 'exit', exitCode: code, signal })
     }
     const onError = (err: Error) => {
+      exited = true
+      clearKillTimer()
       finish({ kind: 'error', exitCode: null, signal: null, error: err })
     }
     const onAbort = () => {
-      try {
-        child.kill()
-      } catch {
-        // Best-effort cleanup of a secondary instance on cancellation.
-      }
+      terminateChild()
       finish({ kind: 'timeout', exitCode: null, signal: null })
     }
     const timer = setTimeout(() => {
-      try {
-        child.kill()
-      } catch {
-        // Best-effort cleanup so a non-single-instance app does not leak a stray window.
-      }
+      terminateChild()
       finish({ kind: 'timeout', exitCode: null, signal: null })
     }, timeoutMs)
     timer.unref?.()
@@ -317,9 +405,47 @@ function defaultSpawnProcess(
   return spawn(command, [...args], options)
 }
 
+async function defaultResolveExecutablePath(): Promise<string | undefined> {
+  const status = await inspectDefaultElectron()
+  return status.ok ? status.executablePath : undefined
+}
+
+function buildSecondInstanceEnv(
+  launchEnv: Readonly<Record<string, string>> | undefined,
+): Record<string, string> {
+  const env: Record<string, string> = {}
+  for (const [key, value] of Object.entries(process.env)) {
+    if (value !== undefined) env[key] = value
+  }
+  // Never inherit ELECTRON_RUN_AS_NODE from an Electron-based MCP host (VS Code, Cursor, Claude).
+  delete env['ELECTRON_RUN_AS_NODE']
+  if (launchEnv !== undefined) {
+    for (const [key, value] of Object.entries(launchEnv)) {
+      if (!isDeniedEnvKey(key)) env[key] = value
+    }
+  }
+  return env
+}
+
+function filterSafeLaunchArgs(args: readonly string[] | undefined): string[] {
+  if (args === undefined || args.length === 0) return []
+  const denied = new Set(findDeniedLaunchArgs(args))
+  return denied.size === 0 ? [...args] : args.filter((arg) => !denied.has(arg))
+}
+
+function isOpenUrlEventEvalResult(value: unknown): value is OpenUrlEventEvalResult {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    typeof (value as { ok?: unknown }).ok === 'boolean'
+  )
+}
+
 /** Build the `electron_open_url` tool with optional test seams. */
 export function makeOpenUrlTool(deps: OpenUrlToolDeps = {}): AnyToolDefinition {
   const spawnProc: OpenUrlSpawnProcess = deps.spawnProcess ?? defaultSpawnProcess
+  const resolveDefaultExe = deps.resolveDefaultExecutablePath ?? defaultResolveExecutablePath
+  const killGraceMs = deps.killGraceMs ?? SECOND_INSTANCE_KILL_GRACE_MS
 
   return defineTool({
     name: 'electron_open_url',
@@ -339,6 +465,19 @@ export function makeOpenUrlTool(deps: OpenUrlToolDeps = {}): AnyToolDefinition {
       }
 
       const mode = args.mode
+      if (mode === 'event' && args.timeoutMs !== undefined) {
+        return makeError('BAD_ARGUMENT', {
+          ...baseMeta,
+          message: 'timeoutMs is only supported in mode "second-instance".',
+        })
+      }
+      if (mode === 'second-instance' && args.skipProtocolCheck !== undefined) {
+        return makeError('BAD_ARGUMENT', {
+          ...baseMeta,
+          message: 'skipProtocolCheck is only supported in mode "event".',
+        })
+      }
+
       if (mode === 'event') {
         if (!ctx.allowEval) {
           return makeError('EVAL_REQUIRED', {
@@ -354,53 +493,58 @@ export function makeOpenUrlTool(deps: OpenUrlToolDeps = {}): AnyToolDefinition {
         const meta = { ...baseMeta, session_id: managed.id }
         assertCapability(managed.transport, 'supportsMainEval')
 
-        const result = await managed.session.evaluate<OpenUrlEventEvalResult>(
-          'main',
-          OPEN_URL_EVENT_BODY,
-          {
-            url: validated.url,
-            scheme: validated.scheme,
-            skipProtocolCheck: args.skipProtocolCheck === true,
-          },
-        )
-        if (!result.ok) {
-          if (result.reason === 'protocol_not_registered') {
+        const rawResult = await managed.session.evaluate<unknown>('main', OPEN_URL_EVENT_BODY, {
+          url: validated.url,
+          scheme: validated.scheme,
+          skipProtocolCheck: args.skipProtocolCheck === true,
+        })
+        if (!isOpenUrlEventEvalResult(rawResult)) {
+          return makeError('INTERNAL_ERROR', {
+            ...meta,
+            message: 'Main-process deep link handler returned an invalid response.',
+          })
+        }
+        if (!rawResult.ok) {
+          if (rawResult.reason === 'protocol_not_registered') {
             return makeError('PROTOCOL_NOT_REGISTERED', {
               ...meta,
               message: `URL scheme "${validated.scheme}" is not registered by the running application.`,
               details: {
                 scheme: validated.scheme,
-                url: validated.url,
-                ...(result.platform !== undefined ? { platform: result.platform } : {}),
+                url: sanitizeUrlForDetails(validated.url),
+                ...(rawResult.platform !== undefined ? { platform: rawResult.platform } : {}),
               },
               next_actions: [
-                'Register the scheme with app.setAsDefaultProtocolClient in the app, or pass skipProtocolCheck: true in unsigned dev builds.',
+                'Register the scheme with app.setAsDefaultProtocolClient in the app, or pass skipProtocolCheck: true in unsigned dev builds or headless Linux/CI environments.',
               ],
             })
           }
           return makeError('INTERNAL_ERROR', {
             ...meta,
-            message: result.error ?? 'Failed to emit deep link event in main process.',
+            message: rawResult.error ?? 'Failed to emit deep link event in main process.',
           })
         }
 
+        const platform =
+          typeof rawResult.platform === 'string' ? rawResult.platform : process.platform
+        const defaultEvent = platform === 'darwin' ? 'open-url' : 'second-instance'
         return makeSuccess(
           {
             session_id: managed.id,
             url: validated.url,
             scheme: validated.scheme,
             mode: 'event',
-            event: result.event ?? 'open-url',
-            platform: result.platform ?? process.platform,
-            handled: result.handled === true,
-            default_prevented: result.default_prevented === true,
-            protocol_registered: result.registered === true,
+            event: rawResult.event ?? defaultEvent,
+            platform,
+            handled: rawResult.handled === true,
+            default_prevented: rawResult.default_prevented === true,
+            protocol_registered: rawResult.registered === true,
           },
           meta,
         )
       }
 
-      // mode === 'second-instance': spawn the launched executable directly without a shell.
+      // mode === 'second-instance': spawn the launched executable directly without a shell or eval.
       const managed = ctx.sessions.resolve(args.sessionId)
       const meta = { ...baseMeta, session_id: managed.id }
       const launch = managed.launch
@@ -416,35 +560,45 @@ export function makeOpenUrlTool(deps: OpenUrlToolDeps = {}): AnyToolDefinition {
         })
       }
 
-      let executablePath = launch.executablePath
-      if (executablePath === undefined && managed.transport.capabilities.supportsMainEval) {
-        const probed = await managed.session.evaluate<string | null>('main', EXEC_PATH_PROBE_BODY)
-        if (typeof probed === 'string' && probed !== '') {
-          executablePath = probed
-        }
-      }
-      if (executablePath === undefined) {
+      ctx.signal?.throwIfAborted()
+      const executablePath = launch.executablePath ?? (await resolveDefaultExe())
+      ctx.signal?.throwIfAborted()
+      if (executablePath === undefined || executablePath === '') {
         return makeError('BAD_ARGUMENT', {
           ...meta,
           message:
-            'Could not determine the executable path for this session; launch with an explicit executablePath or a main-eval transport.',
+            'Could not determine the executable path for this session; launch with an explicit executablePath.',
           details: { session_id: managed.id },
         })
       }
 
       const spawnArgs: string[] = [
         ...(launch.appPath !== undefined ? [launch.appPath] : []),
-        ...(launch.args ?? []),
+        ...filterSafeLaunchArgs(launch.args),
         validated.url,
       ]
       const timeoutMs = args.timeoutMs ?? DEFAULT_SECOND_INSTANCE_TIMEOUT_MS
-      const child = spawnProc(executablePath, spawnArgs, {
-        ...(launch.cwd !== undefined ? { cwd: launch.cwd } : {}),
-        stdio: 'ignore',
-        shell: false,
-        windowsHide: true,
-      })
-      const outcome = await waitForSecondInstance(child, timeoutMs, ctx.signal)
+      const safeUrl = sanitizeUrlForDetails(validated.url)
+      let child: SpawnedSecondInstance
+      try {
+        child = spawnProc(executablePath, spawnArgs, {
+          ...(launch.cwd !== undefined ? { cwd: launch.cwd } : {}),
+          env: buildSecondInstanceEnv(launch.env),
+          stdio: 'ignore',
+          shell: false,
+          windowsHide: true,
+        })
+      } catch (err) {
+        return makeError('LAUNCH_FAILED', {
+          ...meta,
+          message: `Failed to spawn secondary instance (${executablePath}): ${
+            err instanceof Error ? err.message : String(err)
+          }`,
+          details: { executable_path: executablePath, url: safeUrl },
+        })
+      }
+
+      const outcome = await waitForSecondInstance(child, timeoutMs, ctx.signal, killGraceMs)
       ctx.signal?.throwIfAborted()
 
       if (outcome.kind === 'error') {
@@ -453,7 +607,37 @@ export function makeOpenUrlTool(deps: OpenUrlToolDeps = {}): AnyToolDefinition {
           message: `Failed to spawn secondary instance (${executablePath}): ${
             outcome.error?.message ?? 'unknown error'
           }`,
-          details: { executable_path: executablePath, url: validated.url },
+          details: { executable_path: executablePath, url: safeUrl },
+        })
+      }
+
+      if (outcome.kind === 'timeout') {
+        return makeError('WAIT_TIMEOUT', {
+          ...meta,
+          message: `Secondary instance did not exit within ${timeoutMs}ms and was terminated; the running app may not hold app.requestSingleInstanceLock().`,
+          details: {
+            pid: child.pid ?? null,
+            timeout_ms: timeoutMs,
+            timed_out: true,
+            url: safeUrl,
+          },
+          next_actions: [
+            'Verify the app calls app.requestSingleInstanceLock() and quits when lock is false, raise timeoutMs, or use mode: "event" with --allow-eval=main.',
+          ],
+        })
+      }
+
+      if (outcome.exitCode !== 0 || outcome.signal !== null) {
+        return makeError('LAUNCH_FAILED', {
+          ...meta,
+          message: `Secondary instance exited abnormally (code=${String(outcome.exitCode)}, signal=${String(outcome.signal)}).`,
+          details: {
+            executable_path: executablePath,
+            pid: child.pid ?? null,
+            exit_code: outcome.exitCode,
+            signal: outcome.signal,
+            url: safeUrl,
+          },
         })
       }
 
@@ -464,10 +648,10 @@ export function makeOpenUrlTool(deps: OpenUrlToolDeps = {}): AnyToolDefinition {
           scheme: validated.scheme,
           mode: 'second-instance',
           pid: child.pid ?? null,
-          exited: outcome.kind === 'exit',
+          exited: true,
           exit_code: outcome.exitCode,
           signal: outcome.signal,
-          timed_out: outcome.kind === 'timeout',
+          timed_out: false,
         },
         meta,
       )

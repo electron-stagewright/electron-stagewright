@@ -210,7 +210,7 @@ Launch an Electron app and start a session. Provide main (absolute main-process 
 
 **Trigger a deep link URL**
 
-Deliver a deep link URL (e.g. myapp://open/item) to a running Electron app. mode "event" (default) requires --allow-eval=main and supportsMainEval: validates that the scheme is registered via app.isDefaultProtocolClient (unless skipProtocolCheck: true), then emits open-url on macOS or second-instance on Windows/Linux. mode "second-instance" needs no eval flag: spawns the launched executable directly (shell: false) with the URL argument to exercise the real single-instance lock. Dangerous schemes (javascript:, file:, data:, etc.) are always rejected. Returns: { ok, session_id, url, scheme, mode, ... }. Errors: EVAL_REQUIRED (event mode without --allow-eval=main), PROTOCOL_NOT_REGISTERED (scheme not registered by the app), TRANSPORT_UNSUPPORTED, LAUNCH_FAILED, NOT_RUNNING, BAD_ARGUMENT.
+Deliver a deep link URL (e.g. myapp://open/item) to a running Electron app. mode "event" (default) requires --allow-eval=main and supportsMainEval: validates that the scheme is registered via app.isDefaultProtocolClient (unless skipProtocolCheck: true), then emits open-url on macOS or second-instance on Windows/Linux. mode "second-instance" needs no eval flag: spawns the launched executable directly (shell: false) with the URL argument to exercise the real single-instance lock. Dangerous schemes (javascript:, file:, data:, etc.) are always rejected. Returns: { ok, session_id, url, scheme, mode, ... }. Errors: EVAL_REQUIRED (event mode without --allow-eval=main), PROTOCOL_NOT_REGISTERED (scheme not registered by the app), WAIT_TIMEOUT, TRANSPORT_UNSUPPORTED, LAUNCH_FAILED, NOT_RUNNING, BAD_ARGUMENT.
 
 - Operation: `command`
 
@@ -218,7 +218,7 @@ Deliver a deep link URL (e.g. myapp://open/item) to a running Electron app. mode
 | --- | --- | --- | --- |
 | `url` | string | yes | Deep link URL with a custom/registered scheme (e.g. "myapp://callback?code=123"). |
 | `mode` | string | no | Delivery mode: "event" (default) emits open-url (macOS) or second-instance (Windows/Linux) in the main process (requires --allow-eval=main); "second-instance" spawns the launched app executable with the URL argument to exercise the real single-instance lock. |
-| `skipProtocolCheck` | boolean | no | Skip the app.isDefaultProtocolClient(scheme) check in "event" mode (for unsigned dev builds where the OS does not persist protocol handlers). Default false. |
+| `skipProtocolCheck` | boolean | no | Skip the app.isDefaultProtocolClient(scheme) check in "event" mode (for unsigned dev builds or headless CI). Default false. |
 | `timeoutMs` | integer | no | Max wait (ms) for the secondary process to exit in "second-instance" mode (default 5000, max 30000). |
 | `sessionId` | string | no | Target session id. Omit when a single session is running. |
 

@@ -101,6 +101,24 @@ interface SessionCapture {
   readonly channels: readonly string[]
 }
 
+/** Per-session timeout (ms) for best-effort main-stub restoration during detach/stop/teardown. */
+const MAIN_STUB_RESTORE_TIMEOUT_MS = 2_000
+
+async function restoreMainStubsBounded(session: TransportSession): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    await Promise.race([
+      session.evaluate('main', MAIN_STUB_BODY, { op: 'clear' }).catch(() => undefined),
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, MAIN_STUB_RESTORE_TIMEOUT_MS)
+        timer.unref?.()
+      }),
+    ])
+  } finally {
+    if (timer !== undefined) clearTimeout(timer)
+  }
+}
+
 // Capture state is created inside `createIpcPlugin`, keyed by the transport's globally-unique
 // session id. Each server receives a fresh plugin instance, so co-resident servers cannot share
 // config or capture flags. The main-process `__swIpc` state remains per app process; this map only
@@ -108,19 +126,23 @@ interface SessionCapture {
 export function createIpcPlugin(): StagewrightPlugin {
   const config = createPluginConfigState(DEFAULT_CONFIG)
   const captures = new Map<string, SessionCapture>()
-  // Sessions with active main-process module stubs; restored before detach/stop/server_close.
+  // Sessions with active (or in-flight) main-process module stubs; restored before detach/stop/teardown.
   const mainStubSessions = new Map<string, TransportSession>()
+  // Sessions currently undergoing pre-release teardown so an in-flight `set` cleans up after itself.
+  const endingSessions = new Set<string>()
   let unsubscribeBeforeEnd: (() => void) | undefined
   const sessionCleanup = createSessionCleanup(
     (sessionId) => {
       captures.delete(sessionId)
       mainStubSessions.delete(sessionId)
+      endingSessions.delete(sessionId)
     },
     () => {
       unsubscribeBeforeEnd?.()
       unsubscribeBeforeEnd = undefined
       captures.clear()
       mainStubSessions.clear()
+      endingSessions.clear()
       config.reset()
     },
   )
@@ -462,6 +484,7 @@ export function createIpcPlugin(): StagewrightPlugin {
         response: z.unknown().optional().describe('Canned return value for action "set".'),
         rejectWith: z
           .string()
+          .min(1)
           .optional()
           .describe(
             'Error message to reject (async) or throw (sync) instead of returning response.',
@@ -504,11 +527,11 @@ export function createIpcPlugin(): StagewrightPlugin {
             },
           })
         }
-        const res = await guard.session.evaluate<{
-          ok: boolean
-          stubbed?: string
-          error?: string
-        }>('main', MAIN_STUB_BODY, {
+        // Track the session BEFORE awaiting evaluate so a concurrent detach/stop/teardown
+        // queues restoration even if `set` is still in flight or times out mid-install.
+        const wasTracked = mainStubSessions.has(guard.sessionId)
+        mainStubSessions.set(guard.sessionId, guard.session)
+        const rawRes = await guard.session.evaluate<unknown>('main', MAIN_STUB_BODY, {
           op: 'set',
           module: args.module,
           method: args.method,
@@ -518,23 +541,44 @@ export function createIpcPlugin(): StagewrightPlugin {
           once: args.once === true,
           maxCalls: config.current.maxEvents,
         })
-        if (!res.ok) {
+        const res =
+          typeof rawRes === 'object' && rawRes !== null
+            ? (rawRes as { ok?: unknown; stubbed?: unknown; error?: unknown })
+            : undefined
+        if (res?.ok !== true) {
+          if (!wasTracked) mainStubSessions.delete(guard.sessionId)
           return makePluginError('ipc.MAIN_STUB_FAILED', {
             ...meta,
-            message: res.error ?? `Failed to stub ${args.module}.${args.method}.`,
+            message:
+              typeof res?.error === 'string'
+                ? res.error
+                : `Failed to stub ${args.module}.${args.method}.`,
             details: { module: args.module, method: args.method },
           })
         }
-        mainStubSessions.set(guard.sessionId, guard.session)
+        // If session teardown started while `set` was in flight, immediately undo the stub
+        // rather than leaving a detached app patched or retaining a dead session handle.
+        if (endingSessions.has(guard.sessionId)) {
+          mainStubSessions.delete(guard.sessionId)
+          await restoreMainStubsBounded(guard.session)
+        }
         return makeSuccess(
           {
-            stubbed: res.stubbed ?? `${args.module}.${args.method}`,
+            stubbed:
+              typeof res.stubbed === 'string' ? res.stubbed : `${args.module}.${args.method}`,
             module: args.module,
             method: args.method,
             once: args.once === true,
           },
           meta,
         )
+      }
+
+      if (args.response !== undefined || args.rejectWith !== undefined || args.once !== undefined) {
+        return makeError('BAD_ARGUMENT', {
+          ...meta,
+          message: `response, rejectWith, and once are only supported for action "set" (received action "${args.action}").`,
+        })
       }
 
       if (args.method !== undefined && args.module === undefined) {
@@ -564,40 +608,77 @@ export function createIpcPlugin(): StagewrightPlugin {
       }
 
       if (args.action === 'calls') {
-        const res = await guard.session.evaluate<{
-          ok: boolean
-          calls: MainStubCall[]
-          activeStubs: string[]
-        }>('main', MAIN_STUB_BODY, {
+        const rawRes = await guard.session.evaluate<unknown>('main', MAIN_STUB_BODY, {
           op: 'calls',
           ...(args.module !== undefined ? { module: args.module } : {}),
           ...(args.method !== undefined ? { method: args.method } : {}),
         })
-        const calls = redactMainStubCalls(res.calls ?? [], config.current.redact)
+        const res =
+          typeof rawRes === 'object' && rawRes !== null
+            ? (rawRes as {
+                ok?: unknown
+                calls?: unknown
+                activeStubs?: unknown
+                droppedCalls?: unknown
+                error?: unknown
+              })
+            : undefined
+        if (res?.ok !== true || !Array.isArray(res.calls)) {
+          return makePluginError('ipc.MAIN_STUB_FAILED', {
+            ...meta,
+            message:
+              typeof res?.error === 'string'
+                ? res.error
+                : 'Failed to read recorded main-process stub calls.',
+          })
+        }
+        const calls = redactMainStubCalls(res.calls as MainStubCall[], config.current.redact)
+        const activeStubs = Array.isArray(res.activeStubs) ? (res.activeStubs as string[]) : []
+        const droppedCalls = typeof res.droppedCalls === 'number' ? res.droppedCalls : 0
         return makeSuccess(
-          { count: calls.length, calls, active_stubs: res.activeStubs ?? [] },
+          {
+            count: calls.length,
+            calls,
+            active_stubs: activeStubs,
+            ...(droppedCalls > 0 ? { dropped_calls: droppedCalls } : {}),
+          },
           meta,
         )
       }
 
-      const res = await guard.session.evaluate<{
-        ok: boolean
-        restored: string[]
-        activeStubs: string[]
-        callsCleared: number
-      }>('main', MAIN_STUB_BODY, {
+      const rawRes = await guard.session.evaluate<unknown>('main', MAIN_STUB_BODY, {
         op: 'clear',
         ...(args.module !== undefined ? { module: args.module } : {}),
         ...(args.method !== undefined ? { method: args.method } : {}),
       })
-      if (args.module === undefined && args.method === undefined) {
+      const res =
+        typeof rawRes === 'object' && rawRes !== null
+          ? (rawRes as {
+              ok?: unknown
+              restored?: unknown
+              failed?: unknown
+              activeStubs?: unknown
+              callsCleared?: unknown
+              error?: unknown
+            })
+          : undefined
+      if (res?.ok !== true) {
+        return makePluginError('ipc.MAIN_STUB_FAILED', {
+          ...meta,
+          message:
+            typeof res?.error === 'string' ? res.error : 'Failed to restore main-process stubs.',
+          ...(Array.isArray(res?.failed) ? { details: { failed: res.failed } } : {}),
+        })
+      }
+      const activeStubs = Array.isArray(res.activeStubs) ? (res.activeStubs as string[]) : []
+      if (activeStubs.length === 0) {
         mainStubSessions.delete(guard.sessionId)
       }
       return makeSuccess(
         {
-          restored: res.restored ?? [],
-          active_stubs: res.activeStubs ?? [],
-          calls_cleared: res.callsCleared ?? 0,
+          restored: Array.isArray(res.restored) ? (res.restored as string[]) : [],
+          active_stubs: activeStubs,
+          calls_cleared: typeof res.callsCleared === 'number' ? res.callsCleared : 0,
         },
         meta,
       )
@@ -663,16 +744,21 @@ export function createIpcPlugin(): StagewrightPlugin {
       sessionCleanup.setup(context)
       unsubscribeBeforeEnd?.()
       unsubscribeBeforeEnd = context?.onBeforeSessionEnd?.(async ({ sessionId }) => {
+        endingSessions.add(sessionId)
         const session = mainStubSessions.get(sessionId)
         if (session === undefined) return
         mainStubSessions.delete(sessionId)
-        await session.evaluate('main', MAIN_STUB_BODY, { op: 'clear' }).catch(() => undefined)
+        await restoreMainStubsBounded(session)
       })
     },
     teardown: async () => {
-      // Forget every session's capture flag. The main-process __swIpc state lives in each app process,
-      // which the server stops as part of close — so there is no separate handler to restore here (and
-      // no session handle at teardown to evaluate against). ipc_capture_stop is the in-session restore.
+      // Restore any remaining tracked main-process stubs if teardown runs directly without
+      // an intervening onBeforeSessionEnd notification.
+      const remaining = [...mainStubSessions.values()]
+      mainStubSessions.clear()
+      if (remaining.length > 0) {
+        await Promise.allSettled(remaining.map((session) => restoreMainStubsBounded(session)))
+      }
       sessionCleanup.teardown()
     },
   }

@@ -85,7 +85,7 @@ export const ERROR_CODES = {
   PROTOCOL_NOT_REGISTERED: {
     http: 422,
     retryable: false,
-    hint: 'The URL scheme is not registered by the running app (app.isDefaultProtocolClient returned false). Register it with app.setAsDefaultProtocolClient, or pass skipProtocolCheck: true in unsigned dev builds.',
+    hint: 'The URL scheme is not registered by the running app (app.isDefaultProtocolClient returned false). Register it with app.setAsDefaultProtocolClient, or pass skipProtocolCheck: true in unsigned dev builds or headless Linux/CI environments.',
   },
 
   // Arguments
@@ -248,7 +248,7 @@ export const ERROR_CODES = {
   EVAL_REQUIRED: {
     http: 403,
     retryable: false,
-    hint: 'Start the server with --allow-eval=main (or bare --allow-eval) to permit main-process operations.',
+    hint: 'Start the server with --allow-eval (or a target-scoped flag such as --allow-eval=main) to permit this operation.',
   },
   EVAL_SYNTAX_ERROR: {
     http: 400,

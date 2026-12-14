@@ -52,6 +52,8 @@ export type SessionEndListener = (event: SessionEndEvent) => void | Promise<void
 export interface BeforeSessionEndEvent {
   readonly sessionId: SessionId
   readonly reason: SessionEndReason
+  /** Aborted when the pre-release budget expires so hung listeners can cancel cleanly. */
+  readonly signal?: AbortSignal
 }
 
 /** A best-effort hook run before graceful stop, detach, or server close disconnects the session. */
@@ -62,6 +64,7 @@ export interface SessionLaunchMetadata {
   readonly executablePath?: string
   readonly appPath?: string
   readonly args?: readonly string[]
+  readonly env?: Readonly<Record<string, string>>
   readonly cwd?: string
 }
 
@@ -167,8 +170,10 @@ export class SessionManager {
 
   /**
    * Observe imminent release of a session while its transport connection is still live (graceful
-   * stop, detach of a non-owned session, or server close — skipped on forced SIGKILL). Bounded by
-   * a short timeout and best-effort so cleanup failures never block teardown.
+   * stop, detach of a non-owned session, or server close — skipped on forced SIGKILL). The session
+   * is already removed from the registry to block new calls; listeners must use their retained
+   * handle and be idempotent (a failed detach can keep the session live for a later release).
+   * Bounded by a short timeout whose expiry aborts `event.signal`.
    */
   onBeforeSessionEnd(listener: BeforeSessionEndListener): () => void {
     this.#beforeEndListeners.add(listener)
@@ -261,7 +266,9 @@ export class SessionManager {
       // Cancelled initialization must forget its unpublished handle even if disconnect fails.
       // The explicit detach tool keeps its separate restore-on-failure semantics.
       if (opts.detach === true) {
-        await this.#notifyBeforeSessionEnd(id, 'detach')
+        if (!managed.session.ownsProcess) {
+          await this.#notifyBeforeSessionEnd(id, 'detach')
+        }
         await managed.session.detach()
         return { escalated: false }
       }
@@ -269,11 +276,18 @@ export class SessionManager {
         await managed.transport.forceKill(managed.session)
         return { escalated: false }
       }
+      if (opts.timeoutMs !== undefined) {
+        const hookBudgetMs = Math.min(
+          BEFORE_SESSION_END_BUDGET_MS,
+          Math.max(1, Math.floor(opts.timeoutMs / 2)),
+        )
+        const startedAt = Date.now()
+        await this.#notifyBeforeSessionEnd(id, 'stop', hookBudgetMs)
+        const remainingTimeoutMs = Math.max(1, opts.timeoutMs - (Date.now() - startedAt))
+        return await managed.transport.stop(managed.session, { timeoutMs: remainingTimeoutMs })
+      }
       await this.#notifyBeforeSessionEnd(id, 'stop')
-      return await managed.transport.stop(
-        managed.session,
-        opts.timeoutMs !== undefined ? { timeoutMs: opts.timeoutMs } : undefined,
-      )
+      return await managed.transport.stop(managed.session)
     } finally {
       await this.#notifySessionEnd(
         id,
@@ -327,24 +341,32 @@ export class SessionManager {
     const detachBudgetMs = opts?.detachBudgetMs ?? DETACH_SHUTDOWN_BUDGET_MS
     await Promise.allSettled(
       all.map(async (m) => {
-        await this.#notifyBeforeSessionEnd(m.id, 'server_close')
         if (!m.session.ownsProcess) {
+          const hookBudgetMs = Math.min(
+            BEFORE_SESSION_END_BUDGET_MS,
+            Math.max(1, Math.floor(detachBudgetMs / 2)),
+          )
+          const startedAt = Date.now()
+          await this.#notifyBeforeSessionEnd(m.id, 'server_close', hookBudgetMs)
+          const remainingBudgetMs = Math.max(1, detachBudgetMs - (Date.now() - startedAt))
           let detached = false
           try {
             detached = await runWithinBudget(
               () => Promise.resolve(m.session.detach()),
-              detachBudgetMs,
+              remainingBudgetMs,
             )
           } catch {
             detached = false
           }
           if (!detached) {
-            await runWithinBudget(() => Promise.resolve(m.session.dispose()), detachBudgetMs).catch(
-              () => {},
-            )
+            await runWithinBudget(
+              () => Promise.resolve(m.session.dispose()),
+              remainingBudgetMs,
+            ).catch(() => {})
           }
           return
         }
+        await this.#notifyBeforeSessionEnd(m.id, 'server_close')
         await m.transport.stop(m.session)
       }),
     )
@@ -355,16 +377,22 @@ export class SessionManager {
     return [...this.#sessions.keys()]
   }
 
-  async #notifyBeforeSessionEnd(sessionId: SessionId, reason: SessionEndReason): Promise<void> {
+  async #notifyBeforeSessionEnd(
+    sessionId: SessionId,
+    reason: SessionEndReason,
+    budgetMs: number = BEFORE_SESSION_END_BUDGET_MS,
+  ): Promise<void> {
     if (this.#beforeEndListeners.size === 0) return
-    const event: BeforeSessionEndEvent = { sessionId, reason }
-    await runWithinBudget(async () => {
+    const controller = new AbortController()
+    const event: BeforeSessionEndEvent = { sessionId, reason, signal: controller.signal }
+    const completed = await runWithinBudget(async () => {
       await Promise.allSettled(
         [...this.#beforeEndListeners].map(async (listener) => {
           await listener(event)
         }),
       )
-    }, BEFORE_SESSION_END_BUDGET_MS)
+    }, budgetMs)
+    if (!completed) controller.abort()
   }
 
   async #notifySessionEnd(sessionId: SessionId, reason: SessionEndReason): Promise<void> {

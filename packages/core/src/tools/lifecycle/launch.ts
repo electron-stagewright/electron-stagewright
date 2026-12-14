@@ -458,6 +458,7 @@ export function makeLaunchTool(deps: LaunchToolDeps = {}): AnyToolDefinition {
             ...(executablePath !== undefined ? { executablePath } : {}),
             ...(main !== undefined ? { appPath: main } : {}),
             ...(args.args !== undefined ? { args: args.args } : {}),
+            ...(args.env !== undefined ? { env: args.env } : {}),
             ...(args.cwd !== undefined ? { cwd: args.cwd } : {}),
           },
         )

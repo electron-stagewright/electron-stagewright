@@ -327,6 +327,139 @@ describe('MAIN_STUB_BODY (real shim, mock Electron)', () => {
       ).toMatchObject({ ok: false })
     }
   })
+
+  it('rejects op: clear with method and no module instead of wiping all stubs', async () => {
+    const { electron } = makeMockElectron()
+    await runMainStubShim(electron, {
+      op: 'set',
+      module: 'shell',
+      method: 'openExternal',
+      response: null,
+    })
+    await runMainStubShim(electron, {
+      op: 'set',
+      module: 'Notification',
+      method: 'show',
+      response: undefined,
+    })
+
+    const res = await runMainStubShim(electron, { op: 'clear', method: 'show' })
+    expect(res).toMatchObject({ ok: false })
+
+    const calls = await runMainStubShim(electron, { op: 'calls' })
+    expect(calls['activeStubs']).toEqual(['shell.openExternal', 'Notification.show'])
+  })
+
+  it('sanitizes cyclic objects, BigInt, and throwing getters into CDP/JSON-safe call args', async () => {
+    const { electron } = makeMockElectron()
+    await runMainStubShim(electron, {
+      op: 'set',
+      module: 'dialog',
+      method: 'showMessageBox',
+      response: { response: 0 },
+    })
+
+    const cyclic: Record<string, unknown> = {
+      message: 'hello',
+      big: 42n,
+      set: new Set(['a', 'b']),
+    }
+    cyclic['self'] = cyclic
+    Object.defineProperty(cyclic, 'boom', {
+      enumerable: true,
+      get() {
+        throw new Error('native getter boom')
+      },
+    })
+
+    await (electron.dialog.showMessageBox as unknown as (o: unknown) => Promise<unknown>)(cyclic)
+    const calls = await runMainStubShim(electron, { op: 'calls', module: 'dialog' })
+    expect(calls['ok']).toBe(true)
+    expect(() => JSON.stringify(calls)).not.toThrow()
+    expect(calls['calls']).toMatchObject([
+      {
+        module: 'dialog',
+        method: 'showMessageBox',
+        args: [
+          {
+            message: 'hello',
+            big: '42n',
+            set: ['a', 'b'],
+            self: '[Circular]',
+            boom: '[unserialisable]',
+          },
+        ],
+      },
+    ])
+  })
+
+  it('preserves stub tracking and reports ok: false when restore fails on a non-configurable property', async () => {
+    const { electron } = makeMockElectron()
+    await runMainStubShim(electron, {
+      op: 'set',
+      module: 'shell',
+      method: 'beep',
+      response: undefined,
+    })
+    // Simulate app code locking the property non-configurable & non-writable.
+    Object.defineProperty(electron.shell, 'beep', {
+      configurable: false,
+      writable: false,
+      value: () => {},
+    })
+
+    const cleared = await runMainStubShim(electron, { op: 'clear' })
+    expect(cleared).toMatchObject({
+      ok: false,
+      restored: [],
+      failed: ['shell.beep'],
+      activeStubs: ['shell.beep'],
+    })
+    expect((globalThis as { __swMainStubs?: unknown }).__swMainStubs).toBeDefined()
+  })
+
+  it('reinstalls the stub wrapper on re-set if app code overwrote the method', async () => {
+    const { electron } = makeMockElectron()
+    await runMainStubShim(electron, {
+      op: 'set',
+      module: 'app',
+      method: 'getName',
+      response: 'FirstStub',
+    })
+    // App code overwrites app.getName with its own function.
+    electron.app.getName = () => 'AppOverride'
+    expect(electron.app.getName()).toBe('AppOverride')
+
+    // Re-setting must reinstall the wrapper and keep the original getName for clear.
+    await runMainStubShim(electron, {
+      op: 'set',
+      module: 'app',
+      method: 'getName',
+      response: 'SecondStub',
+    })
+    expect(electron.app.getName()).toBe('SecondStub')
+
+    await runMainStubShim(electron, { op: 'clear' })
+    expect(electron.app.getName()).toBe('RealApp')
+  })
+
+  it('bounds maxCalls with a ring buffer and reports droppedCalls on overflow', async () => {
+    const { electron } = makeMockElectron()
+    await runMainStubShim(electron, {
+      op: 'set',
+      module: 'app',
+      method: 'getPath',
+      response: '/stub',
+      maxCalls: 2,
+    })
+    electron.app.getPath('first')
+    electron.app.getPath('second')
+    electron.app.getPath('third')
+
+    const calls = await runMainStubShim(electron, { op: 'calls' })
+    expect(calls['droppedCalls']).toBe(1)
+    expect(calls['calls']).toMatchObject([{ args: ['second'] }, { args: ['third'] }])
+  })
 })
 
 describe('ipc_main_stub plugin integration', () => {
@@ -423,6 +556,180 @@ describe('ipc_main_stub plugin integration', () => {
         },
       ],
     })
+
+    // Also redacts matching query parameters from shell.openExternal URL strings.
+    await server.dispatcher.dispatch('ipc_main_stub', {
+      module: 'shell',
+      method: 'openExternal',
+      response: null,
+    })
+    await electron.shell.openExternal('https://example.com/cb?token=secret123&ok=1')
+    const urlCalls = (await server.dispatcher.dispatch('ipc_main_stub', {
+      action: 'calls',
+      module: 'shell',
+      method: 'openExternal',
+    })) as unknown as { ok: boolean; calls: Array<{ args: string[] }> }
+    expect(urlCalls.ok).toBe(true)
+    expect(urlCalls.calls[0]?.args[0]).toContain('ok=1')
+    expect(urlCalls.calls[0]?.args[0]).not.toContain('secret123')
+  })
+
+  it('rejects empty rejectWith and set-only options on calls/clear with BAD_ARGUMENT', async () => {
+    const { server } = await lifecycle.createPluginTestServer(ipcPlugin, {
+      session: new FakeSession(),
+      allowEval: { main: true, renderer: false },
+    })
+    await lifecycle.launch(server)
+
+    expect(
+      await server.dispatcher.dispatch('ipc_main_stub', {
+        module: 'shell',
+        method: 'openExternal',
+        rejectWith: '',
+      }),
+    ).toMatchObject({ ok: false, code: 'BAD_ARGUMENT' })
+
+    expect(
+      await server.dispatcher.dispatch('ipc_main_stub', {
+        action: 'calls',
+        once: true,
+      }),
+    ).toMatchObject({ ok: false, code: 'BAD_ARGUMENT' })
+
+    expect(
+      await server.dispatcher.dispatch('ipc_main_stub', {
+        action: 'clear',
+        response: {},
+      }),
+    ).toMatchObject({ ok: false, code: 'BAD_ARGUMENT' })
+  })
+
+  it('maps failed or null evaluate replies on calls/clear to ipc.MAIN_STUB_FAILED without dropping session tracking', async () => {
+    let mode: 'set' | 'fail-calls' | 'fail-clear' | 'ok-clear' = 'set'
+    const ops: string[] = []
+    const { server } = await lifecycle.createPluginTestServer(ipcPlugin, {
+      session: new FakeSession({
+        evaluate: async (_t, _b, arg) => {
+          const op = (arg as { op?: string })?.op ?? ''
+          ops.push(op)
+          if (op === 'set') return { ok: true, stubbed: 'shell.beep' }
+          if (mode === 'fail-calls') return null
+          if (mode === 'fail-clear')
+            return { ok: false, error: 'restore blocked', failed: ['shell.beep'] }
+          return { ok: true, restored: ['shell.beep'], activeStubs: [], callsCleared: 0 }
+        },
+      }),
+      allowEval: { main: true, renderer: false },
+    })
+    await lifecycle.launch(server)
+    await server.dispatcher.dispatch('ipc_main_stub', {
+      module: 'shell',
+      method: 'beep',
+      response: null,
+    })
+
+    mode = 'fail-calls'
+    expect(await server.dispatcher.dispatch('ipc_main_stub', { action: 'calls' })).toMatchObject({
+      ok: false,
+      code: 'ipc.MAIN_STUB_FAILED',
+    })
+
+    mode = 'fail-clear'
+    expect(await server.dispatcher.dispatch('ipc_main_stub', { action: 'clear' })).toMatchObject({
+      ok: false,
+      code: 'ipc.MAIN_STUB_FAILED',
+      details: { failed: ['shell.beep'] },
+    })
+
+    // Because failed clear kept the session tracked, electron_stop still triggers onBeforeSessionEnd clear!
+    mode = 'ok-clear'
+    ops.length = 0
+    await server.dispatcher.dispatch('electron_stop', {})
+    expect(ops).toContain('clear')
+  })
+
+  it('cleans up stub when electron_detach races an in-flight action: set', async () => {
+    const { electron, realCalls } = makeMockElectron()
+    let releaseSet!: () => void
+    const setStarted = new Promise<void>((resolve) => {
+      releaseSet = resolve
+    })
+    let finishSet!: () => void
+    const setGate = new Promise<void>((resolve) => {
+      finishSet = resolve
+    })
+    const attachSession = new FakeSession({
+      id: 'race-s1',
+      ownsProcess: false,
+      evaluate: async (_t, _b, arg) => {
+        const op = (arg as { op?: string })?.op
+        if (op === 'set') {
+          const res = await runMainStubShim(electron, arg)
+          releaseSet()
+          await setGate
+          return res
+        }
+        return runMainStubShim(electron, arg)
+      },
+    })
+    const { server } = await lifecycle.createPluginTestServer(ipcPlugin, {
+      transport: new FakeTransport({
+        session: attachSession,
+        capabilities: fullCapabilities({ canAttach: true, supportsMainEval: true }),
+      }),
+      allowEval: { main: true, renderer: false },
+    })
+    const attached = (await server.dispatcher.dispatch('electron_attach', {
+      port: 9222,
+    })) as unknown as { ok: boolean; session_id: string }
+    expect(attached.ok).toBe(true)
+
+    const setPromise = server.dispatcher.dispatch('ipc_main_stub', {
+      sessionId: attached.session_id,
+      module: 'app',
+      method: 'getPath',
+      response: '/raced',
+    })
+    await setStarted
+
+    // Detach starts while `set` is still in flight.
+    const detachPromise = server.dispatcher.dispatch('electron_detach', {
+      sessionId: attached.session_id,
+    })
+    finishSet()
+    await Promise.all([setPromise, detachPromise])
+
+    // Original app.getPath must be restored after both complete.
+    expect(electron.app.getPath('userData')).toBe('/real/userData')
+    expect(realCalls).toEqual(['app.getPath:userData'])
+  })
+
+  it('restores remaining stubs when plugin teardown runs directly', async () => {
+    const { electron, realCalls } = makeMockElectron()
+    const instance = ipcPlugin.createInstance?.()
+    if (instance === undefined) throw new Error('expected createInstance')
+    const session = new FakeSession({
+      id: 'direct-s1',
+      evaluate: (_t, _b, arg) => runMainStubShim(electron, arg),
+    })
+    await instance.setup?.({ redact: [], maxEvents: 1000 }, undefined)
+    const tool = instance.tools?.find((t) => t.name === 'main_stub')
+    if (tool === undefined) throw new Error('expected main_stub tool')
+    const ctx = {
+      sessions: { resolve: () => ({ id: 'direct-s1', session, transport: new FakeTransport() }) },
+      allowEval: true,
+      startedAt: 0,
+      now: () => 0,
+    }
+    await tool.handler(
+      { action: 'set', module: 'app', method: 'getPath', response: '/stubbed' },
+      ctx as never,
+    )
+    expect(electron.app.getPath('userData')).toBe('/stubbed')
+
+    await instance.teardown?.()
+    expect(electron.app.getPath('userData')).toBe('/real/userData')
+    expect(realCalls).toEqual(['app.getPath:userData'])
   })
 
   it('automatically restores stubs BEFORE electron_stop and BEFORE electron_detach disconnect', async () => {

@@ -237,6 +237,85 @@ describe('SessionManager teardown', () => {
     unsub()
   })
 
+  it('remove({ detach: true }) skips onBeforeSessionEnd for owned sessions and fires for non-owned', async () => {
+    const { manager, transport } = setup()
+    const beforeEvents: string[] = []
+    manager.onBeforeSessionEnd(({ sessionId, reason }) => {
+      beforeEvents.push(`${sessionId}:${reason}`)
+    })
+
+    manager.register(transport, new FakeSession({ id: 'owned-init', ownsProcess: true }))
+    await manager.remove('owned-init', { detach: true }).catch(() => undefined)
+
+    manager.register(transport, new FakeSession({ id: 'attached-init', ownsProcess: false }))
+    await manager.remove('attached-init', { detach: true })
+
+    expect(beforeEvents).toEqual(['attached-init:detach'])
+  })
+
+  it('aborts event.signal when onBeforeSessionEnd exceeds tight caller timeoutMs and preserves remaining stop budget', async () => {
+    const { manager, transport } = setup()
+    let observedSignal: AbortSignal | undefined
+    manager.onBeforeSessionEnd(async ({ signal }) => {
+      observedSignal = signal
+      await new Promise(() => {})
+    })
+    let stopTimeoutSeen: number | undefined
+    const origStop = transport.stop.bind(transport)
+    transport.stop = async (session, opts) => {
+      stopTimeoutSeen = opts?.timeoutMs
+      return origStop(session, opts)
+    }
+
+    manager.register(transport, new FakeSession({ id: 'hung-hook' }))
+    const started = Date.now()
+    await manager.remove('hung-hook', { timeoutMs: 80 })
+    const elapsed = Date.now() - started
+
+    expect(observedSignal?.aborted).toBe(true)
+    expect(elapsed).toBeLessThan(1_000)
+    expect(stopTimeoutSeen).toBeGreaterThanOrEqual(1)
+    expect(stopTimeoutSeen).toBeLessThanOrEqual(80)
+  })
+
+  it('disposeAll fires onBeforeSessionEnd with server_close and respects detachBudgetMs', async () => {
+    const { manager, transport } = setup()
+    const beforeEvents: string[] = []
+    let signalAborted = false
+    manager.onBeforeSessionEnd(async ({ sessionId, reason, signal }) => {
+      beforeEvents.push(`${sessionId}:${reason}`)
+      signal?.addEventListener('abort', () => {
+        signalAborted = true
+      })
+      await new Promise(() => {})
+    })
+    manager.register(transport, new FakeSession({ id: 'att-close', ownsProcess: false }))
+    const started = Date.now()
+    await manager.disposeAll({ detachBudgetMs: 80 })
+
+    expect(beforeEvents).toEqual(['att-close:server_close'])
+    expect(signalAborted).toBe(true)
+    expect(Date.now() - started).toBeLessThan(1_000)
+  })
+
+  it('retains launch metadata including env on registered sessions', () => {
+    const { manager, transport } = setup()
+    const managed = manager.register(transport, new FakeSession({ id: 'meta-1' }), {
+      executablePath: '/app/Electron',
+      appPath: '/app/main.js',
+      args: ['--flag'],
+      env: { NODE_ENV: 'test', APP_PROFILE: 'iso' },
+      cwd: '/app',
+    })
+    expect(managed.launch).toEqual({
+      executablePath: '/app/Electron',
+      appPath: '/app/main.js',
+      args: ['--flag'],
+      env: { NODE_ENV: 'test', APP_PROFILE: 'iso' },
+      cwd: '/app',
+    })
+  })
+
   it('onBeforeSessionEnd failures do not block stop or detach', async () => {
     const { manager, transport } = setup()
     manager.onBeforeSessionEnd(async () => {

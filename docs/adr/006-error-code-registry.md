@@ -405,3 +405,17 @@ ABI-specific recovery hint when `NODE_MODULE_VERSION` mismatch noise appears in 
   array for actionable error codes. `makeError` hydrates a defensive copy when callers omit
   `next_actions`, and `Dispatcher` filters out actions targeting tools hidden by the active
   `--tool-profile` or eval policy.
+
+## Status Update (2026-12-14) — added `PROTOCOL_NOT_REGISTERED` and `EVAL_REQUIRED`
+
+Deep-link delivery (`electron_open_url`) introduces two core error codes:
+
+- **`PROTOCOL_NOT_REGISTERED`** — `http: 422`, `retryable: false`, hint: register the URL scheme
+  with `app.setAsDefaultProtocolClient`, or pass `skipProtocolCheck: true` in unsigned dev builds
+  or headless Linux/CI environments where OS protocol queries return `false`. Returned by
+  `electron_open_url` in `event` mode when the scheme is not registered and `skipProtocolCheck` is
+  not enabled.
+- **`EVAL_REQUIRED`** — `http: 403`, `retryable: false`, hint: start the server with
+  `--allow-eval` (or a target-scoped flag such as `--allow-eval=main`) to permit the operation.
+  Returned by core tools that stay visible in safe mode when an eval-gated mode (such as
+  `electron_open_url({ mode: "event" })`) is invoked without the required eval target enabled.
