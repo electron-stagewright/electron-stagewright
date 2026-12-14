@@ -41,7 +41,7 @@
   },
   "devDependencies": {
     "@electron-stagewright/core": "workspace:*",
-    "electron": "^42.11.10"
+    "electron": "^45.7.0"
   },
   "engines": {
     "node": ">=26.13.1"

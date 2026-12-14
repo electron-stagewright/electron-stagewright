@@ -18,6 +18,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import type { DoctorReport } from '../src/doctor.js'
 import {
   buildClientLaunchSpec,
+  DEFAULT_ELECTRON_PIN,
   defaultClientConfigPath,
   formatInitReport,
   mergeJsonClientConfig,
@@ -162,6 +163,7 @@ describe('client config paths and launch specs', () => {
     expect(npxMac.mode).toBe('npx-pinned')
     expect(npxMac.command).toBe('npx')
     expect(npxMac.args).toContain(`@electron-stagewright/core@${VERSION}`)
+    expect(npxMac.args).toContain(`electron@${DEFAULT_ELECTRON_PIN}`)
 
     const npxWin = buildClientLaunchSpec('C:\\app', 'essential', [], {
       platform: 'win32',
@@ -290,7 +292,7 @@ describe('runInit', () => {
       {
         inspectDefaultElectron: async () =>
           installed
-            ? { ok: true, version: '42.11.10' }
+            ? { ok: true, version: '45.7.0' }
             : { ok: false, reason: 'binary_missing', message: 'binary missing' },
         installElectronBinary: async (writeStderr) => {
           installed = true
@@ -395,9 +397,12 @@ describe('runInit', () => {
       client: string
       detectedEntry: { main: string; source: string } | null
       configPath: string
+      launchSpec: { mode: string; args: readonly string[] }
     }
     expect(parsed.client).toBe('claude-code')
     expect(parsed.detectedEntry?.source).toBe('electron-forge-vite')
     expect(parsed.configPath).toBe(path.join(root, '.mcp.json'))
+    expect(parsed.launchSpec.mode).toBe('npx-pinned')
+    expect(parsed.launchSpec.args).toContain(`electron@${DEFAULT_ELECTRON_PIN}`)
   })
 })
