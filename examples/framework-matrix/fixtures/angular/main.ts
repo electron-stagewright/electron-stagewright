@@ -5,10 +5,14 @@
 import 'zone.js'
 import '@angular/compiler'
 
+import { provideZoneChangeDetection } from '@angular/core'
 import { bootstrapApplication } from '@angular/platform-browser'
 
 import { AppComponent } from './app.component'
 
-bootstrapApplication(AppComponent).catch((err: unknown) => {
-  console.error(err)
-})
+// Angular 21 bootstraps zoneless by default; opt back into zone.js change detection.
+bootstrapApplication(AppComponent, { providers: [provideZoneChangeDetection()] }).catch(
+  (err: unknown) => {
+    console.error(err)
+  },
+)

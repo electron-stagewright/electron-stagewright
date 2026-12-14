@@ -83,6 +83,8 @@ const BUNDLED = [
     transform: {
       decorator: { legacy: true },
       assumptions: { setPublicClassFields: true },
+      // Together with setPublicClassFields this matches TypeScript's useDefineForClassFields: false.
+      typescript: { removeClassFieldsWithoutInitializer: true },
     },
   },
 ]
