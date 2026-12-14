@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "reason": "Add electron_navigate, minimal tool profile, priority-tiered tools/list ordering, strict input schemas, launch waitForSelector/waitForUrl, and status config introspection; add electron_open_url deep link tool and ipc_main_stub main-process module mocking",
+  "reason": "Add electron_navigate, minimal tool profile, priority-tiered tools/list ordering, strict input schemas, launch waitForSelector/waitForUrl, status config introspection, and plugin-production security-posture fuse check and production_expect_secure_webpreferences tool; add electron_open_url deep link tool and ipc_main_stub main-process module mocking",
   "variants": {
     "core-safe": {
       "toolCount": 52,
@@ -2642,9 +2642,9 @@
     },
     "plugin-production-safe": {
       "toolCount": 54,
-      "characters": 79814,
-      "utf8Bytes": 79848,
-      "bpe": 18419,
+      "characters": 79734,
+      "utf8Bytes": 79768,
+      "bpe": 18406,
       "toolNames": [
         "electron_launch",
         "electron_attach",
@@ -2765,10 +2765,10 @@
       ]
     },
     "plugin-production-eval": {
-      "toolCount": 56,
-      "characters": 82829,
-      "utf8Bytes": 82863,
-      "bpe": 19120,
+      "toolCount": 57,
+      "characters": 84163,
+      "utf8Bytes": 84197,
+      "bpe": 19411,
       "toolNames": [
         "electron_launch",
         "electron_attach",
@@ -2825,6 +2825,7 @@
         "electron_type_into_editor",
         "electron_wait",
         "electron_wait_for_event",
+        "production_expect_secure_webpreferences",
         "production_validate"
       ],
       "topTools": [
@@ -3662,9 +3663,9 @@
     },
     "all-safe": {
       "toolCount": 86,
-      "characters": 130727,
-      "utf8Bytes": 130795,
-      "bpe": 30079,
+      "characters": 130647,
+      "utf8Bytes": 130715,
+      "bpe": 30066,
       "toolNames": [
         "electron_launch",
         "electron_attach",
@@ -3817,10 +3818,10 @@
       ]
     },
     "all-eval": {
-      "toolCount": 92,
-      "characters": 140313,
-      "utf8Bytes": 140381,
-      "bpe": 32300,
+      "toolCount": 93,
+      "characters": 141647,
+      "utf8Bytes": 141715,
+      "bpe": 32591,
       "toolNames": [
         "electron_launch",
         "electron_attach",
@@ -3899,6 +3900,7 @@
         "network_captured",
         "network_stub",
         "network_unstub",
+        "production_expect_secure_webpreferences",
         "production_validate",
         "storage_cookies",
         "storage_idb_read",

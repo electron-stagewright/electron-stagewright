@@ -387,6 +387,10 @@ importers:
       zod:
         specifier: ^4.4.3
         version: 4.6.5
+    devDependencies:
+      '@electron-stagewright/testkit':
+        specifier: workspace:*
+        version: link:../testkit
 
   packages/plugin-storage:
     dependencies:

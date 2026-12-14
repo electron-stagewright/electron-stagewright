@@ -11,14 +11,28 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 
-import { createServer } from '@electron-stagewright/core'
+import {
+  StagewrightError,
+  createServer,
+  type EvalPolicy,
+  type ToolContext,
+} from '@electron-stagewright/core'
+import {
+  FakeSession,
+  FakeTransport,
+  TestLifecycle,
+  fullCapabilities,
+} from '@electron-stagewright/testkit'
 import { afterEach, describe, expect, it } from 'vitest'
 
 import packageJson from '../package.json' with { type: 'json' }
-import productionPlugin from '../src/index.js'
+import productionPlugin, { createProductionPlugin } from '../src/index.js'
+import type { RawWebPreferencesInspection } from '../src/webpreferences.js'
 
 const created: string[] = []
+const lifecycle = new TestLifecycle()
 afterEach(async () => {
+  await lifecycle.cleanup()
   await Promise.all(created.splice(0).map((p) => rm(p, { recursive: true, force: true })))
 })
 
@@ -79,7 +93,7 @@ interface ValidateResult {
   readonly app_path: string
   readonly artifact_type: string
   readonly passed: boolean
-  readonly summary: { pass: number; fail: number; unknown: number }
+  readonly summary: { pass: number; warn: number; fail: number; unknown: number }
   readonly checks: ReadonlyArray<{ id: string; status: string }>
 }
 
@@ -115,14 +129,15 @@ describe('production plugin (in-process)', () => {
       expect(res.ok).toBe(true)
       expect(res.app_path).toBe(app)
       expect(res.artifact_type).toBe('macos-app')
-      expect(res.checks).toHaveLength(8)
-      // Host-agnostic: the pure-fs checks (bundle-structure, updater-feed, crash-reporter) are
-      // deterministic on every host; the shell-out checks (info-plist/protocol-schemes/
-      // code-signing/notarization/gatekeeper) vary with the macOS toolchain's presence.
+      expect(res.checks).toHaveLength(9)
+      // Host-agnostic: the pure-fs checks (bundle-structure, updater-feed, crash-reporter,
+      // security-posture) are deterministic on every host; the shell-out checks (info-plist/
+      // protocol-schemes/code-signing/notarization/gatekeeper) vary with the macOS toolchain.
       expect(res.checks.find((c) => c.id === 'bundle-structure')?.status).toBe('pass')
       expect(res.checks.find((c) => c.id === 'updater-feed')?.status).toBe('pass')
       expect(res.checks.find((c) => c.id === 'crash-reporter')?.status).toBe('pass')
-      expect(res.summary.pass + res.summary.fail + res.summary.unknown).toBe(8)
+      expect(res.checks.find((c) => c.id === 'security-posture')?.status).toBe('unknown')
+      expect(res.summary.pass + res.summary.warn + res.summary.fail + res.summary.unknown).toBe(9)
     } finally {
       await server.close().catch(() => undefined)
     }
@@ -229,5 +244,288 @@ describe('production plugin (in-process)', () => {
     } finally {
       await server.close().catch(() => undefined)
     }
+  })
+})
+
+describe('production_expect_secure_webpreferences (in-process)', () => {
+  const MAIN_ONLY: EvalPolicy = { main: true, renderer: false }
+
+  function securePayload(
+    overrides: Partial<{
+      nodeIntegration: boolean | null
+      contextIsolation: boolean | null
+      sandbox: boolean | null
+      webSecurity: boolean | null
+      available: boolean
+    }> = {},
+  ): RawWebPreferencesInspection {
+    return {
+      ok: true,
+      skipped_devtools: 0,
+      entries: [
+        {
+          web_contents_id: 1,
+          window_id: 1,
+          type: 'window',
+          title: 'Demo',
+          url: 'file:///app/index.html',
+          available: overrides.available ?? true,
+          web_preferences: {
+            nodeIntegration: overrides.nodeIntegration ?? false,
+            contextIsolation: overrides.contextIsolation ?? true,
+            sandbox: overrides.sandbox ?? true,
+            webSecurity: overrides.webSecurity ?? true,
+          },
+        },
+      ],
+    }
+  }
+
+  async function openWithPayload(
+    payload: unknown,
+    opts: {
+      allowEval?: boolean | EvalPolicy
+      supportsMainEval?: boolean
+      throwError?: Error
+    } = {},
+  ) {
+    const session = new FakeSession({
+      evaluate: async (target) => {
+        expect(target).toBe('main')
+        if (opts.throwError !== undefined) throw opts.throwError
+        return payload
+      },
+    })
+    const transport = new FakeTransport({
+      capabilities: {
+        ...fullCapabilities(),
+        ...(opts.supportsMainEval === undefined ? {} : { supportsMainEval: opts.supportsMainEval }),
+      },
+      session,
+    })
+    const { server } = await lifecycle.createPluginTestServer(productionPlugin, {
+      allowEval: opts.allowEval ?? MAIN_ONLY,
+      transport,
+    })
+    const sessionId = await lifecycle.launch(server)
+    return { server, sessionId }
+  }
+
+  it('hides the tool unless --allow-eval=main is granted and reports it as disabled in electron_plugins', async () => {
+    const off = await createServer({ plugins: [productionPlugin] })
+    try {
+      expect(off.dispatcher.has('production_expect_secure_webpreferences')).toBe(false)
+      expect(await off.dispatcher.dispatch('electron_plugins', {})).toMatchObject({
+        ok: true,
+        plugins: [
+          {
+            name: 'production',
+            tools: [
+              {
+                name: 'production_expect_secure_webpreferences',
+                state: 'disabled',
+                disabledReason: { kind: 'eval_policy_disabled', target: 'main' },
+              },
+              { name: 'production_validate', state: 'enabled' },
+            ],
+          },
+        ],
+      })
+    } finally {
+      await off.close().catch(() => undefined)
+    }
+
+    const rendererOnly = await createServer({
+      plugins: [productionPlugin],
+      allowEval: { main: false, renderer: true },
+    })
+    try {
+      expect(rendererOnly.dispatcher.has('production_expect_secure_webpreferences')).toBe(false)
+    } finally {
+      await rendererOnly.close().catch(() => undefined)
+    }
+
+    const mainOn = await createServer({ plugins: [productionPlugin], allowEval: MAIN_ONLY })
+    try {
+      expect(mainOn.dispatcher.has('production_expect_secure_webpreferences')).toBe(true)
+    } finally {
+      await mainOn.close().catch(() => undefined)
+    }
+  })
+
+  it('re-asserts production.EVAL_REQUIRED at the handler boundary if invoked without main eval', async () => {
+    const server = await createServer({ plugins: [productionPlugin] })
+    try {
+      const plugin = createProductionPlugin()
+      const tool = plugin.tools?.find((entry) => entry.name === 'expect_secure_webpreferences')
+      expect(tool).toBeDefined()
+      if (tool === undefined) throw new Error('expected expect_secure_webpreferences tool')
+      const res = await tool.handler({}, {
+        allowEval: false,
+        allowEvalRenderer: false,
+        startedAt: 0,
+        now: () => 1,
+      } as unknown as ToolContext)
+      expect(res).toMatchObject({ ok: false, code: 'production.EVAL_REQUIRED' })
+    } finally {
+      await server.close().catch(() => undefined)
+    }
+  })
+
+  it('returns production.MAIN_EVAL_UNSUPPORTED when the transport cannot evaluate in main', async () => {
+    const { server, sessionId } = await openWithPayload(securePayload(), {
+      supportsMainEval: false,
+    })
+    expect(
+      await server.dispatcher.dispatch('production_expect_secure_webpreferences', { sessionId }),
+    ).toMatchObject({ ok: false, code: 'production.MAIN_EVAL_UNSUPPORTED' })
+  })
+
+  it('passes when all windows have secure webPreferences', async () => {
+    const { server, sessionId } = await openWithPayload(securePayload())
+    expect(
+      await server.dispatcher.dispatch('production_expect_secure_webpreferences', { sessionId }),
+    ).toMatchObject({
+      ok: true,
+      session_id: sessionId,
+      passed: true,
+      checked_count: 1,
+      insecure_count: 0,
+      findings: [],
+    })
+  })
+
+  it('fails with production.INSECURE_WEBPREFERENCES on nodeIntegration: true', async () => {
+    const { server, sessionId } = await openWithPayload(securePayload({ nodeIntegration: true }))
+    expect(
+      await server.dispatcher.dispatch('production_expect_secure_webpreferences', { sessionId }),
+    ).toMatchObject({
+      ok: false,
+      code: 'production.INSECURE_WEBPREFERENCES',
+      details: {
+        passed: false,
+        insecure_count: 1,
+        findings: [{ setting: 'nodeIntegration', actual: true, expected: false }],
+      },
+    })
+  })
+
+  it('fails on contextIsolation: false', async () => {
+    const { server, sessionId } = await openWithPayload(securePayload({ contextIsolation: false }))
+    expect(
+      await server.dispatcher.dispatch('production_expect_secure_webpreferences', { sessionId }),
+    ).toMatchObject({
+      ok: false,
+      code: 'production.INSECURE_WEBPREFERENCES',
+      details: {
+        findings: [{ setting: 'contextIsolation', actual: false, expected: true }],
+      },
+    })
+  })
+
+  it('fails on sandbox: false', async () => {
+    const { server, sessionId } = await openWithPayload(securePayload({ sandbox: false }))
+    expect(
+      await server.dispatcher.dispatch('production_expect_secure_webpreferences', { sessionId }),
+    ).toMatchObject({
+      ok: false,
+      code: 'production.INSECURE_WEBPREFERENCES',
+      details: {
+        findings: [{ setting: 'sandbox', actual: false, expected: true }],
+      },
+    })
+  })
+
+  it('fails on webSecurity: false unless allowWebSecurityFalse is true', async () => {
+    const { server, sessionId } = await openWithPayload(securePayload({ webSecurity: false }))
+    expect(
+      await server.dispatcher.dispatch('production_expect_secure_webpreferences', { sessionId }),
+    ).toMatchObject({
+      ok: false,
+      code: 'production.INSECURE_WEBPREFERENCES',
+      details: {
+        findings: [{ setting: 'webSecurity', actual: false, expected: true }],
+      },
+    })
+    expect(
+      await server.dispatcher.dispatch('production_expect_secure_webpreferences', {
+        sessionId,
+        allowWebSecurityFalse: true,
+      }),
+    ).toMatchObject({ ok: true, passed: true, checked_count: 1 })
+  })
+
+  it('returns production.NO_WINDOWS when no inspectable windows remain', async () => {
+    const { server, sessionId } = await openWithPayload({
+      ok: true,
+      skipped_devtools: 1,
+      entries: [],
+    })
+    expect(
+      await server.dispatcher.dispatch('production_expect_secure_webpreferences', { sessionId }),
+    ).toMatchObject({ ok: false, code: 'production.NO_WINDOWS', retryable: true })
+  })
+
+  it('returns non-retryable BAD_ARGUMENT when excludeWindowIds excludes every open window', async () => {
+    const { server, sessionId } = await openWithPayload(securePayload())
+    expect(
+      await server.dispatcher.dispatch('production_expect_secure_webpreferences', {
+        sessionId,
+        excludeWindowIds: [1],
+      }),
+    ).toMatchObject({
+      ok: false,
+      code: 'BAD_ARGUMENT',
+      retryable: false,
+      details: { checked_count: 0, excluded_count: 1 },
+    })
+  })
+
+  it('preserves structured StagewrightError codes thrown during main-process evaluation', async () => {
+    const exited = await openWithPayload(null, {
+      throwError: new StagewrightError('NOT_RUNNING', 'Electron session exited mid-inspection'),
+    })
+    expect(
+      await exited.server.dispatcher.dispatch('production_expect_secure_webpreferences', {
+        sessionId: exited.sessionId,
+      }),
+    ).toMatchObject({ ok: false, code: 'NOT_RUNNING', retryable: false })
+  })
+
+  it('returns production.INSPECTION_FAILED when evaluation throws or returns malformed data', async () => {
+    const failed = await openWithPayload(null, { throwError: new Error('eval crashed') })
+    expect(
+      await failed.server.dispatcher.dispatch('production_expect_secure_webpreferences', {
+        sessionId: failed.sessionId,
+      }),
+    ).toMatchObject({ ok: false, code: 'production.INSPECTION_FAILED' })
+
+    const malformed = await openWithPayload({ unexpected: true })
+    expect(
+      await malformed.server.dispatcher.dispatch('production_expect_secure_webpreferences', {
+        sessionId: malformed.sessionId,
+      }),
+    ).toMatchObject({ ok: false, code: 'production.INSPECTION_FAILED' })
+
+    const emptyError = await openWithPayload({ ok: false, error: '   ' })
+    const emptyRes = await emptyError.server.dispatcher.dispatch(
+      'production_expect_secure_webpreferences',
+      { sessionId: emptyError.sessionId },
+    )
+    expect(emptyRes).toMatchObject({
+      ok: false,
+      code: 'production.INSPECTION_FAILED',
+      error: 'Main-process webPreferences inspection returned an unexpected payload.',
+    })
+  })
+
+  it('rejects unknown arguments via strict schema', async () => {
+    const { server, sessionId } = await openWithPayload(securePayload())
+    expect(
+      await server.dispatcher.dispatch('production_expect_secure_webpreferences', {
+        sessionId,
+        extraFlag: true,
+      }),
+    ).toMatchObject({ ok: false, code: 'BAD_ARGUMENT' })
   })
 })
