@@ -39,6 +39,9 @@ pnpm install
 pnpm verify  # lint + typecheck + test + build + format check
 ```
 
+`pnpm install` sets `core.hooksPath` to `.vite-hooks/_`, so `.vite-hooks/pre-push` runs `pnpm verify`
+before each push; branches created before Vite+ was adopted should merge `main` to get that hook.
+
 ## Dependency updates
 
 Renovate opens a weekly grouped pull request for non-breaking npm maintenance; updates are never
