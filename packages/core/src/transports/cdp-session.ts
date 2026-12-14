@@ -11,7 +11,12 @@ import { StagewrightError } from '../errors/registry.js'
 import { isRefSelector, TARGET_RESOLVER_FN } from '../snapshot/resolve-target.js'
 import { assertLoopbackAttachTarget } from './loopback.js'
 import { assertSafeNavigationUrl } from './navigation.js'
-import { CdpConnection, evaluateExpression, remoteObjectToText } from './cdp-connection.js'
+import {
+  CdpConnection,
+  evaluateExpression,
+  remoteObjectToText,
+  unknownToText,
+} from './cdp-connection.js'
 import {
   CHECKED_STATE_BODY,
   FILL_BODY,
@@ -983,12 +988,7 @@ export class CdpSession implements TransportSession {
         attempts,
         ...(lastCause !== undefined
           ? {
-              cause:
-                lastCause instanceof Error
-                  ? lastCause.message
-                  : typeof lastCause === 'string'
-                    ? lastCause
-                    : Object.prototype.toString.call(lastCause),
+              cause: lastCause instanceof Error ? lastCause.message : unknownToText(lastCause),
             }
           : {}),
       },

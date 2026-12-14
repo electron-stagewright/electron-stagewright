@@ -402,7 +402,8 @@ export function buildEvalExpression(body: string, arg: unknown): string {
   return `(async (arg) => {\n${body}\n})(${safe})`
 }
 
-function unknownToText(value: unknown): string {
+/** Readable text for an arbitrary value: strings as-is, primitives via String, objects as JSON. */
+export function unknownToText(value: unknown): string {
   if (typeof value === 'string') return value
   if (
     typeof value === 'number' ||

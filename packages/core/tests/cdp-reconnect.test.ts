@@ -276,6 +276,29 @@ describe('CDP attach reconnect', () => {
     await expect(session.evaluate('renderer', 'return 1;')).resolves.toContain('page/T1')
   })
 
+  it('keeps the text of a non-Error reconnect failure in the CDP_DISCONNECTED cause', async () => {
+    const server = new FakeCdpServer()
+    let down = false
+    const transport = new CDPTransport({
+      wsFactory: (url) => {
+        if (down && url === BROWSER_WS) throw 42
+        return server.factory(url)
+      },
+      fetchJson: async (url) => {
+        if (url.endsWith('/json/version')) return { webSocketDebuggerUrl: BROWSER_WS }
+        return [page('T1', 'Main')]
+      },
+      killProcess: () => {},
+      defaultMethodTimeoutMs: 250,
+    })
+    const session = await transport.attach({ port: 9222 })
+    down = true
+    server.closeSockets('browser')
+
+    const failure = await session.evaluate('renderer', 'return 1;').catch((err: unknown) => err)
+    expect(failure).toMatchObject({ code: 'CDP_DISCONNECTED', details: { cause: '42' } })
+  })
+
   it('does not reconnect a session that was disposed', async () => {
     const { server, transport, browserSockets } = setup()
     const session = await transport.attach({ port: 9222 })
