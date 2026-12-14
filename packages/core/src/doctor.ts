@@ -15,6 +15,8 @@ import {
   inspectDefaultElectron,
 } from './runtime/default-electron.js'
 import {
+  ELECTRON_MIN_FOR_PLAYWRIGHT_166,
+  PLAYWRIGHT_ELECTRON_32_FLOOR,
   checkPlaywrightElectronCompatibility,
   readResolvedPlaywrightVersion,
 } from './runtime/playwright-electron-compat.js'
@@ -39,6 +41,7 @@ export interface DoctorCheck {
     | 'node'
     | 'playwright'
     | 'electron'
+    | 'electron_env'
     | 'display'
     | 'app_root'
     | 'screenshot_dir'
@@ -121,6 +124,10 @@ export interface DoctorDeps {
 
 // Mirrors engines.node; the manifest drift test keeps them equal.
 export const NODE_FLOOR = '26.13.1'
+// Playwright 1.64.1 fixed missing Electron windows that have not navigated yet at connect time.
+export const PLAYWRIGHT_MIN_RECOMMENDED = '1.64.1'
+// Playwright 1.66.0 strips ELECTRON_RUN_AS_NODE before spawning the Electron child process.
+export const PLAYWRIGHT_RUN_AS_NODE_FIX = PLAYWRIGHT_ELECTRON_32_FLOOR
 
 async function resolvePackage(name: 'playwright' | 'electron'): Promise<void> {
   // Doctor only needs to establish that the optional peer can be resolved. Importing Electron's
@@ -211,6 +218,38 @@ async function inspectDirectory(
   }
 }
 
+function parseSemver(
+  version: string,
+): { readonly core: readonly [number, number, number]; readonly prerelease: boolean } | undefined {
+  const match = /^v?(\d+)\.(\d+)\.(\d+)(-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/.exec(
+    version.trim(),
+  )
+  if (match === null) return undefined
+  return {
+    core: [Number(match[1]), Number(match[2]), Number(match[3])],
+    prerelease: match[4] !== undefined,
+  }
+}
+
+/**
+ * Compare a semver string against a stable release floor (`major.minor.patch`).
+ * Returns `undefined` when either version cannot be parsed or when `floor` is a prerelease.
+ */
+export function isVersionAtLeast(actual: string, floor: string): boolean | undefined {
+  const parsedActual = parseSemver(actual)
+  const parsedFloor = parseSemver(floor)
+  if (parsedActual === undefined || parsedFloor === undefined || parsedFloor.prerelease) {
+    return undefined
+  }
+  for (let i = 0; i < 3; i += 1) {
+    const a = parsedActual.core[i] ?? 0
+    const b = parsedFloor.core[i] ?? 0
+    if (a !== b) return a > b
+  }
+  if (parsedActual.prerelease) return false
+  return true
+}
+
 function nodeCheck(nodeVersion: string): DoctorCheck {
   const actual = nodeVersion
     .replace(/^v/, '')
@@ -262,6 +301,105 @@ async function packageCheck(
         projectCopy !== undefined ? `${projectCopyPeerHint(name, projectCopy)} ${remedy}` : remedy,
       ...(projectCopy !== undefined ? { details: { project_copy: projectCopy } } : {}),
     }
+  }
+}
+
+/** Apply the Playwright minimum-version diagnostic on top of a passing resolution check. */
+export function applyPlaywrightVersionCheck(
+  base: DoctorCheck,
+  resolvedVersion: string | undefined,
+): DoctorCheck {
+  if (base.status !== 'pass' || resolvedVersion === undefined) return base
+  if (isVersionAtLeast(resolvedVersion, PLAYWRIGHT_MIN_RECOMMENDED) === false) {
+    return {
+      ...base,
+      status: 'warn',
+      message: `Playwright ${resolvedVersion} is older than ${PLAYWRIGHT_MIN_RECOMMENDED} and may miss Electron startup windows that have not navigated yet.`,
+      hint: `Upgrade to playwright >= ${PLAYWRIGHT_RUN_AS_NODE_FIX} (requires Electron >= ${ELECTRON_MIN_FOR_PLAYWRIGHT_166}) so unnavigated startup windows are tracked and ELECTRON_RUN_AS_NODE is stripped from launched apps.`,
+      details: {
+        ...base.details,
+        version: resolvedVersion,
+        min_recommended: PLAYWRIGHT_MIN_RECOMMENDED,
+      },
+    }
+  }
+  return {
+    ...base,
+    details: {
+      ...base.details,
+      version: resolvedVersion,
+    },
+  }
+}
+
+async function playwrightCheck(
+  resolve: (name: 'playwright' | 'electron') => Promise<void>,
+  projectCopyOf: (name: 'playwright' | 'electron') => string | undefined,
+  resolvedVersion: string | undefined,
+): Promise<DoctorCheck> {
+  const base = await packageCheck('playwright', resolve, projectCopyOf)
+  return applyPlaywrightVersionCheck(base, resolvedVersion)
+}
+
+function readEnvVar(
+  env: NodeJS.ProcessEnv,
+  name: string,
+  platform: NodeJS.Platform,
+): string | undefined {
+  const direct = env[name]
+  if (direct !== undefined) return direct
+  if (platform !== 'win32') return undefined
+  const target = name.toLowerCase()
+  for (const [key, value] of Object.entries(env)) {
+    if (key.toLowerCase() === target && value !== undefined) return value
+  }
+  return undefined
+}
+
+function electronEnvCheck(
+  env: NodeJS.ProcessEnv,
+  platform: NodeJS.Platform,
+  resolvedPlaywright: string | undefined,
+): DoctorCheck {
+  const value = readEnvVar(env, 'ELECTRON_RUN_AS_NODE', platform)
+  if (value !== undefined && value !== '') {
+    const stripComparison =
+      resolvedPlaywright !== undefined
+        ? isVersionAtLeast(resolvedPlaywright, PLAYWRIGHT_RUN_AS_NODE_FIX)
+        : undefined
+    if (stripComparison === true) {
+      return {
+        id: 'electron_env',
+        status: 'warn',
+        message: `ELECTRON_RUN_AS_NODE is set in the server environment. Playwright ${resolvedPlaywright} strips it during electron_launch, but direct Electron spawns or older Playwright copies can still inherit it and launch Electron as plain Node.`,
+        hint: 'Unset ELECTRON_RUN_AS_NODE in the MCP server entry env if direct Electron spawns are affected; do not unset it globally when the MCP host itself runs under Electron (such as VS Code or Cursor).',
+        details: {
+          variable: 'ELECTRON_RUN_AS_NODE',
+          playwright: resolvedPlaywright,
+          playwright_strips_var: true,
+        },
+      }
+    }
+    const message =
+      stripComparison === false
+        ? `ELECTRON_RUN_AS_NODE is set in the server environment; Playwright ${resolvedPlaywright} (< ${PLAYWRIGHT_RUN_AS_NODE_FIX}) inherits it and can launch Electron as plain Node.`
+        : `ELECTRON_RUN_AS_NODE is set in the server environment; Playwright releases older than ${PLAYWRIGHT_RUN_AS_NODE_FIX} inherit it and can launch Electron as plain Node.`
+    return {
+      id: 'electron_env',
+      status: 'warn',
+      message,
+      hint: `Upgrade to playwright >= ${PLAYWRIGHT_RUN_AS_NODE_FIX} (requires Electron >= ${ELECTRON_MIN_FOR_PLAYWRIGHT_166}) or unset ELECTRON_RUN_AS_NODE in the MCP server entry env (do not unset it globally when the MCP host itself runs under Electron).`,
+      details: {
+        variable: 'ELECTRON_RUN_AS_NODE',
+        ...(resolvedPlaywright !== undefined ? { playwright: resolvedPlaywright } : {}),
+        ...(stripComparison === false ? { playwright_strips_var: false } : {}),
+      },
+    }
+  }
+  return {
+    id: 'electron_env',
+    status: 'pass',
+    message: 'ELECTRON_RUN_AS_NODE is not set in the server environment.',
   }
 }
 
@@ -591,8 +729,9 @@ export async function runDoctorChecks(
       : checkServerElectronCompatibility(rawElectronCheck, serverRuntime)
   const checks = [
     nodeCheck(deps.nodeVersion ?? process.version),
-    await packageCheck('playwright', resolve, projectCopyOf),
+    await playwrightCheck(resolve, projectCopyOf, serverRuntime.playwright),
     electronCheck,
+    electronEnvCheck(env, platform, serverRuntime.playwright),
     displayCheck(platform, env),
     await directoryCheck('app_root', opts.appRoot, inspect),
     await directoryCheck('screenshot_dir', opts.screenshotDir, inspect),

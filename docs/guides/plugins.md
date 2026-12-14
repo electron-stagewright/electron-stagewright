@@ -19,13 +19,13 @@ that already has one of them:
 npx -y --prefix ~/ \
   --package @electron-stagewright/core@0.11.0 \
   --package @electron-stagewright/plugin-trace@0.6.0 \
-  --package playwright@1.63.0 \
+  --package playwright@1.66.0 \
   --package electron@42.11.10 \
   install-electron
 npx -y --prefix ~/ \
   --package @electron-stagewright/core@0.11.0 \
   --package @electron-stagewright/plugin-trace@0.6.0 \
-  --package playwright@1.63.0 \
+  --package playwright@1.66.0 \
   --package electron@42.11.10 \
   electron-stagewright doctor --json --plugin trace
 ```
@@ -36,7 +36,7 @@ Then use the same packages with the plugin flag:
 npx -y --prefix ~/ \
   --package @electron-stagewright/core@0.11.0 \
   --package @electron-stagewright/plugin-trace@0.6.0 \
-  --package playwright@1.63.0 \
+  --package playwright@1.66.0 \
   --package electron@42.11.10 \
   electron-stagewright --plugin trace
 ```
@@ -53,7 +53,7 @@ For an MCP client, preserve the same package and flag order in its `args`:
   "--package",
   "@electron-stagewright/plugin-trace@0.6.0",
   "--package",
-  "playwright@1.63.0",
+  "playwright@1.66.0",
   "--package",
   "electron@42.11.10",
   "electron-stagewright",

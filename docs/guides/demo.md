@@ -20,13 +20,13 @@ has Playwright or Electron:
 npx -y --prefix ~/ \
   --package @electron-stagewright/core@0.11.0 \
   --package @electron-stagewright/demo@0.1.1 \
-  --package playwright@1.63.0 \
+  --package playwright@1.66.0 \
   --package electron@42.11.10 \
   install-electron
 npx -y --prefix ~/ \
   --package @electron-stagewright/core@0.11.0 \
   --package @electron-stagewright/demo@0.1.1 \
-  --package playwright@1.63.0 \
+  --package playwright@1.66.0 \
   --package electron@42.11.10 \
   electron-stagewright doctor --json
 ```
@@ -48,7 +48,7 @@ Use `npx` as the command and include the demo package before the CLI and `--demo
 ```sh
 claude mcp add electron-stagewright-demo -- \
   npx -y --prefix ~/ --package @electron-stagewright/core@0.11.0 \
-  --package @electron-stagewright/demo@0.1.1 --package playwright@1.63.0 \
+  --package @electron-stagewright/demo@0.1.1 --package playwright@1.66.0 \
   --package electron@42.11.10 electron-stagewright --demo
 ```
 
@@ -70,7 +70,7 @@ Add this entry to `claude_desktop_config.json`, then fully restart Claude Deskto
         "--package",
         "@electron-stagewright/demo@0.1.1",
         "--package",
-        "playwright@1.63.0",
+        "playwright@1.66.0",
         "--package",
         "electron@42.11.10",
         "electron-stagewright",

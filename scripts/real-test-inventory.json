@@ -41,7 +41,7 @@
   },
   {
     "path": "packages/core/tests/lifecycle-smoke.test.ts",
-    "tests": 2
+    "tests": 3
   },
   {
     "path": "packages/core/tests/native-addon-runtime-smoke.test.ts",
