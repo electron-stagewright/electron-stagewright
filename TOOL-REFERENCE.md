@@ -2,13 +2,13 @@
 
 > Generated from the dispatcher manifest — do not edit by hand. Run `pnpm docs:tools` to regenerate.
 
-The server exposes 52 tools across 7 operation types. Tools marked with a "Requires `--allow-eval…`" label register only when the eval policy permits that target.
+The server exposes 53 tools across 7 operation types. Tools marked with a "Requires `--allow-eval…`" label register only when the eval policy permits that target.
 
 For the call sequence that checks a UI change end to end, see [Verify a desktop change](docs/guides/verify-desktop-change.md).
 
 ## Contents
 
-- [Command tools](#command-tools) (21)
+- [Command tools](#command-tools) (22)
 - [Dialog tools](#dialog-tools) (1)
 - [Eval tools](#eval-tools) (2)
 - [Logs tools](#logs-tools) (1)
@@ -205,6 +205,22 @@ Launch an Electron app and start a session. Provide main (absolute main-process 
 | `readyTimeoutMs` | integer | no | Max wait (ms) for the renderer DOM to finish its initial render before returning. Default 5000; 0 returns immediately with renderer_ready reflecting the instantaneous state. Capped at 60000 to stay under the dispatch timeout backstop. |
 | `allowMultiple` | boolean | no | Allow launching when a session already exists. Default false (single instance). |
 | `instrumentNative` | boolean | no | Wrap the app main entry with fixed hooks installed before it runs, so startup Tray state is readable/invokable (native_tray) and startup notifications can be captured with beforeArm. Off by default; runs no agent code. Requires main; executablePath-only launches cannot be instrumented. Launch transport only. |
+
+### `electron_open_url`
+
+**Trigger a deep link URL**
+
+Deliver a deep link URL (e.g. myapp://open/item) to a running Electron app. mode "event" (default) requires --allow-eval=main and supportsMainEval: validates that the scheme is registered via app.isDefaultProtocolClient (unless skipProtocolCheck: true), then emits open-url on macOS or second-instance on Windows/Linux. mode "second-instance" needs no eval flag: spawns the launched executable directly (shell: false) with the URL argument to exercise the real single-instance lock. Dangerous schemes (javascript:, file:, data:, etc.) are always rejected. Returns: { ok, session_id, url, scheme, mode, ... }. Errors: EVAL_REQUIRED (event mode without --allow-eval=main), PROTOCOL_NOT_REGISTERED (scheme not registered by the app), TRANSPORT_UNSUPPORTED, LAUNCH_FAILED, NOT_RUNNING, BAD_ARGUMENT.
+
+- Operation: `command`
+
+| Parameter | Type | Required | Description |
+| --- | --- | --- | --- |
+| `url` | string | yes | Deep link URL with a custom/registered scheme (e.g. "myapp://callback?code=123"). |
+| `mode` | string | no | Delivery mode: "event" (default) emits open-url (macOS) or second-instance (Windows/Linux) in the main process (requires --allow-eval=main); "second-instance" spawns the launched app executable with the URL argument to exercise the real single-instance lock. |
+| `skipProtocolCheck` | boolean | no | Skip the app.isDefaultProtocolClient(scheme) check in "event" mode (for unsigned dev builds where the OS does not persist protocol handlers). Default false. |
+| `timeoutMs` | integer | no | Max wait (ms) for the secondary process to exit in "second-instance" mode (default 5000, max 30000). |
+| `sessionId` | string | no | Target session id. Omit when a single session is running. |
 
 ### `electron_reload`
 

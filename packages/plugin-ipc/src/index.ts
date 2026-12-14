@@ -22,6 +22,7 @@
 
 import {
   defineTool,
+  makeError,
   makePluginError,
   makeSuccess,
   readPackageVersion,
@@ -41,6 +42,14 @@ import {
 import { z } from 'zod'
 
 import { INSTRUMENT_BODY, filterEvents, redactEvents, type IpcEvent } from './instrument.js'
+import {
+  MAIN_STUB_ALLOWLIST,
+  MAIN_STUB_BODY,
+  isAllowedMainStubModule,
+  isAllowedMainStubTarget,
+  redactMainStubCalls,
+  type MainStubCall,
+} from './main-stub.js'
 
 /** Plugin namespace — must match {@link ipcPlugin.name}; the loader prefixes its tools with it. */
 const IPC_NAMESPACE = 'ipc'
@@ -99,10 +108,19 @@ interface SessionCapture {
 export function createIpcPlugin(): StagewrightPlugin {
   const config = createPluginConfigState(DEFAULT_CONFIG)
   const captures = new Map<string, SessionCapture>()
+  // Sessions with active main-process module stubs; restored before detach/stop/server_close.
+  const mainStubSessions = new Map<string, TransportSession>()
+  let unsubscribeBeforeEnd: (() => void) | undefined
   const sessionCleanup = createSessionCleanup(
-    (sessionId) => captures.delete(sessionId),
+    (sessionId) => {
+      captures.delete(sessionId)
+      mainStubSessions.delete(sessionId)
+    },
     () => {
+      unsubscribeBeforeEnd?.()
+      unsubscribeBeforeEnd = undefined
       captures.clear()
+      mainStubSessions.clear()
       config.reset()
     },
   )
@@ -410,6 +428,182 @@ export function createIpcPlugin(): StagewrightPlugin {
     },
   })
 
+  const mainStubTool: AnyToolDefinition = defineTool({
+    name: 'main_stub',
+    title: 'Stub allowed main-process Electron APIs',
+    description: [
+      'Mock allowlisted main-process Electron APIs (shell, dialog, app, Notification) for the',
+      'session, record their calls, and restore originals on action "clear" or session end',
+      '(electron_stop / electron_detach). Requires --allow-eval=main and supportsMainEval.',
+      'Actions: "set" (default; needs module + method, optional response or rejectWith, once),',
+      '"calls" (read recorded calls, optional module/method filter; redacts configured keys),',
+      '"clear" (restore matching or all stubs). Closed allowlist — other modules/methods are',
+      'rejected. Returns: { ok, ... }. Errors: ipc.EVAL_REQUIRED, ipc.MAIN_EVAL_UNSUPPORTED,',
+      'ipc.MAIN_STUB_NOT_ALLOWED, ipc.MAIN_STUB_FAILED, NOT_RUNNING, BAD_ARGUMENT.',
+    ].join(' '),
+    inputSchema: z
+      .object({
+        action: z
+          .enum(['set', 'calls', 'clear'])
+          .default('set')
+          .describe(
+            'Action: "set" (install stub, default), "calls" (read calls), or "clear" (restore).',
+          ),
+        module: z
+          .string()
+          .min(1)
+          .optional()
+          .describe('Allowlisted Electron module: shell, dialog, app, or Notification.'),
+        method: z
+          .string()
+          .min(1)
+          .optional()
+          .describe('Allowlisted method/property name on module (e.g. openExternal, getPath).'),
+        response: z.unknown().optional().describe('Canned return value for action "set".'),
+        rejectWith: z
+          .string()
+          .optional()
+          .describe(
+            'Error message to reject (async) or throw (sync) instead of returning response.',
+          ),
+        once: z
+          .boolean()
+          .optional()
+          .describe('Restore the original method automatically after the first invocation.'),
+        ...sessionIdField,
+      })
+      .strict(),
+    operationType: 'command',
+    handler: async (args, ctx) => {
+      const meta = { startedAt: ctx.startedAt, now: ctx.now }
+      const guard = requireMainEval(ctx, args.sessionId, meta)
+      if ('error' in guard) return guard.error
+
+      if (args.action === 'set') {
+        if (args.module === undefined || args.method === undefined) {
+          return makeError('BAD_ARGUMENT', {
+            ...meta,
+            message: 'ipc_main_stub with action "set" requires both module and method.',
+            details: { allowed: MAIN_STUB_ALLOWLIST },
+          })
+        }
+        if (args.rejectWith !== undefined && args.response !== undefined) {
+          return makeError('BAD_ARGUMENT', {
+            ...meta,
+            message: 'Specify either response or rejectWith, not both.',
+          })
+        }
+        if (!isAllowedMainStubTarget(args.module, args.method)) {
+          return makePluginError('ipc.MAIN_STUB_NOT_ALLOWED', {
+            ...meta,
+            message: `Main-process stub "${args.module}.${args.method}" is not in the closed allowlist.`,
+            details: {
+              module: args.module,
+              method: args.method,
+              allowed: MAIN_STUB_ALLOWLIST,
+            },
+          })
+        }
+        const res = await guard.session.evaluate<{
+          ok: boolean
+          stubbed?: string
+          error?: string
+        }>('main', MAIN_STUB_BODY, {
+          op: 'set',
+          module: args.module,
+          method: args.method,
+          response: args.response,
+          hasReject: args.rejectWith !== undefined,
+          rejectWith: args.rejectWith,
+          once: args.once === true,
+          maxCalls: config.current.maxEvents,
+        })
+        if (!res.ok) {
+          return makePluginError('ipc.MAIN_STUB_FAILED', {
+            ...meta,
+            message: res.error ?? `Failed to stub ${args.module}.${args.method}.`,
+            details: { module: args.module, method: args.method },
+          })
+        }
+        mainStubSessions.set(guard.sessionId, guard.session)
+        return makeSuccess(
+          {
+            stubbed: res.stubbed ?? `${args.module}.${args.method}`,
+            module: args.module,
+            method: args.method,
+            once: args.once === true,
+          },
+          meta,
+        )
+      }
+
+      if (args.method !== undefined && args.module === undefined) {
+        return makeError('BAD_ARGUMENT', {
+          ...meta,
+          message: 'method requires module to be specified as well.',
+        })
+      }
+      if (args.module !== undefined) {
+        const valid =
+          args.method !== undefined
+            ? isAllowedMainStubTarget(args.module, args.method)
+            : isAllowedMainStubModule(args.module)
+        if (!valid) {
+          return makePluginError('ipc.MAIN_STUB_NOT_ALLOWED', {
+            ...meta,
+            message: `Main-process target "${args.module}${
+              args.method !== undefined ? `.${args.method}` : ''
+            }" is not in the closed allowlist.`,
+            details: {
+              module: args.module,
+              ...(args.method !== undefined ? { method: args.method } : {}),
+              allowed: MAIN_STUB_ALLOWLIST,
+            },
+          })
+        }
+      }
+
+      if (args.action === 'calls') {
+        const res = await guard.session.evaluate<{
+          ok: boolean
+          calls: MainStubCall[]
+          activeStubs: string[]
+        }>('main', MAIN_STUB_BODY, {
+          op: 'calls',
+          ...(args.module !== undefined ? { module: args.module } : {}),
+          ...(args.method !== undefined ? { method: args.method } : {}),
+        })
+        const calls = redactMainStubCalls(res.calls ?? [], config.current.redact)
+        return makeSuccess(
+          { count: calls.length, calls, active_stubs: res.activeStubs ?? [] },
+          meta,
+        )
+      }
+
+      const res = await guard.session.evaluate<{
+        ok: boolean
+        restored: string[]
+        activeStubs: string[]
+        callsCleared: number
+      }>('main', MAIN_STUB_BODY, {
+        op: 'clear',
+        ...(args.module !== undefined ? { module: args.module } : {}),
+        ...(args.method !== undefined ? { method: args.method } : {}),
+      })
+      if (args.module === undefined && args.method === undefined) {
+        mainStubSessions.delete(guard.sessionId)
+      }
+      return makeSuccess(
+        {
+          restored: res.restored ?? [],
+          active_stubs: res.activeStubs ?? [],
+          calls_cleared: res.callsCleared ?? 0,
+        },
+        meta,
+      )
+    },
+  })
+
   /**
    * The IPC plugin. Load with `--plugin @electron-stagewright/plugin-ipc --allow-eval=main` or
    * `createServer({ plugins: [ipcPlugin], allowEval: { main: true, renderer: false } })`.
@@ -452,11 +646,28 @@ export function createIpcPlugin(): StagewrightPlugin {
         retryable: false,
         hint: 'The channel had no handler, the handler threw, or it timed out.',
       },
+      MAIN_STUB_NOT_ALLOWED: {
+        http: 403,
+        retryable: false,
+        hint: 'Only methods in the closed allowlist (shell, dialog, app, Notification) may be stubbed.',
+      },
+      MAIN_STUB_FAILED: {
+        http: 422,
+        retryable: false,
+        hint: 'The main-process module or method could not be stubbed or restored.',
+      },
     },
-    tools: [captureStartTool, capturedTool, captureStopTool, invokeTool, stubTool],
+    tools: [captureStartTool, capturedTool, captureStopTool, invokeTool, stubTool, mainStubTool],
     setup: (raw, context) => {
       config.set(raw as IpcConfig)
       sessionCleanup.setup(context)
+      unsubscribeBeforeEnd?.()
+      unsubscribeBeforeEnd = context?.onBeforeSessionEnd?.(async ({ sessionId }) => {
+        const session = mainStubSessions.get(sessionId)
+        if (session === undefined) return
+        mainStubSessions.delete(sessionId)
+        await session.evaluate('main', MAIN_STUB_BODY, { op: 'clear' }).catch(() => undefined)
+      })
     },
     teardown: async () => {
       // Forget every session's capture flag. The main-process __swIpc state lives in each app process,
@@ -489,3 +700,11 @@ export default ipcPlugin
 
 export { INSTRUMENT_BODY, filterEvents, redactEvents } from './instrument.js'
 export type { IpcEvent, IpcOp } from './instrument.js'
+export {
+  MAIN_STUB_ALLOWLIST,
+  MAIN_STUB_BODY,
+  isAllowedMainStubModule,
+  isAllowedMainStubTarget,
+  redactMainStubCalls,
+} from './main-stub.js'
+export type { MainStubCall, MainStubMethod, MainStubModule, MainStubOp } from './main-stub.js'

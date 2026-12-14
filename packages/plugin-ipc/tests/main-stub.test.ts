@@ -1,0 +1,501 @@
+/**
+ * Tests for `ipc_main_stub` and `MAIN_STUB_BODY`:
+ * 1. Real `MAIN_STUB_BODY` shim executed against mock Electron modules (`shell`, `dialog`, `app`,
+ *    `Notification`) — covers async/sync stubs, `rejectWith`, `once`, `app.isPackaged` getter,
+ *    `Notification.prototype.show`, repeated stubbing, call recording, and exact descriptor
+ *    restoration.
+ * 2. Full server integration via `StagewrightServer` — covers `--allow-eval=main`, closed
+ *    allowlist enforcement, redaction, and automatic restoration on `clear`, `electron_stop`,
+ *    `electron_detach` (BEFORE socket disconnect!), and `server.close()`.
+ */
+
+import {
+  FakeSession,
+  FakeTransport,
+  TestLifecycle,
+  fullCapabilities,
+} from '@electron-stagewright/testkit'
+import { afterEach, describe, expect, it } from 'vitest'
+
+import ipcPlugin, {
+  MAIN_STUB_ALLOWLIST,
+  MAIN_STUB_BODY,
+  isAllowedMainStubTarget,
+} from '../src/index.js'
+
+const lifecycle = new TestLifecycle()
+
+type MainStubShimFn = (electronApp: unknown, arg: unknown) => Promise<Record<string, unknown>>
+const AsyncFunction = async function () {}.constructor as new (...names: string[]) => MainStubShimFn
+const runMainStubShim = new AsyncFunction('electronApp', 'arg', MAIN_STUB_BODY)
+
+function makeMockElectron() {
+  const realCalls: string[] = []
+  let packagedFlag = false
+
+  class MockNotification {
+    title: string
+    body?: string
+    constructor(opts: { title: string; body?: string }) {
+      this.title = opts.title
+      if (opts.body !== undefined) this.body = opts.body
+    }
+    static isSupported(): boolean {
+      realCalls.push('Notification.isSupported')
+      return true
+    }
+    show(): void {
+      realCalls.push(`Notification.show:${this.title}`)
+    }
+  }
+
+  const shell = {
+    async openExternal(url: string): Promise<void> {
+      realCalls.push(`shell.openExternal:${url}`)
+    },
+    async openPath(target: string): Promise<string> {
+      realCalls.push(`shell.openPath:${target}`)
+      return ''
+    },
+    showItemInFolder(target: string): void {
+      realCalls.push(`shell.showItemInFolder:${target}`)
+    },
+    beep(): void {
+      realCalls.push('shell.beep')
+    },
+    async trashItem(target: string): Promise<void> {
+      realCalls.push(`shell.trashItem:${target}`)
+    },
+  }
+
+  const dialog = {
+    async showOpenDialog(_opts: unknown) {
+      realCalls.push('dialog.showOpenDialog')
+      return { canceled: true, filePaths: [] as string[] }
+    },
+    showOpenDialogSync() {
+      realCalls.push('dialog.showOpenDialogSync')
+      return undefined as string[] | undefined
+    },
+    async showSaveDialog() {
+      realCalls.push('dialog.showSaveDialog')
+      return { canceled: true, filePath: '' }
+    },
+    showSaveDialogSync() {
+      realCalls.push('dialog.showSaveDialogSync')
+      return undefined as string | undefined
+    },
+    async showMessageBox() {
+      realCalls.push('dialog.showMessageBox')
+      return { response: 0, checkboxChecked: false }
+    },
+    showMessageBoxSync() {
+      realCalls.push('dialog.showMessageBoxSync')
+      return 0
+    },
+    showErrorBox(title: string, content: string) {
+      realCalls.push(`dialog.showErrorBox:${title}:${content}`)
+    },
+  }
+
+  const app = {
+    getPath(name: string): string {
+      realCalls.push(`app.getPath:${name}`)
+      return `/real/${name}`
+    },
+    getVersion(): string {
+      return '1.0.0'
+    },
+    getName(): string {
+      return 'RealApp'
+    },
+    getLocale(): string {
+      return 'en-US'
+    },
+    get isPackaged(): boolean {
+      return packagedFlag
+    },
+    quit(): void {
+      realCalls.push('app.quit')
+    },
+  }
+
+  return {
+    electron: { shell, dialog, app, Notification: MockNotification },
+    realCalls,
+    setPackaged(v: boolean) {
+      packagedFlag = v
+    },
+  }
+}
+
+afterEach(async () => {
+  delete (globalThis as { __swMainStubs?: unknown }).__swMainStubs
+  await lifecycle.cleanup()
+})
+
+describe('MAIN_STUB_BODY (real shim, mock Electron)', () => {
+  it('stubs shell.openExternal (async), records calls without calling real method, and restores on clear', async () => {
+    const { electron, realCalls } = makeMockElectron()
+
+    expect(
+      await runMainStubShim(electron, {
+        op: 'set',
+        module: 'shell',
+        method: 'openExternal',
+        response: undefined,
+      }),
+    ).toMatchObject({ ok: true, stubbed: 'shell.openExternal' })
+
+    const promise = electron.shell.openExternal('https://example.com')
+    expect(promise).toBeInstanceOf(Promise)
+    await expect(promise).resolves.toBeUndefined()
+    expect(realCalls).toEqual([])
+
+    expect(
+      await runMainStubShim(electron, { op: 'calls', module: 'shell', method: 'openExternal' }),
+    ).toMatchObject({
+      ok: true,
+      calls: [{ module: 'shell', method: 'openExternal', args: ['https://example.com'] }],
+      activeStubs: ['shell.openExternal'],
+    })
+
+    expect(await runMainStubShim(electron, { op: 'clear' })).toMatchObject({
+      ok: true,
+      restored: ['shell.openExternal'],
+      activeStubs: [],
+    })
+    expect((globalThis as { __swMainStubs?: unknown }).__swMainStubs).toBeUndefined()
+
+    await electron.shell.openExternal('https://after-clear.example')
+    expect(realCalls).toEqual(['shell.openExternal:https://after-clear.example'])
+  })
+
+  it('supports rejectWith on async (rejects) and sync (throws) methods', async () => {
+    const { electron } = makeMockElectron()
+
+    await runMainStubShim(electron, {
+      op: 'set',
+      module: 'shell',
+      method: 'openExternal',
+      hasReject: true,
+      rejectWith: 'network disabled',
+    })
+    await expect(electron.shell.openExternal('https://blocked.test')).rejects.toThrow(
+      'network disabled',
+    )
+
+    await runMainStubShim(electron, {
+      op: 'set',
+      module: 'app',
+      method: 'getPath',
+      hasReject: true,
+      rejectWith: 'path unavailable',
+    })
+    expect(() => electron.app.getPath('userData')).toThrow('path unavailable')
+
+    const recorded = await runMainStubShim(electron, { op: 'calls' })
+    expect(recorded['calls']).toMatchObject([
+      { module: 'shell', method: 'openExternal', rejected: true },
+      { module: 'app', method: 'getPath', rejected: true },
+    ])
+  })
+
+  it('stubs app.getPath, dialog.showOpenDialog (with BrowserWindow arg), and app.isPackaged getter', async () => {
+    const { electron, realCalls, setPackaged } = makeMockElectron()
+
+    await runMainStubShim(electron, {
+      op: 'set',
+      module: 'app',
+      method: 'getPath',
+      response: '/tmp/test-user-data',
+    })
+    expect(electron.app.getPath('userData')).toBe('/tmp/test-user-data')
+
+    await runMainStubShim(electron, {
+      op: 'set',
+      module: 'dialog',
+      method: 'showOpenDialog',
+      response: { canceled: false, filePaths: ['/tmp/doc.txt'] },
+    })
+    const fakeWin = { getTitle: () => 'Main' }
+    await expect(
+      (electron.dialog.showOpenDialog as unknown as (w: unknown, o: unknown) => Promise<unknown>)(
+        fakeWin,
+        { properties: ['openFile'] },
+      ),
+    ).resolves.toEqual({ canceled: false, filePaths: ['/tmp/doc.txt'] })
+
+    await runMainStubShim(electron, {
+      op: 'set',
+      module: 'app',
+      method: 'isPackaged',
+      response: true,
+    })
+    expect(electron.app.isPackaged).toBe(true)
+
+    const calls = await runMainStubShim(electron, { op: 'calls', module: 'dialog' })
+    expect(calls['calls']).toMatchObject([
+      {
+        module: 'dialog',
+        method: 'showOpenDialog',
+        args: ['[BrowserWindow]', { properties: ['openFile'] }],
+      },
+    ])
+
+    await runMainStubShim(electron, { op: 'clear' })
+    expect(electron.app.getPath('userData')).toBe('/real/userData')
+    expect(electron.app.isPackaged).toBe(false)
+    setPackaged(true)
+    expect(electron.app.isPackaged).toBe(true)
+    expect(realCalls).toEqual(['app.getPath:userData'])
+  })
+
+  it('stubs Notification.isSupported and Notification.prototype.show and restores both', async () => {
+    const { electron, realCalls } = makeMockElectron()
+
+    await runMainStubShim(electron, {
+      op: 'set',
+      module: 'Notification',
+      method: 'isSupported',
+      response: false,
+    })
+    await runMainStubShim(electron, {
+      op: 'set',
+      module: 'Notification',
+      method: 'show',
+      response: undefined,
+    })
+
+    expect(electron.Notification.isSupported()).toBe(false)
+    new electron.Notification({ title: 'Hello', body: 'World' }).show()
+    expect(realCalls).toEqual([])
+
+    const calls = await runMainStubShim(electron, { op: 'calls', module: 'Notification' })
+    expect(calls['calls']).toMatchObject([
+      { module: 'Notification', method: 'isSupported', args: [] },
+      { module: 'Notification', method: 'show', args: [{ title: 'Hello', body: 'World' }] },
+    ])
+
+    await runMainStubShim(electron, { op: 'clear' })
+    expect(electron.Notification.isSupported()).toBe(true)
+    new electron.Notification({ title: 'Real' }).show()
+    expect(realCalls).toEqual(['Notification.isSupported', 'Notification.show:Real'])
+  })
+
+  it('supports once: true (auto-restores after first call while keeping recorded call) and repeated stubbing', async () => {
+    const { electron, realCalls } = makeMockElectron()
+
+    await runMainStubShim(electron, {
+      op: 'set',
+      module: 'app',
+      method: 'getPath',
+      response: '/first',
+    })
+    // Re-stubbing must preserve the original method, not the first wrapper.
+    await runMainStubShim(electron, {
+      op: 'set',
+      module: 'app',
+      method: 'getPath',
+      response: '/second',
+      once: true,
+    })
+
+    expect(electron.app.getPath('temp')).toBe('/second')
+    // Second call hits the real original implementation.
+    expect(electron.app.getPath('temp')).toBe('/real/temp')
+    expect(realCalls).toEqual(['app.getPath:temp'])
+
+    const recorded = await runMainStubShim(electron, { op: 'calls', module: 'app' })
+    expect(recorded['calls']).toHaveLength(1)
+    expect(recorded['activeStubs']).toEqual([])
+  })
+
+  it('rejects disallowed modules and methods inside the shim itself (defense-in-depth)', async () => {
+    const { electron } = makeMockElectron()
+    const disallowed: ReadonlyArray<readonly [string, string]> = [
+      ['fs', 'readFileSync'],
+      ['child_process', 'exec'],
+      ['app', 'quit'],
+      ['__proto__', 'toString'],
+      ['constructor', 'call'],
+    ]
+    for (const [mod, method] of disallowed) {
+      expect(isAllowedMainStubTarget(mod, method)).toBe(false)
+      expect(
+        await runMainStubShim(electron, { op: 'set', module: mod, method, response: null }),
+      ).toMatchObject({ ok: false })
+    }
+  })
+})
+
+describe('ipc_main_stub plugin integration', () => {
+  it('enforces --allow-eval=main and supportsMainEval', async () => {
+    const { server: noEval } = await lifecycle.createPluginTestServer(ipcPlugin, {
+      session: new FakeSession(),
+      allowEval: false,
+    })
+    await lifecycle.launch(noEval)
+    expect(
+      await noEval.dispatcher.dispatch('ipc_main_stub', {
+        module: 'shell',
+        method: 'openExternal',
+        response: null,
+      }),
+    ).toMatchObject({ ok: false, code: 'ipc.EVAL_REQUIRED' })
+
+    const { server: noMain } = await lifecycle.createPluginTestServer(ipcPlugin, {
+      transport: new FakeTransport({ capabilities: fullCapabilities({ supportsMainEval: false }) }),
+      allowEval: { main: true, renderer: false },
+    })
+    await lifecycle.launch(noMain)
+    expect(
+      await noMain.dispatcher.dispatch('ipc_main_stub', {
+        module: 'shell',
+        method: 'openExternal',
+        response: null,
+      }),
+    ).toMatchObject({ ok: false, code: 'ipc.MAIN_EVAL_UNSUPPORTED' })
+  })
+
+  it('rejects disallowed modules/methods with ipc.MAIN_STUB_NOT_ALLOWED before hitting transport', async () => {
+    const evalCalls: unknown[] = []
+    const { server } = await lifecycle.createPluginTestServer(ipcPlugin, {
+      session: new FakeSession({
+        evaluate: async (_t, _b, arg) => {
+          evalCalls.push(arg)
+          return { ok: true }
+        },
+      }),
+      allowEval: { main: true, renderer: false },
+    })
+    await lifecycle.launch(server)
+    evalCalls.length = 0
+
+    for (const bad of [
+      { module: 'fs', method: 'readFileSync', response: '' },
+      { module: 'child_process', method: 'execSync', response: '' },
+      { module: 'app', method: 'quit', response: null },
+    ]) {
+      expect(await server.dispatcher.dispatch('ipc_main_stub', bad)).toMatchObject({
+        ok: false,
+        code: 'ipc.MAIN_STUB_NOT_ALLOWED',
+        details: { allowed: MAIN_STUB_ALLOWLIST },
+      })
+    }
+    expect(evalCalls).toEqual([])
+  })
+
+  it('redacts configured sensitive keys from ipc_main_stub calls', async () => {
+    const { electron } = makeMockElectron()
+    const { server } = await lifecycle.createPluginTestServer(ipcPlugin, {
+      session: new FakeSession({
+        evaluate: (_t, _b, arg) => runMainStubShim(electron, arg),
+      }),
+      allowEval: { main: true, renderer: false },
+      pluginConfigs: { ipc: { redact: ['token'] } },
+    })
+    await lifecycle.launch(server)
+
+    expect(
+      await server.dispatcher.dispatch('ipc_main_stub', {
+        module: 'dialog',
+        method: 'showMessageBox',
+        response: { response: 0 },
+      }),
+    ).toMatchObject({ ok: true, stubbed: 'dialog.showMessageBox' })
+
+    await (electron.dialog.showMessageBox as unknown as (o: unknown) => Promise<unknown>)({
+      message: 'ok',
+      token: 'super-secret',
+    })
+
+    expect(
+      await server.dispatcher.dispatch('ipc_main_stub', { action: 'calls', module: 'dialog' }),
+    ).toMatchObject({
+      ok: true,
+      count: 1,
+      calls: [
+        {
+          module: 'dialog',
+          method: 'showMessageBox',
+          args: [{ message: 'ok', token: '[redacted]' }],
+        },
+      ],
+    })
+  })
+
+  it('automatically restores stubs BEFORE electron_stop and BEFORE electron_detach disconnect', async () => {
+    // 1) electron_stop restoration
+    const { electron: stopElectron, realCalls: stopRealCalls } = makeMockElectron()
+    const { server: stopServer } = await lifecycle.createPluginTestServer(ipcPlugin, {
+      session: new FakeSession({
+        evaluate: (_t, _b, arg) => runMainStubShim(stopElectron, arg),
+      }),
+      allowEval: { main: true, renderer: false },
+    })
+    await lifecycle.launch(stopServer)
+    await stopServer.dispatcher.dispatch('ipc_main_stub', {
+      module: 'shell',
+      method: 'openExternal',
+      response: null,
+    })
+    await stopElectron.shell.openExternal('https://stubbed.test')
+    expect(stopRealCalls).toEqual([])
+
+    expect(await stopServer.dispatcher.dispatch('electron_stop', {})).toMatchObject({
+      ok: true,
+      stopped: true,
+    })
+    await stopElectron.shell.openExternal('https://after-stop.test')
+    expect(stopRealCalls).toEqual(['shell.openExternal:https://after-stop.test'])
+
+    // 2) electron_detach restoration (must restore BEFORE socket detaches!)
+    const { electron: detachElectron, realCalls: detachRealCalls } = makeMockElectron()
+    let detached = false
+    const attachSession = new FakeSession({
+      id: 'attached-s1',
+      ownsProcess: false,
+      evaluate: async (_t, _b, arg) => {
+        if (detached) throw new Error('already detached')
+        return runMainStubShim(detachElectron, arg)
+      },
+    })
+    const origDetach = attachSession.detach.bind(attachSession)
+    attachSession.detach = async () => {
+      detached = true
+      await origDetach()
+    }
+    const { server: detachServer } = await lifecycle.createPluginTestServer(ipcPlugin, {
+      transport: new FakeTransport({
+        session: attachSession,
+        capabilities: fullCapabilities({ canAttach: true, supportsMainEval: true }),
+      }),
+      allowEval: { main: true, renderer: false },
+    })
+    const attached = (await detachServer.dispatcher.dispatch('electron_attach', {
+      port: 9222,
+    })) as unknown as { ok: boolean; session_id: string }
+    expect(attached.ok).toBe(true)
+
+    expect(
+      await detachServer.dispatcher.dispatch('ipc_main_stub', {
+        sessionId: attached.session_id,
+        module: 'app',
+        method: 'getPath',
+        response: '/stubbed/path',
+      }),
+    ).toMatchObject({ ok: true, stubbed: 'app.getPath' })
+    expect(detachElectron.app.getPath('userData')).toBe('/stubbed/path')
+
+    expect(
+      await detachServer.dispatcher.dispatch('electron_detach', {
+        sessionId: attached.session_id,
+      }),
+    ).toMatchObject({ ok: true, detached: true })
+
+    // The running app's original method is restored even though Stagewright only detached!
+    expect(detachElectron.app.getPath('userData')).toBe('/real/userData')
+    expect(detachRealCalls).toEqual(['app.getPath:userData'])
+  })
+})

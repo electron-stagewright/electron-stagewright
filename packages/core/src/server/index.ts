@@ -17,10 +17,13 @@ export { anyEvalAllowed, normalizeEvalPolicy, type EvalPolicy } from './eval-pol
 
 export {
   SessionManager,
+  type BeforeSessionEndEvent,
+  type BeforeSessionEndListener,
   type ManagedSession,
   type SessionEndEvent,
   type SessionEndListener,
   type SessionEndReason,
+  type SessionLaunchMetadata,
 } from './session-manager.js'
 
 export { TransportRegistry, type TransportRegistryOptions } from './transport-registry.js'

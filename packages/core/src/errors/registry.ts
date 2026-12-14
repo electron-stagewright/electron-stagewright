@@ -82,6 +82,11 @@ export const ERROR_CODES = {
     hint: 'Another instance of the app is running.',
     defaultNextActions: ['electron_discover_running()'],
   },
+  PROTOCOL_NOT_REGISTERED: {
+    http: 422,
+    retryable: false,
+    hint: 'The URL scheme is not registered by the running app (app.isDefaultProtocolClient returned false). Register it with app.setAsDefaultProtocolClient, or pass skipProtocolCheck: true in unsigned dev builds.',
+  },
 
   // Arguments
   BAD_ARGUMENT: {
@@ -240,6 +245,11 @@ export const ERROR_CODES = {
   },
 
   // Evaluation
+  EVAL_REQUIRED: {
+    http: 403,
+    retryable: false,
+    hint: 'Start the server with --allow-eval=main (or bare --allow-eval) to permit main-process operations.',
+  },
   EVAL_SYNTAX_ERROR: {
     http: 400,
     retryable: false,

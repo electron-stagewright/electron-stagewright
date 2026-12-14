@@ -196,4 +196,55 @@ describe('SessionManager teardown', () => {
     await manager.disposeAll()
     expect(transport.stopCount).toBe(2)
   })
+
+  it('onBeforeSessionEnd fires before graceful stop and before non-owned detach, but not forceKill or owned detach', async () => {
+    const { manager, transport } = setup()
+    const events: string[] = []
+    const unsub = manager.onBeforeSessionEnd(({ sessionId, reason }) => {
+      events.push(`before:${sessionId}:${reason}`)
+    })
+    manager.onSessionEnd(({ sessionId, reason }) => {
+      events.push(`after:${sessionId}:${reason}`)
+    })
+
+    const sStop = new FakeSession({ id: 'stop-1' })
+    manager.register(transport, sStop)
+    await manager.remove('stop-1')
+
+    const sForce = new FakeSession({ id: 'force-1' })
+    manager.register(transport, sForce)
+    await manager.remove('force-1', { force: true })
+
+    const sDetach = new FakeSession({ id: 'detach-1', ownsProcess: false })
+    manager.register(transport, sDetach)
+    await manager.detach('detach-1')
+
+    const sOwned = new FakeSession({
+      id: 'owned-1',
+      ownsProcess: true,
+      detachError: new Error('launch-owned'),
+    })
+    manager.register(transport, sOwned)
+    await expect(manager.detach('owned-1')).rejects.toThrow('launch-owned')
+
+    expect(events).toEqual([
+      'before:stop-1:stop',
+      'after:stop-1:stop',
+      'after:force-1:force_kill',
+      'before:detach-1:detach',
+      'after:detach-1:detach',
+    ])
+    unsub()
+  })
+
+  it('onBeforeSessionEnd failures do not block stop or detach', async () => {
+    const { manager, transport } = setup()
+    manager.onBeforeSessionEnd(async () => {
+      throw new Error('cleanup boom')
+    })
+    const session = new FakeSession({ id: 'x', ownsProcess: false })
+    manager.register(transport, session)
+    await expect(manager.detach('x')).resolves.toBeUndefined()
+    expect(session.detachCount).toBe(1)
+  })
 })

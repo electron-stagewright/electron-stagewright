@@ -187,6 +187,7 @@ export async function createServer(opts: CreateServerOptions = {}): Promise<Stag
         coreVersion: SERVER_VERSION,
         ...(opts.pluginConfigs !== undefined ? { configs: opts.pluginConfigs } : {}),
         context: {
+          onBeforeSessionEnd: (listener) => sessions.onBeforeSessionEnd(listener),
           onSessionEnd: (listener) => sessions.onSessionEnd(listener),
         },
       })

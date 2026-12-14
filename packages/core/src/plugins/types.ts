@@ -31,10 +31,26 @@ export interface PluginSessionEndEvent {
 }
 
 /**
+ * A pre-release notification observed by a plugin while the session's transport connection is
+ * still live, allowing best-effort in-process restoration before graceful stop or detach.
+ */
+export interface PluginBeforeSessionEndEvent {
+  readonly sessionId: string
+  readonly reason: PluginSessionEndReason
+}
+
+/**
  * Server-owned lifecycle hooks available to a plugin during setup. This deliberately
  * exposes only stable identities and cleanup notification, not mutable server internals.
  */
 export interface PluginServerContext {
+  /**
+   * Run best-effort cleanup BEFORE a session disconnects (graceful stop, detach, or server close;
+   * skipped on SIGKILL). Bounded by a short timeout; returns an idempotent unsubscribe.
+   */
+  onBeforeSessionEnd?(
+    listener: (event: PluginBeforeSessionEndEvent) => void | Promise<void>,
+  ): () => void
   /**
    * Register cleanup for a released session. Listener failures are isolated from the
    * lifecycle operation; return an idempotent unsubscribe for plugin teardown.

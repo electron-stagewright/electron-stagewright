@@ -12,6 +12,7 @@ import { discoverTool } from './discover.js'
 import { doctorTool } from './doctor.js'
 import { infoTool } from './info.js'
 import { launchTool } from './launch.js'
+import { openUrlTool } from './open-url.js'
 import { reloadTool } from './reload.js'
 import { detachTool, stopTool } from './session-control.js'
 import { statusTool } from './status.js'
@@ -23,6 +24,16 @@ export { infoTool, makeInfoTool, type InfoToolDeps } from './info.js'
 export { statusTool } from './status.js'
 export { doctorTool } from './doctor.js'
 export { launchTool, makeLaunchTool, type LaunchToolDeps } from './launch.js'
+export {
+  openUrlTool,
+  makeOpenUrlTool,
+  OPEN_URL_EVENT_BODY,
+  validateDeepLinkUrl,
+  type DeepLinkValidation,
+  type OpenUrlSpawnProcess,
+  type OpenUrlToolDeps,
+  type SpawnedSecondInstance,
+} from './open-url.js'
 export { reloadTool } from './reload.js'
 export { stopTool, detachTool } from './session-control.js'
 export { attachTool, injectTool } from './attach.js'
@@ -65,6 +76,7 @@ export const LIFECYCLE_TOOLS: readonly AnyToolDefinition[] = [
   switchWindowTool,
   setWindowSizeTool,
   reloadTool,
+  openUrlTool,
   surfacesListTool,
   switchSurfaceTool,
   discoverTool,

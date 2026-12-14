@@ -48,15 +48,36 @@ export interface SessionEndEvent {
 /** An asynchronous observer that may discard state associated with a released session. */
 export type SessionEndListener = (event: SessionEndEvent) => void | Promise<void>
 
+/** A pre-release notification fired while the transport connection is still live. */
+export interface BeforeSessionEndEvent {
+  readonly sessionId: SessionId
+  readonly reason: SessionEndReason
+}
+
+/** A best-effort hook run before graceful stop, detach, or server close disconnects the session. */
+export type BeforeSessionEndListener = (event: BeforeSessionEndEvent) => void | Promise<void>
+
+/** Launch parameters retained for a launched session (e.g. spawning a second instance). */
+export interface SessionLaunchMetadata {
+  readonly executablePath?: string
+  readonly appPath?: string
+  readonly args?: readonly string[]
+  readonly cwd?: string
+}
+
 /** A live session plus the transport that owns its lifecycle. */
 export interface ManagedSession {
   readonly id: SessionId
   readonly transport: ITransport
   readonly session: TransportSession
+  /** Present for sessions created by `electron_launch`; absent for attach/inject. */
+  readonly launch?: SessionLaunchMetadata
 }
 
 /** Upper bound for detaching a non-owned session during server shutdown. */
 const DETACH_SHUTDOWN_BUDGET_MS = 3_000
+/** Upper bound for pre-release hooks so a hung app cannot stall stop/detach. */
+const BEFORE_SESSION_END_BUDGET_MS = 2_000
 
 async function runWithinBudget(work: () => Promise<void>, budgetMs: number): Promise<boolean> {
   let timer: ReturnType<typeof setTimeout> | undefined
@@ -79,6 +100,7 @@ async function runWithinBudget(work: () => Promise<void>, budgetMs: number): Pro
  */
 export class SessionManager {
   readonly #sessions = new Map<SessionId, ManagedSession>()
+  readonly #beforeEndListeners = new Set<BeforeSessionEndListener>()
   readonly #endListeners = new Set<SessionEndListener>()
   readonly #reconnectListeners = new Set<(sessionId: SessionId) => void>()
   readonly #reconnectSubscriptions = new Map<SessionId, () => void>()
@@ -89,7 +111,11 @@ export class SessionManager {
    * duplicate id (transport contract violations) so the bug surfaces loudly
    * rather than silently overwriting a live session.
    */
-  register(transport: ITransport, session: TransportSession): ManagedSession {
+  register(
+    transport: ITransport,
+    session: TransportSession,
+    launch?: SessionLaunchMetadata,
+  ): ManagedSession {
     if (session.id === '') {
       throw new StagewrightError(
         'INTERNAL_ERROR',
@@ -104,7 +130,12 @@ export class SessionManager {
         { sessionId: session.id, transport: transport.id },
       )
     }
-    const managed: ManagedSession = { id: session.id, transport, session }
+    const managed: ManagedSession = {
+      id: session.id,
+      transport,
+      session,
+      ...(launch !== undefined ? { launch } : {}),
+    }
     this.#sessions.set(session.id, managed)
     const unsubscribe = session.onReconnect?.(() => {
       if (this.#sessions.get(session.id)?.session !== session) return
@@ -132,6 +163,18 @@ export class SessionManager {
   /** Snapshot of all live sessions, in insertion order. */
   list(): readonly ManagedSession[] {
     return [...this.#sessions.values()]
+  }
+
+  /**
+   * Observe imminent release of a session while its transport connection is still live (graceful
+   * stop, detach of a non-owned session, or server close — skipped on forced SIGKILL). Bounded by
+   * a short timeout and best-effort so cleanup failures never block teardown.
+   */
+  onBeforeSessionEnd(listener: BeforeSessionEndListener): () => void {
+    this.#beforeEndListeners.add(listener)
+    return () => {
+      this.#beforeEndListeners.delete(listener)
+    }
   }
 
   /**
@@ -218,6 +261,7 @@ export class SessionManager {
       // Cancelled initialization must forget its unpublished handle even if disconnect fails.
       // The explicit detach tool keeps its separate restore-on-failure semantics.
       if (opts.detach === true) {
+        await this.#notifyBeforeSessionEnd(id, 'detach')
         await managed.session.detach()
         return { escalated: false }
       }
@@ -225,6 +269,7 @@ export class SessionManager {
         await managed.transport.forceKill(managed.session)
         return { escalated: false }
       }
+      await this.#notifyBeforeSessionEnd(id, 'stop')
       return await managed.transport.stop(
         managed.session,
         opts.timeoutMs !== undefined ? { timeoutMs: opts.timeoutMs } : undefined,
@@ -257,6 +302,11 @@ export class SessionManager {
     }
     this.#sessions.delete(id)
     try {
+      // Launch-owned sessions reject detach with TRANSPORT_UNSUPPORTED and stay live; only run
+      // pre-release restoration for sessions that can actually detach.
+      if (!managed.session.ownsProcess) {
+        await this.#notifyBeforeSessionEnd(id, 'detach')
+      }
       await managed.session.detach()
     } catch (cause) {
       if (!this.#sessions.has(id)) this.#sessions.set(id, managed)
@@ -277,6 +327,7 @@ export class SessionManager {
     const detachBudgetMs = opts?.detachBudgetMs ?? DETACH_SHUTDOWN_BUDGET_MS
     await Promise.allSettled(
       all.map(async (m) => {
+        await this.#notifyBeforeSessionEnd(m.id, 'server_close')
         if (!m.session.ownsProcess) {
           let detached = false
           try {
@@ -302,6 +353,18 @@ export class SessionManager {
 
   #ids(): readonly string[] {
     return [...this.#sessions.keys()]
+  }
+
+  async #notifyBeforeSessionEnd(sessionId: SessionId, reason: SessionEndReason): Promise<void> {
+    if (this.#beforeEndListeners.size === 0) return
+    const event: BeforeSessionEndEvent = { sessionId, reason }
+    await runWithinBudget(async () => {
+      await Promise.allSettled(
+        [...this.#beforeEndListeners].map(async (listener) => {
+          await listener(event)
+        }),
+      )
+    }, BEFORE_SESSION_END_BUDGET_MS)
   }
 
   async #notifySessionEnd(sessionId: SessionId, reason: SessionEndReason): Promise<void> {
