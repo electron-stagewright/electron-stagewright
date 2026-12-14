@@ -7,6 +7,29 @@ import { Worker, type ResourceLimits, type WorkerOptions } from 'node:worker_thr
 
 import type { ChannelExit, HostChannel, HostTransport } from './contract.js'
 
+/** Default bound on how long `kill()` waits for `worker.terminate()` to settle. */
+export const DEFAULT_WORKER_KILL_GRACE_MS = 2_000
+
+const MAX_TIMER_MS = 2_147_483_647
+
+function unref(timer: ReturnType<typeof setTimeout>): ReturnType<typeof setTimeout> {
+  ;(timer as { unref?: () => void }).unref?.()
+  return timer
+}
+
+function checkKillGraceMs(value: number | undefined): number | undefined {
+  if (value === undefined || (Number.isFinite(value) && value >= 0 && value <= MAX_TIMER_MS)) {
+    return value
+  }
+  throw new RangeError(`killGraceMs must be between 0 and ${MAX_TIMER_MS} ms, not ${value}`)
+}
+
+function toError(cause: unknown): Error {
+  return cause instanceof Error
+    ? cause
+    : new Error(`The host threw a non-error value: ${String(cause)}`)
+}
+
 /** The part of `Worker` the transport relies on. */
 export interface WorkerLike {
   postMessage(message: unknown): void
@@ -28,6 +51,12 @@ export interface WorkerThreadTransportOptions {
   readonly execArgv?: readonly string[]
   readonly argv?: readonly unknown[]
   readonly name?: string
+  /**
+   * Maximum time `kill()` waits for `worker.terminate()` to settle before reporting the channel
+   * ended so the supervisor cannot hang on a wedged native worker. Defaults to
+   * {@link DEFAULT_WORKER_KILL_GRACE_MS}.
+   */
+  readonly killGraceMs?: number
   /** Replaces `new Worker`, for tests. */
   readonly createWorker?: (entry: string | URL, options: WorkerOptions) => WorkerLike
 }
@@ -37,6 +66,7 @@ const createNodeWorker = (entry: string | URL, options: WorkerOptions): WorkerLi
 
 export function workerThreadTransport(options: WorkerThreadTransportOptions): HostTransport {
   const create = options.createWorker ?? createNodeWorker
+  const defaultKillGraceMs = checkKillGraceMs(options.killGraceMs) ?? DEFAULT_WORKER_KILL_GRACE_MS
   return {
     launch(): HostChannel {
       const worker = create(options.entry, {
@@ -50,32 +80,85 @@ export function workerThreadTransport(options: WorkerThreadTransportOptions): Ho
       // Node emits its own heap-limit error in the same tick as 'exit'; an uncaught error that
       // merely carries that code (from an inner worker, say) arrives earlier.
       let errorThisTick = false
+      let exited = false
+      let terminating = false
+      let terminateTimer: ReturnType<typeof setTimeout> | null = null
+      let lastExit: ChannelExit | null = null
+      const exitListeners: Array<(exit: ChannelExit) => void> = []
+
+      function deliverExit(exit: ChannelExit): void {
+        if (exited) return
+        exited = true
+        if (terminateTimer !== null) {
+          clearTimeout(terminateTimer)
+          terminateTimer = null
+        }
+        lastExit = exit
+        for (const listener of exitListeners) listener(exit)
+      }
+
       // A worker can throw any value, falsy ones included.
       worker.on('error', (cause: unknown) => {
-        error =
-          cause instanceof Error
-            ? cause
-            : new Error(`The host threw a non-error value: ${String(cause)}`)
+        error = toError(cause)
         errorThisTick = true
         queueMicrotask(() => (errorThisTick = false))
       })
+      worker.on('exit', (code) => {
+        const exit: ChannelExit = error
+          ? {
+              code,
+              error,
+              outOfMemory:
+                errorThisTick && (error as { code?: unknown }).code === 'ERR_WORKER_OUT_OF_MEMORY',
+            }
+          : { code }
+        deliverExit(exit)
+      })
+
       return {
+        killGraceMs: defaultKillGraceMs,
         send: (message) => worker.postMessage(message),
-        onMessage: (listener) => void worker.on('message', listener),
-        onExit: (listener) =>
-          void worker.on('exit', (code) => {
-            const exit: ChannelExit = error
-              ? {
-                  code,
-                  error,
-                  outOfMemory:
-                    errorThisTick &&
-                    (error as { code?: unknown }).code === 'ERR_WORKER_OUT_OF_MEMORY',
-                }
-              : { code }
-            listener(exit)
+        onMessage: (listener) =>
+          void worker.on('message', (message) => {
+            if (!exited) listener(message)
           }),
-        kill: () => void worker.terminate().catch(() => undefined),
+        onExit: (listener) => {
+          if (lastExit !== null) {
+            listener(lastExit)
+            return
+          }
+          exitListeners.push(listener)
+        },
+        kill: (graceMs?: number) => {
+          const effectiveGraceMs = checkKillGraceMs(graceMs) ?? defaultKillGraceMs
+          if (exited || terminating) return
+          terminating = true
+          terminateTimer = unref(
+            setTimeout(() => {
+              terminateTimer = null
+              deliverExit({
+                code: null,
+                error: new Error(`The worker did not terminate within ${effectiveGraceMs} ms`),
+              })
+            }, effectiveGraceMs),
+          )
+          let termination: Promise<number>
+          try {
+            termination = worker.terminate()
+          } catch (cause) {
+            deliverExit({ code: null, error: toError(cause) })
+            return
+          }
+          termination.then(
+            (code) => {
+              // Give a same-tick 'exit' event first priority so error/outOfMemory metadata wins.
+              queueMicrotask(() => deliverExit({ code }))
+            },
+            (cause: unknown) => {
+              deliverExit({ code: null, error: toError(cause) })
+            },
+          )
+        },
       }
     },
   }

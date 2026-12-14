@@ -204,4 +204,63 @@ describe('workerThreadTransport exits', () => {
     await Promise.resolve()
     expect(fake.exit()?.outOfMemory).toBe(false)
   })
+
+  it('bounds a hanging worker.terminate() so kill() always settles onExit once', async () => {
+    const listeners: Record<string, (value: never) => void> = {}
+    let terminateCalls = 0
+    const fake: WorkerLike = {
+      postMessage: () => undefined,
+      on: (event: string, listener: (value: never) => void) => (listeners[event] = listener),
+      terminate: () => {
+        terminateCalls++
+        return new Promise<number>(() => undefined)
+      },
+    }
+    const channel = workerThreadTransport({
+      entry: 'host.js',
+      killGraceMs: 25,
+      createWorker: () => fake,
+    }).launch()
+    const exits: ChannelExit[] = []
+    const messages: unknown[] = []
+    channel.onExit((value) => exits.push(value))
+    channel.onMessage((value) => messages.push(value))
+
+    channel.kill()
+    channel.kill()
+    expect(terminateCalls).toBe(1)
+
+    await new Promise((resolve) => setTimeout(resolve, 60))
+    expect(exits).toHaveLength(1)
+    expect(exits[0]?.code).toBeNull()
+    expect(exits[0]?.error?.message).toContain('did not terminate')
+
+    // Late events after synthetic exit are ignored.
+    listeners['exit']?.(1 as never)
+    listeners['message']?.({ type: 'stopped' } as never)
+    expect(exits).toHaveLength(1)
+    expect(messages).toEqual([])
+  })
+
+  it('reports onExit when worker.terminate() rejects without an exit event', async () => {
+    const listeners: Record<string, (value: never) => void> = {}
+    const fake: WorkerLike = {
+      postMessage: () => undefined,
+      on: (event: string, listener: (value: never) => void) => (listeners[event] = listener),
+      terminate: () => Promise.reject(new Error('terminate failed')),
+    }
+    const channel = workerThreadTransport({
+      entry: 'host.js',
+      killGraceMs: 200,
+      createWorker: () => fake,
+    }).launch()
+    const exits: ChannelExit[] = []
+    channel.onExit((value) => exits.push(value))
+
+    channel.kill()
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(exits).toHaveLength(1)
+    expect(exits[0]?.code).toBeNull()
+    expect(exits[0]?.error?.message).toBe('terminate failed')
+  })
 })

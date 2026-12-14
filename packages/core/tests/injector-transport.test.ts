@@ -29,6 +29,10 @@ interface SetupOptions {
   readonly triggerThrows?: boolean
   /** Liveness sequence for processAlive; the last value repeats. */
   readonly aliveSequence?: readonly boolean[]
+  /** Override main-eval timeout (fast timeout tests). */
+  readonly evalTimeoutMs?: number
+  /** Override busy-thread debugger probe timeout (fast timeout tests). */
+  readonly busyProbeTimeoutMs?: number
 }
 
 function setup(opts: SetupOptions = {}) {
@@ -62,6 +66,10 @@ function setup(opts: SetupOptions = {}) {
       return value
     },
     pollIntervalMs: 5,
+    ...(opts.evalTimeoutMs !== undefined ? { evalTimeoutMs: opts.evalTimeoutMs } : {}),
+    ...(opts.busyProbeTimeoutMs !== undefined
+      ? { busyProbeTimeoutMs: opts.busyProbeTimeoutMs }
+      : {}),
   })
   return { server, transport, triggered, killed, fetchCalls }
 }
@@ -354,5 +362,218 @@ describe('InjectorSession stop', () => {
       escalated: true,
     })
     expect(killed).toEqual([4242])
+  })
+})
+
+describe('InjectorSession busy main-thread diagnosis', () => {
+  it('diagnoses a timed-out evaluate() as MAIN_THREAD_BUSY with summarized stack and cleans up debugger', async () => {
+    const { server, transport } = setup({ evalTimeoutMs: 40, busyProbeTimeoutMs: 300 })
+    const session = await transport.inject({ pid: 4242 })
+
+    // Simulate Electron 46: Runtime.evaluate waits while the main thread is busy.
+    server.neverReply('Runtime.evaluate')
+    server.respond('Debugger.pause', () => {
+      queueMicrotask(() => {
+        server.emit('node/abc', 'Debugger.paused', {
+          reason: 'other',
+          callFrames: [
+            {
+              functionName: 'spinLoop',
+              url: 'file:///app/main.js',
+              location: { scriptId: '1', lineNumber: 41, columnNumber: 2 },
+            },
+            {
+              functionName: '',
+              url: 'file:///app/index.js',
+              location: { scriptId: '2', lineNumber: 0, columnNumber: 0 },
+            },
+          ],
+        })
+      })
+      return {}
+    })
+
+    const err = await session.evaluate('main', 'return 1').catch((e: unknown) => e)
+    expect(err).toMatchObject({
+      code: 'MAIN_THREAD_BUSY',
+      details: {
+        transport: 'injector',
+        method: 'Runtime.evaluate',
+        timeoutMs: 40,
+        stack: [
+          { functionName: 'spinLoop', url: 'file:///app/main.js', lineNumber: 42 },
+          { functionName: '(anonymous)', url: 'file:///app/index.js', lineNumber: 1 },
+        ],
+      },
+    })
+    expect((err as Error).message).toContain('spinLoop')
+
+    const debuggerMethods = server.sent
+      .map((frame) => frame.method)
+      .filter((method) => method.startsWith('Debugger.'))
+    expect(debuggerMethods).toEqual([
+      'Debugger.enable',
+      'Debugger.pause',
+      'Debugger.resume',
+      'Debugger.disable',
+    ])
+  })
+
+  it('diagnoses a timed-out windowsList() as MAIN_THREAD_BUSY and caps long stacks', async () => {
+    const { server, transport } = setup({ evalTimeoutMs: 40, busyProbeTimeoutMs: 300 })
+    const session = await transport.inject({ pid: 4242 })
+
+    server.neverReply('Runtime.evaluate')
+    const frames = Array.from({ length: 15 }, (_, index) => ({
+      functionName: `frame${index}`,
+      url: `file:///app/f${index}.js`,
+      location: { scriptId: String(index), lineNumber: index },
+    }))
+    server.respond('Debugger.pause', () => {
+      queueMicrotask(() => server.emit('node/abc', 'Debugger.paused', { callFrames: frames }))
+      return {}
+    })
+
+    const err = await session.windowsList().catch((e: unknown) => e)
+    expect(err).toMatchObject({
+      code: 'MAIN_THREAD_BUSY',
+      details: { totalFrames: 15 },
+    })
+    const stack = (err as { details?: { stack?: unknown[] } }).details?.stack ?? []
+    expect(stack).toHaveLength(10)
+    expect(stack[0]).toEqual({ functionName: 'frame0', url: 'file:///app/f0.js', lineNumber: 1 })
+  })
+
+  it('re-enables Debugger on a subsequent timeout after Debugger.disable', async () => {
+    const { server, transport } = setup({ evalTimeoutMs: 30, busyProbeTimeoutMs: 300 })
+    const session = await transport.inject({ pid: 4242 })
+
+    server.neverReply('Runtime.evaluate')
+    server.respond('Debugger.pause', () => {
+      queueMicrotask(() => {
+        server.emit('node/abc', 'Debugger.paused', {
+          callFrames: [{ functionName: 'busy', url: 'app.js', location: { lineNumber: 4 } }],
+        })
+      })
+      return {}
+    })
+
+    await expect(session.evaluate('main', 'return 1')).rejects.toMatchObject({
+      code: 'MAIN_THREAD_BUSY',
+    })
+    await expect(session.evaluate('main', 'return 2')).rejects.toMatchObject({
+      code: 'MAIN_THREAD_BUSY',
+    })
+
+    const enables = server.sent.filter((f) => f.method === 'Debugger.enable')
+    const disables = server.sent.filter((f) => f.method === 'Debugger.disable')
+    expect(enables).toHaveLength(2)
+    expect(disables).toHaveLength(2)
+  })
+
+  it('coalesces concurrent timeouts into a single debugger probe', async () => {
+    const { server, transport } = setup({ evalTimeoutMs: 30, busyProbeTimeoutMs: 300 })
+    const session = await transport.inject({ pid: 4242 })
+
+    server.neverReply('Runtime.evaluate')
+    server.respond('Debugger.pause', () => {
+      setTimeout(() => {
+        server.emit('node/abc', 'Debugger.paused', {
+          callFrames: [{ functionName: 'heavy', url: 'main.js', location: { lineNumber: 9 } }],
+        })
+      }, 15)
+      return {}
+    })
+
+    const [first, second] = await Promise.all([
+      session.evaluate('main', 'return 1').catch((e: unknown) => e),
+      session.windowsList().catch((e: unknown) => e),
+    ])
+    expect(first).toMatchObject({ code: 'MAIN_THREAD_BUSY' })
+    expect(second).toMatchObject({ code: 'MAIN_THREAD_BUSY' })
+    expect(server.sent.filter((f) => f.method === 'Debugger.enable')).toHaveLength(1)
+    expect(server.sent.filter((f) => f.method === 'Debugger.disable')).toHaveLength(1)
+  })
+
+  it('falls back to original CDP_TIMEOUT when Debugger.paused times out, and still cleans up', async () => {
+    const { server, transport } = setup({ evalTimeoutMs: 30, busyProbeTimeoutMs: 50 })
+    const session = await transport.inject({ pid: 4242 })
+
+    server.neverReply('Runtime.evaluate')
+    // Debugger.pause succeeds, but Debugger.paused never arrives (e.g. hung in native code).
+    server.respond('Debugger.pause', () => ({}))
+
+    const err = await session.evaluate('main', 'return 1').catch((e: unknown) => e)
+    expect(err).toMatchObject({ code: 'CDP_TIMEOUT' })
+
+    const debuggerMethods = server.sent
+      .map((frame) => frame.method)
+      .filter((method) => method.startsWith('Debugger.'))
+    expect(debuggerMethods).toEqual([
+      'Debugger.enable',
+      'Debugger.pause',
+      'Debugger.resume',
+      'Debugger.disable',
+    ])
+  })
+
+  it('falls back to CDP_TIMEOUT when Debugger.enable fails without running cleanup', async () => {
+    const { server, transport } = setup({ evalTimeoutMs: 30, busyProbeTimeoutMs: 200 })
+    const session = await transport.inject({ pid: 4242 })
+
+    server.neverReply('Runtime.evaluate')
+    server.respond('Debugger.enable', () => {
+      throw new Error('Debugger domain unavailable')
+    })
+
+    await expect(session.evaluate('main', 'return 1')).rejects.toMatchObject({
+      code: 'CDP_TIMEOUT',
+    })
+    const debuggerMethods = server.sent
+      .map((frame) => frame.method)
+      .filter((method) => method.startsWith('Debugger.'))
+    expect(debuggerMethods).toEqual(['Debugger.enable'])
+  })
+
+  it('swallows cleanup errors from Debugger.resume and Debugger.disable without masking MAIN_THREAD_BUSY', async () => {
+    const { server, transport } = setup({ evalTimeoutMs: 30, busyProbeTimeoutMs: 300 })
+    const session = await transport.inject({ pid: 4242 })
+
+    server.neverReply('Runtime.evaluate')
+    server.respond('Debugger.pause', () => {
+      queueMicrotask(() => {
+        server.emit('node/abc', 'Debugger.paused', {
+          callFrames: [{ functionName: 'stuck', url: 'app.js', location: { lineNumber: 2 } }],
+        })
+      })
+      return {}
+    })
+    server.respond('Debugger.resume', () => {
+      throw new Error('resume failed')
+    })
+    server.respond('Debugger.disable', () => {
+      throw new Error('disable failed')
+    })
+
+    await expect(session.evaluate('main', 'return 1')).rejects.toMatchObject({
+      code: 'MAIN_THREAD_BUSY',
+      details: {
+        stack: [{ functionName: 'stuck', url: 'app.js', lineNumber: 3 }],
+      },
+    })
+  })
+
+  it('does not touch the Debugger domain on non-timeout evaluation failures', async () => {
+    const { server, transport } = setup({ evalTimeoutMs: 100, busyProbeTimeoutMs: 100 })
+    const session = await transport.inject({ pid: 4242 })
+
+    server.respond('Runtime.evaluate', () => ({
+      exceptionDetails: { text: 'Uncaught ReferenceError: nope is not defined' },
+    }))
+
+    await expect(session.evaluate('main', 'return nope')).rejects.toMatchObject({
+      code: 'EVAL_RUNTIME_ERROR',
+    })
+    expect(server.sent.filter((f) => f.method.startsWith('Debugger.'))).toEqual([])
   })
 })

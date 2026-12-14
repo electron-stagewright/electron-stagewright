@@ -114,6 +114,20 @@ const STOP_GRACEFUL_BUDGET_MS = 10_000
 const EXIT_POLL_MS = 100
 /** Max console entries retained (matches the other transports). */
 const CONSOLE_CAP = 1000
+/** Default budget for the Debugger.pause probe after a main-process evaluation times out. */
+const DEFAULT_BUSY_PROBE_TIMEOUT_MS = 2_000
+/** Upper bound on cleanup calls (Debugger.resume / Debugger.disable) after a probe. */
+const PROBE_CLEANUP_TIMEOUT_MS = 1_000
+/** Maximum stack frames returned in `MAIN_THREAD_BUSY` details to keep error payloads compact. */
+const MAX_BUSY_STACK_FRAMES = 10
+
+/** One summarized call frame captured by the busy-main-thread debugger probe. */
+export interface MainThreadStackFrame {
+  readonly functionName: string
+  readonly url: string
+  /** 1-based line number in the script (0 when unavailable). */
+  readonly lineNumber: number
+}
 
 /** Triggers the target process's inspector. Injectable seam for tests. */
 export type DebugProcessTrigger = (pid: number) => void
@@ -220,6 +234,45 @@ interface ConsoleApiCalledParams {
   readonly args?: readonly { readonly value?: unknown; readonly description?: string }[]
 }
 
+/** Shape of `Debugger.paused` event params (the slice we read). */
+interface DebuggerPausedParams {
+  readonly callFrames?: readonly unknown[]
+}
+
+interface BusyStackSummary {
+  readonly stack: readonly MainThreadStackFrame[]
+  readonly totalFrames: number
+  readonly truncated: boolean
+}
+
+function summarizeCallFrames(raw: readonly unknown[] | undefined): BusyStackSummary {
+  if (!Array.isArray(raw)) return { stack: [], totalFrames: 0, truncated: false }
+  const valid: MainThreadStackFrame[] = []
+  for (const entry of raw) {
+    if (typeof entry !== 'object' || entry === null) continue
+    const frame = entry as {
+      readonly functionName?: unknown
+      readonly url?: unknown
+      readonly location?: { readonly lineNumber?: unknown }
+    }
+    const functionName =
+      typeof frame.functionName === 'string' && frame.functionName.length > 0
+        ? frame.functionName
+        : '(anonymous)'
+    const url = typeof frame.url === 'string' ? frame.url : ''
+    const rawLine = frame.location?.lineNumber
+    const lineNumber =
+      typeof rawLine === 'number' && Number.isInteger(rawLine) && rawLine >= 0 ? rawLine + 1 : 0
+    valid.push({ functionName, url, lineNumber })
+  }
+  const stack = valid.slice(0, MAX_BUSY_STACK_FRAMES)
+  return {
+    stack,
+    totalFrames: valid.length,
+    truncated: valid.length > stack.length,
+  }
+}
+
 /**
  * Main-process body: enumerate the Electron windows. Runs with the inspector's
  * command-line API so `require` resolves; a non-Electron Node process (or an
@@ -267,6 +320,8 @@ return process.pid;
 interface InjectorSessionDeps {
   readonly killProcess: KillProcess
   readonly processAlive: ProcessAliveProbe
+  readonly evalTimeoutMs?: number
+  readonly busyProbeTimeoutMs: number
 }
 
 class InjectorSession implements TransportSession {
@@ -280,6 +335,7 @@ class InjectorSession implements TransportSession {
   readonly #deps: InjectorSessionDeps
   readonly #pid: number | undefined
   #disposed = false
+  #busyProbe: Promise<BusyStackSummary | undefined> | null = null
 
   readonly #consoleBuffer: ConsoleEntry[] = []
   #consoleOverflow = 0
@@ -323,6 +379,121 @@ class InjectorSession implements TransportSession {
     }
   }
 
+  async #evaluateMain<T>(body: string, arg?: unknown): Promise<T> {
+    try {
+      // The Node inspector context has no global `require`; the command-line API
+      // exposes it, which is what makes Electron main-process drives possible.
+      return await evaluateExpression<T>(this.#conn, body, arg, {
+        includeCommandLineAPI: true,
+        ...(this.#deps.evalTimeoutMs !== undefined ? { timeoutMs: this.#deps.evalTimeoutMs } : {}),
+      })
+    } catch (err) {
+      if (!(err instanceof StagewrightError) || err.code !== 'CDP_TIMEOUT') {
+        throw err
+      }
+      const summary = await this.#probeMainThreadBusy()
+      const top = summary?.stack[0]
+      if (summary !== undefined && top !== undefined) {
+        const location =
+          top.url.length > 0 ? `${top.url}:${top.lineNumber}` : `line ${top.lineNumber}`
+        throw new StagewrightError(
+          'MAIN_THREAD_BUSY',
+          `Main thread is blocked in ${top.functionName} (${location}).`,
+          {
+            transport: TRANSPORT_ID,
+            ...(err.details?.['method'] !== undefined ? { method: err.details['method'] } : {}),
+            ...(err.details?.['timeoutMs'] !== undefined
+              ? { timeoutMs: err.details['timeoutMs'] }
+              : {}),
+            stack: summary.stack,
+            ...(summary.truncated ? { totalFrames: summary.totalFrames } : {}),
+          },
+        )
+      }
+      throw err
+    }
+  }
+
+  /**
+   * Coalesced Debugger.pause probe run only on the `CDP_TIMEOUT` error path: interrupts busy JS to
+   * sample the call stack and always resumes + disables the debugger in `finally`.
+   */
+  #probeMainThreadBusy(): Promise<BusyStackSummary | undefined> {
+    if (this.#disposed || this.#conn.closed) return Promise.resolve(undefined)
+    if (this.#busyProbe !== null) return this.#busyProbe
+    const probe = this.#runBusyProbe().finally(() => {
+      if (this.#busyProbe === probe) this.#busyProbe = null
+    })
+    this.#busyProbe = probe
+    return probe
+  }
+
+  async #runBusyProbe(): Promise<BusyStackSummary | undefined> {
+    const budgetMs = this.#deps.busyProbeTimeoutMs
+    const deadline = Date.now() + budgetMs
+    const remainingMs = () => Math.max(1, deadline - Date.now())
+    let debuggerEnabled = false
+    let pauseSent = false
+    let unsubscribePaused: (() => void) | undefined
+    let unsubscribeClose: (() => void) | undefined
+    let pauseTimer: ReturnType<typeof setTimeout> | undefined
+
+    try {
+      // Send Debugger.enable directly rather than CdpConnection.enable(), which caches the domain
+      // forever and would skip re-enabling after Debugger.disable runs in finally.
+      await this.#conn.send('Debugger.enable', undefined, { timeoutMs: remainingMs() })
+      debuggerEnabled = true
+
+      const pausedEvent = new Promise<DebuggerPausedParams | undefined>((resolve) => {
+        let settled = false
+        const finish = (value: DebuggerPausedParams | undefined) => {
+          if (settled) return
+          settled = true
+          clearTimeout(pauseTimer)
+          pauseTimer = undefined
+          unsubscribePaused?.()
+          unsubscribePaused = undefined
+          unsubscribeClose?.()
+          unsubscribeClose = undefined
+          resolve(value)
+        }
+        unsubscribePaused = this.#conn.on('Debugger.paused', (params) => {
+          finish((params ?? {}) as DebuggerPausedParams)
+        })
+        unsubscribeClose = this.#conn.onClose(() => finish(undefined))
+        pauseTimer = setTimeout(() => finish(undefined), remainingMs())
+        pauseTimer.unref?.()
+      })
+
+      pauseSent = true
+      await this.#conn.send('Debugger.pause', undefined, { timeoutMs: remainingMs() })
+      const params = await pausedEvent
+      const summary = summarizeCallFrames(params?.callFrames)
+      return summary.stack.length > 0 ? summary : undefined
+    } catch {
+      return undefined
+    } finally {
+      clearTimeout(pauseTimer)
+      unsubscribePaused?.()
+      unsubscribeClose?.()
+      if (debuggerEnabled && !this.#conn.closed) {
+        const cleanupTimeoutMs = Math.min(PROBE_CLEANUP_TIMEOUT_MS, budgetMs)
+        if (pauseSent) {
+          try {
+            await this.#conn.send('Debugger.resume', undefined, { timeoutMs: cleanupTimeoutMs })
+          } catch {
+            // Best-effort resume; Debugger.disable below also clears pause state.
+          }
+        }
+        try {
+          await this.#conn.send('Debugger.disable', undefined, { timeoutMs: cleanupTimeoutMs })
+        } catch {
+          // Best-effort cleanup; never hang or mask the evaluation error.
+        }
+      }
+    }
+  }
+
   async evaluate<T = unknown>(
     target: 'main' | 'renderer',
     body: string,
@@ -332,21 +503,12 @@ class InjectorSession implements TransportSession {
     if (target === 'renderer') {
       throw unsupported('evaluate(renderer)', 'supportsRendererEval')
     }
-    // The Node inspector context has no global `require`; the command-line API
-    // exposes it, which is what makes Electron main-process drives possible.
-    return evaluateExpression<T>(this.#conn, withElectronModule(body), arg, {
-      includeCommandLineAPI: true,
-    })
+    return this.#evaluateMain<T>(withElectronModule(body), arg)
   }
 
   async windowsList(): Promise<readonly WindowDescriptor[]> {
     this.#requireRunning()
-    const windows = await evaluateExpression<readonly WindowDescriptor[]>(
-      this.#conn,
-      WINDOWS_LIST_BODY,
-      undefined,
-      { includeCommandLineAPI: true },
-    )
+    const windows = await this.#evaluateMain<readonly WindowDescriptor[]>(WINDOWS_LIST_BODY)
     return Array.isArray(windows) ? windows : []
   }
 
@@ -639,6 +801,10 @@ export interface InjectorTransportOptions {
   readonly inspectorPort?: number
   /** Discovery poll pause override (test speed). */
   readonly pollIntervalMs?: number
+  /** Per-call timeout for main-process evaluations (defaults to CdpConnection's 15s budget). */
+  readonly evalTimeoutMs?: number
+  /** Bounded timeout for the Debugger.pause probe after a main evaluation times out (default 2s). */
+  readonly busyProbeTimeoutMs?: number
 }
 
 export class InjectorTransport implements ITransport {
@@ -671,6 +837,8 @@ export class InjectorTransport implements ITransport {
     this.#sessionDeps = {
       killProcess: opts.killProcess ?? defaultKillProcess,
       processAlive: opts.processAlive ?? defaultProcessAlive,
+      ...(opts.evalTimeoutMs !== undefined ? { evalTimeoutMs: opts.evalTimeoutMs } : {}),
+      busyProbeTimeoutMs: opts.busyProbeTimeoutMs ?? DEFAULT_BUSY_PROBE_TIMEOUT_MS,
     }
     this.#inspectorPort = opts.inspectorPort ?? DEFAULT_INSPECTOR_PORT
     this.#pollIntervalMs = opts.pollIntervalMs ?? DISCOVERY_POLL_MS
