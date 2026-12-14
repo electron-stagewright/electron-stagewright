@@ -70,6 +70,15 @@ pnpm exec electron-stagewright init --client claude-code --app-root "$PWD" --wri
 Omit `--write` to preview the snippet without touching disk, or add `--json` for machine-readable
 output.
 
+### Plugin with bundled agent skills
+
+The repository also ships a plugin manifest ([`.claude-plugin/plugin.json`](.claude-plugin/plugin.json))
+and four Agent Skills under `skills/` (`verify-desktop-change`, `assert-ui-state`,
+`capture-diagnostics`, and `doctor`) generated from the public guides and validated against the live
+tool manifest. Load it in Claude Code with `claude --plugin-dir /abs/path/to/electron-stagewright`
+(after priming Electron once with `install-electron`), or see
+[Install as a plugin with skills](docs/guides/connect-your-mcp-client.md#install-as-a-plugin-with-skills).
+
 ### For AI agents (minimal playbook)
 
 - **Configure non-interactively:** run `init --client <claude-code|cursor|codex|vscode|claude-desktop> --app-root "$PWD" --write --json`.
