@@ -182,6 +182,86 @@ describe('Dispatcher dispatch', () => {
     expect(res).toMatchObject({ ok: true, got: { known: 'ok', extra: 42 } })
   })
 
+  it('surfaces typo suggestions when a required parameter is misspelled, and qualifies nested object errors', async () => {
+    const d = newDispatcher()
+    d.register(
+      defineTool({
+        name: 'test_nested_strict',
+        description: 'Tool with required param and strict nested objects.',
+        inputSchema: z.object({
+          selector: z.string(),
+          x: z.number().optional(),
+          y: z.number().optional(),
+          filter: z
+            .object({ role: z.string().optional(), name: z.string().optional() })
+            .strict()
+            .optional(),
+          emptyOpts: z.object({}).strict().optional(),
+        }),
+        operationType: 'query',
+        handler: async (_args, ctx) => makeSuccess({}, { startedAt: ctx.startedAt, now: ctx.now }),
+      }),
+    )
+
+    // Misspelled required field: suggestion must be promoted into top-level error + next_actions.
+    const typo = (await d.dispatch('test_nested_strict', { selctor: '#go' })) as ErrorResponse
+    expect(typo.code).toBe('BAD_ARGUMENT')
+    expect(typo.error).toContain('"selector" instead of "selctor"')
+    expect(typo.next_actions?.[0]).toContain('use "selector" instead of "selctor"')
+
+    // Nested strict object with typo qualifies the nested field instead of top-level params.
+    const nestedTypo = (await d.dispatch('test_nested_strict', {
+      selector: '#go',
+      filter: { rol: 'button' },
+    })) as ErrorResponse
+    expect(nestedTypo.error).toContain('Accepted "filter" properties: role, name')
+    expect(nestedTypo.next_actions?.[0]).toContain('corrected "filter" property name(s)')
+    expect(nestedTypo.next_actions?.[0]).toContain('use "role" instead of "rol"')
+
+    // Nested empty strict object must not instruct retrying the whole tool with `{}`.
+    const nestedEmpty = (await d.dispatch('test_nested_strict', {
+      selector: '#go',
+      emptyOpts: { extra: 1 },
+    })) as ErrorResponse
+    expect(nestedEmpty.error).toContain('"emptyOpts" takes no properties')
+    expect(nestedEmpty.next_actions?.[0]).toContain('empty "emptyOpts" object')
+    expect(nestedEmpty.next_actions?.[0]).not.toContain('test_nested_strict({})')
+
+    // Short/zero-overlap unknown keys ("id", "to", "xpath") must not suggest unrelated "x" / "y".
+    const noFalsePositive = (await d.dispatch('test_nested_strict', {
+      selector: '#go',
+      id: 1,
+      to: 2,
+      xpath: '//div',
+    })) as ErrorResponse
+    const issue = (noFalsePositive.details?.['issues'] as Array<{ suggestions?: unknown }>)[0]
+    expect(issue?.suggestions).toBeUndefined()
+  })
+
+  it('bounds unrecognized key reporting when a caller sends many or very long bogus keys', async () => {
+    const d = newDispatcher()
+    d.register(
+      defineTool({
+        name: 'test_bounded_keys',
+        description: 'Tool with one param.',
+        inputSchema: z.object({ ok: z.boolean().optional() }),
+        operationType: 'query',
+        handler: async (_args, ctx) => makeSuccess({}, { startedAt: ctx.startedAt, now: ctx.now }),
+      }),
+    )
+    const many: Record<string, number> = { ['k'.repeat(200)]: 1 }
+    for (let i = 0; i < 30; i += 1) many[`bogus_${i}`] = i
+    const res = (await d.dispatch('test_bounded_keys', many)) as ErrorResponse
+    expect(res.code).toBe('BAD_ARGUMENT')
+    expect(res.error).toContain('+11 more')
+    const issue = (
+      res.details?.['issues'] as Array<{ keys: string[]; truncated_keys_count?: number }>
+    )[0]
+    expect(issue?.keys).toHaveLength(20)
+    expect(issue?.keys[0]?.length).toBeLessThanOrEqual(65)
+    expect(issue?.truncated_keys_count).toBe(11)
+  })
+
   it('maps a thrown StagewrightError to its code', async () => {
     const d = newDispatcher()
     d.register(

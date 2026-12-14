@@ -251,15 +251,38 @@ function toInputJsonSchema(def: AnyToolDefinition): { type: 'object' } & Record<
   } & Record<string, unknown>
 }
 
-function unwrapZodObject(schema: unknown): z.ZodObject | undefined {
+const MAX_REPORTED_UNKNOWN_KEYS = 20
+const MAX_DISPLAY_KEY_CHARS = 64
+const MAX_MATCH_KEY_CHARS = 128
+
+interface DuckZodObject {
+  readonly shape: Record<string, unknown>
+}
+
+function isDuckZodObject(value: unknown): value is DuckZodObject {
+  if (value instanceof z.ZodObject) return true
+  if (typeof value !== 'object' || value === null || !('shape' in value)) return false
+  const shape = (value as { readonly shape?: unknown }).shape
+  if (typeof shape !== 'object' || shape === null) return false
+  const def = (value as { readonly def?: { readonly type?: unknown } }).def
+  return def?.type === 'object'
+}
+
+function unwrapZodObject(schema: unknown): DuckZodObject | undefined {
   let current: unknown = schema
   for (let depth = 0; depth < 8; depth += 1) {
-    if (current instanceof z.ZodObject) return current
+    if (isDuckZodObject(current)) return current
     if (typeof current !== 'object' || current === null || !('def' in current)) return undefined
     const def = (
-      current as { readonly def?: { readonly innerType?: unknown; readonly in?: unknown } }
+      current as {
+        readonly def?: {
+          readonly innerType?: unknown
+          readonly in?: unknown
+          readonly out?: unknown
+        }
+      }
     ).def
-    const next = def?.innerType ?? def?.in
+    const next = def?.innerType ?? def?.in ?? def?.out
     if (next === undefined || next === current) return undefined
     current = next
   }
@@ -271,13 +294,17 @@ function acceptedKeysAtPath(
   issuePath: readonly PropertyKey[],
 ): readonly string[] | undefined {
   if (rootSchema === undefined) return undefined
-  let current: z.ZodObject | undefined = rootSchema
+  let current: DuckZodObject | undefined = rootSchema
   for (const segment of issuePath) {
     if (current === undefined) return undefined
-    const next = (current.shape as Record<string, unknown>)[String(segment)]
+    const next = current.shape[String(segment)]
     current = unwrapZodObject(next)
   }
   return current === undefined ? undefined : Object.keys(current.shape)
+}
+
+function truncateKeyLabel(key: string): string {
+  return key.length > MAX_DISPLAY_KEY_CHARS ? `${key.slice(0, MAX_DISPLAY_KEY_CHARS)}…` : key
 }
 
 function levenshtein(a: string, b: string): number {
@@ -299,14 +326,18 @@ function levenshtein(a: string, b: string): number {
 
 function closestKeyMatch(unknownKey: string, accepted: readonly string[]): string | undefined {
   const u = unknownKey.toLowerCase()
+  if (u.length === 0 || u.length > MAX_MATCH_KEY_CHARS) return undefined
   let best: { readonly key: string; readonly dist: number; readonly lenDiff: number } | undefined
   for (const candidate of accepted) {
     const c = candidate.toLowerCase()
-    const dist = levenshtein(u, c)
+    const minLen = Math.min(u.length, c.length)
+    const maxLen = Math.max(u.length, c.length)
     const lenDiff = Math.abs(c.length - u.length)
-    const maxEdit = Math.max(2, Math.floor(Math.min(u.length, c.length) / 2))
-    const prefixMatch = u.length >= 3 && (c.startsWith(u) || u.startsWith(c)) && lenDiff <= 6
-    if (dist > maxEdit && !prefixMatch) continue
+    const maxEdit = minLen <= 2 ? 1 : Math.max(2, Math.floor(minLen / 2))
+    const prefixMatch = minLen >= 3 && (c.startsWith(u) || u.startsWith(c)) && lenDiff <= 6
+    if (lenDiff > maxEdit && !prefixMatch) continue
+    const dist = levenshtein(u, c)
+    if (dist >= maxLen || (dist > maxEdit && !prefixMatch)) continue
     if (
       best === undefined ||
       dist < best.dist ||
@@ -738,37 +769,52 @@ export class Dispatcher {
   ): ErrorResponse {
     const issues = error.issues.map((issue) => {
       const field = issue.path.length > 0 ? issue.path.join('.') : '(root)'
+      const isRoot = issue.path.length === 0
       if (issue.code === 'unrecognized_keys' && 'keys' in issue && Array.isArray(issue.keys)) {
-        const unknownKeys = issue.keys.map(String)
+        const allUnknownKeys = issue.keys.map(String)
+        const reportedKeys = allUnknownKeys
+          .slice(0, MAX_REPORTED_UNKNOWN_KEYS)
+          .map(truncateKeyLabel)
+        const extraCount = allUnknownKeys.length - reportedKeys.length
         const accepted = acceptedKeysAtPath(schema, issue.path)
-        const suggestions: Record<string, string> = {}
+        const suggestionsMap = new Map<string, string>()
         if (accepted !== undefined) {
-          for (const key of unknownKeys) {
+          for (const key of allUnknownKeys.slice(0, MAX_REPORTED_UNKNOWN_KEYS)) {
             const match = closestKeyMatch(key, accepted)
-            if (match !== undefined) suggestions[key] = match
+            if (match !== undefined) suggestionsMap.set(truncateKeyLabel(key), match)
           }
         }
-        const suggestionEntries = Object.entries(suggestions)
-        const quotedUnknown = unknownKeys.map((k) => `"${k}"`).join(', ')
+        const suggestionEntries = [...suggestionsMap.entries()]
+        const suggestions = Object.fromEntries(suggestionEntries) as Record<string, string>
+        const quotedUnknown =
+          reportedKeys.map((k) => `"${k}"`).join(', ') +
+          (extraCount > 0 ? ` (+${extraCount} more)` : '')
         let message: string
         if (accepted !== undefined && accepted.length === 0) {
-          message =
-            issue.path.length === 0
-              ? `Unrecognized parameter(s): ${quotedUnknown} (${name} takes no parameters)`
-              : `Unrecognized property(ies): ${quotedUnknown} (${field} takes no properties)`
+          message = isRoot
+            ? `Unrecognized parameter(s): ${quotedUnknown} (${name} takes no parameters)`
+            : `Unrecognized property(ies): ${quotedUnknown} ("${field}" takes no properties)`
         } else {
           const didYouMean =
             suggestionEntries.length > 0
               ? ` (did you mean ${suggestionEntries.map(([k, v]) => `"${v}" instead of "${k}"`).join(', ')}?)`
               : ''
           const acceptedText =
-            accepted !== undefined ? `. Accepted parameters: ${accepted.join(', ')}` : ''
-          message = `Unrecognized parameter(s): ${quotedUnknown}${didYouMean}${acceptedText}`
+            accepted !== undefined
+              ? isRoot
+                ? `. Accepted parameters: ${accepted.join(', ')}`
+                : `. Accepted "${field}" properties: ${accepted.join(', ')}`
+              : ''
+          message = isRoot
+            ? `Unrecognized parameter(s): ${quotedUnknown}${didYouMean}${acceptedText}`
+            : `Unrecognized property(ies): ${quotedUnknown}${didYouMean}${acceptedText}`
         }
         return {
           field,
+          isRoot,
           code: issue.code,
-          keys: unknownKeys,
+          keys: reportedKeys,
+          ...(extraCount > 0 ? { truncated_keys_count: extraCount } : {}),
           ...(accepted !== undefined ? { accepted_parameters: accepted } : {}),
           ...(suggestionEntries.length > 0 ? { suggestions } : {}),
           message,
@@ -776,6 +822,7 @@ export class Dispatcher {
       }
       return {
         field,
+        isRoot,
         code: issue.code,
         ...('expected' in issue && issue.expected !== undefined
           ? { expected: issue.expected }
@@ -783,38 +830,69 @@ export class Dispatcher {
         message: issue.message,
       }
     })
-    const primary = issues[0]
+    const formatUnrecognizedAction = (
+      unrecognized: Extract<(typeof issues)[number], { keys: readonly string[] }>,
+    ): string => {
+      const accepted = unrecognized.accepted_parameters
+      const suggestionEntries = Object.entries(unrecognized.suggestions ?? {})
+      const keysSummary =
+        unrecognized.keys.join(', ') +
+        (unrecognized.truncated_keys_count !== undefined
+          ? ` (+${unrecognized.truncated_keys_count} more)`
+          : '')
+      if (accepted !== undefined && accepted.length === 0) {
+        return unrecognized.isRoot
+          ? `Retry ${name}({}) with no parameters.`
+          : `Remove unrecognized property(ies) (${keysSummary}) and retry ${name} with an empty "${unrecognized.field}" object ({}).`
+      }
+      if (suggestionEntries.length > 0 && accepted !== undefined) {
+        const hint = suggestionEntries.map(([k, v]) => `use "${v}" instead of "${k}"`).join(', ')
+        return unrecognized.isRoot
+          ? `Retry ${name} with corrected parameter name(s) (${hint}); accepted: ${accepted.join(', ')}.`
+          : `Retry ${name} with corrected "${unrecognized.field}" property name(s) (${hint}); accepted "${unrecognized.field}" properties: ${accepted.join(', ')}.`
+      }
+      if (accepted !== undefined) {
+        return unrecognized.isRoot
+          ? `Remove unrecognized parameter(s) (${keysSummary}) and retry ${name} with accepted parameters: ${accepted.join(', ')}.`
+          : `Remove unrecognized "${unrecognized.field}" property(ies) (${keysSummary}) and retry ${name} with accepted "${unrecognized.field}" properties: ${accepted.join(', ')}.`
+      }
+      return unrecognized.isRoot
+        ? `Re-read the ${name} input schema in tools/list, then retry without unrecognized parameter(s): ${keysSummary}.`
+        : `Re-read the ${name} input schema in tools/list, then retry without unrecognized "${unrecognized.field}" property(ies): ${keysSummary}.`
+    }
+
+    const unrecognizedIssue = issues.find(
+      (issue): issue is Extract<(typeof issues)[number], { keys: readonly string[] }> =>
+        issue.code === 'unrecognized_keys' && 'keys' in issue,
+    )
+    const issueFields = new Set(issues.map((issue) => issue.field))
+    const suggestsMissingField =
+      unrecognizedIssue !== undefined &&
+      Object.values(unrecognizedIssue.suggestions ?? {}).some((suggested) => {
+        const qualified = unrecognizedIssue.isRoot
+          ? suggested
+          : `${unrecognizedIssue.field}.${suggested}`
+        return issueFields.has(qualified)
+      })
+    const primary =
+      suggestsMissingField && unrecognizedIssue !== undefined ? unrecognizedIssue : issues[0]
     let nextActions: readonly string[]
     if (primary !== undefined && primary.code === 'unrecognized_keys' && 'keys' in primary) {
-      const accepted = primary.accepted_parameters
-      const suggestionEntries = Object.entries(primary.suggestions ?? {})
-      if (accepted !== undefined && accepted.length === 0) {
-        nextActions = [`Retry ${name}({}) with no parameters.`]
-      } else if (suggestionEntries.length > 0 && accepted !== undefined) {
-        const hint = suggestionEntries.map(([k, v]) => `use "${v}" instead of "${k}"`).join(', ')
-        nextActions = [
-          `Retry ${name} with corrected parameter name(s) (${hint}); accepted: ${accepted.join(', ')}.`,
-        ]
-      } else if (accepted !== undefined) {
-        nextActions = [
-          `Remove unrecognized parameter(s) (${primary.keys.join(', ')}) and retry ${name} with accepted parameters: ${accepted.join(', ')}.`,
-        ]
-      } else {
-        nextActions = [
-          `Re-read the ${name} input schema in tools/list, then retry without unrecognized parameter(s): ${primary.keys.join(', ')}.`,
-        ]
-      }
+      nextActions = [formatUnrecognizedAction(primary)]
     } else {
-      nextActions = [
-        `Re-read the ${name} input schema in tools/list, then retry with a corrected "${primary?.field ?? 'argument'}".`,
-      ]
+      const baseAction = `Re-read the ${name} input schema in tools/list, then retry with a corrected "${primary?.field ?? 'argument'}".`
+      nextActions =
+        unrecognizedIssue !== undefined
+          ? [baseAction, formatUnrecognizedAction(unrecognizedIssue)]
+          : [baseAction]
     }
+    const serializedIssues = issues.map(({ isRoot: _isRoot, ...rest }) => rest)
     const primaryMsg = primary?.message.replace(/\.+$/, '')
     return makeError('BAD_ARGUMENT', {
       message: primary
         ? `Invalid arguments for ${name}: ${primary.field} — ${primaryMsg}.`
         : `Invalid arguments for ${name}.`,
-      details: { issues },
+      details: { issues: serializedIssues },
       next_actions: nextActions,
       startedAt,
       now: this.#now,

@@ -7,11 +7,13 @@ import { makeSuccess } from '../src/errors/envelope.js'
 import type { StagewrightPlugin } from '../src/plugins/types.js'
 import { createServer } from '../src/server/server.js'
 import {
+  compareMcpToolNames,
   coveringToolProfile,
   DEBUG_CORE_TOOL_NAMES,
   DEFAULT_TOOLS,
   ESSENTIAL_CORE_TOOL_NAMES,
   excludedCoreToolProfileHints,
+  formatToolProfileList,
   MINIMAL_CORE_TOOL_NAMES,
   resolveCoreToolProfile,
   TESTING_CORE_TOOL_NAMES,
@@ -248,6 +250,15 @@ describe('core tool profiles', () => {
 
     expect(first.dispatcher.listMcpTools().map((tool) => tool.name)).toEqual(
       second.dispatcher.listMcpTools().map((tool) => tool.name),
+    )
+  })
+
+  it('orders non-essential tools by deterministic code-point order and formats profile lists consistently', () => {
+    expect(compareMcpToolNames('electron_a_b', 'electron_ab')).toBe(-1)
+    expect(compareMcpToolNames('plugin_B', 'plugin_a')).toBe(-1)
+    expect(formatToolProfileList()).toBe('minimal, essential, testing, debug, or full')
+    expect(formatToolProfileList({ markDefault: true })).toBe(
+      'minimal, essential (default), testing, debug, or full',
     )
   })
 })

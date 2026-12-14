@@ -118,16 +118,27 @@ function mcpToolTier(name: string): number {
 /**
  * Priority-tiered ordering for MCP `tools/list`: essential workflow tools first
  * (starting with the `minimal` loop so host-side 25–30 tool caps keep the core
- * workflow intact), then extended `electron_*` tools alphabetically, then plugin
- * and custom tools alphabetically.
+ * workflow intact), then extended `electron_*` tools in deterministic code-point
+ * order, then plugin and custom tools in deterministic code-point order.
  */
 export function compareMcpToolNames(a: string, b: string): number {
   const tierDiff = mcpToolTier(a) - mcpToolTier(b)
   if (tierDiff !== 0) return tierDiff
-  if (tierDiff === 0 && ESSENTIAL_RANK.has(a)) {
+  if (ESSENTIAL_RANK.has(a)) {
     return (ESSENTIAL_RANK.get(a) ?? 0) - (ESSENTIAL_RANK.get(b) ?? 0)
   }
-  return a.localeCompare(b)
+  return a < b ? -1 : a > b ? 1 : 0
+}
+
+/** Format {@link TOOL_PROFILES} for CLI help and usage errors from a single source of truth. */
+export function formatToolProfileList(opts: { readonly markDefault?: boolean } = {}): string {
+  const labels = TOOL_PROFILES.map((profile) =>
+    opts.markDefault === true && profile === DEFAULT_TOOL_PROFILE
+      ? `${profile} (default)`
+      : profile,
+  )
+  if (labels.length <= 1) return labels.join('')
+  return `${labels.slice(0, -1).join(', ')}, or ${labels[labels.length - 1]}`
 }
 
 /** Return true when a raw string is a supported {@link ToolProfile}. */

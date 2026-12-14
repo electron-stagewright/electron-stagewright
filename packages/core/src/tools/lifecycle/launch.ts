@@ -18,6 +18,7 @@ import { z } from 'zod'
 import { makeError, makeSuccess } from '../../errors/envelope.js'
 import { StagewrightError } from '../../errors/registry.js'
 import { withProgressPhases } from '../../server/progress.js'
+import { untilAborted } from '../../server/snapshot-store.js'
 import {
   detectAppEntry,
   type AppEntryDetectionResult,
@@ -39,6 +40,7 @@ import {
 import {
   assertCapability,
   type LaunchOptions,
+  type TransportSession,
   type WindowDescriptor,
 } from '../../transports/index.js'
 import { isWithinRoot } from '../app-root.js'
@@ -206,6 +208,28 @@ function toLaunchOptions(args: z.infer<typeof inputSchema>): LaunchOptions {
     ...(args.timeoutMs !== undefined ? { timeoutMs: args.timeoutMs } : {}),
     ...(args.credentialStore !== undefined ? { credentialStore: args.credentialStore } : {}),
     ...(args.instrumentNative !== undefined ? { instrumentNative: args.instrumentNative } : {}),
+  }
+}
+
+const WINDOW_REFRESH_TIMEOUT_MS = 2_000
+
+async function refreshWindowsBounded(
+  session: Pick<TransportSession, 'windowsList'>,
+  signal?: AbortSignal,
+): Promise<readonly WindowDescriptor[] | undefined> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    return await Promise.race([
+      untilAborted(session.windowsList(), signal),
+      new Promise<undefined>((resolve) => {
+        timer = setTimeout(() => resolve(undefined), WINDOW_REFRESH_TIMEOUT_MS)
+        timer.unref?.()
+      }),
+    ])
+  } catch {
+    return undefined
+  } finally {
+    if (timer !== undefined) clearTimeout(timer)
   }
 }
 
@@ -461,102 +485,124 @@ export function makeLaunchTool(deps: LaunchToolDeps = {}): AnyToolDefinition {
         } catch (err) {
           throw diagnoseLaunchError(err)
         }
-        // Keep the session unpublished until preparation completes. Cancellation closes an
-        // owned app even if its window/renderer probe never returns.
+        // Keep the session unpublished until preparation (including waitForUrl/waitForSelector)
+        // completes. Cancellation, transport errors, or an invalid selector stop the owned app
+        // without publishing a stranded session.
         phase('Registering Electron session')
         const readyBudgetMs = args.readyTimeoutMs ?? DEFAULT_READY_TIMEOUT_MS
-        const readyDeadline = ctx.now() + readyBudgetMs
-        const remainingReady = (): number => Math.max(0, readyDeadline - ctx.now())
         let renderer_ready = false
+        let refreshedWindows: readonly WindowDescriptor[] | undefined
+        let waitTimeout:
+          | {
+              readonly message: string
+              readonly details: Record<string, unknown>
+              readonly next_actions: readonly string[]
+            }
+          | undefined
         const { managed, windows: initialWindows } = await registerWithWindows(
           ctx,
           transport,
           session,
           'stop',
           async () => {
+            const readyDeadline = ctx.now() + readyBudgetMs
+            const remainingReady = (): number => Math.max(0, readyDeadline - ctx.now())
             phase('Waiting for initial renderer')
             renderer_ready = await awaitRendererReady(session, remainingReady(), ctx.signal)
+
+            if (args.waitForUrl !== undefined) {
+              phase('Waiting for target URL')
+              const timeoutMs = remainingReady()
+              const raw = await pollAcrossNavigation(
+                ctx,
+                session,
+                {
+                  body: buildExpectUrlBody(),
+                  arg: { match: { kind: 'contains', value: args.waitForUrl }, timeoutMs },
+                },
+                timeoutMs,
+              )
+              if (raw?.satisfied !== true) {
+                const navigating = raw?.navigating === true
+                const exhaustedByRender = timeoutMs === 0 && readyBudgetMs > 0
+                waitTimeout = {
+                  message: navigating
+                    ? `The app launched but was still navigating when waiting for URL containing "${args.waitForUrl}".`
+                    : exhaustedByRender
+                      ? `The app launched but initial render consumed the ${readyBudgetMs}ms readyTimeoutMs budget before URL contained "${args.waitForUrl}".`
+                      : `The app launched but its URL did not contain "${args.waitForUrl}" within ${readyBudgetMs}ms.`,
+                  details: {
+                    renderer_ready,
+                    expected_url: args.waitForUrl,
+                    actual_url: typeof raw?.['actual'] === 'string' ? raw['actual'] : null,
+                    ...(navigating && { navigating }),
+                  },
+                  next_actions: [
+                    `electron_expect_url({ contains: ${JSON.stringify(args.waitForUrl)} })`,
+                    'electron_snapshot({ format: "text" })',
+                  ],
+                }
+                return
+              }
+            }
+
+            if (args.waitForSelector !== undefined) {
+              phase('Waiting for target selector')
+              const timeoutMs = remainingReady()
+              const raw = await pollAcrossNavigation(
+                ctx,
+                session,
+                {
+                  body: buildWaitForSelectorBody(),
+                  arg: { selector: args.waitForSelector, state: 'visible', timeoutMs },
+                },
+                timeoutMs,
+              )
+              if (raw?.invalid_selector === true) {
+                throw new StagewrightError(
+                  'BAD_ARGUMENT',
+                  `Invalid CSS selector${typeof raw.error === 'string' ? `: ${raw.error}` : '.'}`,
+                )
+              }
+              if (raw?.satisfied !== true) {
+                const navigating = raw?.navigating === true
+                const exhaustedByRender = timeoutMs === 0 && readyBudgetMs > 0
+                waitTimeout = {
+                  message: navigating
+                    ? `The app launched but was still navigating when waiting for "${args.waitForSelector}".`
+                    : exhaustedByRender
+                      ? `The app launched but initial render consumed the ${readyBudgetMs}ms readyTimeoutMs budget before "${args.waitForSelector}" became visible.`
+                      : `The app launched but "${args.waitForSelector}" was not visible within ${readyBudgetMs}ms.`,
+                  details: {
+                    renderer_ready,
+                    ...(navigating && { navigating }),
+                  },
+                  next_actions: [
+                    `electron_wait_for_selector({ selector: ${JSON.stringify(args.waitForSelector)} })`,
+                    'electron_snapshot({ format: "text" })',
+                  ],
+                }
+                return
+              }
+            }
+
+            if (args.waitForUrl !== undefined || args.waitForSelector !== undefined) {
+              refreshedWindows = await refreshWindowsBounded(session, ctx.signal)
+            }
           },
         )
 
         const sessionMeta = { ...meta, session_id: managed.id }
-        if (args.waitForUrl !== undefined) {
-          phase('Waiting for target URL')
-          const timeoutMs = remainingReady()
-          const raw = await pollAcrossNavigation(
-            ctx,
-            session,
-            {
-              body: buildExpectUrlBody(),
-              arg: { match: { kind: 'contains', value: args.waitForUrl }, timeoutMs },
-            },
-            timeoutMs,
-          )
-          if (raw?.satisfied !== true) {
-            const navigating = raw?.navigating === true
-            return makeError('WAIT_TIMEOUT', {
-              ...sessionMeta,
-              message: navigating
-                ? `The app launched but was still navigating when waiting for URL containing "${args.waitForUrl}".`
-                : `The app launched but its URL did not contain "${args.waitForUrl}" within ${readyBudgetMs}ms.`,
-              details: {
-                session_id: managed.id,
-                renderer_ready,
-                expected_url: args.waitForUrl,
-                actual_url: typeof raw?.['actual'] === 'string' ? raw['actual'] : null,
-                ...(navigating && { navigating }),
-              },
-              next_actions: [
-                `electron_expect_url({ contains: ${JSON.stringify(args.waitForUrl)} })`,
-                'electron_snapshot({ format: "text" })',
-              ],
-            })
-          }
+        if (waitTimeout !== undefined) {
+          return makeError('WAIT_TIMEOUT', {
+            ...sessionMeta,
+            message: waitTimeout.message,
+            details: { session_id: managed.id, ...waitTimeout.details },
+            next_actions: waitTimeout.next_actions,
+          })
         }
 
-        if (args.waitForSelector !== undefined) {
-          phase('Waiting for target selector')
-          const timeoutMs = remainingReady()
-          const raw = await pollAcrossNavigation(
-            ctx,
-            session,
-            {
-              body: buildWaitForSelectorBody(),
-              arg: { selector: args.waitForSelector, state: 'visible', timeoutMs },
-            },
-            timeoutMs,
-          )
-          if (raw?.invalid_selector === true) {
-            await ctx.sessions.remove(managed.id).catch(() => undefined)
-            return makeError('BAD_ARGUMENT', {
-              ...meta,
-              message: `Invalid CSS selector${typeof raw.error === 'string' ? `: ${raw.error}` : '.'}`,
-            })
-          }
-          if (raw?.satisfied !== true) {
-            const navigating = raw?.navigating === true
-            return makeError('WAIT_TIMEOUT', {
-              ...sessionMeta,
-              message: navigating
-                ? `The app launched but was still navigating when waiting for "${args.waitForSelector}".`
-                : `The app launched but "${args.waitForSelector}" was not visible within ${readyBudgetMs}ms.`,
-              details: {
-                session_id: managed.id,
-                renderer_ready,
-                ...(navigating && { navigating }),
-              },
-              next_actions: [
-                `electron_wait_for_selector({ selector: ${JSON.stringify(args.waitForSelector)} })`,
-                'electron_snapshot({ format: "text" })',
-              ],
-            })
-          }
-        }
-
-        const windows: readonly WindowDescriptor[] =
-          args.waitForUrl !== undefined || args.waitForSelector !== undefined
-            ? await session.windowsList().catch(() => initialWindows)
-            : initialWindows
+        const windows: readonly WindowDescriptor[] = refreshedWindows ?? initialWindows
         return makeSuccess(
           {
             session_id: managed.id,

@@ -201,6 +201,27 @@ describe('detectRendererReload and detectUrlChange', () => {
     expect(detectUrlChange(a, b)).toBe(true)
   })
 
+  it('same navigation start with different origin or scheme → still counts as document reload', () => {
+    const a = snapshotOf('<main></main>', 'http://localhost:3000/app')
+    const rawB = snapshotOf('<main></main>', 'http://localhost:4000/app')
+    const b: Snapshot = {
+      ...rawB,
+      meta: {
+        ...rawB.meta,
+        navigation_started_at_ms: a.meta.navigation_started_at_ms,
+      },
+    }
+    expect(detectRendererReload(a, b)).toBe(true)
+    expect(detectUrlChange(a, b)).toBe(true)
+
+    const blank = snapshotOf('<main></main>', 'about:blank')
+    const loaded: Snapshot = {
+      ...a,
+      meta: { ...a.meta, navigation_started_at_ms: blank.meta.navigation_started_at_ms },
+    }
+    expect(detectRendererReload(blank, loaded)).toBe(true)
+  })
+
   it('different navigation start with different url (cross-document navigation) → reload and url_changed', () => {
     const a = snapshotOf('<main></main>', 'http://localhost/app')
     const rawB = snapshotOf('<main></main>', 'http://localhost/app2')

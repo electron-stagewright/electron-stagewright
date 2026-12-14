@@ -8,6 +8,7 @@
  */
 
 import type { ResponseCode } from '../errors/envelope.js'
+import type { ToolProfile } from '../tools/profiles.js'
 
 /** The last failed dispatch associated with one still-live session. */
 export interface LastSessionError {
@@ -28,7 +29,7 @@ export interface LastServerError extends LastSessionError {
 
 /** Zero-PII server configuration metadata exposed through `electron_status`. */
 export interface ServerStatusConfig {
-  readonly toolProfile?: string
+  readonly toolProfile?: ToolProfile | 'custom'
   readonly evalPolicy: { readonly main: boolean; readonly renderer: boolean }
   readonly registeredToolsCount: number
 }

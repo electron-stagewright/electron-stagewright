@@ -14,6 +14,7 @@ import { SessionManager } from '../src/server/session-manager.js'
 import { SnapshotStore } from '../src/server/snapshot-store.js'
 import { walkAccessibilityTree } from '../src/snapshot/index.js'
 import { navigateTool, resolveNavigationTarget } from '../src/tools/lifecycle/navigate.js'
+import { assertSafeNavigationUrl } from '../src/transports/navigation.js'
 import type {
   NavigateResult,
   TransportCapabilities,
@@ -59,9 +60,13 @@ function navRenderer(state: NavRendererState = {}): { evaluate: FakeEvaluate; bo
   let markSet = false
 
   const evaluate: FakeEvaluate = async (_target, body) => {
-    if (body.includes('__stagewrightNavMark = arg.mark')) {
+    if (body.includes('Object.defineProperty(globalThis, "__stagewrightNavMark"')) {
       bodies.push('mark')
       markSet = true
+      return url
+    }
+    if (body.includes('delete globalThis.__stagewrightNavMark')) {
+      bodies.push('clear-mark')
       return true
     }
     if (body.includes('__stagewrightNavMark === arg.mark')) {
@@ -184,6 +189,95 @@ describe('resolveNavigationTarget', () => {
       ok: true,
       url: 'http://localhost:3000/login',
     })
+  })
+
+  it('hardens against empty currentUrl, remote file hosts, privileged schemes, and path bypasses', () => {
+    // Missing or unparsable currentUrl must fail closed rather than falling into about:blank rules.
+    expect(resolveNavigationTarget('', { url: 'http://localhost:3000/login' })).toMatchObject({
+      ok: false,
+    })
+    expect(resolveNavigationTarget('', { url: 'file:///etc/passwd' })).toMatchObject({ ok: false })
+    expect(resolveNavigationTarget('not-a-url', { url: 'http://localhost:3000/' })).toMatchObject({
+      ok: false,
+    })
+
+    // Remote file:// hosts (UNC/SMB) are blocked from both file: pages and about:blank.
+    expect(
+      resolveNavigationTarget('file:///app/index.html', {
+        url: 'file://attacker.example/share/payload.html',
+      }),
+    ).toMatchObject({ ok: false })
+    expect(
+      resolveNavigationTarget('about:blank', { url: 'file://attacker.example/share/payload.html' }),
+    ).toMatchObject({ ok: false })
+    expect(
+      resolveNavigationTarget('file:///app/index.html', { url: 'file://localhost/app/next.html' }),
+    ).toEqual({ ok: true, url: 'file:///app/next.html' })
+
+    // Privileged / bypass schemes from about:blank are rejected.
+    for (const url of [
+      'view-source:https://evil.example/',
+      'chrome://settings',
+      'chrome-untrusted://media-app',
+      'chrome-extension://abcdef/popup.html',
+      'devtools://devtools/bundled/inspector.html',
+      'filesystem:http://localhost:3000/temporary/a',
+      'ftp://evil.example/a',
+      'ws://localhost:3000/',
+      'wss://localhost:3000/',
+      'about:srcdoc',
+    ]) {
+      expect(resolveNavigationTarget('about:blank', { url }), url).toMatchObject({ ok: false })
+    }
+
+    // Recovery from chrome-error:// allows loopback / local file / app schemes, blocks remote.
+    expect(
+      resolveNavigationTarget('chrome-error://chromewebdata/', {
+        url: 'http://localhost:5173/home',
+      }),
+    ).toEqual({ ok: true, url: 'http://localhost:5173/home' })
+    expect(
+      resolveNavigationTarget('chrome-error://chromewebdata/', { url: 'https://evil.example/' }),
+    ).toMatchObject({ ok: false })
+
+    // Leading spaces, mixed slashes, backslashes, and control chars cannot bypass the path guard.
+    for (const path of [
+      ' https://localhost:3000/x',
+      ' //evil.example/x',
+      '/\\attacker.example/share/x.html',
+      '\\/attacker.example/share/x.html',
+      '\\attacker.example\\share',
+      '\t/foo',
+      '/a\nb',
+      '   ',
+    ]) {
+      expect(resolveNavigationTarget('file:///app/index.html', { path }), path).toMatchObject({
+        ok: false,
+      })
+      expect(resolveNavigationTarget('http://localhost:3000/home', { path }), path).toMatchObject({
+        ok: false,
+      })
+    }
+  })
+
+  it('enforces transport-level URL safety in assertSafeNavigationUrl', () => {
+    expect(assertSafeNavigationUrl('http://localhost:3000/app')).toBe('http://localhost:3000/app')
+    expect(assertSafeNavigationUrl('file:///app/index.html')).toBe('file:///app/index.html')
+    expect(assertSafeNavigationUrl('app://main/index.html')).toBe('app://main/index.html')
+    for (const bad of [
+      'javascript:alert(1)',
+      'vbscript:msgbox(1)',
+      'data:text/html,<script>1</script>',
+      'view-source:https://example.com',
+      'chrome://settings',
+      'devtools://devtools/bundled/inspector.html',
+      'file://attacker.example/share/x.html',
+      ' http://localhost:3000/',
+      'http://localhost:3000/\nfoo',
+      '',
+    ]) {
+      expect(() => assertSafeNavigationUrl(bad), bad).toThrow()
+    }
   })
 })
 
@@ -334,5 +428,89 @@ describe('electron_navigate', () => {
     await expect(
       unsupported.dispatcher.dispatch('electron_navigate', { path: '/x' }),
     ).resolves.toMatchObject({ ok: false, code: 'TRANSPORT_UNSUPPORTED' })
+  })
+
+  it('rejects malformed/blocked goto inputs before activating a window', async () => {
+    const { dispatcher, session } = setup(navRenderer().evaluate)
+    const res = (await dispatcher.dispatch('electron_navigate', {
+      url: 'javascript:alert(1)',
+      windowId: 'w2',
+    })) as ErrorResponse
+    expect(res.code).toBe('BAD_ARGUMENT')
+    expect(session.activateWindowCalls).toHaveLength(0)
+    expect(session.navigateCalls).toHaveLength(0)
+  })
+
+  it('returns WAIT_TIMEOUT without evaluating waitForSelector on the old DOM when settle times out', async () => {
+    const page = navRenderer({
+      oldDocumentChecks: 100,
+      selector: { satisfied: true },
+    })
+    const { dispatcher, snapshots } = setup(page.evaluate)
+    snapshots.set('sess', walkAccessibilityTree(new JSDOM('<main>Old</main>').window.document))
+
+    const res = (await dispatcher.dispatch('electron_navigate', {
+      path: '/slow',
+      waitForSelector: 'main',
+      readyTimeoutMs: 10,
+    })) as ErrorResponse
+    expect(res).toMatchObject({
+      ok: false,
+      code: 'WAIT_TIMEOUT',
+      details: { renderer_ready: false, navigating: true },
+    })
+    expect(page.bodies).not.toContain('selector')
+    // Refs must be cleared whenever navigation did not positively confirm a same-document swap.
+    expect(snapshots.get('sess')).toBeUndefined()
+  })
+
+  it('clears stored refs when a full-document navigation tears down the context and times out', async () => {
+    const evaluate: FakeEvaluate = async (_target, body) => {
+      if (body.includes('__stagewrightNavMark"')) return 'http://localhost:3000/start'
+      if (body.includes('__stagewrightNavMark === arg.mark')) {
+        throw new Error(
+          'page.evaluate: Execution context was destroyed, most likely because of a navigation.',
+        )
+      }
+      return { ready: false }
+    }
+    const { dispatcher, snapshots } = setup(evaluate)
+    snapshots.set('sess', walkAccessibilityTree(new JSDOM('<button>Old</button>').window.document))
+
+    const res = await dispatcher.dispatch('electron_navigate', {
+      path: '/slow-doc',
+      readyTimeoutMs: 10,
+    })
+    expect(res).toMatchObject({ ok: true, navigated: true, renderer_ready: false })
+    expect(snapshots.get('sess')).toBeUndefined()
+  })
+
+  it('returns WAIT_TIMEOUT if the renderer stays mid-navigation before marking', async () => {
+    const evaluate: FakeEvaluate = async () => {
+      throw new Error(
+        'page.evaluate: Execution context was destroyed, most likely because of a navigation.',
+      )
+    }
+    const { dispatcher } = setup(evaluate)
+    const res = (await dispatcher.dispatch('electron_navigate', {
+      path: '/next',
+      readyTimeoutMs: 10,
+    })) as ErrorResponse
+    expect(res).toMatchObject({
+      ok: false,
+      code: 'WAIT_TIMEOUT',
+      details: { renderer_ready: false, navigating: true },
+    })
+  })
+
+  it('probes renderer readiness on history boundary no-op instead of hardcoding true', async () => {
+    const notReady = setup(navRenderer({ ready: false }).evaluate, {
+      navigateResult: { navigated: false },
+    })
+    const res = await notReady.dispatcher.dispatch('electron_navigate', {
+      action: 'back',
+      readyTimeoutMs: 10,
+    })
+    expect(res).toMatchObject({ ok: true, navigated: false, renderer_ready: false })
   })
 })

@@ -486,14 +486,17 @@ export class FakeSession implements TransportSession {
   /** Recorded navigate calls, for asserting window targeting and action/URL resolution. */
   readonly navigateCalls: { readonly target: WindowRef; readonly request: NavigateRequest }[] = []
   /** Configurable outcome returned by {@link FakeSession.navigate}. Defaults to `{ navigated: true }`. */
-  navigateResult: NavigateResult | ((request: NavigateRequest) => NavigateResult) = {
-    navigated: true,
-  }
+  navigateResult:
+    | NavigateResult
+    | ((request: NavigateRequest, target: WindowRef) => NavigateResult | Promise<NavigateResult>) =
+    {
+      navigated: true,
+    }
 
   async navigate(target: WindowRef, request: NavigateRequest): Promise<NavigateResult> {
     this.navigateCalls.push({ target, request })
     return typeof this.navigateResult === 'function'
-      ? this.navigateResult(request)
+      ? await this.navigateResult(request, target)
       : this.navigateResult
   }
 

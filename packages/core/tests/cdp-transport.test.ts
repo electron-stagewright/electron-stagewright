@@ -1017,4 +1017,60 @@ describe('CDP stop / dispose lifecycle', () => {
     expect(attachedWithPid.ownsProcess).toBe(false)
     await attachedWithPid.detach()
   })
+
+  it('validates goto URLs at the transport boundary and guards missing/negative currentIndex on forward navigation', async () => {
+    const server = new FakeCdpServer()
+    let navigateCalled = false
+    let historyEntryCalled = false
+    let historyResponse: { currentIndex?: number; entries?: { id: number }[] } = {
+      currentIndex: -1,
+      entries: [{ id: 1 }],
+    }
+    server.respond('Page.navigate', () => {
+      navigateCalled = true
+      return {}
+    })
+    server.respond('Page.getNavigationHistory', () => historyResponse)
+    server.respond('Page.navigateToHistoryEntry', () => {
+      historyEntryCalled = true
+      return {}
+    })
+    const fetchJson = async (url: string) =>
+      url.endsWith('/json/version')
+        ? { webSocketDebuggerUrl: BROWSER_WS }
+        : [
+            {
+              id: 'T1',
+              type: 'page',
+              title: 'App',
+              url: 'http://localhost:3000/home',
+              webSocketDebuggerUrl: PAGE_T1_WS,
+            },
+          ]
+    const transport = new CDPTransport({ wsFactory: server.factory, fetchJson })
+    const session = await transport.attach({ port: 9222 })
+
+    await expect(
+      session.navigate({ kind: 'id', id: 'T1' }, { action: 'goto', url: 'javascript:alert(1)' }),
+    ).rejects.toMatchObject({ code: 'BAD_ARGUMENT' })
+    await expect(
+      session.navigate(
+        { kind: 'id', id: 'T1' },
+        { action: 'goto', url: 'file://attacker.example/share/x.html' },
+      ),
+    ).rejects.toMatchObject({ code: 'BAD_ARGUMENT' })
+    expect(navigateCalled).toBe(false)
+
+    // currentIndex: -1 or omitted must NOT jump to entries[0] on forward.
+    await expect(
+      session.navigate({ kind: 'id', id: 'T1' }, { action: 'forward' }),
+    ).resolves.toEqual({ navigated: false })
+    historyResponse = { entries: [{ id: 1 }] }
+    await expect(
+      session.navigate({ kind: 'id', id: 'T1' }, { action: 'forward' }),
+    ).resolves.toEqual({ navigated: false })
+    expect(historyEntryCalled).toBe(false)
+
+    await session.detach()
+  })
 })

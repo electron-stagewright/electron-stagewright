@@ -84,7 +84,12 @@ import {
 } from './server/configuration.js'
 import { MAX_OPERATION_TIMEOUT_MS } from './server/dispatcher.js'
 import { StderrLogger, type Logger } from './server/logger.js'
-import { DEFAULT_TOOL_PROFILE, isToolProfile, type ToolProfile } from './tools/index.js'
+import {
+  DEFAULT_TOOL_PROFILE,
+  formatToolProfileList,
+  isToolProfile,
+  type ToolProfile,
+} from './tools/index.js'
 import { VERSION } from './version.js'
 
 export { CliUsageError }
@@ -340,7 +345,7 @@ export function parseCliArgs(argv: readonly string[]): CliOptions {
       toolProfileRaw = requireValue(argv, i, arg)
       if (!isToolProfile(toolProfileRaw)) {
         throw new CliUsageError(
-          `--tool-profile must be minimal, essential, testing, debug, or full, got "${toolProfileRaw}"`,
+          `--tool-profile must be ${formatToolProfileList()}, got "${toolProfileRaw}"`,
         )
       }
       toolProfile = toolProfileRaw
@@ -410,7 +415,7 @@ export function formatCliHelp(): string {
     '  --app-root <path>                 Confine launch and file paths to this root.',
     '  --screenshot-dir <path>           Default screenshot output directory.',
     '  --operation-timeout-ms <n>        Dispatch timeout in milliseconds (0 disables).',
-    '  --tool-profile <profile>          Core tools: minimal, essential (default), testing, debug, or full.',
+    `  --tool-profile <profile>          Core tools: ${formatToolProfileList({ markDefault: true })}.`,
     '  --demo                            Default electron_launch to the packaged demo app.',
     '  --plugin <name|path>              Load a plugin (first-party short names supported).',
     '  --plugin-config <name>=<json>     Supply a plugin configuration.',

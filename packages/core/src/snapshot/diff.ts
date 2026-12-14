@@ -382,10 +382,27 @@ export function detectUrlChange(prev: Snapshot, curr: Snapshot): boolean {
   return prev.meta.url !== curr.meta.url
 }
 
+function sameDocumentOrigin(prevUrl: string, currUrl: string): boolean {
+  if (prevUrl === '' || currUrl === '' || prevUrl === currUrl) return true
+  try {
+    const prevParsed = new URL(prevUrl)
+    const currParsed = new URL(currUrl)
+    if (prevParsed.protocol !== currParsed.protocol) return false
+    if (prevParsed.origin !== 'null' && currParsed.origin !== 'null') {
+      return prevParsed.origin === currParsed.origin
+    }
+    return prevParsed.host === currParsed.host
+  } catch {
+    return true
+  }
+}
+
 /** Detect whether the renderer replaced its document (falling back to URL when `navigation_started_at_ms` is 0). */
 export function detectRendererReload(prev: Snapshot, curr: Snapshot): boolean {
   if (prev.meta.navigation_started_at_ms > 0 && curr.meta.navigation_started_at_ms > 0) {
-    return prev.meta.navigation_started_at_ms !== curr.meta.navigation_started_at_ms
+    if (prev.meta.navigation_started_at_ms !== curr.meta.navigation_started_at_ms) return true
+    // Same-document SPA transitions (pushState/replaceState/hash) cannot cross origins or schemes.
+    return !sameDocumentOrigin(prev.meta.url, curr.meta.url)
   }
   return detectUrlChange(prev, curr)
 }

@@ -271,7 +271,13 @@ export async function createServer(opts: CreateServerOptions = {}): Promise<Stag
         'pass since: "last" for deltas) or electron_find, and assert with the expect_* family.',
         ...(opts.tools === undefined && toolProfile !== 'full'
           ? [
-              `Active core tool profile: ${toolProfile} (--tool-profile ${toolProfile === 'minimal' ? 'essential|' : ''}testing|debug|full widens it).`,
+              `Active core tool profile: ${toolProfile} (--tool-profile ${
+                toolProfile === 'minimal'
+                  ? 'essential|testing|debug|full'
+                  : toolProfile === 'essential'
+                    ? 'testing|debug|full'
+                    : 'full'
+              } widens it).`,
             ]
           : []),
         'The electron_eval_* tools appear only when the eval policy permits their target: --allow-eval',

@@ -11,6 +11,7 @@ import { StagewrightError } from '../errors/registry.js'
 import { copyDialogPolicy, resolveDialogResponse } from './dialog-policy.js'
 import { runDomStorage } from './dom-storage.js'
 import { ARM_FILE_DIALOGS_BODY, FILE_DIALOG_STATE_BODY } from './native-instrumentation.js'
+import { assertSafeNavigationUrl } from './navigation.js'
 import {
   bodyCapturePlan,
   copyNetworkFilter,
@@ -906,6 +907,9 @@ export class PlaywrightSession implements TransportSession {
   }
 
   async navigate(target: WindowRef, request: NavigateRequest): Promise<NavigateResult> {
+    if (request.action === 'goto') {
+      assertSafeNavigationUrl(request.url)
+    }
     const app = this.requireRunning()
     const page = await this.resolveWindow(app, target)
     const context = page.context()
@@ -931,10 +935,18 @@ export class PlaywrightSession implements TransportSession {
         readonly currentIndex?: number
         readonly entries?: readonly { readonly id: number }[]
       }>('Page.getNavigationHistory')
-      const currentIndex = history.currentIndex ?? -1
+      const currentIndex = history.currentIndex
       const entries = history.entries ?? []
+      if (
+        typeof currentIndex !== 'number' ||
+        !Number.isInteger(currentIndex) ||
+        currentIndex < 0 ||
+        currentIndex >= entries.length
+      ) {
+        return { navigated: false }
+      }
       const targetIndex = currentIndex + (request.action === 'back' ? -1 : 1)
-      const entry = targetIndex >= 0 ? entries[targetIndex] : undefined
+      const entry = entries[targetIndex]
       if (entry === undefined) return { navigated: false }
       await cdp.send('Page.navigateToHistoryEntry', { entryId: entry.id })
       return { navigated: true }

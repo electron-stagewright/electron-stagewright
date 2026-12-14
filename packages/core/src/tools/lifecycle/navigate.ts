@@ -11,8 +11,14 @@ import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
 
 import { makeError, makeSuccess } from '../../errors/envelope.js'
+import { StagewrightError } from '../../errors/registry.js'
 import { assertCapability, type NavigateRequest } from '../../transports/index.js'
-import { isRendererNavigation } from '../../transports/navigation.js'
+import {
+  BLOCKED_NAVIGATION_SCHEMES,
+  HAS_ASCII_CONTROL,
+  isRemoteFileUrl,
+  isRendererNavigation,
+} from '../../transports/navigation.js'
 import { sessionIdField } from '../schema.js'
 import { type AnyToolDefinition, defineTool } from '../types.js'
 import { buildWaitForSelectorBody } from '../wait/body.js'
@@ -20,22 +26,25 @@ import { pollAcrossNavigation } from '../wait/poll.js'
 import { sleep } from '../wait/sleep.js'
 import { awaitRendererReady, DEFAULT_READY_TIMEOUT_MS, MAX_READY_TIMEOUT_MS } from './ready.js'
 
-const MARK_BODY = 'globalThis.__stagewrightNavMark = arg.mark; return true'
+const MARK_BODY =
+  'Object.defineProperty(globalThis, "__stagewrightNavMark", { value: arg.mark, configurable: true, writable: true }); return location.href'
+const CLEAR_MARK_BODY =
+  'if (globalThis.__stagewrightNavMark === arg.mark) delete globalThis.__stagewrightNavMark; return true'
 const NAV_STATE_BODY =
   'return { sameDoc: globalThis.__stagewrightNavMark === arg.mark, url: location.href }'
 const URL_BODY = 'return location.href'
 const NAV_POLL_MS = 25
 
-const BLOCKED_SCHEMES = new Set(['javascript:', 'vbscript:', 'data:', 'blob:'])
 const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]', '::1'])
 const HAS_SCHEME = /^[a-zA-Z][a-zA-Z0-9+.-]*:/
+const PROTOCOL_RELATIVE = /^[/\\]{2}/
 
 /** Outcome of resolving and validating a `goto` destination against the current window URL. */
 export type ResolvedNavigationTarget =
   { readonly ok: true; readonly url: string } | { readonly ok: false; readonly message: string }
 
 function parseUrl(raw: string): URL | undefined {
-  if (raw === '') return undefined
+  if (raw === '' || HAS_ASCII_CONTROL.test(raw) || raw !== raw.trim()) return undefined
   try {
     return new URL(raw)
   } catch {
@@ -52,9 +61,44 @@ function isAllowedOriginTransition(current: URL, target: URL): boolean {
     return target.protocol === current.protocol && target.origin === current.origin
   }
   if (current.protocol === 'file:') {
-    return target.protocol === 'file:'
+    return target.protocol === 'file:' && target.host === current.host && !isRemoteFileUrl(target)
   }
   return target.protocol === current.protocol && target.host === current.host
+}
+
+/**
+ * Fast static check for `goto` inputs that can be rejected before activating a window.
+ * Returns an error message when invalid, or `undefined` when current-origin validation is needed.
+ */
+function validateStaticGotoInput(input: {
+  readonly path?: string | undefined
+  readonly url?: string | undefined
+}): string | undefined {
+  if (input.path !== undefined) {
+    if (HAS_ASCII_CONTROL.test(input.path)) {
+      return 'path must not contain control characters.'
+    }
+    const trimmed = input.path.trim()
+    if (trimmed.length === 0) {
+      return 'path must not be empty or whitespace-only.'
+    }
+    if (HAS_SCHEME.test(trimmed) || PROTOCOL_RELATIVE.test(trimmed) || trimmed.startsWith('\\')) {
+      return 'path must be a relative route, query, or hash (not a full or protocol-relative URL); pass url instead.'
+    }
+    return undefined
+  }
+  const rawUrl = input.url ?? ''
+  const target = parseUrl(rawUrl)
+  if (target === undefined) {
+    return `Invalid target URL "${rawUrl}".`
+  }
+  if (BLOCKED_NAVIGATION_SCHEMES.has(target.protocol)) {
+    return `Navigation to blocked scheme "${target.protocol}" is not permitted.`
+  }
+  if (isRemoteFileUrl(target)) {
+    return `Navigation to remote file host "${target.hostname}" is not permitted.`
+  }
+  return undefined
 }
 
 /**
@@ -65,58 +109,62 @@ export function resolveNavigationTarget(
   currentUrl: string,
   input: { readonly path?: string | undefined; readonly url?: string | undefined },
 ): ResolvedNavigationTarget {
+  const staticErr = validateStaticGotoInput(input)
+  if (staticErr !== undefined) {
+    return { ok: false, message: staticErr }
+  }
   const current = parseUrl(currentUrl)
   if (input.path !== undefined) {
+    const trimmedPath = input.path.trim()
     if (
-      HAS_SCHEME.test(input.path) ||
-      input.path.startsWith('//') ||
-      input.path.startsWith('\\\\')
+      current === undefined ||
+      current.protocol === 'about:' ||
+      current.protocol === 'chrome-error:'
     ) {
       return {
         ok: false,
-        message:
-          'path must be a relative route, query, or hash (not a full or protocol-relative URL); pass url instead.',
-      }
-    }
-    if (current === undefined || current.protocol === 'about:') {
-      return {
-        ok: false,
-        message: `Cannot resolve relative path "${input.path}" against current URL "${currentUrl || 'about:blank'}"; pass an explicit url instead.`,
+        message: `Cannot resolve relative path "${trimmedPath}" against current URL "${currentUrl || 'about:blank'}"; pass an explicit url instead.`,
       }
     }
     let resolved: URL
     try {
-      resolved = new URL(input.path, current)
+      resolved = new URL(trimmedPath, current)
     } catch {
-      return { ok: false, message: `Invalid navigation path "${input.path}".` }
+      return { ok: false, message: `Invalid navigation path "${trimmedPath}".` }
     }
-    if (BLOCKED_SCHEMES.has(resolved.protocol)) {
+    if (BLOCKED_NAVIGATION_SCHEMES.has(resolved.protocol)) {
       return {
         ok: false,
         message: `Navigation to blocked scheme "${resolved.protocol}" is not permitted.`,
       }
     }
+    if (isRemoteFileUrl(resolved)) {
+      return {
+        ok: false,
+        message: `Navigation to remote file host "${resolved.hostname}" is not permitted.`,
+      }
+    }
     if (!isAllowedOriginTransition(current, resolved)) {
       return {
         ok: false,
-        message: `Path "${input.path}" resolves outside the current origin (${originLabel(current)}).`,
+        message: `Path "${trimmedPath}" resolves outside the current origin (${originLabel(current)}).`,
       }
     }
     return { ok: true, url: resolved.href }
   }
 
-  const rawUrl = input.url ?? ''
-  const target = parseUrl(rawUrl)
+  const target = parseUrl(input.url ?? '')
   if (target === undefined) {
-    return { ok: false, message: `Invalid target URL "${rawUrl}".` }
+    return { ok: false, message: `Invalid target URL "${input.url ?? ''}".` }
   }
-  if (BLOCKED_SCHEMES.has(target.protocol)) {
+  if (current === undefined) {
     return {
       ok: false,
-      message: `Navigation to blocked scheme "${target.protocol}" is not permitted.`,
+      message:
+        'Cannot verify the current window origin; retry once the window has a committed URL.',
     }
   }
-  if (current !== undefined && current.protocol !== 'about:') {
+  if (current.protocol !== 'about:' && current.protocol !== 'chrome-error:') {
     if (!isAllowedOriginTransition(current, target)) {
       return {
         ok: false,
@@ -125,14 +173,20 @@ export function resolveNavigationTarget(
     }
     return { ok: true, url: target.href }
   }
-  // From about:blank (or an unknown initial URL), permit loopback HTTP(S), file:, and custom app schemes.
+  // From about:blank or a Chromium error page, permit loopback HTTP(S), local file:, and custom app schemes.
+  if (target.protocol === 'about:' && target.href !== 'about:blank') {
+    return {
+      ok: false,
+      message: `Navigation to "${target.href}" is blocked by default.`,
+    }
+  }
   if (
     (target.protocol === 'http:' || target.protocol === 'https:') &&
     !LOOPBACK_HOSTS.has(target.hostname)
   ) {
     return {
       ok: false,
-      message: `Navigation from about:blank to non-loopback URL "${target.href}" is blocked by default.`,
+      message: `Navigation from ${current.protocol === 'chrome-error:' ? 'error page' : 'about:blank'} to non-loopback URL "${target.href}" is blocked by default.`,
     }
   }
   return { ok: true, url: target.href }
@@ -183,7 +237,11 @@ export const navigateTool: AnyToolDefinition = defineTool({
       .max(MAX_READY_TIMEOUT_MS)
       .optional()
       .describe('Budget in ms for navigation, readiness, and waitForSelector. Default 5000.'),
-    windowId: z.string().optional().describe('Window to navigate and select. Default: active.'),
+    windowId: z
+      .string()
+      .min(1)
+      .optional()
+      .describe('Window to navigate and select. Default: active.'),
     sessionId: sessionIdField,
   }),
   operationType: 'command',
@@ -198,6 +256,17 @@ export const navigateTool: AnyToolDefinition = defineTool({
           message: 'Provide exactly one of path or url when action is "goto".',
         })
       }
+      const staticErr = validateStaticGotoInput({ path: args.path, url: args.url })
+      if (staticErr !== undefined) {
+        return makeError('BAD_ARGUMENT', {
+          ...meta,
+          message: staticErr,
+          details: {
+            ...(args.path !== undefined ? { path: args.path } : {}),
+            ...(args.url !== undefined ? { url: args.url } : {}),
+          },
+        })
+      }
     } else if (args.path !== undefined || args.url !== undefined) {
       return makeError('BAD_ARGUMENT', {
         ...meta,
@@ -207,6 +276,13 @@ export const navigateTool: AnyToolDefinition = defineTool({
 
     assertCapability(managed.transport, 'supportsRendererEval')
     const session = managed.session
+    if (typeof session.navigate !== 'function') {
+      throw new StagewrightError(
+        'TRANSPORT_UNSUPPORTED',
+        'This transport does not support page navigation.',
+        { transport: managed.transport.id, capability: 'navigate' },
+      )
+    }
     const windows = await session.windowsList()
     const windowId = args.windowId ?? (windows.find((window) => window.focused) ?? windows[0])?.id
     if (windowId === undefined) {
@@ -214,16 +290,41 @@ export const navigateTool: AnyToolDefinition = defineTool({
     }
     await session.activateWindow({ kind: 'id', id: windowId })
 
-    const previousUrlRaw = await session.evaluate<unknown>('renderer', URL_BODY).catch(() => {
-      return windows.find((window) => window.id === windowId)?.url ?? ''
-    })
-    const previousUrl = typeof previousUrlRaw === 'string' ? previousUrlRaw : ''
+    const deadline = ctx.now() + (args.readyTimeoutMs ?? DEFAULT_READY_TIMEOUT_MS)
+    const remaining = (): number => Math.max(0, deadline - ctx.now())
+    const mark = randomUUID()
+    let markedUrlRaw: unknown
+    for (;;) {
+      ctx.signal?.throwIfAborted()
+      try {
+        markedUrlRaw = await session.evaluate('renderer', MARK_BODY, { mark })
+        break
+      } catch (err) {
+        if (!isRendererNavigation(err)) throw err
+        if (remaining() === 0) {
+          return makeError('WAIT_TIMEOUT', {
+            ...meta,
+            message:
+              'The page was still navigating when readyTimeoutMs ran out before starting navigation.',
+            details: { renderer_ready: false, navigating: true },
+            next_actions: ['electron_snapshot({ format: "text" })'],
+          })
+        }
+      }
+      await sleep(Math.min(NAV_POLL_MS, remaining()), ctx.signal)
+    }
+
+    const previousUrl =
+      typeof markedUrlRaw === 'string' && markedUrlRaw !== ''
+        ? markedUrlRaw
+        : (windows.find((window) => window.id === windowId)?.url ?? '')
 
     let request: NavigateRequest
     let targetUrl: string | undefined
     if (action === 'goto') {
       const resolved = resolveNavigationTarget(previousUrl, { path: args.path, url: args.url })
       if (!resolved.ok) {
+        await session.evaluate('renderer', CLEAR_MARK_BODY, { mark }).catch(() => undefined)
         return makeError('BAD_ARGUMENT', {
           ...meta,
           message: resolved.message,
@@ -240,24 +341,11 @@ export const navigateTool: AnyToolDefinition = defineTool({
       request = { action }
     }
 
-    const deadline = ctx.now() + (args.readyTimeoutMs ?? DEFAULT_READY_TIMEOUT_MS)
-    const remaining = (): number => Math.max(0, deadline - ctx.now())
-    const mark = randomUUID()
-    for (;;) {
-      ctx.signal?.throwIfAborted()
-      try {
-        await session.evaluate('renderer', MARK_BODY, { mark })
-        break
-      } catch (err) {
-        if (!isRendererNavigation(err) || remaining() === 0) throw err
-      }
-      await sleep(Math.min(NAV_POLL_MS, remaining()), ctx.signal)
-    }
-
     ctx.signal?.throwIfAborted()
     const nav = await session.navigate({ kind: 'id', id: windowId }, request)
     if (!nav.navigated) {
       if (nav.errorText !== undefined) {
+        ctx.snapshots.clear(managed.id)
         return makeError('BAD_ARGUMENT', {
           ...meta,
           message: `Navigation was rejected or failed (${nav.errorText}).`,
@@ -269,11 +357,13 @@ export const navigateTool: AnyToolDefinition = defineTool({
           next_actions: ['electron_snapshot({ format: "text" })'],
         })
       }
+      await session.evaluate('renderer', CLEAR_MARK_BODY, { mark }).catch(() => undefined)
+      const rendererReady = await awaitRendererReady(session, remaining(), ctx.signal)
       return makeSuccess(
         {
           session_id: managed.id,
           navigated: false,
-          renderer_ready: true,
+          renderer_ready: rendererReady,
           previous_url: previousUrl,
           url: previousUrl,
         },
@@ -302,18 +392,34 @@ export const navigateTool: AnyToolDefinition = defineTool({
           }
         } catch (err) {
           if (!isRendererNavigation(err)) throw err
+          // Execution context teardown proves the previous document is being replaced.
+          documentReplaced = true
         }
         if (settled || remaining() === 0) break
         await sleep(Math.min(NAV_POLL_MS, remaining()), ctx.signal)
       }
     }
 
-    if (documentReplaced) {
+    // Clear refs unless we positively observed a settled same-document transition.
+    if (documentReplaced || !settled) {
       ctx.snapshots.clear(managed.id)
+    } else {
+      await session.evaluate('renderer', CLEAR_MARK_BODY, { mark }).catch(() => undefined)
     }
     const rendererReady = settled && (await awaitRendererReady(session, remaining(), ctx.signal))
 
     if (args.waitForSelector !== undefined) {
+      if (!settled) {
+        return makeError('WAIT_TIMEOUT', {
+          ...meta,
+          message: `The page was still navigating when the wait for "${args.waitForSelector}" ran out.`,
+          next_actions: [
+            `electron_wait_for_selector({ selector: ${JSON.stringify(args.waitForSelector)} })`,
+            'electron_snapshot()',
+          ],
+          details: { renderer_ready: false, navigating: true },
+        })
+      }
       const timeoutMs = remaining()
       const raw = await pollAcrossNavigation(
         ctx,

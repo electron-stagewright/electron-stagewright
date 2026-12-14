@@ -106,7 +106,7 @@ const DESCRIPTION = [
   'Capture the active renderer accessibility tree with stable DOM refs (`data-sw-ref`).',
   'Use format: "text" for compact one-line entries (5-10x fewer tokens), since: "last" for deltas',
   '(with optional diffFormat and budgetTokens), interactiveOnly to drop landmarks, root to scope,',
-  'and maxEntries to cap. Separates renderer_reloaded (new document) from url_changed (same-document SPA route).',
+  'and maxEntries to cap. renderer_reloaded marks a new document (refs reset); url_changed marks any URL change (refs stay valid on SPA routes).',
   'Returns: { ok, surface_id, kind: "full" | "diff", snapshot?, diff?, snapshot_text?, diff_text?,',
   'diff_format?, renderer_reloaded, url_changed, previous_url?, url?, truncated }.',
   'Errors: NOT_RUNNING, BAD_ARGUMENT, REF_NOT_FOUND / SELECTOR_NO_MATCH (root missing).',

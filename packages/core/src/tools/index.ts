@@ -45,6 +45,7 @@ export {
   DEFAULT_TOOL_PROFILE,
   ESSENTIAL_CORE_TOOL_NAMES,
   excludedCoreToolProfileHints,
+  formatToolProfileList,
   isToolProfile,
   MINIMAL_CORE_TOOL_NAMES,
   resolveCoreToolProfile,

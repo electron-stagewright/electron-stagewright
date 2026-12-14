@@ -51,12 +51,13 @@ export function reconcileWalkedSnapshot(
 
 /**
  * The shared "stabilise a fresh walk" step used by both `electron_snapshot` and
- * `electron_find`: detect a true document reload vs same-document URL transition,
- * reconcile refs against the stored baseline whenever the document was not replaced
- * (so persistent shell/nav refs survive SPA route and query changes), retag the
- * renderer DOM to the reconciled refs, stamp the reload flag, and store the result
- * as the new baseline. Callers hold {@link SnapshotStore.withRefLock} from reading
- * `prev` through this call so another walk cannot renumber the tags in between.
+ * `electron_find`: detect document replacement (`reloaded`, resetting refs) and
+ * any URL change (`urlChanged`, including both same-document SPA transitions and
+ * cross-document navigations), reconcile refs against the stored baseline whenever
+ * the document was not replaced (so persistent shell/nav refs survive SPA route and
+ * query changes), retag the renderer DOM to the reconciled refs, stamp the reload
+ * flag, and store the result as the new baseline. Callers hold {@link SnapshotStore.withRefLock}
+ * from reading `prev` through this call so another walk cannot renumber the tags in between.
  */
 export async function reconcileRetagAndStore(args: {
   readonly session: TransportSession

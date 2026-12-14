@@ -10,6 +10,7 @@ import { randomUUID } from 'node:crypto'
 import { StagewrightError } from '../errors/registry.js'
 import { isRefSelector, TARGET_RESOLVER_FN } from '../snapshot/resolve-target.js'
 import { assertLoopbackAttachTarget } from './loopback.js'
+import { assertSafeNavigationUrl } from './navigation.js'
 import { CdpConnection, evaluateExpression, remoteObjectToText } from './cdp-connection.js'
 import {
   CHECKED_STATE_BODY,
@@ -959,6 +960,9 @@ export class CdpSession implements TransportSession {
   }
 
   async navigate(target: WindowRef, request: NavigateRequest): Promise<NavigateResult> {
+    if (request.action === 'goto') {
+      assertSafeNavigationUrl(request.url)
+    }
     await this.#ensureConnected()
     const conn = await this.connectionFor(await this.#resolveTarget(target))
     if (request.action === 'goto') {
@@ -974,10 +978,18 @@ export class CdpSession implements TransportSession {
       readonly currentIndex?: number
       readonly entries?: readonly { readonly id: number }[]
     }>('Page.getNavigationHistory')
-    const currentIndex = history.currentIndex ?? -1
+    const currentIndex = history.currentIndex
     const entries = history.entries ?? []
+    if (
+      typeof currentIndex !== 'number' ||
+      !Number.isInteger(currentIndex) ||
+      currentIndex < 0 ||
+      currentIndex >= entries.length
+    ) {
+      return { navigated: false }
+    }
     const targetIndex = currentIndex + (request.action === 'back' ? -1 : 1)
-    const entry = targetIndex >= 0 ? entries[targetIndex] : undefined
+    const entry = entries[targetIndex]
     if (entry === undefined) return { navigated: false }
     await conn.send('Page.navigateToHistoryEntry', { entryId: entry.id })
     return { navigated: true }
