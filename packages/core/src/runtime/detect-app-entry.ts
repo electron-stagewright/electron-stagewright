@@ -14,7 +14,11 @@ import path from 'node:path'
 import { isWithinRoot } from '../tools/app-root.js'
 
 export type DetectedAppEntrySource =
-  'package.json:main' | 'electron-forge-vite' | 'electron-vite' | 'vite-plugin-electron' | 'dist'
+  | 'package.json:main'
+  | 'electron-forge-vite'
+  | 'electron-vite'
+  | 'vite-plugin-electron'
+  | 'dist'
 
 export interface DetectedAppEntry {
   readonly main: string

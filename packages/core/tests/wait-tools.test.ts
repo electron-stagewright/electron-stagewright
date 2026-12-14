@@ -6,7 +6,7 @@
  */
 
 import { JSDOM } from 'jsdom'
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it, vi } from 'vite-plus/test'
 
 import { type ErrorResponse, type SuccessResponse } from '../src/errors/envelope.js'
 import { Dispatcher } from '../src/server/dispatcher.js'
@@ -220,8 +220,8 @@ describe('electron_wait_for_selector', () => {
     await dispatcher.dispatch('electron_wait_for_selector', { ref: 2, state: 'attached' })
     // The first renderer call reads the walk generation the ref poll is pinned to.
     const poll = cap.calls.find((call) => (call.arg as { selector?: string }).selector)
-    expect((poll?.arg as { selector: string }).selector).toBe('[data-sw-ref="2"]')
-    expect((poll?.arg as { state: string }).state).toBe('attached')
+    expect((poll?.arg as { selector?: string } | undefined)?.selector).toBe('[data-sw-ref="2"]')
+    expect((poll?.arg as { state?: string } | undefined)?.state).toBe('attached')
   })
 
   it('returns WAIT_TIMEOUT (retryable) when never satisfied', async () => {
@@ -385,7 +385,7 @@ describe('electron_wait_for_state', () => {
       selector: '#b',
       state: { checked: true },
     })
-    expect((cap.calls[0]?.arg as { want: unknown }).want).toEqual({ checked: true })
+    expect((cap.calls[0]?.arg as { want?: unknown } | undefined)?.want).toEqual({ checked: true })
   })
 
   it('accepts enabled as a composable state predicate', async () => {
@@ -397,7 +397,7 @@ describe('electron_wait_for_state', () => {
     })) as SuccessResponse & { state: unknown }
     expect(res.ok).toBe(true)
     expect(res.state).toEqual({ enabled: true, disabled: false })
-    expect((cap.calls[0]?.arg as { want: unknown }).want).toEqual({ enabled: true })
+    expect((cap.calls[0]?.arg as { want?: unknown } | undefined)?.want).toEqual({ enabled: true })
   })
 
   it('returns WAIT_TIMEOUT carrying the last observed state in details', async () => {

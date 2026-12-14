@@ -1,7 +1,7 @@
 # react fixture
 
 The same UI contract as the vanilla fixture (a "Your name" input, a "Greet" button, a
-`#status` line), implemented in React and bundled with esbuild.
+`#status` line), implemented in React and bundled with Rolldown.
 
 It exercises the framework quirks that most often break naive automation:
 

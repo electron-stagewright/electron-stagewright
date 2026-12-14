@@ -32,5 +32,5 @@ function createMainWindow() {
   void window.loadFile(join(here, 'index.html'))
 }
 
-app.whenReady().then(createMainWindow)
+void app.whenReady().then(createMainWindow)
 app.on('window-all-closed', () => app.quit())

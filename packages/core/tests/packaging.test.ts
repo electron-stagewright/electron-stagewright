@@ -15,7 +15,7 @@ import { access, readdir, readFile } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it } from 'vite-plus/test'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const REPO_ROOT = path.resolve(HERE, '..', '..', '..')
@@ -93,7 +93,8 @@ async function manifestViolations({ dir, relDir, pkg }: PackageManifest): Promis
   if (pkg['type'] !== 'module') fail(`type must be "module" (got ${String(pkg['type'])})`)
 
   const repository = pkg['repository'] as
-    { type?: unknown; url?: unknown; directory?: unknown } | undefined
+    | { type?: unknown; url?: unknown; directory?: unknown }
+    | undefined
   if (repository?.type !== 'git')
     fail(`repository.type must be "git" (got ${String(repository?.type)})`)
   if (repository?.url !== REPOSITORY_URL) {
@@ -126,7 +127,8 @@ async function manifestViolations({ dir, relDir, pkg }: PackageManifest): Promis
   }
 
   const exportsObject = pkg['exports'] as
-    { '.'?: { types?: unknown; import?: unknown } } | undefined
+    | { '.'?: { types?: unknown; import?: unknown } }
+    | undefined
   const exportsRoot = exportsObject?.['.']
   if (typeof exportsRoot?.types !== 'string' || !exportsRoot.types.startsWith('./dist/')) {
     fail(`exports["."].types must point under ./dist/ (got ${String(exportsRoot?.types)})`)
@@ -274,7 +276,8 @@ describe('publish-readiness — publishable package manifests', () => {
     expect(demo, 'expected packages/demo manifest').toBeDefined()
     const peers = core?.pkg['peerDependencies'] as Record<string, string> | undefined
     const peerMeta = core?.pkg['peerDependenciesMeta'] as
-      Record<string, { readonly optional?: unknown }> | undefined
+      | Record<string, { readonly optional?: unknown }>
+      | undefined
     const demoPeers = demo?.pkg['peerDependencies'] as Record<string, string> | undefined
 
     expect(peers?.['playwright']).toBe('>=1.49.0')
@@ -289,7 +292,8 @@ describe('publish-readiness — publishable package manifests', () => {
       (manifest) => manifest.relDir === 'packages/core',
     )
     const exportsObject = core?.pkg['exports'] as
-      Record<string, { readonly types?: unknown; readonly import?: unknown }> | undefined
+      | Record<string, { readonly types?: unknown; readonly import?: unknown }>
+      | undefined
 
     expect(exportsObject?.['./plugin-sdk']).toEqual({
       types: './dist/plugin-sdk/index.d.ts',
@@ -305,11 +309,15 @@ describe('publish-readiness — publishable package manifests', () => {
       (manifest) => manifest.relDir === `packages/${dir}`,
     )
     const exportsObject = plugin?.pkg['exports'] as
-      Record<string, { readonly types?: unknown; readonly import?: unknown }> | undefined
+      | Record<string, { readonly types?: unknown; readonly import?: unknown }>
+      | undefined
 
     expect(plugin?.pkg['bin']).toEqual({ [binName]: './dist/cli.js' })
     // A `default` condition may follow, so CommonJS scripts can resolve the CLI too.
-    const { default: fallback, ...cli } = exportsObject?.['./cli'] as Record<string, unknown>
+    const { default: fallback, ...cli } = (exportsObject?.['./cli'] ?? {}) as Record<
+      string,
+      unknown
+    >
     expect(cli).toEqual({ types: './dist/cli.d.ts', import: './dist/cli.js' })
     expect([undefined, './dist/cli.js']).toContain(fallback)
   })

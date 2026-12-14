@@ -2,7 +2,7 @@
 // "Greet" button, and a #status line. Deliberately uses a CONTROLLED input (value +
 // onChange) and React's synthetic onClick, so driving it proves the tools work through
 // React's virtual DOM and event system — not just against static markup. Bundled to a
-// self-contained IIFE by build-fixtures.mjs (esbuild), loaded by index.html.
+// self-contained IIFE by build-fixtures.mjs (Rolldown), loaded by index.html.
 import { useState } from 'react'
 import { createRoot } from 'react-dom/client'
 

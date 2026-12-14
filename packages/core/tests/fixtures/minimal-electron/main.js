@@ -10,7 +10,7 @@ const fixtureDir = dirname(fileURLToPath(import.meta.url))
 const profile = app.commandLine.getSwitchValue('stagewright-fixture-profile')
 if (profile) app.setPath('userData', profile)
 
-app.whenReady().then(() => {
+void app.whenReady().then(() => {
   const win = new BrowserWindow({
     width: 480,
     height: 320,

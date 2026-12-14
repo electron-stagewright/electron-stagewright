@@ -26,12 +26,12 @@ keystrokes into the input, `find` the button by role + name and click it by ref,
 
 ## Fixtures
 
-| Framework                        | What it exercises                                                                     |
-| -------------------------------- | ------------------------------------------------------------------------------------- |
-| [`vanilla`](./fixtures/vanilla/) | Baseline — direct DOM, no framework or build step.                                    |
-| [`react`](./fixtures/react/)     | Controlled input + synthetic events through React's virtual DOM (esbuild JSX bundle). |
-| [`vue`](./fixtures/vue/)         | `v-model` controlled input + reactivity (esbuild SFC bundle via `@vue/compiler-sfc`). |
-| [`angular`](./fixtures/angular/) | Standalone component + zone.js change detection (esbuild JIT bundle, no CLI/AOT).     |
+| Framework                        | What it exercises                                                                      |
+| -------------------------------- | -------------------------------------------------------------------------------------- |
+| [`vanilla`](./fixtures/vanilla/) | Baseline — direct DOM, no framework or build step.                                     |
+| [`react`](./fixtures/react/)     | Controlled input + synthetic events through React's virtual DOM (Rolldown JSX bundle). |
+| [`vue`](./fixtures/vue/)         | `v-model` controlled input + reactivity (Rolldown SFC bundle via `@vue/compiler-sfc`). |
+| [`angular`](./fixtures/angular/) | Standalone component + zone.js change detection (Rolldown JIT bundle, no CLI/AOT).     |
 
 ## How to add a framework
 
@@ -41,7 +41,7 @@ The matrix is built to grow. To add a framework:
    and a renderer that implements the UI contract above (`#name` input, "Greet" button,
    `#status` line, `greeted <name>` console log).
 2. If the renderer needs a build step, author its entry and add one `BUNDLED` entry to
-   `build-fixtures.mjs` with any framework-specific esbuild overrides; the bundle goes to
+   `build-fixtures.mjs` with any framework-specific Rolldown overrides; the bundle goes to
    `fixtures/<name>/dist/` (gitignored). Buildless fixtures (like vanilla) skip this.
 3. Add a row to the `FIXTURES` list in `run-matrix.ts`.
 

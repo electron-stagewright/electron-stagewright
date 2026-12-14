@@ -982,7 +982,14 @@ export class CdpSession implements TransportSession {
         sessionId: this.id,
         attempts,
         ...(lastCause !== undefined
-          ? { cause: lastCause instanceof Error ? lastCause.message : String(lastCause) }
+          ? {
+              cause:
+                lastCause instanceof Error
+                  ? lastCause.message
+                  : typeof lastCause === 'string'
+                    ? lastCause
+                    : Object.prototype.toString.call(lastCause),
+            }
           : {}),
       },
     )

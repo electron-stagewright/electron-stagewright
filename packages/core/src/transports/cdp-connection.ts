@@ -402,18 +402,32 @@ export function buildEvalExpression(body: string, arg: unknown): string {
   return `(async (arg) => {\n${body}\n})(${safe})`
 }
 
+function unknownToText(value: unknown): string {
+  if (typeof value === 'string') return value
+  if (
+    typeof value === 'number' ||
+    typeof value === 'boolean' ||
+    typeof value === 'bigint' ||
+    typeof value === 'symbol'
+  ) {
+    return String(value)
+  }
+  if (value === null) return 'null'
+  if (value === undefined) return 'undefined'
+  try {
+    return JSON.stringify(value) ?? Object.prototype.toString.call(value)
+  } catch {
+    return Object.prototype.toString.call(value)
+  }
+}
+
 /** Render one console-argument RemoteObject to text. */
 export function remoteObjectToText(obj: {
   readonly value?: unknown
   readonly description?: string
 }): string {
   if (obj.value !== undefined) {
-    if (typeof obj.value === 'string') return obj.value
-    try {
-      return JSON.stringify(obj.value) ?? String(obj.value)
-    } catch {
-      return String(obj.value)
-    }
+    return unknownToText(obj.value)
   }
   return obj.description ?? ''
 }

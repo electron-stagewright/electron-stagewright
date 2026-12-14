@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vite-plus/test'
 import { z } from 'zod'
 
 import { makeError, makeSuccess } from '../src/errors/envelope.js'
@@ -431,6 +431,7 @@ describe('dispatch completion owns its evidence and wire result', () => {
     expect(records[0]?.result).toEqual(result)
   })
   it.each([
+    // oxlint-disable-next-line no-useless-escape -- intentionally testing a non-Unicode escape
     ['a non-Unicode escape', /^[a-z\_]+$/, 'snake_case'],
     ['a regex flag', /^[a-z]+$/i, 'MixedCase'],
   ] as const)(

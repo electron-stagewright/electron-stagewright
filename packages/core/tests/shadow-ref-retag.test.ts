@@ -1,5 +1,5 @@
 import { JSDOM } from 'jsdom'
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it, vi } from 'vite-plus/test'
 
 import { walkAccessibilityTree } from '../src/snapshot/index.js'
 import { buildRetagBody } from '../src/tools/snapshot/inject.js'

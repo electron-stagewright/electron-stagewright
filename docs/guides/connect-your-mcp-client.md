@@ -281,12 +281,17 @@ server:
 command = "npx"
 args = [
   "-y",
-  "--prefix", "~/",
-  "--package", "@electron-stagewright/core@0.11.0",
-  "--package", "playwright@1.66.0",
-  "--package", "electron@45.7.0",
+  "--prefix",
+  "~/",
+  "--package",
+  "@electron-stagewright/core@0.11.0",
+  "--package",
+  "playwright@1.66.0",
+  "--package",
+  "electron@45.7.0",
   "electron-stagewright",
-  "--tool-profile", "essential",
+  "--tool-profile",
+  "essential",
 ]
 startup_timeout_sec = 30
 env_vars = ["DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY"]

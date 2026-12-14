@@ -343,7 +343,7 @@ the registry:
 - **`RENDERER_NAVIGATED`** — `http: 409`, `retryable: true`, hint: the renderer navigated or
   reloaded during the call and its result was lost; wait for the new page before the next call.
   `classifyEvalError` matches the transport's own message prefix (`page.evaluate: Execution
-context was destroyed`, `CDP Runtime.evaluate failed: Inspected target navigated or closed`), so
+  context was destroyed`, `CDP Runtime.evaluate failed: Inspected target navigated or closed`), so
   an error the evaluated code throws with the same words stays `EVAL_RUNTIME_ERROR`. The eval tools
   attach `next_actions` pointing at `electron_wait_for_selector`.
 

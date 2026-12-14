@@ -38,7 +38,7 @@ const server = await createServer({
 The loader namespaces each tool under the plugin name `network`:
 
 - **`network_capture_start`** `{ urls, methods?, captureBodies?, maxBodyBytes?, bodyContentTypes?,
-sessionId? }` — start recording the renderer requests whose URL contains any entry in `urls` (an
+  sessionId? }` — start recording the renderer requests whose URL contains any entry in `urls` (an
   explicit allowlist — only matching requests are captured; there is no capture-everything).
   Optionally restrict to `methods` (case-insensitive). By default captures metadata + headers only;
   set `captureBodies: true` to also capture request/response bodies (decoded text, capped by
@@ -48,7 +48,7 @@ sessionId? }` — start recording the renderer requests whose URL contains any e
   `{ capturing, urls, methods? }`.
 - **`network_captured`** `{ clear?, sessionId? }` — return the events captured so far. Each event is
   `{ method, url, resourceType?, status?, ok?, requestHeaders?, requestBody?, responseHeaders?,
-responseBody?, failure?, durationMs?, timestamp, windowId? }` (plus `requestBodyBytes?` /
+  responseBody?, failure?, durationMs?, timestamp, windowId? }` (plus `requestBodyBytes?` /
   `requestBodyTruncated?` / `responseBodyBytes?` / `responseBodyTruncated?` when bodies are captured);
   configured redact headers are stripped (and body content when `redactBodies` is on). `clear:true`
   flushes the buffer after reading. Returns `{ count, events, overflowed }` (`overflowed` is how many
@@ -56,7 +56,7 @@ responseBody?, failure?, durationMs?, timestamp, windowId? }` (plus `requestBody
 - **`network_capture_stop`** `{ sessionId? }` — stop the capture and clear its buffer. Returns
   `{ stopped, events }`.
 - **`network_stub`** `{ urls, methods?, status?, headers?, contentType?, body?, abort?, times?,
-delayMs?, sessionId? }` — intercept the requests matching `urls` and either FULFILL them with a
+  delayMs?, sessionId? }` — intercept the requests matching `urls` and either FULFILL them with a
   canned response (status 100-599, headers/contentType/body, default 200) or ABORT them (`abort`, a
   Playwright-compatible simulated network-failure reason such as `failed` — mutually exclusive with
   the fulfill fields). `times` expires the stub after N uses; `delayMs` simulates a slow endpoint.

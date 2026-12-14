@@ -8,7 +8,7 @@
  */
 
 import { JSDOM } from 'jsdom'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it } from 'vite-plus/test'
 
 import { CDPTransport, type FetchJson } from '../src/transports/cdp.js'
 import { parseKeyChord, SELECT_OPTION_BODY } from '../src/transports/cdp-interaction.js'
@@ -37,7 +37,7 @@ function setup(point: PointOverrides = {}, platform: NodeJS.Platform = 'linux') 
   // Route Runtime.evaluate by body content: point resolution, focus, fill,
   // select, checked-state, and viewport-centre each return their fixture.
   server.respond('Runtime.evaluate', (params) => {
-    const expr = String(params?.['expression'] ?? '')
+    const expr = typeof params?.['expression'] === 'string' ? params['expression'] : ''
     if (expr.includes('scrollIntoView({ block')) {
       return {
         result: {
@@ -198,7 +198,7 @@ describe('CDP pointer interaction', () => {
     // The eval expression embeds the selector arg, so point resolution can be
     // routed per target: the source resolves, the drop target does not.
     server.respond('Runtime.evaluate', (params) => {
-      const expr = String(params?.['expression'] ?? '')
+      const expr = typeof params?.['expression'] === 'string' ? params['expression'] : ''
       if (expr.includes('#gone')) return { result: { value: { status: 'no-match' } } }
       return {
         result: { value: { status: 'ok', x: 100, y: 40, visible: true, disabled: false } },

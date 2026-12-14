@@ -23,7 +23,7 @@ function closeServer() {
   server.close()
 }
 
-app.whenReady().then(async () => {
+void app.whenReady().then(async () => {
   fixtureServer = createServer((request, response) => {
     const port = fixtureServer.address().port
     const host = request.headers.host ?? `127.0.0.1:${port}`

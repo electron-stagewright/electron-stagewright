@@ -2,7 +2,7 @@ import { mkdtemp, mkdir, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it, vi } from 'vite-plus/test'
 
 import { SourceUnavailableError, unavailableReason } from '../src/errors.js'
 import { requestJson } from '../src/http.js'
@@ -89,7 +89,7 @@ describe('npm adoption source', () => {
     const window = completeDateWindow(GENERATED_AT, 30)
     const requested: string[] = []
     const fetchImpl = vi.fn(async (input: string | URL | Request) => {
-      const url = String(input)
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
       requested.push(url)
       const encodedPackage = url.split('/').at(-1)
       const packageName = decodeURIComponent(encodedPackage ?? '')

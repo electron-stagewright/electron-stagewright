@@ -3,8 +3,7 @@
  * registered code, so adding a code to a tool without registering it fails CI
  * in the same change.
  *
- * Implemented as a TypeScript AST traversal (`ts.createSourceFile` + a syntax
- * walk — no type checker, no `eval()`), which the regex v1 could not do:
+ * Implemented as an AST traversal (`parseSync` from `vite-plus` / Oxc — no type checker, no `eval()`), which the regex v1 could not do:
  *
  * - **Comments and prose are invisible** — a docstring mentioning `code: 'X'`
  *   can never false-positive, so no file needs to be excluded for its comments.
@@ -24,8 +23,8 @@ import { promises as fs } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import path from 'node:path'
 
-import { describe, expect, it } from 'vitest'
-import ts from 'typescript'
+import { parseSync } from 'vite-plus'
+import { describe, expect, it } from 'vite-plus/test'
 
 import { ERROR_CODES, type ErrorCode, isErrorCode } from '../src/errors/registry.js'
 
@@ -85,71 +84,120 @@ export interface SourceCodeRefs {
   readonly declaredPluginKeys: ReadonlySet<string>
 }
 
-/** The callee identifier text of a call expression, or null. */
-function calleeName(node: ts.CallExpression | ts.NewExpression): string | null {
-  const expr = node.expression
-  if (ts.isIdentifier(expr)) return expr.text
-  if (ts.isPropertyAccessExpression(expr)) return expr.name.text
+interface EstreeNode {
+  type: string
+  [key: string]: unknown
+}
+
+function isEstreeNode(value: unknown): value is EstreeNode {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    typeof (value as { type?: unknown }).type === 'string'
+  )
+}
+
+function stringLiteralValue(node: unknown): string | null {
+  if (!isEstreeNode(node)) return null
+  if (
+    node.type === 'TSAsExpression' ||
+    node.type === 'TSSatisfiesExpression' ||
+    node.type === 'ParenthesizedExpression'
+  ) {
+    return stringLiteralValue(node['expression'])
+  }
+  if (node.type !== 'Literal') return null
+  return typeof node['value'] === 'string' ? node['value'] : null
+}
+
+function propertyKeyName(node: unknown): string | null {
+  if (!isEstreeNode(node)) return null
+  if (node.type === 'Identifier' && typeof node['name'] === 'string') return node['name']
+  return stringLiteralValue(node)
+}
+
+/** The callee identifier text of a call/new expression, or null. */
+function calleeName(node: EstreeNode): string | null {
+  const callee = node['callee']
+  if (!isEstreeNode(callee)) return null
+  if (callee.type === 'Identifier' && typeof callee['name'] === 'string') return callee['name']
+  if (
+    callee.type === 'MemberExpression' &&
+    callee['computed'] === false &&
+    isEstreeNode(callee['property']) &&
+    callee['property'].type === 'Identifier' &&
+    typeof callee['property']['name'] === 'string'
+  ) {
+    return callee['property']['name']
+  }
   return null
 }
 
 /** Walk one source file's AST and extract every code reference/declaration. */
 function extractCodeReferences(source: string, fileName = 'scan.ts'): SourceCodeRefs {
-  const sourceFile = ts.createSourceFile(fileName, source, ts.ScriptTarget.Latest, true)
+  const { program } = parseSync(fileName, source)
+  const ast = program as unknown as EstreeNode
   const coreRefs = new Set<string>()
   const pluginRefs = new Set<string>()
   const declaredPluginKeys = new Set<string>()
 
-  const visit = (node: ts.Node): void => {
-    // code: 'X' in property-assignment position.
-    if (
-      ts.isPropertyAssignment(node) &&
-      (ts.isIdentifier(node.name) || ts.isStringLiteral(node.name)) &&
-      node.name.text === 'code' &&
-      ts.isStringLiteral(node.initializer) &&
-      CORE_CODE.test(node.initializer.text)
-    ) {
-      coreRefs.add(node.initializer.text)
-    }
-    // new StagewrightError('X', …)
-    if (ts.isNewExpression(node) && calleeName(node) === 'StagewrightError') {
-      const first = node.arguments?.[0]
-      if (first !== undefined && ts.isStringLiteral(first) && CORE_CODE.test(first.text)) {
-        coreRefs.add(first.text)
+  const visit = (node: EstreeNode): void => {
+    // code: 'X' in object property position.
+    if (node.type === 'Property' && node['computed'] === false && node['shorthand'] === false) {
+      const key = propertyKeyName(node['key'])
+      const val = stringLiteralValue(node['value'])
+      if (key === 'code' && val !== null && CORE_CODE.test(val)) {
+        coreRefs.add(val)
       }
-    }
-    if (ts.isCallExpression(node)) {
-      const name = calleeName(node)
-      const first = node.arguments[0]
-      // makeError('X', …)
-      if (name === 'makeError' && first !== undefined && ts.isStringLiteral(first)) {
-        if (CORE_CODE.test(first.text)) coreRefs.add(first.text)
-      }
-      // makePluginError('ns.KEY', …)
-      if (name === 'makePluginError' && first !== undefined && ts.isStringLiteral(first)) {
-        if (PLUGIN_CODE.test(first.text)) pluginRefs.add(first.text)
-      }
-    }
-    // errorCodes: { KEY: {…}, … } — a plugin manifest's declarations.
-    if (
-      ts.isPropertyAssignment(node) &&
-      (ts.isIdentifier(node.name) || ts.isStringLiteral(node.name)) &&
-      node.name.text === 'errorCodes' &&
-      ts.isObjectLiteralExpression(node.initializer)
-    ) {
-      for (const prop of node.initializer.properties) {
-        if (
-          ts.isPropertyAssignment(prop) &&
-          (ts.isIdentifier(prop.name) || ts.isStringLiteral(prop.name)) &&
-          CORE_CODE.test(prop.name.text)
-        ) {
-          declaredPluginKeys.add(prop.name.text)
+      // errorCodes: { KEY: {…}, … } — a plugin manifest's declarations.
+      if (
+        key === 'errorCodes' &&
+        isEstreeNode(node['value']) &&
+        node['value'].type === 'ObjectExpression' &&
+        Array.isArray(node['value']['properties'])
+      ) {
+        for (const prop of node['value']['properties']) {
+          if (isEstreeNode(prop) && prop.type === 'Property' && prop['computed'] === false) {
+            const propKey = propertyKeyName(prop['key'])
+            if (propKey !== null && CORE_CODE.test(propKey)) {
+              declaredPluginKeys.add(propKey)
+            }
+          }
         }
       }
     }
-    ts.forEachChild(node, visit)
+    // new StagewrightError('X', …)
+    if (node.type === 'NewExpression' && calleeName(node) === 'StagewrightError') {
+      const args = Array.isArray(node['arguments']) ? node['arguments'] : []
+      const first = stringLiteralValue(args[0])
+      if (first !== null && CORE_CODE.test(first)) {
+        coreRefs.add(first)
+      }
+    }
+    if (node.type === 'CallExpression') {
+      const name = calleeName(node)
+      const args = Array.isArray(node['arguments']) ? node['arguments'] : []
+      const first = stringLiteralValue(args[0])
+      // makeError('X', …)
+      if (name === 'makeError' && first !== null && CORE_CODE.test(first)) {
+        coreRefs.add(first)
+      }
+      // makePluginError('ns.KEY', …)
+      if (name === 'makePluginError' && first !== null && PLUGIN_CODE.test(first)) {
+        pluginRefs.add(first)
+      }
+    }
+    for (const value of Object.values(node)) {
+      if (Array.isArray(value)) {
+        for (const item of value) {
+          if (isEstreeNode(item)) visit(item)
+        }
+      } else if (isEstreeNode(value)) {
+        visit(value)
+      }
+    }
   }
-  visit(sourceFile)
+  visit(ast)
   return { coreRefs, pluginRefs, declaredPluginKeys }
 }
 
@@ -248,7 +296,4 @@ describe('errors-mirror — every referenced code is registered (AST scan)', () 
 
 // Type-level sanity: ErrorCode union narrows to the registry keys at compile time.
 // (No runtime assertion — if this file typechecks, the contract holds.)
-function _typeSmoke(code: ErrorCode): ErrorCode {
-  return code
-}
-void _typeSmoke
+export type _ErrorCodeSmoke = ErrorCode

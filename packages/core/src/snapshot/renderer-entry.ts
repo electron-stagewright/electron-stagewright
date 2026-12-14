@@ -4,7 +4,7 @@
  *
  * This module is NOT imported by the server at runtime. It is bundled into a
  * single self-contained IIFE (`dist/snapshot/injected-walker.js`, built by
- * `scripts/build-renderer-bundle.mjs` with esbuild) and that bundle string is
+ * `scripts/build-renderer-bundle.mjs` with Rolldown) and that bundle string is
  * injected into the Electron renderer by the snapshot / read tools via
  * `session.evaluate('renderer', …)`. The renderer cannot resolve ESM imports, so
  * the walker plus its helpers must be bundled — hand-serialising the functions

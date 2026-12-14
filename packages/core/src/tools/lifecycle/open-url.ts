@@ -42,6 +42,7 @@ const MAX_DEEP_LINK_URL_LENGTH = 8_192
 /** RFC 3986 URL scheme syntax. */
 const SCHEME_PATTERN = /^[a-z][a-z0-9+.-]*$/
 /** ASCII C0/DEL, C1 controls, line/paragraph separators, and bidi override/isolate characters. */
+// oxlint-disable-next-line no-control-regex
 const CONTROL_CHAR_PATTERN = /[\u0000-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069]/
 
 /**

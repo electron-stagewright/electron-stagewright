@@ -1,7 +1,7 @@
 /** Unit tests for promoted replay specs: privacy-preserving promotion and explicit checkpoints. */
 
 import type { ToolResult } from '@electron-stagewright/core'
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it, vi } from 'vite-plus/test'
 
 import { promoteTrace, replaySpec, type ReplaySpec } from '../src/spec.js'
 import type { TraceCallRecord } from '../src/recorder.js'

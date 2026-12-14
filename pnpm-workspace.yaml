@@ -3,14 +3,19 @@ packages:
   - 'examples/*'
 
 # Force patched transitive versions while their direct parents remain on compatible ranges.
-# - hono: pulled in by @modelcontextprotocol/sdk, directly and through @hono/node-server.
+# - @hono/node-server, body-parser, cross-spawn, hono, ip-address, qs: pulled in by @modelcontextprotocol/sdk (and express).
+# - fast-uri: pulled in by ajv.
 # - undici: optional dependency of @electron/get (Electron's downloader); jsdom uses it in tests.
-# - vite: dependency and peer of vitest, so it only reaches the local test tooling.
 # Floors, not pins: later patches within the major stay allowed. Recheck the audit when updating.
 overrides:
-  hono: ^4.13.7
-  undici: ^7.29.1
-  vite: ^8.0.16
+  '@hono/node-server': ^2.1.6
+  body-parser: ^2.4.0
+  cross-spawn: ^7.1.1
+  fast-uri: ^3.1.9
+  hono: ^4.13.16
+  ip-address: ^10.7.4
+  qs: ^6.16.1
+  undici: ^7.30.1
 
 # Approve native postinstall builds for trusted packages. pnpm 11+ blocks all
 # postinstall scripts by default as a supply-chain safeguard; `allowBuilds` opts
@@ -20,8 +25,3 @@ overrides:
 allowBuilds:
   esbuild: true
   electron: true
-  # simple-git-hooks ships a postinstall that auto-installs git hooks. We do NOT run it
-  # (false) — the root `prepare` script installs the hooks explicitly, the pnpm-friendly
-  # path. Listing it here (even as false) acknowledges the skipped build so
-  # `pnpm install --frozen-lockfile` exits 0 in CI instead of erroring on an unapproved build.
-  simple-git-hooks: false

@@ -13,7 +13,7 @@ import type { Dirent } from 'node:fs'
 import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 
-import { format, resolveConfig } from 'prettier'
+import { format } from 'vite-plus/fmt'
 
 import { DEFAULT_ELECTRON_PIN, DEFAULT_PLAYWRIGHT_PIN } from '../src/init.js'
 import { NOOP_LOGGER } from '../src/server/logger.js'
@@ -775,9 +775,25 @@ export function validatePluginManifest(
   return { ok: errors.length === 0, errors }
 }
 
-async function formatWithPrettier(absPath: string, content: string): Promise<string> {
-  const prettierConfig = await resolveConfig(absPath)
-  return format(content, { ...prettierConfig, filepath: absPath })
+const OXFMT_OPTIONS = {
+  semi: false,
+  singleQuote: true,
+  trailingComma: 'all',
+  printWidth: 100,
+  tabWidth: 2,
+  arrowParens: 'always',
+  bracketSpacing: true,
+  sortPackageJson: false,
+} as const
+
+async function formatGeneratedArtifact(absPath: string, content: string): Promise<string> {
+  const result = await format(absPath, content, OXFMT_OPTIONS)
+  if (result.errors.length > 0) {
+    throw new Error(
+      `Failed to format ${absPath}: ${result.errors.map((error) => error.message).join('; ')}`,
+    )
+  }
+  return result.code
 }
 
 /**
@@ -930,7 +946,7 @@ export async function renderAgentArtifacts(repoRoot: string): Promise<readonly R
   const artifacts: RenderedArtifact[] = [
     {
       relPath: GENERATED_DOCUMENTS_REL_PATH,
-      content: await formatWithPrettier(generatedDocsAbs, generatedDocsUnformatted),
+      content: await formatGeneratedArtifact(generatedDocsAbs, generatedDocsUnformatted),
     },
   ]
 
@@ -939,7 +955,7 @@ export async function renderAgentArtifacts(repoRoot: string): Promise<readonly R
     const section = extractMarkedSection(spec.source, guideText, spec.marker)
     const relPath = `skills/${spec.name}/SKILL.md`
     const absPath = path.join(repoRoot, relPath)
-    const formatted = await formatWithPrettier(absPath, renderSkillMarkdown(spec, section))
+    const formatted = await formatGeneratedArtifact(absPath, renderSkillMarkdown(spec, section))
     artifacts.push({ relPath, content: formatted })
   }
 
@@ -954,7 +970,10 @@ export async function renderAgentArtifacts(repoRoot: string): Promise<readonly R
   const manifestAbs = path.join(repoRoot, PLUGIN_MANIFEST_REL_PATH)
   artifacts.push({
     relPath: PLUGIN_MANIFEST_REL_PATH,
-    content: await formatWithPrettier(manifestAbs, `${JSON.stringify(manifestObj, null, 2)}\n`),
+    content: await formatGeneratedArtifact(
+      manifestAbs,
+      `${JSON.stringify(manifestObj, null, 2)}\n`,
+    ),
   })
 
   return artifacts

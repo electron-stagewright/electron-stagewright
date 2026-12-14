@@ -5,7 +5,7 @@
  */
 
 import type { ToolResult } from '@electron-stagewright/core'
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it, vi } from 'vite-plus/test'
 
 import type { TraceCallRecord } from '../src/recorder.js'
 import {

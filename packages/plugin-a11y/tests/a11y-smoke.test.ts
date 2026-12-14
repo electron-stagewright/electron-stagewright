@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url'
 
 import { createServer, NOOP_LOGGER } from '@electron-stagewright/core'
 import { waitForTestSurfaces } from '@electron-stagewright/testkit'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it } from 'vite-plus/test'
 
 import a11yPlugin from '../src/index.js'
 

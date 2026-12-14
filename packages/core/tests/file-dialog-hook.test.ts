@@ -4,7 +4,7 @@
  * cancels on an empty queue or a kind mismatch, and records what the app asked.
  */
 
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it } from 'vite-plus/test'
 
 import {
   ARM_FILE_DIALOGS_BODY,

@@ -16,7 +16,7 @@
 
 import { existsSync } from 'node:fs'
 
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vite-plus/test'
 
 import { StagewrightError } from '../src/errors/registry.js'
 import {

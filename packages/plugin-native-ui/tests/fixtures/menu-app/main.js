@@ -91,7 +91,7 @@ ipcMain.handle('fixture:save-file', (_event, content) => {
   return target
 })
 
-app.whenReady().then(() => {
+void app.whenReady().then(() => {
   // A startup notification fires at t=0 — before any agent could arm capture. Launch-time instrumentation
   // (instrumentNative) must catch it; the smoke asserts it comes back tagged beforeArm.
   new Notification({

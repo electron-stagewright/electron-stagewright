@@ -6,7 +6,7 @@
 
 import { EventEmitter } from 'node:events'
 
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it } from 'vite-plus/test'
 
 import { RENDERER_RESIZE_BODY, RESIZE_BY_ID_BODY } from '../src/transports/window-size.js'
 import type { WindowSizeResult } from '../src/transports/index.js'

@@ -8,7 +8,7 @@
  */
 
 import { JSDOM } from 'jsdom'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it } from 'vite-plus/test'
 
 import { computeAccessibleName } from '../src/snapshot/index.js'
 import { ACCESSIBLE_TEXT_FN } from '../src/tools/accessible-text.js'

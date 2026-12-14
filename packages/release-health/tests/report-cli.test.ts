@@ -2,7 +2,7 @@ import { mkdtemp, mkdir, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it, vi } from 'vite-plus/test'
 
 import { parseCliArguments, repositoryFromManifest, runCli } from '../src/cli.js'
 import { generateReleaseHealthReport } from '../src/report.js'
@@ -26,7 +26,8 @@ describe('release-health report orchestration', () => {
     const root = await workspaceRoot()
     const npmWindow = completeDateWindow(GENERATED_AT, 30)
     const fetchImpl = vi.fn(async (input: string | URL | Request) => {
-      expect(String(input)).toContain('api.npmjs.org')
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+      expect(url).toContain('api.npmjs.org')
       return new Response(
         JSON.stringify({
           package: '@electron-stagewright/core',
@@ -67,7 +68,8 @@ describe('release-health report orchestration', () => {
     const npmWindow = completeDateWindow(GENERATED_AT, 30)
     const fetchImpl = vi.fn(
       async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
-        const url = String(input)
+        const url =
+          typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
         if (url.includes('api.npmjs.org')) {
           return new Response(
             JSON.stringify({
@@ -81,7 +83,9 @@ describe('release-health report orchestration', () => {
         if (url.includes('/traffic/clones')) {
           return new Response('', { status: 403 })
         }
-        const request = JSON.parse(String(init?.body)) as { query: string }
+        const request = JSON.parse(typeof init?.body === 'string' ? init.body : '{}') as {
+          query: string
+        }
         if (request.query.includes('ReleaseHealthIssues')) {
           return new Response(
             JSON.stringify({

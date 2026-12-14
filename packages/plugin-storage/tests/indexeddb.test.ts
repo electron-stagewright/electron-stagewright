@@ -8,7 +8,7 @@
  */
 
 import { IDBFactory, IDBKeyRange } from 'fake-indexeddb'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it } from 'vite-plus/test'
 
 import { INDEXEDDB_BODY, type IdbRequest, type IdbResult } from '../src/indexeddb.js'
 

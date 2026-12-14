@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it } from 'vite-plus/test'
 
 import { applyPlaywrightVersionCheck, isVersionAtLeast, runDoctorChecks } from '../src/doctor.js'
 import { NPX_PREFIX_REMEDY } from '../src/runtime/default-electron.js'

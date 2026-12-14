@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 
 import type { DispatchRecord, ToolResult } from '@electron-stagewright/core'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it } from 'vite-plus/test'
 
 import {
   LEGACY_TRACE_FORMAT_VERSION,

@@ -3,7 +3,7 @@
  * teardown, and the empty-id guard.
  */
 
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it, vi } from 'vite-plus/test'
 
 import { StagewrightError } from '../src/errors/registry.js'
 import type { Logger } from '../src/server/logger.js'

@@ -4,7 +4,7 @@
  * and session-id correlation through AsyncLocalStorage.
  */
 
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it } from 'vite-plus/test'
 import { z } from 'zod'
 
 import { type ErrorResponse, type SuccessResponse, makeSuccess } from '../src/errors/envelope.js'
@@ -234,7 +234,9 @@ describe('Dispatcher dispatch', () => {
       to: 2,
       xpath: '//div',
     })) as ErrorResponse
-    const issue = (noFalsePositive.details?.['issues'] as Array<{ suggestions?: unknown }>)[0]
+    const issue = (
+      noFalsePositive.details?.['issues'] as Array<{ suggestions?: unknown }> | undefined
+    )?.[0]
     expect(issue?.suggestions).toBeUndefined()
   })
 
@@ -255,8 +257,10 @@ describe('Dispatcher dispatch', () => {
     expect(res.code).toBe('BAD_ARGUMENT')
     expect(res.error).toContain('+11 more')
     const issue = (
-      res.details?.['issues'] as Array<{ keys: string[]; truncated_keys_count?: number }>
-    )[0]
+      res.details?.['issues'] as
+        | Array<{ keys: string[]; truncated_keys_count?: number }>
+        | undefined
+    )?.[0]
     expect(issue?.keys).toHaveLength(20)
     expect(issue?.keys[0]?.length).toBeLessThanOrEqual(65)
     expect(issue?.truncated_keys_count).toBe(11)
@@ -405,7 +409,7 @@ describe('Dispatcher manifest', () => {
     const manifest = d.listManifest()
     expect(manifest).toHaveLength(1)
     expect(manifest[0]).toMatchObject({ name: 'test_echo', operationType: 'query' })
-    expect((manifest[0]?.inputJsonSchema as { type?: string }).type).toBe('object')
+    expect((manifest[0]?.inputJsonSchema as { type?: string } | undefined)?.type).toBe('object')
   })
 })
 

@@ -11,7 +11,7 @@
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it, vi } from 'vite-plus/test'
 import { z } from 'zod'
 
 import {
@@ -74,7 +74,7 @@ describe('createIsolatedPlugin (ADR-033)', () => {
         greet: (args) => ({
           ok: true,
           data: {
-            greeting: `hello ${String(args['name'] ?? 'world')}`,
+            greeting: `hello ${typeof args['name'] === 'string' ? args['name'] : 'world'}`,
             // Reserved envelope keys must be stripped before makeSuccess.
             ok: false,
             _meta: { forged: true },

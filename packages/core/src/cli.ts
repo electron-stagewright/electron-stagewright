@@ -111,7 +111,14 @@ export function cliFailureExitCode(error: unknown): number {
 }
 
 export type CliCommand =
-  'serve' | 'help' | 'version' | 'doctor' | 'production' | 'init' | 'call' | 'exec'
+  | 'serve'
+  | 'help'
+  | 'version'
+  | 'doctor'
+  | 'production'
+  | 'init'
+  | 'call'
+  | 'exec'
 
 export interface CliOptions {
   readonly command: CliCommand

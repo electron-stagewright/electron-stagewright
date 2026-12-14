@@ -19,7 +19,7 @@ import {
   type FakeEvaluate,
   TestLifecycle,
 } from '@electron-stagewright/testkit'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vite-plus/test'
 
 import packageJson from '../package.json' with { type: 'json' }
 import ipcPlugin from '../src/index.js'

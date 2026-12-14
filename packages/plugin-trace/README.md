@@ -48,7 +48,7 @@ The loader namespaces each tool under the plugin name `trace`:
   final path, and return `{ path, records, total_estimated_tokens, overflowed, budget? }`.
 - **`trace_status`** `{ path?, includeTokens? }` — report recording status, path, record count,
   overflow flag, and live/artifact `budget` (`{ budget_tokens, spent, remaining, over_budget,
-near_budget, warn_threshold }`). Pass `includeTokens: true` (or `path` for an existing artifact)
+  near_budget, warn_threshold }`). Pass `includeTokens: true` (or `path` for an existing artifact)
   to include `total_estimated_tokens`, `calls`, `by_tool`, and `largest` directly in the response.
 - **`trace_replay`** `{ path, dryRun?, stopOnError?, include?, exclude?, maxCalls? }` — replay a
   written artifact by re-dispatching its calls, remap recorded session ids to the fresh replayed

@@ -49,7 +49,7 @@
   },
   "dependencies": {
     "@electron-stagewright/core": "workspace:*",
-    "zod": "^4.4.3"
+    "zod": "^4.6.6"
   },
   "devDependencies": {
     "@electron-stagewright/testkit": "workspace:*"

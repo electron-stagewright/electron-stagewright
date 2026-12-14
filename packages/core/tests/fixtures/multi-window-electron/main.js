@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url'
 
 const fixtureDir = dirname(fileURLToPath(import.meta.url))
 
-app.whenReady().then(async () => {
+void app.whenReady().then(async () => {
   const main = new BrowserWindow({
     width: 480,
     height: 320,

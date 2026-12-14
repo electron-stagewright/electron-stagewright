@@ -4,7 +4,7 @@
  * caller must be rejected at the transport boundary too.
  */
 
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it } from 'vite-plus/test'
 
 import {
   assertLoopbackAttachTarget,

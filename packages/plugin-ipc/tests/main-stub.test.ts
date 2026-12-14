@@ -15,7 +15,7 @@ import {
   TestLifecycle,
   fullCapabilities,
 } from '@electron-stagewright/testkit'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it } from 'vite-plus/test'
 
 import {
   ARM_FILE_DIALOGS_BODY,

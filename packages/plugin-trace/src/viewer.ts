@@ -45,10 +45,11 @@ export function escapeHtml(value: string): string {
  * `JSON.parse`, so they are acyclic; the try/catch and the `undefined` guard are defensive only. */
 function formatValue(value: unknown): string {
   if (value === undefined) return 'undefined'
+  if (typeof value === 'bigint' || typeof value === 'symbol') return String(value)
   try {
-    return JSON.stringify(value, null, 2) ?? String(value)
+    return JSON.stringify(value, null, 2) ?? Object.prototype.toString.call(value)
   } catch {
-    return String(value)
+    return Object.prototype.toString.call(value)
   }
 }
 

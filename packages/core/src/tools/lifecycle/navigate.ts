@@ -41,7 +41,8 @@ const PROTOCOL_RELATIVE = /^[/\\]{2}/
 
 /** Outcome of resolving and validating a `goto` destination against the current window URL. */
 export type ResolvedNavigationTarget =
-  { readonly ok: true; readonly url: string } | { readonly ok: false; readonly message: string }
+  | { readonly ok: true; readonly url: string }
+  | { readonly ok: false; readonly message: string }
 
 function parseUrl(raw: string): URL | undefined {
   if (raw === '' || HAS_ASCII_CONTROL.test(raw) || raw !== raw.trim()) return undefined

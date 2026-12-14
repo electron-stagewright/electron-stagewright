@@ -33,7 +33,7 @@ app.on('second-instance', (_event, argv) => {
   if (url) reportDeepLink(url)
 })
 
-app.whenReady().then(() => {
+void app.whenReady().then(() => {
   mainWin = new BrowserWindow({
     width: 400,
     height: 300,

@@ -46,6 +46,7 @@ session-traces/
 .cache/
 .tmp/
 .turbo/
+.vite-hooks/_
 
 # Untracked local workspace notes and private docs.
 # Exceptions: docs/adr/ (the public Architecture Decision Records),

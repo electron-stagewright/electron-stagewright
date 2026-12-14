@@ -5,7 +5,7 @@
  * the observed baseline metrics the default spec was derived from.
  */
 
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it } from 'vite-plus/test'
 
 import type { ScenarioResult } from '../src/harness.js'
 import {

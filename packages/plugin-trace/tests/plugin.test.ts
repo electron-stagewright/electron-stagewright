@@ -12,7 +12,7 @@ import path from 'node:path'
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js'
 import { createServer, defineTool, makeSuccess } from '@electron-stagewright/core'
 import { connectMcpTestClient } from '@electron-stagewright/testkit'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it } from 'vite-plus/test'
 import { z } from 'zod'
 
 import packageJson from '../package.json' with { type: 'json' }

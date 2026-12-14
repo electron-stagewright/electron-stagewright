@@ -50,17 +50,17 @@ const FIXTURES: ReadonlyArray<FrameworkFixture> = [
   {
     name: 'react',
     main: path.join(HERE, 'fixtures/react/main.js'),
-    notes: 'controlled input + synthetic events, esbuild JSX bundle',
+    notes: 'controlled input + synthetic events, Rolldown JSX bundle',
   },
   {
     name: 'vue',
     main: path.join(HERE, 'fixtures/vue/main.js'),
-    notes: 'v-model controlled input + reactivity, esbuild SFC bundle',
+    notes: 'v-model controlled input + reactivity, Rolldown SFC bundle',
   },
   {
     name: 'angular',
     main: path.join(HERE, 'fixtures/angular/main.js'),
-    notes: 'standalone component + zone.js change detection, esbuild JIT bundle',
+    notes: 'standalone component + zone.js change detection, Rolldown JIT bundle',
   },
 ]
 

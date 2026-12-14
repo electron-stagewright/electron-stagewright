@@ -7,7 +7,7 @@
 import { type ChildProcess } from 'node:child_process'
 import { EventEmitter } from 'node:events'
 
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it, vi } from 'vite-plus/test'
 
 import { ERROR_CODES } from '../src/errors/registry.js'
 import { CDPTransport, type FetchJson } from '../src/transports/cdp.js'

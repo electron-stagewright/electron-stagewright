@@ -8,7 +8,7 @@
  * that gates main-process plugin instrumentation, and the main-eval startup warning.
  */
 
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it } from 'vite-plus/test'
 
 import { parseAllowEval } from '../src/cli.js'
 import type { ErrorResponse } from '../src/errors/envelope.js'

@@ -13,7 +13,7 @@
 import { type ChildProcess, type SpawnOptions } from 'node:child_process'
 import { EventEmitter } from 'node:events'
 
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it, vi } from 'vite-plus/test'
 
 import { CDPTransport, type FetchJson } from '../src/transports/cdp.js'
 import { asCreatedWindowTarget, pageWebSocketUrl } from '../src/transports/cdp-helpers.js'
@@ -168,7 +168,7 @@ describe('CDPTransport.attach', () => {
       },
     })
     await expect(failing.attach({ port: 1 })).rejects.toMatchObject({ code: 'CDP_DISCONNECTED' })
-    void transport
+    expect(transport).toBeDefined()
   })
 })
 

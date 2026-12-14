@@ -27,7 +27,14 @@ export const DEFAULT_RETIRE_WAIT_MS = 5_000
 const RETIRE_ESCALATION_BUFFER_MS = 1_000
 
 export type HostState =
-  'idle' | 'starting' | 'running' | 'restarting' | 'stopping' | 'paused' | 'fatal' | 'closed'
+  | 'idle'
+  | 'starting'
+  | 'running'
+  | 'restarting'
+  | 'stopping'
+  | 'paused'
+  | 'fatal'
+  | 'closed'
 
 /**
  * Why a host ended:
@@ -38,7 +45,11 @@ export type HostState =
  * - `start-failed`: a restart whose start failed.
  */
 export type HostExitReason =
-  'out-of-memory' | 'uncaught' | 'runtime-fatal' | 'exit' | 'start-failed'
+  | 'out-of-memory'
+  | 'uncaught'
+  | 'runtime-fatal'
+  | 'exit'
+  | 'start-failed'
 
 /** What the supervisor knows about a host that exited without being asked to. */
 export interface HostExit {
@@ -61,7 +72,10 @@ export interface HostExit {
  * - `restart`: start a new host now, after `delayMs`.
  */
 export type ExitDecision =
-  'fatal' | 'on-demand' | 'restart' | { readonly action: 'restart'; readonly delayMs: number }
+  | 'fatal'
+  | 'on-demand'
+  | 'restart'
+  | { readonly action: 'restart'; readonly delayMs: number }
 
 export interface CallOptions {
   readonly signal?: AbortSignal

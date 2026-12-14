@@ -6,7 +6,7 @@
  * `ctx.addDispatchObserver` (the seam the trace plugin uses).
  */
 
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it } from 'vite-plus/test'
 import { z } from 'zod'
 
 import { makeError, makeSuccess } from '../src/errors/envelope.js'

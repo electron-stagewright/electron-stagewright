@@ -287,7 +287,8 @@ export async function startNativeNotificationCapture(
         }
       }
       const state = g[key] as
-        { needle?: unknown; active?: boolean; nextSeq?: number; armedSeq?: number } | undefined
+        | { needle?: unknown; active?: boolean; nextSeq?: number; armedSeq?: number }
+        | undefined
       if (state !== undefined) {
         state.needle = typeof arg?.titleContains === 'string' ? arg.titleContains : undefined
         state.active = true
@@ -305,7 +306,8 @@ export async function readCapturedNotifications(
     (_electron, payload) => {
       const key = (payload?.arg as { key?: string } | undefined)?.key ?? ''
       const state = (globalThis as unknown as Record<string, unknown>)[key] as
-        { buffer?: unknown; needle?: unknown; armedSeq?: unknown } | undefined
+        | { buffer?: unknown; needle?: unknown; armedSeq?: unknown }
+        | undefined
       const buffer = state?.buffer
       if (!Array.isArray(buffer)) return []
       // The hook records UNFILTERED; apply `titleContains` here so pre-arm (t=0) and post-arm records
@@ -349,7 +351,8 @@ export async function stopNativeNotificationCapture(app: PWElectronApp): Promise
       const key = (payload?.arg as { key?: string } | undefined)?.key ?? ''
       const g = globalThis as unknown as Record<string, unknown>
       const state = g[key] as
-        { origShow?: unknown; patchedShow?: unknown; active?: boolean } | undefined
+        | { origShow?: unknown; patchedShow?: unknown; active?: boolean }
+        | undefined
       if (state === undefined) return
       state.active = false
       // Restore the original show only when it is still OUR patch (never clobber a later app patch
@@ -411,7 +414,8 @@ export async function invokeNativeTrayEvent(
       const registry = (globalThis as unknown as Record<string, unknown>)[key]
       if (!Array.isArray(registry)) return { emitted: false, reason: 'not_found' }
       const entry = registry.find((e) => (e as { rec?: { id?: unknown } }).rec?.id === targetId) as
-        { inst?: unknown; rec?: unknown } | undefined
+        | { inst?: unknown; rec?: unknown }
+        | undefined
       if (entry === undefined || entry.inst === null || typeof entry.inst !== 'object') {
         return { emitted: false, reason: 'not_found' }
       }

@@ -2,7 +2,7 @@
  * Unit coverage for request-scoped MCP progress validation and elapsed-heartbeat orchestration.
  */
 
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vite-plus/test'
 
 import { NOOP_LOGGER, type Logger } from '../src/server/logger.js'
 import {

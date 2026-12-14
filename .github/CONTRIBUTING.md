@@ -64,8 +64,8 @@ First-party plugin packages live under `packages/plugin-*/` and publish as `@ele
 
 - TypeScript strict mode (see `tsconfig.base.json`).
 - ESM only — no CommonJS.
-- Prettier-formatted (run `pnpm format`).
-- ESLint with `@typescript-eslint`.
+- Oxfmt-formatted via Vite+ (run `pnpm format`).
+- Oxlint with type-aware rules via Vite+ (run `pnpm lint`).
 
 ## Public-repo content policy — no internal-planning references
 

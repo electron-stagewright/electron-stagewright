@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vite-plus/test'
 
 const capture = vi.hoisted(() => ({ options: undefined as Record<string, unknown> | undefined }))
 vi.mock('@modelcontextprotocol/sdk/client/stdio.js', () => ({

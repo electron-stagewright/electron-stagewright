@@ -13,7 +13,7 @@ import {
   type FakeSessionOptions,
 } from '@electron-stagewright/testkit'
 import { PNG } from 'pngjs'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it } from 'vite-plus/test'
 
 import packageJson from '../package.json' with { type: 'json' }
 import visualPlugin from '../src/index.js'

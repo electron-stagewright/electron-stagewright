@@ -17,7 +17,7 @@ const httpServer = createServer((_req, res) => {
   res.end(html)
 })
 
-app.whenReady().then(() => {
+void app.whenReady().then(() => {
   httpServer.listen(0, '127.0.0.1', () => {
     const address = httpServer.address()
     const port = typeof address === 'object' && address !== null ? address.port : 0

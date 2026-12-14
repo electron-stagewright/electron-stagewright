@@ -4,7 +4,7 @@
  * electron_console_logs) while NOT rejecting the ordinary patterns an agent legitimately uses.
  */
 
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it } from 'vite-plus/test'
 
 import { MAX_USER_REGEX_LENGTH, describeRegexSafety } from '../src/tools/regex-safety.js'
 
