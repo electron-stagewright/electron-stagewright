@@ -111,33 +111,57 @@ export function describeElectronLaunchFuses(
 
 const inspectionCache = new Map<string, Promise<ElectronFuseInspection | undefined>>()
 const MAX_CACHED_INSPECTIONS = 64
+const MAX_FUSE_FILE_BYTES = 1024 * 1024 * 1024 // 1 GiB upper bound (universal Electron frameworks are <500 MiB)
+
+function isMissingSentinelError(error: unknown): boolean {
+  return (
+    error instanceof Error &&
+    !('code' in error) &&
+    error.message.includes('Could not find sentinel')
+  )
+}
 
 /**
  * Inspect all V1 fuses of an Electron binary or macOS app path once per server process.
  * Failures convert to `undefined` so missing/non-Electron sentinels never throw.
  */
-export function inspectElectronFuses(
+export async function inspectElectronFuses(
   executablePath: string,
 ): Promise<ElectronFuseInspection | undefined> {
-  const fuseFilePath = pathToFuseFile(executablePath)
-  return stat(fuseFilePath)
-    .then((metadata) => {
-      // Fuses live in the Electron framework on macOS rather than the small app executable.
-      // Keying by that actual file's identity avoids stale results after an in-place rebuild.
-      const cacheKey = `${fuseFilePath}:${metadata.dev}:${metadata.ino}:${metadata.size}:${metadata.mtimeMs}`
-      const cached = inspectionCache.get(cacheKey)
-      if (cached !== undefined) return cached
-      const inspection = getCurrentFuseWire(executablePath)
-        .then(describeElectronFuses)
-        .catch(() => undefined)
-      if (inspectionCache.size >= MAX_CACHED_INSPECTIONS) {
-        const oldest = inspectionCache.keys().next().value as string | undefined
-        if (oldest !== undefined) inspectionCache.delete(oldest)
+  let fuseFilePath: string
+  let metadata
+  try {
+    fuseFilePath = pathToFuseFile(executablePath)
+    metadata = await stat(fuseFilePath)
+  } catch {
+    return undefined
+  }
+  if (!metadata.isFile() || metadata.size === 0 || metadata.size > MAX_FUSE_FILE_BYTES) {
+    return undefined
+  }
+
+  // Fuses live in the Electron framework on macOS rather than the small app executable.
+  // Keying by that actual file's identity avoids stale results after an in-place rebuild.
+  const cacheKey = `${fuseFilePath}:${metadata.dev}:${metadata.ino}:${metadata.size}:${metadata.mtimeMs}`
+  const cached = inspectionCache.get(cacheKey)
+  if (cached !== undefined) return cached
+
+  const inspection = getCurrentFuseWire(executablePath)
+    .then(describeElectronFuses)
+    .catch((error: unknown) => {
+      // Do not pin transient I/O errors (e.g. EBUSY, EMFILE, EACCES) in the process cache.
+      if (!isMissingSentinelError(error) && inspectionCache.get(cacheKey) === inspection) {
+        inspectionCache.delete(cacheKey)
       }
-      inspectionCache.set(cacheKey, inspection)
-      return inspection
+      return undefined
     })
-    .catch(() => undefined)
+
+  if (inspectionCache.size >= MAX_CACHED_INSPECTIONS) {
+    const oldest = inspectionCache.keys().next().value
+    if (oldest !== undefined) inspectionCache.delete(oldest)
+  }
+  inspectionCache.set(cacheKey, inspection)
+  return inspection
 }
 
 /**

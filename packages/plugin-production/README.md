@@ -212,8 +212,9 @@ Three `unknown` / `warn` semantics worth knowing:
   `EnableNodeOptionsEnvironmentVariable`, `GrantFileProtocolExtraPrivileges`) return `fail`. When
   dangerous fuses are disabled but hardening fuses (`EnableCookieEncryption`,
   `EnableEmbeddedAsarIntegrityValidation`, `OnlyLoadAppFromAsar`) are disabled, the check returns
-  `warn` with per-fuse `next_actions`. Installer/archive formats (`.msi`, `.AppImage`) or binaries
-  without an Electron fuse sentinel return `unknown`. Use `--checks` to select or omit this check
+  `warn` with per-fuse `next_actions`. Installer/archive formats (`.msi`, `.AppImage`, `.dmg`,
+  `.pkg`, `.zip`, etc.), binaries without an Electron fuse sentinel, or truncated/older wires where
+  security fuses cannot be verified return `unknown`. Use `--checks` to select or omit this check
   explicitly while adopting fuses incrementally.
 
 - **`updater-feed`** is `unknown` when no `Contents/Resources/app-update.yml` exists. If the app is

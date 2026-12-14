@@ -11,7 +11,12 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 
-import { createServer, type EvalPolicy, type ToolContext } from '@electron-stagewright/core'
+import {
+  StagewrightError,
+  createServer,
+  type EvalPolicy,
+  type ToolContext,
+} from '@electron-stagewright/core'
 import {
   FakeSession,
   FakeTransport,
@@ -458,7 +463,33 @@ describe('production_expect_secure_webpreferences (in-process)', () => {
     })
     expect(
       await server.dispatcher.dispatch('production_expect_secure_webpreferences', { sessionId }),
-    ).toMatchObject({ ok: false, code: 'production.NO_WINDOWS' })
+    ).toMatchObject({ ok: false, code: 'production.NO_WINDOWS', retryable: true })
+  })
+
+  it('returns non-retryable BAD_ARGUMENT when excludeWindowIds excludes every open window', async () => {
+    const { server, sessionId } = await openWithPayload(securePayload())
+    expect(
+      await server.dispatcher.dispatch('production_expect_secure_webpreferences', {
+        sessionId,
+        excludeWindowIds: [1],
+      }),
+    ).toMatchObject({
+      ok: false,
+      code: 'BAD_ARGUMENT',
+      retryable: false,
+      details: { checked_count: 0, excluded_count: 1 },
+    })
+  })
+
+  it('preserves structured StagewrightError codes thrown during main-process evaluation', async () => {
+    const exited = await openWithPayload(null, {
+      throwError: new StagewrightError('NOT_RUNNING', 'Electron session exited mid-inspection'),
+    })
+    expect(
+      await exited.server.dispatcher.dispatch('production_expect_secure_webpreferences', {
+        sessionId: exited.sessionId,
+      }),
+    ).toMatchObject({ ok: false, code: 'NOT_RUNNING', retryable: false })
   })
 
   it('returns production.INSPECTION_FAILED when evaluation throws or returns malformed data', async () => {
@@ -475,6 +506,17 @@ describe('production_expect_secure_webpreferences (in-process)', () => {
         sessionId: malformed.sessionId,
       }),
     ).toMatchObject({ ok: false, code: 'production.INSPECTION_FAILED' })
+
+    const emptyError = await openWithPayload({ ok: false, error: '   ' })
+    const emptyRes = await emptyError.server.dispatcher.dispatch(
+      'production_expect_secure_webpreferences',
+      { sessionId: emptyError.sessionId },
+    )
+    expect(emptyRes).toMatchObject({
+      ok: false,
+      code: 'production.INSPECTION_FAILED',
+      error: 'Main-process webPreferences inspection returned an unexpected payload.',
+    })
   })
 
   it('rejects unknown arguments via strict schema', async () => {

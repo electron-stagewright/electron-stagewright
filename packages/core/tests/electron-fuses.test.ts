@@ -1,4 +1,4 @@
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 
@@ -190,4 +190,55 @@ describe('describeElectronFuses & inspectElectronFuses', () => {
       await rm(dir, { recursive: true, force: true })
     }
   })
+
+  it('returns undefined for directories and empty files without throwing', async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'stagewright-fuses-nonfile-'))
+    const subdir = path.join(dir, 'unpacked-dir')
+    const emptyFile = path.join(dir, 'empty')
+    try {
+      await mkdir(subdir)
+      await writeFile(emptyFile, Buffer.alloc(0))
+      await expect(inspectElectronFuses(subdir)).resolves.toBeUndefined()
+      await expect(inspectElectronFuses(emptyFile)).resolves.toBeUndefined()
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
+    'does not permanently cache transient I/O errors such as EACCES',
+    async () => {
+      const dir = await mkdtemp(path.join(os.tmpdir(), 'stagewright-fuses-retry-'))
+      const executablePath = path.join(dir, 'electron')
+      try {
+        await writeFile(
+          executablePath,
+          Buffer.concat([
+            Buffer.from('prefix'),
+            Buffer.from(FUSE_SENTINEL),
+            Buffer.from([1, 4]),
+            Buffer.from([
+              FuseState.DISABLE,
+              FuseState.ENABLE,
+              FuseState.DISABLE,
+              FuseState.DISABLE,
+            ]),
+            Buffer.from('suffix'),
+          ]),
+        )
+        await chmod(executablePath, 0o000)
+        await expect(inspectElectronFuses(executablePath)).resolves.toBeUndefined()
+
+        await chmod(executablePath, 0o644)
+        await expect(inspectElectronFuses(executablePath)).resolves.toMatchObject({
+          version: '1',
+          run_as_node: 'disabled',
+          enable_cookie_encryption: 'enabled',
+        })
+      } finally {
+        await chmod(executablePath, 0o644).catch(() => undefined)
+        await rm(dir, { recursive: true, force: true })
+      }
+    },
+  )
 })

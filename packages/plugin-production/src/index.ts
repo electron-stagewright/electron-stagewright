@@ -2,10 +2,16 @@
  * `@electron-stagewright/plugin-production` — validate packaged macOS, Windows, and Linux release
  * artifacts and inspect live Electron `webPreferences` security posture.
  *
+ * `production_validate` returns check verdicts as `ok: true` with `passed: boolean` (only bad
+ * inputs are tool errors). `production_expect_secure_webpreferences` follows the `expect_*`
+ * assertion contract and returns `ok: false` (`production.INSECURE_WEBPREFERENCES`) when a window
+ * fails.
+ *
  * @module
  */
 
 import {
+  StagewrightError,
   defineTool,
   makeError,
   makePluginError,
@@ -30,6 +36,7 @@ import {
 } from './validate.js'
 import {
   INSPECT_WEBPREFERENCES_BODY,
+  clipErrorMessage,
   evaluateWebPreferencesInspection,
   parseRawWebPreferencesInspection,
 } from './webpreferences.js'
@@ -218,20 +225,26 @@ export function createProductionPlugin(): StagewrightPlugin {
       try {
         raw = await managed.session.evaluate('main', INSPECT_WEBPREFERENCES_BODY)
       } catch (error) {
-        const message = error instanceof Error ? error.message : String(error)
+        if (error instanceof StagewrightError) throw error
+        ctx.signal?.throwIfAborted()
+        const rawMessage = error instanceof Error ? error.message : String(error)
+        const message = clipErrorMessage(rawMessage.trim() || 'unknown evaluation error')
         return makePluginError('production.INSPECTION_FAILED', {
           ...sessionMeta,
           message: `Could not inspect main-process webPreferences: ${message}`,
         })
       }
+      ctx.signal?.throwIfAborted()
 
       const parsed = parseRawWebPreferencesInspection(raw)
       if (parsed === undefined || !parsed.ok) {
+        const detail = parsed !== undefined && !parsed.ok ? parsed.error?.trim() : undefined
         return makePluginError('production.INSPECTION_FAILED', {
           ...sessionMeta,
           message:
-            parsed?.error ??
-            'Main-process webPreferences inspection returned an unexpected payload.',
+            detail && detail.length > 0
+              ? clipErrorMessage(detail)
+              : 'Main-process webPreferences inspection returned an unexpected payload.',
         })
       }
 
@@ -243,10 +256,27 @@ export function createProductionPlugin(): StagewrightPlugin {
       })
 
       if (evaluation.checked_count === 0) {
+        if (evaluation.excluded_count > 0) {
+          return makeError('BAD_ARGUMENT', {
+            ...sessionMeta,
+            message: `All ${evaluation.excluded_count} discovered Electron window(s)/webContents were excluded by excludeWindowIds.`,
+            hint: 'Remove one or more ids from excludeWindowIds so at least one window is inspected.',
+            details: {
+              checked_count: 0,
+              excluded_count: evaluation.excluded_count,
+              skipped_devtools: evaluation.skipped_devtools,
+            },
+            next_actions: [
+              'Remove one or more ids from excludeWindowIds and retry production_expect_secure_webpreferences.',
+            ],
+          })
+        }
         return makePluginError('production.NO_WINDOWS', {
           ...sessionMeta,
           message:
-            'No inspectable BrowserWindow or webContents were found in the running Electron session.',
+            evaluation.skipped_devtools > 0
+              ? `No inspectable BrowserWindow or webContents were found in the running Electron session (skipped ${evaluation.skipped_devtools} DevTools instance(s)).`
+              : 'No inspectable BrowserWindow or webContents were found in the running Electron session.',
           details: {
             checked_count: 0,
             excluded_count: evaluation.excluded_count,

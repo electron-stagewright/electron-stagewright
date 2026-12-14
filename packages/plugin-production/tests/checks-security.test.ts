@@ -7,7 +7,7 @@
  */
 
 import { Buffer } from 'node:buffer'
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 
@@ -15,6 +15,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 
 import { checkSecurityPosture, evaluateElectronFusePosture } from '../src/checks-security.js'
 import {
+  INSPECT_WEBPREFERENCES_BODY,
   evaluateWebPreferencesInspection,
   parseRawWebPreferencesInspection,
   type RawWebPreferencesInspection,
@@ -123,13 +124,16 @@ describe('checkSecurityPosture', () => {
     expect(result.next_actions?.some((action) => action.includes('RunAsNode'))).toBe(true)
   })
 
-  it('fails when EnableNodeCliInspectArguments is enabled', async () => {
+  it('fails when EnableNodeCliInspectArguments is enabled and notes the Playwright launch trade-off', async () => {
     const exe = await makeBinaryFile('Demo.exe', buildFuseBinary({ nodeCliInspect: ENABLE }))
     const result = await checkSecurityPosture(exe)
     expect(result.status).toBe('fail')
     expect(result.detail).toContain('EnableNodeCliInspectArguments')
     expect(
-      result.next_actions?.some((action) => action.includes('EnableNodeCliInspectArguments')),
+      result.next_actions?.some(
+        (action) =>
+          action.includes('EnableNodeCliInspectArguments') && action.includes('Playwright'),
+      ),
     ).toBe(true)
   })
 
@@ -187,11 +191,74 @@ describe('checkSecurityPosture', () => {
     expect(result.next_actions).toHaveLength(2)
   })
 
-  it('notes absent fuses when inspecting a shorter older V1 fuse wire', async () => {
+  it('reports unknown rather than pass for shorter older V1 fuse wires missing security fuses', async () => {
     const exe = await makeBinaryFile('Demo.exe', buildFuseBinary({ length: 4 }))
     const result = await checkSecurityPosture(exe)
+    expect(result.status).toBe('unknown')
+    expect(result.detail).toContain('GrantFileProtocolExtraPrivileges')
+    expect(result.detail).toContain('not present or unrecognized')
+  })
+
+  it('reports unknown rather than pass for zero-length or corrupted all-unknown V1 fuse wires', async () => {
+    const exe = await makeBinaryFile('Demo.exe', buildFuseBinary({ length: 0 }))
+    const result = await checkSecurityPosture(exe)
+    expect(result.status).toBe('unknown')
+    expect(result.detail).toContain('RunAsNode')
+  })
+
+  it('reports unknown rather than pass when a hardening fuse is removed or unknown', () => {
+    const removedHardening = evaluateElectronFusePosture({
+      version: '1',
+      run_as_node: 'disabled',
+      enable_cookie_encryption: 'enabled',
+      enable_node_options_environment_variable: 'disabled',
+      enable_node_cli_inspect_arguments: 'disabled',
+      enable_embedded_asar_integrity_validation: 'removed',
+      only_load_app_from_asar: 'enabled',
+      load_browser_process_specific_v8_snapshot: 'disabled',
+      grant_file_protocol_extra_privileges: 'disabled',
+    })
+    expect(removedHardening.status).toBe('unknown')
+    expect(removedHardening.detail).toContain('EnableEmbeddedAsarIntegrityValidation')
+
+    const unknownHardening = evaluateElectronFusePosture({
+      version: '1',
+      run_as_node: 'disabled',
+      enable_cookie_encryption: 'enabled',
+      enable_node_options_environment_variable: 'disabled',
+      enable_node_cli_inspect_arguments: 'disabled',
+      enable_embedded_asar_integrity_validation: 'enabled',
+      only_load_app_from_asar: 'unknown',
+      load_browser_process_specific_v8_snapshot: 'disabled',
+      grant_file_protocol_extra_privileges: 'disabled',
+    })
+    expect(unknownHardening.status).toBe('unknown')
+    expect(unknownHardening.detail).toContain('OnlyLoadAppFromAsar')
+  })
+
+  it('prioritizes Versions/Current over lexicographically earlier framework versions', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'sw-sec-versions-'))
+    created.push(dir)
+    const app = path.join(dir, 'Demo.app')
+    const versionsDir = path.join(
+      app,
+      'Contents',
+      'Frameworks',
+      'Electron Framework.framework',
+      'Versions',
+    )
+    await mkdir(path.join(versionsDir, 'A'), { recursive: true })
+    await mkdir(path.join(versionsDir, 'B'), { recursive: true })
+    // Stale A has dangerous RunAsNode enabled; active B (pointed to by Current) is hardened.
+    await writeFile(
+      path.join(versionsDir, 'A', 'Electron Framework'),
+      buildFuseBinary({ runAsNode: ENABLE }),
+    )
+    await writeFile(path.join(versionsDir, 'B', 'Electron Framework'), buildFuseBinary())
+    await symlink('B', path.join(versionsDir, 'Current'))
+
+    const result = await checkSecurityPosture(app)
     expect(result.status).toBe('pass')
-    expect(result.detail).toContain('not present in this Electron fuse wire')
   })
 
   it('treats removed dangerous fuses as safe', () => {
@@ -217,11 +284,19 @@ describe('checkSecurityPosture', () => {
     expect((await checkSecurityPosture(plainExe)).status).toBe('unknown')
   })
 
-  it('reports unknown for .msi and .AppImage installer/archive formats', async () => {
-    const msi = await makeBinaryFile('Demo.msi', buildFuseBinary({ runAsNode: REMOVED }))
-    const appImage = await makeBinaryFile('Demo.AppImage', buildFuseBinary({ runAsNode: REMOVED }))
-    expect((await checkSecurityPosture(msi)).status).toBe('unknown')
-    expect((await checkSecurityPosture(appImage)).status).toBe('unknown')
+  it('reports unknown for installer and archive formats without scanning embedded bytes', async () => {
+    for (const filename of [
+      'Demo.msi',
+      'Demo.AppImage',
+      'Demo.dmg',
+      'Demo.pkg',
+      'Demo.zip',
+      'Demo.deb',
+      'Demo.msix',
+    ]) {
+      const archive = await makeBinaryFile(filename, buildFuseBinary({ runAsNode: REMOVED }))
+      expect((await checkSecurityPosture(archive)).status).toBe('unknown')
+    }
   })
 })
 
@@ -330,6 +405,40 @@ describe('webPreferences evaluation helpers', () => {
     expect(evaluated.findings[0]?.setting).toBe('webPreferences')
   })
 
+  it('fails closed on ok: false, empty entries, and null webPreferences keys', () => {
+    const failedRaw = evaluateWebPreferencesInspection({ ok: false, error: 'unavailable' })
+    expect(failedRaw.passed).toBe(false)
+    expect(failedRaw.checked_count).toBe(0)
+    expect(failedRaw.recommendations[0]).toContain('unavailable')
+
+    const emptyRaw = evaluateWebPreferencesInspection({ ok: true, entries: [] })
+    expect(emptyRaw.passed).toBe(false)
+    expect(emptyRaw.checked_count).toBe(0)
+
+    const nullKeys = evaluateWebPreferencesInspection({
+      ok: true,
+      entries: [
+        {
+          ...secureEntry,
+          web_preferences: {
+            nodeIntegration: null,
+            contextIsolation: null,
+            sandbox: null,
+            webSecurity: null,
+          },
+        },
+      ],
+    })
+    expect(nullKeys.passed).toBe(false)
+    expect(nullKeys.findings.map((finding) => finding.setting)).toEqual([
+      'nodeIntegration',
+      'contextIsolation',
+      'sandbox',
+      'webSecurity',
+    ])
+    expect(nullKeys.findings.every((finding) => finding.actual === null)).toBe(true)
+  })
+
   it('parses valid raw payloads and rejects malformed ones', () => {
     expect(
       parseRawWebPreferencesInspection({
@@ -345,5 +454,153 @@ describe('webPreferences evaluation helpers', () => {
     expect(parseRawWebPreferencesInspection(null)).toBeUndefined()
     expect(parseRawWebPreferencesInspection({ ok: true, entries: 'bad' })).toBeUndefined()
     expect(parseRawWebPreferencesInspection({ ok: true, entries: [{}] })).toBeUndefined()
+    // Reject non-finite, negative, or fractional ids and malformed preference types.
+    expect(
+      parseRawWebPreferencesInspection({
+        ok: true,
+        skipped_devtools: -1,
+        entries: [],
+      }),
+    ).toBeUndefined()
+    expect(
+      parseRawWebPreferencesInspection({
+        ok: true,
+        entries: [{ ...secureEntry, web_contents_id: Number.NaN }],
+      }),
+    ).toBeUndefined()
+    expect(
+      parseRawWebPreferencesInspection({
+        ok: true,
+        entries: [{ ...secureEntry, window_id: 'bad' }],
+      }),
+    ).toBeUndefined()
+    expect(
+      parseRawWebPreferencesInspection({
+        ok: true,
+        entries: [
+          {
+            ...secureEntry,
+            web_preferences: { ...secureEntry.web_preferences, nodeIntegration: 'true' },
+          },
+        ],
+      }),
+    ).toBeUndefined()
+    // Normalize web_preferences to null when available is false and clip oversized error strings.
+    const unavailable = parseRawWebPreferencesInspection({
+      ok: true,
+      entries: [{ ...secureEntry, available: false }],
+    })
+    expect(unavailable).toMatchObject({
+      ok: true,
+      entries: [
+        {
+          available: false,
+          web_preferences: {
+            nodeIntegration: null,
+            contextIsolation: null,
+            sandbox: null,
+            webSecurity: null,
+          },
+        },
+      ],
+    })
+    const clippedError = parseRawWebPreferencesInspection({ ok: false, error: 'x'.repeat(1000) })
+    expect(clippedError && !clippedError.ok ? clippedError.error?.length : 0).toBeLessThanOrEqual(
+      501,
+    )
+  })
+
+  it('sanitizes credentials/DATA URLs, maps child views, skips unloaded DevTools and destroyed contents in INSPECT_WEBPREFERENCES_BODY', () => {
+    const runBody = new Function('electronApp', INSPECT_WEBPREFERENCES_BODY) as (
+      electronApp: unknown,
+    ) => unknown
+
+    const mainPrefs = {
+      nodeIntegration: false,
+      contextIsolation: true,
+      sandbox: true,
+      webSecurity: true,
+    }
+    const devToolsWc = {
+      id: 10,
+      isDestroyed: () => false,
+      getType: () => 'window',
+      getURL: () => '',
+      getTitle: () => 'DevTools',
+      getLastWebPreferences: () => null,
+    }
+    const mainWc = {
+      id: 1,
+      isDestroyed: () => false,
+      getType: () => 'window',
+      getURL: () => 'https://alice:s3cr3t@app.example/dashboard?token=abc#sec',
+      getTitle: () => 'Main',
+      devToolsWebContents: devToolsWc,
+      getLastWebPreferences: () => mainPrefs,
+    }
+    const childViewWc = {
+      id: 2,
+      isDestroyed: () => false,
+      getType: () => 'webview',
+      getURL: () => 'DATA:text/html;base64,PHNjcmlwdD5zZWNyZXQ8L3NjcmlwdD4=',
+      getTitle: () => 'Embedded View',
+      hostWebContents: mainWc,
+      getLastWebPreferences: () => mainPrefs,
+    }
+    let closingDestroyed = false
+    const closingWc = {
+      id: 3,
+      isDestroyed: () => closingDestroyed,
+      getType: () => 'window',
+      getURL: () => 'file:///app/splash.html',
+      getTitle: () => 'Splash',
+      getLastWebPreferences: () => {
+        closingDestroyed = true
+        throw new Error('Object has been destroyed')
+      },
+    }
+    const arrayPrefsWc = {
+      id: 4,
+      isDestroyed: () => false,
+      getType: () => 'window',
+      getURL: () => 'file:///app/weird.html',
+      getTitle: () => 'Array Prefs',
+      getLastWebPreferences: () => [],
+    }
+    const win = {
+      id: 7,
+      isDestroyed: () => false,
+      getTitle: () => 'App Window',
+      webContents: mainWc,
+    }
+
+    const raw = runBody({
+      BrowserWindow: {
+        getAllWindows: () => [win],
+        fromWebContents: (wc: unknown) => (wc === mainWc ? win : null),
+      },
+      webContents: {
+        getAllWebContents: () => [mainWc, devToolsWc, childViewWc, closingWc, arrayPrefsWc],
+      },
+    })
+    const parsed = parseRawWebPreferencesInspection(raw)
+    expect(parsed).toBeDefined()
+    expect(parsed?.ok).toBe(true)
+    if (!parsed || !parsed.ok) throw new Error('expected ok inspection')
+
+    // Unloaded DevTools skipped; mid-inspection destroyed window skipped cleanly.
+    expect(parsed.skipped_devtools).toBe(1)
+    expect(parsed.entries.map((entry) => entry.web_contents_id)).toEqual([1, 2, 4])
+    // Credentials, query, and hash stripped from URL.
+    expect(parsed.entries[0]?.url).toBe('https://app.example/dashboard')
+    // Child webview inherits parent window_id and uppercase DATA: URL is truncated.
+    expect(parsed.entries[1]?.window_id).toBe(7)
+    expect(parsed.entries[1]?.url).toBe('DATA:text/html;base64,...')
+    // Array returned by getLastWebPreferences is treated as unavailable.
+    expect(parsed.entries[2]?.available).toBe(false)
+    // Excluding window 7 excludes both mainWc (id 1) and its child webview (id 2).
+    const evaluated = evaluateWebPreferencesInspection(parsed, { excludeWindowIds: [7] })
+    expect(evaluated.excluded_count).toBe(2)
+    expect(evaluated.checked_count).toBe(1)
   })
 })

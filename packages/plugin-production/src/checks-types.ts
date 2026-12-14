@@ -11,7 +11,14 @@ import path from 'node:path'
 export type CheckStatus = 'pass' | 'warn' | 'fail' | 'unknown'
 
 /**
- * The result of one production-readiness check (`next_actions` present on `fail` and `warn`).
+ * The result of one production-readiness check.
+ *
+ * - `status` — `pass` (verified good), `warn` (advisory hardening gap), `fail` (verified bad: a
+ *   real defect), or `unknown` (missing evidence — a CLI absent, a command timeout, or an
+ *   unavailable platform/key/fuse wire; never conflate with `fail`).
+ * - `detail` — one human-readable sentence explaining the outcome.
+ * - `evidence` — a short justifying snippet when available; omitted otherwise.
+ * - `next_actions` — remediation steps; present on `fail` and `warn`.
  */
 export interface CheckResult {
   readonly id: CheckId
@@ -24,6 +31,7 @@ export interface CheckResult {
 
 /**
  * Canonical check order (configuration and security posture before platform trust gates).
+ * Doubles as the `checks` argument enum.
  */
 export const CHECK_IDS = [
   'bundle-structure',
