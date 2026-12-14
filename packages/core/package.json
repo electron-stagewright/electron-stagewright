@@ -56,8 +56,8 @@
   },
   "scripts": {
     "build": "pnpm build:resources && tsc -p tsconfig.json && pnpm build:renderer",
-    "build:resources": "node scripts/build-agent-resources.mjs",
-    "check:resources": "node scripts/build-agent-resources.mjs --check",
+    "build:resources": "tsx --tsconfig ../../tsconfig.tests.json scripts/build-agent-resources.mjs",
+    "check:resources": "tsx --tsconfig ../../tsconfig.tests.json scripts/build-agent-resources.mjs --check",
     "build:renderer": "node scripts/build-renderer-bundle.mjs",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run"
