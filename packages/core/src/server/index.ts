@@ -16,14 +16,16 @@ export {
 export { anyEvalAllowed, normalizeEvalPolicy, type EvalPolicy } from './eval-policy.js'
 
 export {
+  DEFAULT_SESSION_ENDING_TIMEOUT_MS,
   SessionManager,
-  type BeforeSessionEndEvent,
-  type BeforeSessionEndListener,
   type ManagedSession,
   type SessionEndEvent,
   type SessionEndListener,
   type SessionEndReason,
+  type SessionEndingEvent,
+  type SessionEndingListener,
   type SessionLaunchMetadata,
+  type SessionManagerOptions,
 } from './session-manager.js'
 
 export { TransportRegistry, type TransportRegistryOptions } from './transport-registry.js'

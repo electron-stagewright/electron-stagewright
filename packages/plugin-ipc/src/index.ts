@@ -38,6 +38,7 @@ import {
   createSessionCleanup,
   requireTransportCapability,
   sessionIdField,
+  type PluginSessionEndingEvent,
 } from '@electron-stagewright/core/plugin-sdk'
 import { z } from 'zod'
 
@@ -99,6 +100,15 @@ const DEFAULT_CONFIG: IpcConfig = { redact: [], maxEvents: 1000 }
  */
 interface SessionCapture {
   readonly channels: readonly string[]
+  readonly session: TransportSession
+  readonly owner: string
+}
+
+interface PendingInstall {
+  readonly session: TransportSession
+  readonly owner: string
+  readonly promise: Promise<boolean>
+  aborted: boolean
 }
 
 /** Per-session timeout (ms) for best-effort main-stub restoration during detach/stop/teardown. */
@@ -126,26 +136,91 @@ async function restoreMainStubsBounded(session: TransportSession): Promise<void>
 export function createIpcPlugin(): StagewrightPlugin {
   const config = createPluginConfigState(DEFAULT_CONFIG)
   const captures = new Map<string, SessionCapture>()
+  const pendingInstalls = new Map<string, PendingInstall>()
+  const endingSessions = new Set<string>()
+  let installSeq = 0
   // Sessions with active (or in-flight) main-process module stubs; restored before detach/stop/teardown.
   const mainStubSessions = new Map<string, TransportSession>()
-  // Sessions currently undergoing pre-release teardown so an in-flight `set` cleans up after itself.
-  const endingSessions = new Set<string>()
-  let unsubscribeBeforeEnd: (() => void) | undefined
+  // Sessions past their ending notification (until released) so an in-flight `set` undoes itself.
+  const mainStubEndingSessions = new Set<string>()
   const sessionCleanup = createSessionCleanup(
     (sessionId) => {
+      const pending = pendingInstalls.get(sessionId)
+      if (pending !== undefined) {
+        pending.aborted = true
+        pendingInstalls.delete(sessionId)
+      }
+      endingSessions.delete(sessionId)
       captures.delete(sessionId)
       mainStubSessions.delete(sessionId)
-      endingSessions.delete(sessionId)
+      mainStubEndingSessions.delete(sessionId)
     },
     () => {
-      unsubscribeBeforeEnd?.()
-      unsubscribeBeforeEnd = undefined
+      for (const pending of pendingInstalls.values()) {
+        pending.aborted = true
+      }
+      pendingInstalls.clear()
+      endingSessions.clear()
       captures.clear()
       mainStubSessions.clear()
-      endingSessions.clear()
+      mainStubEndingSessions.clear()
       config.reset()
     },
+    {
+      onSessionEnding: async (event) => {
+        const results = await Promise.allSettled([
+          restoreCaptureOnEnding(event),
+          restoreMainStubsOnEnding(event),
+        ])
+        for (const result of results) {
+          if (result.status === 'rejected') throw result.reason
+        }
+      },
+    },
   )
+
+  async function restoreCaptureOnEnding(event: PluginSessionEndingEvent): Promise<void> {
+    endingSessions.add(event.sessionId)
+    try {
+      const pending = pendingInstalls.get(event.sessionId)
+      if (pending !== undefined) {
+        pending.aborted = true
+      }
+      if (event.ownsProcess) return
+      const capture = captures.get(event.sessionId)
+      let stopTarget: { session: TransportSession; owner: string } | undefined =
+        capture !== undefined ? { session: capture.session, owner: capture.owner } : undefined
+      if (stopTarget === undefined && pending !== undefined) {
+        // Wait for an in-flight install to settle so instrumentation is undone before disconnect.
+        const installed = await pending.promise
+        if (installed) {
+          stopTarget = { session: pending.session, owner: pending.owner }
+        }
+      }
+      if (stopTarget === undefined) return
+      // Restore ipcMain/webContents wrappers and clear stubs before disconnecting a non-owned
+      // (attached/injected) app so instrumentation does not outlive the session.
+      await stopTarget.session.evaluate('main', INSTRUMENT_BODY, {
+        op: 'stop',
+        owner: stopTarget.owner,
+      })
+      if (captures.get(event.sessionId)?.owner === stopTarget.owner) {
+        captures.delete(event.sessionId)
+      }
+    } finally {
+      endingSessions.delete(event.sessionId)
+    }
+  }
+
+  async function restoreMainStubsOnEnding(event: PluginSessionEndingEvent): Promise<void> {
+    // SIGKILL leaves nothing to restore, and an owned session cannot detach so it stays live.
+    if (event.reason === 'force_kill' || (event.reason === 'detach' && event.ownsProcess)) return
+    mainStubEndingSessions.add(event.sessionId)
+    const session = mainStubSessions.get(event.sessionId)
+    if (session === undefined) return
+    mainStubSessions.delete(event.sessionId)
+    await restoreMainStubsBounded(session)
+  }
 
   /** The envelope meta a plugin tool threads into `makeSuccess` / `makePluginError`. */
   interface PluginMeta {
@@ -259,21 +334,61 @@ export function createIpcPlugin(): StagewrightPlugin {
       // judged per the resolved session rather than against a single global flag.
       const guard = requireMainEval(ctx, args.sessionId, meta)
       if ('error' in guard) return guard.error
-      if (captures.has(guard.sessionId)) {
+      if (captures.has(guard.sessionId) || pendingInstalls.has(guard.sessionId)) {
         return makePluginError('ipc.ALREADY_CAPTURING', {
           ...meta,
           message: `Already capturing on session ${guard.sessionId}; call ipc_capture_stop first.`,
           details: { sessionId: guard.sessionId, capturing: capturingIds(ctx.sessions) },
         })
       }
-      await guard.session.evaluate('main', INSTRUMENT_BODY, {
-        op: 'install',
-        allow: args.channels,
-        captureSend: args.captureSend === true,
-        captureSendToRenderer: args.captureSendToRenderer === true,
-        maxEvents: config.current.maxEvents,
+      if (endingSessions.has(guard.sessionId)) {
+        return makeError('NOT_RUNNING', {
+          ...meta,
+          message: `Session "${guard.sessionId}" is ending; cannot start IPC capture.`,
+          details: { sessionId: guard.sessionId },
+        })
+      }
+      const owner = `${guard.sessionId}:${++installSeq}`
+      const installPromise = guard.session
+        .evaluate('main', INSTRUMENT_BODY, {
+          op: 'install',
+          owner,
+          allow: args.channels,
+          captureSend: args.captureSend === true,
+          captureSendToRenderer: args.captureSendToRenderer === true,
+          maxEvents: config.current.maxEvents,
+        })
+        .then(() => true)
+      const pending: PendingInstall = {
+        session: guard.session,
+        owner,
+        promise: installPromise.catch(() => false),
+        aborted: false,
+      }
+      pendingInstalls.set(guard.sessionId, pending)
+      try {
+        await installPromise
+      } finally {
+        if (pendingInstalls.get(guard.sessionId) === pending) {
+          pendingInstalls.delete(guard.sessionId)
+        }
+      }
+      if (
+        pending.aborted ||
+        endingSessions.has(guard.sessionId) ||
+        !ctx.sessions.has(guard.sessionId)
+      ) {
+        return makeError('NOT_RUNNING', {
+          ...meta,
+          message: `Session "${guard.sessionId}" ended while starting IPC capture.`,
+          details: { sessionId: guard.sessionId },
+        })
+      }
+      captures.set(guard.sessionId, {
+        channels: args.channels,
+        session: guard.session,
+        owner,
       })
-      captures.set(guard.sessionId, { channels: args.channels })
       return makeSuccess({ capturing: true, channels: args.channels }, meta)
     },
   })
@@ -527,6 +642,13 @@ export function createIpcPlugin(): StagewrightPlugin {
             },
           })
         }
+        if (mainStubEndingSessions.has(guard.sessionId)) {
+          return makeError('NOT_RUNNING', {
+            ...meta,
+            message: `Session "${guard.sessionId}" is ending; cannot install a main-process stub.`,
+            details: { sessionId: guard.sessionId },
+          })
+        }
         // Track the session BEFORE awaiting evaluate so a concurrent detach/stop/teardown
         // queues restoration even if `set` is still in flight or times out mid-install.
         const wasTracked = mainStubSessions.has(guard.sessionId)
@@ -558,7 +680,7 @@ export function createIpcPlugin(): StagewrightPlugin {
         }
         // If session teardown started while `set` was in flight, immediately undo the stub
         // rather than leaving a detached app patched or retaining a dead session handle.
-        if (endingSessions.has(guard.sessionId)) {
+        if (mainStubEndingSessions.has(guard.sessionId)) {
           mainStubSessions.delete(guard.sessionId)
           await restoreMainStubsBounded(guard.session)
         }
@@ -742,18 +864,10 @@ export function createIpcPlugin(): StagewrightPlugin {
     setup: (raw, context) => {
       config.set(raw as IpcConfig)
       sessionCleanup.setup(context)
-      unsubscribeBeforeEnd?.()
-      unsubscribeBeforeEnd = context?.onBeforeSessionEnd?.(async ({ sessionId }) => {
-        endingSessions.add(sessionId)
-        const session = mainStubSessions.get(sessionId)
-        if (session === undefined) return
-        mainStubSessions.delete(sessionId)
-        await restoreMainStubsBounded(session)
-      })
     },
     teardown: async () => {
-      // Restore any remaining tracked main-process stubs if teardown runs directly without
-      // an intervening onBeforeSessionEnd notification.
+      // Non-owned sessions are restored via onSessionEnding before disconnect; restore any main
+      // stubs still tracked (teardown without an ending notification) before clearing local state.
       const remaining = [...mainStubSessions.values()]
       mainStubSessions.clear()
       if (remaining.length > 0) {

@@ -56,8 +56,8 @@
   },
   "scripts": {
     "build": "pnpm build:resources && tsc -p tsconfig.json && pnpm build:renderer",
-    "build:resources": "node scripts/build-agent-resources.mjs",
-    "check:resources": "node scripts/build-agent-resources.mjs --check",
+    "build:resources": "tsx --tsconfig ../../tsconfig.tests.json scripts/build-agent-resources.mjs",
+    "check:resources": "tsx --tsconfig ../../tsconfig.tests.json scripts/build-agent-resources.mjs --check",
     "build:renderer": "node scripts/build-renderer-bundle.mjs",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run"
@@ -77,10 +77,12 @@
     "jsdom": "^29.1.1",
     "marked": "^18.0.6",
     "marked-highlight": "^2.2.4",
-    "playwright": "^1.63.0"
+    "playwright": "^1.63.0",
+    "prettier": "^3.9.5",
+    "tsx": "^4.23.0"
   },
   "peerDependencies": {
-    "electron": ">=12.2.0",
+    "electron": ">=32.0.0",
     "playwright": ">=1.49.0"
   },
   "peerDependenciesMeta": {

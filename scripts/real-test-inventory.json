@@ -1,7 +1,7 @@
 [
   {
     "path": "packages/core/tests/cdp-attach-smoke.test.ts",
-    "tests": 9
+    "tests": 10
   },
   {
     "path": "packages/core/tests/cdp-surface-targeting-smoke.test.ts",
@@ -117,7 +117,7 @@
   },
   {
     "path": "packages/plugin-ipc/tests/ipc-smoke.test.ts",
-    "tests": 2
+    "tests": 3
   },
   {
     "path": "packages/plugin-native-ui/tests/native-smoke.test.ts",

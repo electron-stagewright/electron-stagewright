@@ -59,6 +59,7 @@ const FAKE_SESSION: TransportSession = {
   evaluate: async <T = unknown>() => undefined as T,
   screenshot: async () => Buffer.alloc(0),
   reload: async () => undefined,
+  navigate: async () => ({ navigated: true }),
   setWindowSize: async () => {
     throw new Error('unused')
   },

@@ -18,6 +18,7 @@ import { z } from 'zod'
 import { makeError, makeSuccess } from '../../errors/envelope.js'
 import { StagewrightError } from '../../errors/registry.js'
 import { withProgressPhases } from '../../server/progress.js'
+import { untilAborted } from '../../server/snapshot-store.js'
 import {
   detectAppEntry,
   type AppEntryDetectionResult,
@@ -36,9 +37,17 @@ import {
   findDeniedEnvKeys,
   findDeniedLaunchArgs,
 } from '../../transports/launch-args.js'
-import type { LaunchOptions } from '../../transports/index.js'
+import {
+  assertCapability,
+  type LaunchOptions,
+  type TransportSession,
+  type WindowDescriptor,
+} from '../../transports/index.js'
 import { isWithinRoot } from '../app-root.js'
+import { buildExpectUrlBody } from '../expect/body.js'
 import { type AnyToolDefinition, defineTool } from '../types.js'
+import { buildWaitForSelectorBody } from '../wait/body.js'
+import { pollAcrossNavigation } from '../wait/poll.js'
 import { diagnoseLaunchError } from './diagnose.js'
 import { awaitRendererReady, DEFAULT_READY_TIMEOUT_MS, MAX_READY_TIMEOUT_MS } from './ready.js'
 import { registerWithWindows } from './session-init.js'
@@ -103,7 +112,21 @@ const inputSchema = z.object({
     .max(MAX_READY_TIMEOUT_MS)
     .optional()
     .describe(
-      `Max wait (ms) for the renderer DOM to finish its initial render before returning. Default 5000; 0 returns immediately with renderer_ready reflecting the instantaneous state. Capped at ${MAX_READY_TIMEOUT_MS} to stay under the dispatch timeout backstop.`,
+      `Max wait (ms) for initial render plus optional waitForUrl/waitForSelector. Default 5000; 0 returns immediately with instantaneous renderer_ready. Capped at ${MAX_READY_TIMEOUT_MS}.`,
+    ),
+  waitForUrl: z
+    .string()
+    .min(1)
+    .optional()
+    .describe(
+      'After initial render, wait within readyTimeoutMs for location.href to contain this substring (e.g. post-redirect route like "/login").',
+    ),
+  waitForSelector: z
+    .string()
+    .min(1)
+    .optional()
+    .describe(
+      'After initial render (and waitForUrl if set), wait within readyTimeoutMs for this selector to be visible.',
     ),
   allowMultiple: z
     .boolean()
@@ -122,11 +145,11 @@ const DESCRIPTION = [
   'executablePath (packaged app, loopback CDP; --demo supplies a default entry). With --app-root,',
   'omitting main auto-detects the project entry and prefers the project Electron (runtime: "project" | "server").',
   'credentialStore defaults to "testing" (mock keychain); use "system" for real safeStorage.',
-  'Waits up to readyTimeoutMs (default 5000) for initial render; single-instance by default (allowMultiple: true overrides).',
+  'Waits up to readyTimeoutMs (default 5000) for initial render and optional waitForUrl/waitForSelector; single-instance by default (allowMultiple: true overrides).',
   'Returns: { ok, session_id, transport, windows, renderer_ready, runtime_source, runtime_fallback?, detected_main?, detected_entry_source?, launch_mode, capabilities }.',
   'Errors: ALREADY_RUNNING, ABSOLUTE_PATH_REQUIRED, FILE_NOT_FOUND, BAD_ARGUMENT (missing entry, outside --app-root,',
-  'denied launch arg/env, or instrumentNative without main), FUSES_BLOCK_LAUNCH, ELECTRON_RUNTIME_MISSING,',
-  'SINGLE_INSTANCE_LOCK, LAUNCH_FAILED, LAUNCH_TIMEOUT (retryable), TRANSPORT_UNSUPPORTED.',
+  'denied launch arg/env, invalid selector, or instrumentNative without main), FUSES_BLOCK_LAUNCH, ELECTRON_RUNTIME_MISSING,',
+  'SINGLE_INSTANCE_LOCK, LAUNCH_FAILED, LAUNCH_TIMEOUT (retryable), WAIT_TIMEOUT (retryable; session remains live), TRANSPORT_UNSUPPORTED.',
 ].join(' ')
 
 /** Dependency seams for {@link makeLaunchTool} — injected by tests. */
@@ -185,6 +208,28 @@ function toLaunchOptions(args: z.infer<typeof inputSchema>): LaunchOptions {
     ...(args.timeoutMs !== undefined ? { timeoutMs: args.timeoutMs } : {}),
     ...(args.credentialStore !== undefined ? { credentialStore: args.credentialStore } : {}),
     ...(args.instrumentNative !== undefined ? { instrumentNative: args.instrumentNative } : {}),
+  }
+}
+
+const WINDOW_REFRESH_TIMEOUT_MS = 2_000
+
+async function refreshWindowsBounded(
+  session: Pick<TransportSession, 'windowsList'>,
+  signal?: AbortSignal,
+): Promise<readonly WindowDescriptor[] | undefined> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    return await Promise.race([
+      untilAborted(session.windowsList(), signal),
+      new Promise<undefined>((resolve) => {
+        timer = setTimeout(() => resolve(undefined), WINDOW_REFRESH_TIMEOUT_MS)
+        timer.unref?.()
+      }),
+    ])
+  } catch {
+    return undefined
+  } finally {
+    if (timer !== undefined) clearTimeout(timer)
   }
 }
 
@@ -424,6 +469,9 @@ export function makeLaunchTool(deps: LaunchToolDeps = {}): AnyToolDefinition {
         const transport = packagedLaunch
           ? ctx.transports.requireById('cdp', 'canLaunch')
           : ctx.transports.requireCapability('canLaunch')
+        if (args.waitForUrl !== undefined || args.waitForSelector !== undefined) {
+          assertCapability(transport, 'supportsRendererEval')
+        }
         let session
         try {
           phase('Launching Electron app')
@@ -437,22 +485,110 @@ export function makeLaunchTool(deps: LaunchToolDeps = {}): AnyToolDefinition {
         } catch (err) {
           throw diagnoseLaunchError(err)
         }
-        // Keep the session unpublished until preparation completes. Cancellation closes an
-        // owned app even if its window/renderer probe never returns.
+        // Keep the session unpublished until preparation (including waitForUrl/waitForSelector)
+        // completes. Cancellation, transport errors, or an invalid selector stop the owned app
+        // without publishing a stranded session.
         phase('Registering Electron session')
+        const readyBudgetMs = args.readyTimeoutMs ?? DEFAULT_READY_TIMEOUT_MS
         let renderer_ready = false
-        const { managed, windows } = await registerWithWindows(
+        let refreshedWindows: readonly WindowDescriptor[] | undefined
+        let waitTimeout:
+          | {
+              readonly message: string
+              readonly details: Record<string, unknown>
+              readonly next_actions: readonly string[]
+            }
+          | undefined
+        const { managed, windows: initialWindows } = await registerWithWindows(
           ctx,
           transport,
           session,
           'stop',
           async () => {
+            const readyDeadline = ctx.now() + readyBudgetMs
+            const remainingReady = (): number => Math.max(0, readyDeadline - ctx.now())
             phase('Waiting for initial renderer')
-            renderer_ready = await awaitRendererReady(
-              session,
-              args.readyTimeoutMs ?? DEFAULT_READY_TIMEOUT_MS,
-              ctx.signal,
-            )
+            renderer_ready = await awaitRendererReady(session, remainingReady(), ctx.signal)
+
+            if (args.waitForUrl !== undefined) {
+              phase('Waiting for target URL')
+              const timeoutMs = remainingReady()
+              const raw = await pollAcrossNavigation(
+                ctx,
+                session,
+                {
+                  body: buildExpectUrlBody(),
+                  arg: { match: { kind: 'contains', value: args.waitForUrl }, timeoutMs },
+                },
+                timeoutMs,
+              )
+              if (raw?.satisfied !== true) {
+                const navigating = raw?.navigating === true
+                const exhaustedByRender = timeoutMs === 0 && readyBudgetMs > 0
+                waitTimeout = {
+                  message: navigating
+                    ? `The app launched but was still navigating when waiting for URL containing "${args.waitForUrl}".`
+                    : exhaustedByRender
+                      ? `The app launched but initial render consumed the ${readyBudgetMs}ms readyTimeoutMs budget before URL contained "${args.waitForUrl}".`
+                      : `The app launched but its URL did not contain "${args.waitForUrl}" within ${readyBudgetMs}ms.`,
+                  details: {
+                    renderer_ready,
+                    expected_url: args.waitForUrl,
+                    actual_url: typeof raw?.['actual'] === 'string' ? raw['actual'] : null,
+                    ...(navigating && { navigating }),
+                  },
+                  next_actions: [
+                    `electron_expect_url({ contains: ${JSON.stringify(args.waitForUrl)} })`,
+                    'electron_snapshot({ format: "text" })',
+                  ],
+                }
+                return
+              }
+            }
+
+            if (args.waitForSelector !== undefined) {
+              phase('Waiting for target selector')
+              const timeoutMs = remainingReady()
+              const raw = await pollAcrossNavigation(
+                ctx,
+                session,
+                {
+                  body: buildWaitForSelectorBody(),
+                  arg: { selector: args.waitForSelector, state: 'visible', timeoutMs },
+                },
+                timeoutMs,
+              )
+              if (raw?.invalid_selector === true) {
+                throw new StagewrightError(
+                  'BAD_ARGUMENT',
+                  `Invalid CSS selector${typeof raw.error === 'string' ? `: ${raw.error}` : '.'}`,
+                )
+              }
+              if (raw?.satisfied !== true) {
+                const navigating = raw?.navigating === true
+                const exhaustedByRender = timeoutMs === 0 && readyBudgetMs > 0
+                waitTimeout = {
+                  message: navigating
+                    ? `The app launched but was still navigating when waiting for "${args.waitForSelector}".`
+                    : exhaustedByRender
+                      ? `The app launched but initial render consumed the ${readyBudgetMs}ms readyTimeoutMs budget before "${args.waitForSelector}" became visible.`
+                      : `The app launched but "${args.waitForSelector}" was not visible within ${readyBudgetMs}ms.`,
+                  details: {
+                    renderer_ready,
+                    ...(navigating && { navigating }),
+                  },
+                  next_actions: [
+                    `electron_wait_for_selector({ selector: ${JSON.stringify(args.waitForSelector)} })`,
+                    'electron_snapshot({ format: "text" })',
+                  ],
+                }
+                return
+              }
+            }
+
+            if (args.waitForUrl !== undefined || args.waitForSelector !== undefined) {
+              refreshedWindows = await refreshWindowsBounded(session, ctx.signal)
+            }
           },
           {
             ...(executablePath !== undefined ? { executablePath } : {}),
@@ -462,6 +598,18 @@ export function makeLaunchTool(deps: LaunchToolDeps = {}): AnyToolDefinition {
             ...(args.cwd !== undefined ? { cwd: args.cwd } : {}),
           },
         )
+
+        const sessionMeta = { ...meta, session_id: managed.id }
+        if (waitTimeout !== undefined) {
+          return makeError('WAIT_TIMEOUT', {
+            ...sessionMeta,
+            message: waitTimeout.message,
+            details: { session_id: managed.id, ...waitTimeout.details },
+            next_actions: waitTimeout.next_actions,
+          })
+        }
+
+        const windows: readonly WindowDescriptor[] = refreshedWindows ?? initialWindows
         return makeSuccess(
           {
             session_id: managed.id,
@@ -479,7 +627,7 @@ export function makeLaunchTool(deps: LaunchToolDeps = {}): AnyToolDefinition {
             launch_mode: packagedLaunch ? 'packaged' : 'development',
             capabilities: transport.capabilities,
           },
-          { ...meta, session_id: managed.id },
+          sessionMeta,
         )
       }),
   })

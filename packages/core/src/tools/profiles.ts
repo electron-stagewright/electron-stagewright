@@ -10,7 +10,7 @@
 import type { AnyToolDefinition } from './types.js'
 
 /** The profile identifiers accepted by the public server API and CLI. */
-export const TOOL_PROFILES = ['essential', 'testing', 'debug', 'full'] as const
+export const TOOL_PROFILES = ['minimal', 'essential', 'testing', 'debug', 'full'] as const
 
 /** One supported core tool-profile identifier. */
 export type ToolProfile = (typeof TOOL_PROFILES)[number]
@@ -18,14 +18,13 @@ export type ToolProfile = (typeof TOOL_PROFILES)[number]
 /** Default core-tool profile when callers omit `toolProfile` / `--tool-profile`. */
 export const DEFAULT_TOOL_PROFILE: ToolProfile = 'essential'
 
-/** The primary launch/attach → observe → interact → assert → evidence workflow (<12K BPE). */
-export const ESSENTIAL_CORE_TOOL_NAMES = [
+/** Compact workflow surface (20 tools) for MCP hosts with strict tool or context caps. */
+export const MINIMAL_CORE_TOOL_NAMES = [
   'electron_launch',
   'electron_attach',
+  'electron_stop',
   'electron_detach',
   'electron_status',
-  'electron_info',
-  'electron_stop',
   'electron_windows_list',
   'electron_switch_window',
   'electron_snapshot',
@@ -33,30 +32,37 @@ export const ESSENTIAL_CORE_TOOL_NAMES = [
   'electron_click',
   'electron_type',
   'electron_key',
-  'electron_select_option',
-  'electron_check',
   'electron_scroll',
-  'electron_get_text',
-  'electron_get_value',
-  'electron_get_state',
-  'electron_exists',
+  'electron_navigate',
+  'electron_reload',
   'electron_wait_for_selector',
   'electron_wait_for_state',
   'electron_screenshot',
   'electron_console_logs',
   'electron_dialog_handler',
+] as const
+
+/** The primary launch/attach → observe → interact → assert → evidence workflow (<12K BPE). */
+export const ESSENTIAL_CORE_TOOL_NAMES = [
+  ...MINIMAL_CORE_TOOL_NAMES,
+  'electron_select_option',
+  'electron_check',
   'electron_expect_text',
-  'electron_expect_value',
   'electron_expect_state',
-  'electron_expect_count',
+  'electron_expect_value',
   'electron_expect_url',
+  'electron_expect_count',
+  'electron_get_text',
+  'electron_get_value',
+  'electron_get_state',
+  'electron_exists',
+  'electron_info',
 ] as const
 
 /** The broad interaction/read/assertion surface for automated test suites. */
 export const TESTING_CORE_TOOL_NAMES = [
   ...ESSENTIAL_CORE_TOOL_NAMES,
   'electron_set_window_size',
-  'electron_reload',
   'electron_open_url',
   'electron_surfaces_list',
   'electron_switch_surface',
@@ -81,7 +87,6 @@ export const DEBUG_CORE_TOOL_NAMES = [
   'electron_doctor',
   'electron_inject',
   'electron_set_window_size',
-  'electron_reload',
   'electron_open_url',
   'electron_surfaces_list',
   'electron_switch_surface',
@@ -96,9 +101,46 @@ export const DEBUG_CORE_TOOL_NAMES = [
 ] as const
 
 const NAMED_PROFILE_TOOLS: Readonly<Record<Exclude<ToolProfile, 'full'>, readonly string[]>> = {
+  minimal: MINIMAL_CORE_TOOL_NAMES,
   essential: ESSENTIAL_CORE_TOOL_NAMES,
   testing: TESTING_CORE_TOOL_NAMES,
   debug: DEBUG_CORE_TOOL_NAMES,
+}
+
+const ESSENTIAL_RANK = new Map<string, number>(
+  ESSENTIAL_CORE_TOOL_NAMES.map((name, index) => [name, index]),
+)
+
+function mcpToolTier(name: string): number {
+  if (ESSENTIAL_RANK.has(name)) return 0
+  if (name.startsWith('electron_')) return 1
+  return 2
+}
+
+/**
+ * Priority-tiered ordering for MCP `tools/list`: essential workflow tools first
+ * (starting with the `minimal` loop so host-side 25–30 tool caps keep the core
+ * workflow intact), then extended `electron_*` tools in deterministic code-point
+ * order, then plugin and custom tools in deterministic code-point order.
+ */
+export function compareMcpToolNames(a: string, b: string): number {
+  const tierDiff = mcpToolTier(a) - mcpToolTier(b)
+  if (tierDiff !== 0) return tierDiff
+  if (ESSENTIAL_RANK.has(a)) {
+    return (ESSENTIAL_RANK.get(a) ?? 0) - (ESSENTIAL_RANK.get(b) ?? 0)
+  }
+  return a < b ? -1 : a > b ? 1 : 0
+}
+
+/** Format {@link TOOL_PROFILES} for CLI help and usage errors from a single source of truth. */
+export function formatToolProfileList(opts: { readonly markDefault?: boolean } = {}): string {
+  const labels = TOOL_PROFILES.map((profile) =>
+    opts.markDefault === true && profile === DEFAULT_TOOL_PROFILE
+      ? `${profile} (default)`
+      : profile,
+  )
+  if (labels.length <= 1) return labels.join('')
+  return `${labels.slice(0, -1).join(', ')}, or ${labels[labels.length - 1]}`
 }
 
 /** Return true when a raw string is a supported {@link ToolProfile}. */

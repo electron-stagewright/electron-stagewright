@@ -11,6 +11,7 @@ import { StagewrightError } from '../errors/registry.js'
 import { copyDialogPolicy, resolveDialogResponse } from './dialog-policy.js'
 import { runDomStorage } from './dom-storage.js'
 import { ARM_FILE_DIALOGS_BODY, FILE_DIALOG_STATE_BODY } from './native-instrumentation.js'
+import { assertSafeNavigationUrl } from './navigation.js'
 import {
   bodyCapturePlan,
   copyNetworkFilter,
@@ -93,6 +94,8 @@ import type {
   NativeMenu,
   NativeNotification,
   NativeTray,
+  NavigateRequest,
+  NavigateResult,
   NetworkCaptureFilter,
   NetworkEvent,
   NetworkEventsOptions,
@@ -898,6 +901,55 @@ export class PlaywrightSession implements TransportSession {
     const cdp = await context.newCDPSession(page)
     try {
       await cdp.send('Page.reload', { ignoreCache: opts.ignoreCache === true })
+    } finally {
+      await cdp.detach().catch(() => undefined)
+    }
+  }
+
+  async navigate(target: WindowRef, request: NavigateRequest): Promise<NavigateResult> {
+    if (request.action === 'goto') {
+      assertSafeNavigationUrl(request.url)
+    }
+    const app = this.requireRunning()
+    const page = await this.resolveWindow(app, target)
+    const context = page.context()
+    if (context.newCDPSession === undefined) {
+      throw new StagewrightError(
+        'TRANSPORT_UNSUPPORTED',
+        'This Playwright build cannot open a CDP session to navigate the page.',
+        { transport: TRANSPORT_ID, capability: 'navigate' },
+      )
+    }
+    const cdp = await context.newCDPSession(page)
+    try {
+      if (request.action === 'goto') {
+        const res = await cdp.send<{ readonly errorText?: string }>('Page.navigate', {
+          url: request.url,
+        })
+        if (typeof res.errorText === 'string' && res.errorText !== '') {
+          return { navigated: false, errorText: res.errorText }
+        }
+        return { navigated: true }
+      }
+      const history = await cdp.send<{
+        readonly currentIndex?: number
+        readonly entries?: readonly { readonly id: number }[]
+      }>('Page.getNavigationHistory')
+      const currentIndex = history.currentIndex
+      const entries = history.entries ?? []
+      if (
+        typeof currentIndex !== 'number' ||
+        !Number.isInteger(currentIndex) ||
+        currentIndex < 0 ||
+        currentIndex >= entries.length
+      ) {
+        return { navigated: false }
+      }
+      const targetIndex = currentIndex + (request.action === 'back' ? -1 : 1)
+      const entry = entries[targetIndex]
+      if (entry === undefined) return { navigated: false }
+      await cdp.send('Page.navigateToHistoryEntry', { entryId: entry.id })
+      return { navigated: true }
     } finally {
       await cdp.detach().catch(() => undefined)
     }

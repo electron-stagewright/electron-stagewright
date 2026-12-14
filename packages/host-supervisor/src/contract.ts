@@ -66,8 +66,10 @@ export interface HostChannel {
   onMessage(listener: (message: unknown) => void): void
   /** Called once, when the thread or process has exited. */
   onExit(listener: (exit: ChannelExit) => void): void
-  /** Ends the host without waiting for it; `onExit` still fires. */
-  kill(): void
+  /** Ends the host without waiting; graceful transports escalate after `graceMs`. */
+  kill(graceMs?: number): void
+  /** Default escalation grace read by `retire()` so it waits past forced termination. */
+  readonly killGraceMs?: number
 }
 
 /** Starts hosts. A worker thread, a utility process, or anything that speaks the protocol. */

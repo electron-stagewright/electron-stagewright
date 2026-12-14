@@ -641,7 +641,7 @@ describe('ipc_main_stub plugin integration', () => {
       details: { failed: ['shell.beep'] },
     })
 
-    // Because failed clear kept the session tracked, electron_stop still triggers onBeforeSessionEnd clear!
+    // Because failed clear kept the session tracked, electron_stop still restores it via onSessionEnding.
     mode = 'ok-clear'
     ops.length = 0
     await server.dispatcher.dispatch('electron_stop', {})
@@ -730,6 +730,42 @@ describe('ipc_main_stub plugin integration', () => {
     await instance.teardown?.()
     expect(electron.app.getPath('userData')).toBe('/real/userData')
     expect(realCalls).toEqual(['app.getPath:userData'])
+  })
+
+  it('keeps stubs on a rejected detach of a launched session and skips restore on forced stop', async () => {
+    const { electron } = makeMockElectron()
+    const ops: string[] = []
+    const { server } = await lifecycle.createPluginTestServer(ipcPlugin, {
+      session: new FakeSession({
+        ownsProcess: true,
+        detachError: new Error('launch-owned sessions cannot detach'),
+        evaluate: (_t, _b, arg) => {
+          const op = (arg as { op?: string } | undefined)?.op
+          if (op !== undefined) ops.push(op)
+          return runMainStubShim(electron, arg)
+        },
+      }),
+      allowEval: { main: true, renderer: false },
+    })
+    await lifecycle.launch(server)
+    await server.dispatcher.dispatch('ipc_main_stub', {
+      module: 'app',
+      method: 'getPath',
+      response: '/stubbed',
+    })
+
+    expect((await server.dispatcher.dispatch('electron_detach', {})).ok).toBe(false)
+    expect(electron.app.getPath('userData')).toBe('/stubbed')
+    expect(
+      await server.dispatcher.dispatch('ipc_main_stub', {
+        module: 'app',
+        method: 'getName',
+        response: 'still-live',
+      }),
+    ).toMatchObject({ ok: true })
+
+    expect((await server.dispatcher.dispatch('electron_stop', { force: true })).ok).toBe(true)
+    expect(ops).toEqual(['set', 'set'])
   })
 
   it('automatically restores stubs BEFORE electron_stop and BEFORE electron_detach disconnect', async () => {

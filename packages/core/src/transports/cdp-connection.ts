@@ -280,9 +280,12 @@ export class CdpConnection {
     }
   }
 
-  /** Run `handler` when the connection closes (peer-initiated or local). */
-  onClose(handler: () => void): void {
+  /** Run `handler` when the connection closes (peer-initiated or local). Returns the unsubscribe function. */
+  onClose(handler: () => void): () => void {
     this.#closeHandlers.add(handler)
+    return () => {
+      this.#closeHandlers.delete(handler)
+    }
   }
 
   /**

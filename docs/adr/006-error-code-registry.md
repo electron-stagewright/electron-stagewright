@@ -406,6 +406,22 @@ ABI-specific recovery hint when `NODE_MODULE_VERSION` mismatch noise appears in 
   `next_actions`, and `Dispatcher` filters out actions targeting tools hidden by the active
   `--tool-profile` or eval policy.
 
+## Status Update (2026-12-14) — added `MAIN_THREAD_BUSY`
+
+Electron 46 changes the Node inspector so JavaScript-evaluating protocol commands
+(`Runtime.evaluate`, `Runtime.callFunctionOn`) wait for the main thread to become idle instead of
+interrupting busy code. When the main process is stuck in synchronous JavaScript, `electron_eval_main`
+and `electron_windows_list` over the injector transport hit the per-method timeout without explaining
+why. Added one code to the registry:
+
+- **`MAIN_THREAD_BUSY`** — `http: 503`, `retryable: true`, hint: the Electron main thread is blocked
+  in synchronous JavaScript (see `details.stack`); wait for the blocking work to finish and retry, or
+  inspect the stack to find the loop. Returned by `InjectorSession` only on the `CDP_TIMEOUT` error
+  path after a bounded `Debugger.enable` / `Debugger.pause` probe captures a non-empty call stack
+  (capped to the top frames in `details.stack`) and always resumes and disables the debugger in
+  cleanup. If the probe fails, times out, or captures no frames, the original `CDP_TIMEOUT` error is
+  preserved.
+
 ## Status Update (2026-12-14) — added `PROTOCOL_NOT_REGISTERED` and `EVAL_REQUIRED`
 
 Deep-link delivery (`electron_open_url`) introduces two core error codes:

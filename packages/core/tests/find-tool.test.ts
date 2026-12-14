@@ -294,4 +294,31 @@ describe('electron_find', () => {
       { from: 2, to: 1 },
     ])
   })
+
+  it('reports url_changed without resetting refs on same-document SPA route transitions', async () => {
+    const first = walkAccessibilityTree(
+      new JSDOM('<nav><button>Home</button></nav><main><button>Tab A</button></main>', {
+        url: 'http://localhost:3000/company?tab=a',
+      }).window.document,
+    )
+    const rawSecond = walkAccessibilityTree(
+      new JSDOM('<nav><button>Home</button></nav><main><button>Tab B</button></main>', {
+        url: 'http://localhost:3000/company?tab=b',
+      }).window.document,
+    )
+    const second: Snapshot = {
+      ...rawSecond,
+      meta: { ...rawSecond.meta, navigation_started_at_ms: first.meta.navigation_started_at_ms },
+    }
+    const { dispatcher } = setupQueue([first, second])
+    await dispatcher.dispatch('electron_snapshot', {})
+    const res = await dispatcher.dispatch('electron_find', { role: 'button' })
+    expect(res).toMatchObject({
+      ok: true,
+      renderer_reloaded: false,
+      url_changed: true,
+      previous_url: 'http://localhost:3000/company?tab=a',
+      url: 'http://localhost:3000/company?tab=b',
+    })
+  })
 })
