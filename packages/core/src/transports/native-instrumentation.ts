@@ -293,9 +293,93 @@ if (arg.disarm) {
 return result
 `
 
+/** The global WeakMap key tracking whether a Menu.buildFromTemplate item had an app-defined click. */
+export const MENU_CLICK_REGISTRY_GLOBAL = '__stagewright_menuClickRegistry'
+
 /**
- * Build the self-contained shim-main source (CommonJS) that runs {@link TRAY_HOOK_BODY} and
- * {@link NOTIFICATION_HOOK_BODY} (and {@link FILE_DIALOG_HOOK_BODY}) then loads `realMainPath`. The real main is embedded as a `file://` URL
+ * The menu-click hook installer body, run by the launch shim at t=0.
+ * Electron 45+ constructs MenuItem natively with a fixed own-property layout, so an inert item and
+ * an item with an app-supplied `click` are indistinguishable after construction. Wrapping
+ * `Menu.buildFromTemplate` records each built MenuItem's true click presence in a WeakMap on
+ * `host[MENU_CLICK_REGISTRY_GLOBAL]` without mutating caller templates or leaking MenuItem refs.
+ */
+export const MENU_HOOK_BODY = `
+try {
+  var Menu = electron && electron.Menu
+  if (!Menu || typeof Menu.buildFromTemplate !== 'function') return
+  var KEY = ${JSON.stringify(MENU_CLICK_REGISTRY_GLOBAL)}
+  if (host[KEY] !== undefined) return
+  var registry = new WeakMap()
+  host[KEY] = registry
+  var origBuild = Menu.buildFromTemplate
+  var recordList = function (template, items) {
+    if (!Array.isArray(template) || !Array.isArray(items)) return
+    var hasReorderOrRole = false
+    for (var k = 0; k < template.length; k++) {
+      var entry = template[k]
+      if (
+        entry &&
+        typeof entry === 'object' &&
+        (entry.before || entry.after || entry.beforeGroupContaining || entry.afterGroupContaining || entry.role)
+      ) {
+        hasReorderOrRole = true
+        break
+      }
+    }
+    var aligned = !hasReorderOrRole && template.length === items.length
+    var used = aligned ? null : new Set()
+    for (var i = 0; i < template.length; i++) {
+      var tmpl = template[i]
+      if (!tmpl || typeof tmpl !== 'object') continue
+      var item = null
+      if (aligned) {
+        item = items[i]
+      } else {
+        if (typeof tmpl.role === 'string' && tmpl.role !== '') continue
+        for (var j = 0; j < items.length; j++) {
+          if (used.has(j)) continue
+          var cand = items[j]
+          if (!cand || typeof cand !== 'object') continue
+          if (typeof tmpl.id === 'string' && tmpl.id !== '' && cand.id === tmpl.id) {
+            item = cand
+            used.add(j)
+            break
+          }
+          if (
+            typeof tmpl.label === 'string' &&
+            cand.label === tmpl.label &&
+            (typeof tmpl.type !== 'string' || cand.type === tmpl.type)
+          ) {
+            item = cand
+            used.add(j)
+            break
+          }
+        }
+      }
+      if (!item || typeof item !== 'object') continue
+      if (!registry.has(item)) {
+        registry.set(item, typeof tmpl.click === 'function')
+      }
+      if (Array.isArray(tmpl.submenu) && item.submenu && Array.isArray(item.submenu.items)) {
+        recordList(tmpl.submenu, item.submenu.items)
+      }
+    }
+  }
+  Menu.buildFromTemplate = function (template) {
+    var menu = origBuild.apply(this, arguments)
+    try {
+      if (menu && Array.isArray(menu.items)) recordList(template, menu.items)
+    } catch (e) {}
+    return menu
+  }
+} catch (e) {
+  // Instrumentation must never break the app's own menu construction.
+}
+`
+
+/**
+ * Build the self-contained shim-main source (CommonJS) that runs {@link TRAY_HOOK_BODY},
+ * {@link NOTIFICATION_HOOK_BODY}, {@link FILE_DIALOG_HOOK_BODY}, and {@link MENU_HOOK_BODY}, then loads `realMainPath`. The real main is embedded as a `file://` URL
  * so the shim's dynamic `import()` resolves a CommonJS or an ESM main identically.
  */
 export function buildInstrumentationShim(realMainPath: string): string {
@@ -319,6 +403,11 @@ try {
   (function (electron, host, phase) {${FILE_DIALOG_HOOK_BODY}})(require('electron'), globalThis, 'launch')
 } catch (e) {
   console.error('[stagewright] native file-dialog instrumentation failed:', e)
+}
+try {
+  (function (electron, host) {${MENU_HOOK_BODY}})(require('electron'), globalThis)
+} catch (e) {
+  console.error('[stagewright] native menu instrumentation failed:', e)
 }
 import(${JSON.stringify(realMainUrl)}).catch(function (err) {
   // The real main failed to load/execute. Exit non-zero so the launch fails fast and transparently:

@@ -90,7 +90,7 @@ export interface InitDeps {
 }
 
 export const DEFAULT_PLAYWRIGHT_PIN = '1.63.0'
-export const DEFAULT_ELECTRON_PIN = '42.11.10'
+export const DEFAULT_ELECTRON_PIN = '45.7.0'
 const SERVER_NAME = 'electron-stagewright'
 const ELECTRON_INSTALL_TIMEOUT_MS = 5 * 60 * 1000
 const WIN32_CMD_METACHARS = /[&|<>^%()"!\r\n]/

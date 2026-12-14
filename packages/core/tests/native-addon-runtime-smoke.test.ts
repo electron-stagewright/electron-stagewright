@@ -1,8 +1,8 @@
 /**
  * Real Electron coverage for the ABI risk `runtime: "project"` prevents.
  *
- * The fixture compiles a classic Node addon against Electron 41 (ABI 145), where the server's
- * default Electron is ABI 146. A runtime:"server" launch must fail while the default launch, which
+ * The fixture compiles a classic Node addon against Electron 41 (ABI 145), whereas the server's
+ * default Electron ships a newer ABI (Electron 45 is ABI 150). A runtime:"server" launch must fail while the default launch, which
  * resolves the root-confined project runtime, launches and snapshots the exact same app. CI provides the archive and headers (plus node.lib
  * and node-gyp on Windows) through the cached fixture-preparation script; ordinary local test
  * runs skip this network/toolchain fixture.

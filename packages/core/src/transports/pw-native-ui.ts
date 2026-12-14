@@ -5,7 +5,11 @@
  * @module
  */
 
-import { NOTIFICATION_REGISTRY_GLOBAL, TRAY_REGISTRY_GLOBAL } from './native-instrumentation.js'
+import {
+  MENU_CLICK_REGISTRY_GLOBAL,
+  NOTIFICATION_REGISTRY_GLOBAL,
+  TRAY_REGISTRY_GLOBAL,
+} from './native-instrumentation.js'
 import type { PWElectronApp } from './playwright-electron-api.js'
 import type {
   MenuInvokeResult,
@@ -104,8 +108,13 @@ export async function invokeApplicationMenu(
         Menu?: { getApplicationMenu?: () => unknown }
         BrowserWindow?: { getFocusedWindow?: () => unknown; getAllWindows?: () => unknown[] }
       }
-      const segments = ((payload?.arg as { path?: readonly string[] } | undefined)?.path ??
-        []) as readonly string[]
+      const arg = payload?.arg as { path?: readonly string[]; menuClickKey?: string } | undefined
+      const segments = (arg?.path ?? []) as readonly string[]
+      const menuClickKey = arg?.menuClickKey
+      const clickRegistry =
+        typeof menuClickKey === 'string'
+          ? (globalThis as Record<string, unknown>)[menuClickKey]
+          : undefined
       const root =
         mod.Menu !== undefined && typeof mod.Menu.getApplicationMenu === 'function'
           ? mod.Menu.getApplicationMenu()
@@ -131,11 +140,14 @@ export async function invokeApplicationMenu(
       }
       const hasAppDefinedClick = (raw: RawItem): boolean => {
         if (typeof raw.click !== 'function') return false
+        if (clickRegistry instanceof WeakMap && clickRegistry.has(raw as object)) {
+          return clickRegistry.get(raw as object) === true
+        }
         if (!isElectronMenuItem(raw)) return true
-        // Electron installs a default MenuItem.click wrapper on every item. When the app supplied a
-        // click option, Electron preserves that option's property slot before its default fields; the
-        // default-only wrapper is appended after userAccelerator. This keeps `no_handler` honest instead
-        // of treating every inert normal item as successfully invoked.
+        // Electron <= 44 installs a default MenuItem.click wrapper after userAccelerator; when the
+        // app supplied a click option, Electron preserves that property slot before submenu.
+        // Electron 45+ uses a fixed native MenuItem property layout, so launch-time
+        // Menu.buildFromTemplate instrumentation (clickRegistry above) supplies the exact truth.
         const keys = Object.keys(raw as Record<string, unknown>)
         const clickIndex = keys.indexOf('click')
         const submenuIndex = keys.indexOf('submenu')
@@ -196,7 +208,7 @@ export async function invokeApplicationMenu(
       }
       return { invoked: false, reason: 'no_handler' }
     },
-    { body: '', arg: { path } },
+    { body: '', arg: { path, menuClickKey: MENU_CLICK_REGISTRY_GLOBAL } },
   )
 }
 

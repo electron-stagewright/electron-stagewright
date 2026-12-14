@@ -27,6 +27,7 @@
     "typecheck:tests": "tsc -p tsconfig.tests.json",
     "test": "vitest run --project unit",
     "test:real": "node scripts/run-real-tests.mjs",
+    "test:real:compat": "node scripts/run-real-tests.mjs --compat",
     "test:watch": "vitest --project unit",
     "test:coverage": "vitest run --project unit --coverage",
     "format": "prettier --write .",

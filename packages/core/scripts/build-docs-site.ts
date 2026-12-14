@@ -557,11 +557,11 @@ function renderBrandMark(className = 'brand-mark'): string {
 }
 
 const INSTALL_CMD =
-  'pnpm add -D -E @electron-stagewright/core@0.11.0 playwright@1.63.0 electron@42.11.10'
+  'pnpm add -D -E @electron-stagewright/core@0.11.0 playwright@1.63.0 electron@45.7.0'
 
 const QUICKSTART_LINES = [
   'pnpm add -D -E @electron-stagewright/core@0.11.0 \\',
-  '  playwright@1.63.0 electron@42.11.10',
+  '  playwright@1.63.0 electron@45.7.0',
   '',
   'pnpm exec electron-stagewright init \\',
   '  --client claude-code \\',
@@ -655,7 +655,7 @@ function renderHomePage(): string {
     '  --package @electron-stagewright/core@0.11.0 \\',
     '  --package @electron-stagewright/plugin-trace@0.6.0 \\',
     '  --package playwright@1.63.0 \\',
-    '  --package electron@42.11.10 \\',
+    '  --package electron@45.7.0 \\',
     '  electron-stagewright --plugin trace \\',
     '  --app-root ./desktop-app',
     '',

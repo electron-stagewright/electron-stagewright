@@ -12,6 +12,8 @@ import { describe, expect, it } from 'vitest'
 
 import {
   FILE_DIALOG_REGISTRY_GLOBAL,
+  MENU_CLICK_REGISTRY_GLOBAL,
+  MENU_HOOK_BODY,
   NOTIFICATION_HOOK_BODY,
   NOTIFICATION_REGISTRY_GLOBAL,
   TRAY_HOOK_BODY,
@@ -236,5 +238,91 @@ describe('NOTIFICATION_HOOK_BODY (run against a fake electron)', () => {
     expect(buffer).toHaveLength(CAP)
     expect(buffer[0]?.['title']).toBe('n5') // the 5 oldest were dropped
     expect(buffer[buffer.length - 1]?.['title']).toBe(`n${CAP + 4}`)
+  })
+})
+
+describe('MENU_HOOK_BODY (run against a fake electron)', () => {
+  interface FakeBuiltItem {
+    id?: string
+    label?: string
+    type?: string
+    role?: string
+    click: () => void
+    submenu?: { items: FakeBuiltItem[] }
+  }
+
+  function makeFakeMenuElectron() {
+    const buildItems = (template: readonly Record<string, unknown>[]): FakeBuiltItem[] =>
+      template.map((entry) => {
+        const sub = Array.isArray(entry['submenu'])
+          ? { items: buildItems(entry['submenu'] as readonly Record<string, unknown>[]) }
+          : undefined
+        // Mirror Electron 45's fixed native MenuItem layout where every item owns `click`.
+        const item: FakeBuiltItem = {
+          ...(typeof entry['id'] === 'string' ? { id: entry['id'] } : {}),
+          ...(typeof entry['label'] === 'string' ? { label: entry['label'] } : {}),
+          ...(typeof entry['type'] === 'string' ? { type: entry['type'] } : {}),
+          ...(typeof entry['role'] === 'string' ? { role: entry['role'] } : {}),
+          click: () => {},
+          ...(sub !== undefined ? { submenu: sub } : {}),
+        }
+        return item
+      })
+    const Menu = {
+      buildFromTemplate(template: readonly Record<string, unknown>[]) {
+        return { items: buildItems(template) }
+      },
+    }
+    const electron = { Menu }
+    const host: Record<string, unknown> = {}
+    new Function('electron', 'host', MENU_HOOK_BODY)(electron, host)
+    return {
+      electron,
+      host,
+      registry: host[MENU_CLICK_REGISTRY_GLOBAL] as WeakMap<object, boolean>,
+    }
+  }
+
+  it('records app-defined click presence recursively, including on fixed-layout items', () => {
+    const { electron, registry } = makeFakeMenuElectron()
+    const menu = electron.Menu.buildFromTemplate([
+      {
+        label: 'File',
+        submenu: [{ label: 'Mark', click() {} }, { label: 'Inert' }],
+      },
+    ])
+    const file = menu.items[0]
+    const [mark, inert] = file?.submenu?.items ?? []
+    expect(file).toBeDefined()
+    expect(mark).toBeDefined()
+    expect(inert).toBeDefined()
+    if (file === undefined || mark === undefined || inert === undefined) return
+    expect(registry.get(file)).toBe(false)
+    expect(registry.get(mark)).toBe(true)
+    expect(registry.get(inert)).toBe(false)
+  })
+
+  it('matches items by id or label when template entries include roles or reordering', () => {
+    const { electron, registry } = makeFakeMenuElectron()
+    const menu = electron.Menu.buildFromTemplate([
+      { role: 'quit' },
+      { id: 'save-id', label: 'Save', click() {} },
+      { label: 'Inert' },
+    ])
+    const [quit, save, inert] = menu.items
+    expect(quit).toBeDefined()
+    expect(save).toBeDefined()
+    expect(inert).toBeDefined()
+    if (quit === undefined || save === undefined || inert === undefined) return
+    expect(registry.has(quit)).toBe(false)
+    expect(registry.get(save)).toBe(true)
+    expect(registry.get(inert)).toBe(false)
+  })
+
+  it('is idempotent and embedded in buildInstrumentationShim', () => {
+    const { electron, host, registry } = makeFakeMenuElectron()
+    new Function('electron', 'host', MENU_HOOK_BODY)(electron, host)
+    expect(host[MENU_CLICK_REGISTRY_GLOBAL]).toBe(registry)
+    expect(buildInstrumentationShim('/abs/app/main.js')).toContain(MENU_CLICK_REGISTRY_GLOBAL)
   })
 })

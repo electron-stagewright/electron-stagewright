@@ -2345,6 +2345,59 @@ describe('PlaywrightSession native UI', () => {
     })
   })
 
+  it('honors the launch-time menu click registry when Electron uses a fixed MenuItem key order', async () => {
+    // Mirror Electron 45+ native MenuItem: `click` appears before `submenu` on EVERY item.
+    const markFired: string[] = []
+    const markItem = {
+      click: () => {
+        markFired.push('mark')
+      },
+      label: 'Mark',
+      type: 'normal',
+      submenu: null,
+      commandId: 10,
+      userAccelerator: null,
+    }
+    const inertItem = {
+      click: () => {
+        markFired.push('inert-should-not-run')
+      },
+      label: 'Inert',
+      type: 'normal',
+      submenu: null,
+      commandId: 11,
+      userAccelerator: null,
+    }
+    const registry = new WeakMap<object, boolean>([
+      [markItem, true],
+      [inertItem, false],
+    ])
+    const globals = globalThis as Record<string, unknown>
+    const previous = globals['__stagewright_menuClickRegistry']
+    globals['__stagewright_menuClickRegistry'] = registry
+    try {
+      const { session } = await launchWithMenu({
+        Menu: {
+          getApplicationMenu: () => ({
+            items: [{ label: 'File', type: 'submenu', submenu: { items: [markItem, inertItem] } }],
+          }),
+        },
+      })
+      expect(await session.invokeApplicationMenuItem(['File', 'Mark'])).toEqual({
+        invoked: true,
+        label: 'Mark',
+      })
+      expect(await session.invokeApplicationMenuItem(['File', 'Inert'])).toEqual({
+        invoked: false,
+        reason: 'no_handler',
+      })
+      expect(markFired).toEqual(['mark'])
+    } finally {
+      if (previous === undefined) delete globals['__stagewright_menuClickRegistry']
+      else globals['__stagewright_menuClickRegistry'] = previous
+    }
+  })
+
   it('rejects invokeApplicationMenuItem after dispose', async () => {
     const { session } = await launchWithInvokeMenu()
     await session.dispose()

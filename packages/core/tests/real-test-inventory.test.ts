@@ -85,7 +85,15 @@ describe('reviewed real-runtime inventory', () => {
     expect(ci).toContain('os: [ubuntu-latest, macos-latest, windows-latest]')
     expect(ci).toContain('node-version-file: .nvmrc')
     const runtime = await readFile(path.join(root, '.github/workflows/e2e-electron.yml'), 'utf8')
-    expect(runtime.match(/run: (?:xvfb-run --auto-servernum )?pnpm test:real/g)).toHaveLength(3)
+    expect(
+      runtime.match(/run: (?:xvfb-run --auto-servernum )?pnpm test:real(?=\r?\n|$)/g),
+    ).toHaveLength(3)
+    expect(
+      runtime.match(/run: (?:xvfb-run --auto-servernum )?pnpm test:real:compat(?=\r?\n|$)/g),
+    ).toHaveLength(2)
+    expect(runtime).toContain('electron: [43, 44, 45]')
+    expect(runtime).toContain('add -D electron@beta')
+    expect(runtime).toContain('continue-on-error: true')
     expect(runtime.match(/run: (?:xvfb-run --auto-servernum )?pnpm package:smoke/g)).toHaveLength(3)
     expect(runtime.match(/node scripts\/prepare-native-addon-fixture\.mjs/g)).toHaveLength(3)
   })
