@@ -62,7 +62,8 @@ const BUNDLED = [
     outfile: join(here, 'fixtures/react/dist/renderer.js'),
     transform: {
       jsx: { runtime: 'automatic', importSource: 'react' },
-      define: { 'process.env.NODE_ENV': '"production"' },
+      // Development build, as the earlier esbuild step produced for an unminified browser bundle.
+      define: { 'process.env.NODE_ENV': '"development"' },
     },
   },
   {
