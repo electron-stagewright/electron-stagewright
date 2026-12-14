@@ -256,8 +256,14 @@ function normalizeDecision(decision: ExitDecision): {
 
 const MAX_TIMER_MS = 2_147_483_647
 
+function validTimerMs(value: number | undefined): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= MAX_TIMER_MS
+    ? value
+    : undefined
+}
+
 function checkTimerMs(name: string, value: number | undefined): number | undefined {
-  if (value === undefined || (Number.isFinite(value) && value >= 0 && value <= MAX_TIMER_MS)) {
+  if (value === undefined || validTimerMs(value) !== undefined) {
     return value
   }
   throw new RangeError(`${name} must be between 0 and ${MAX_TIMER_MS} ms, not ${value}`)
@@ -783,10 +789,13 @@ export function createHost<Ops extends Contract<Ops>, Payload = undefined, Info 
   /** Terminates a host and remembers its exit, so the next launch waits for it (bounded). */
   function retire(life: Life): Promise<void> {
     if (life.exited) return Promise.resolve()
-    const effectiveKillGraceMs = killGraceMs ?? life.channel.killGraceMs
+    const effectiveKillGraceMs = killGraceMs ?? validTimerMs(life.channel.killGraceMs)
     const waitMs =
       effectiveKillGraceMs !== undefined
-        ? Math.max(retireWaitMs, effectiveKillGraceMs + RETIRE_ESCALATION_BUFFER_MS)
+        ? Math.min(
+            MAX_TIMER_MS,
+            Math.max(retireWaitMs, effectiveKillGraceMs + RETIRE_ESCALATION_BUFFER_MS),
+          )
         : retireWaitMs
     try {
       life.channel.kill(effectiveKillGraceMs)

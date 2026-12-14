@@ -263,4 +263,56 @@ describe('workerThreadTransport exits', () => {
     expect(exits[0]?.code).toBeNull()
     expect(exits[0]?.error?.message).toBe('terminate failed')
   })
+
+  it('preserves recorded error and outOfMemory metadata when terminate() resolves before exit', async () => {
+    {
+      const listeners: Record<string, (value: never) => void> = {}
+      let resolveTerminate!: (code: number) => void
+      const fake: WorkerLike = {
+        postMessage: () => undefined,
+        on: (event: string, listener: (value: never) => void) => (listeners[event] = listener),
+        terminate: () => new Promise<number>((resolve) => (resolveTerminate = resolve)),
+      }
+      const channel = workerThreadTransport({
+        entry: 'host.js',
+        killGraceMs: 200,
+        createWorker: () => fake,
+      }).launch()
+      const exits: ChannelExit[] = []
+      channel.onExit((value) => exits.push(value))
+
+      const boom = new Error('uncaught boom')
+      listeners['error']?.(boom as never)
+      channel.kill()
+      resolveTerminate(1)
+      await new Promise((resolve) => setTimeout(resolve, 20))
+
+      expect(exits).toEqual([{ code: 1, error: boom, outOfMemory: false }])
+    }
+
+    {
+      const listeners: Record<string, (value: never) => void> = {}
+      let resolveTerminate!: (code: number) => void
+      const fake: WorkerLike = {
+        postMessage: () => undefined,
+        on: (event: string, listener: (value: never) => void) => (listeners[event] = listener),
+        terminate: () => new Promise<number>((resolve) => (resolveTerminate = resolve)),
+      }
+      const channel = workerThreadTransport({
+        entry: 'host.js',
+        killGraceMs: 200,
+        createWorker: () => fake,
+      }).launch()
+      const exits: ChannelExit[] = []
+      channel.onExit((value) => exits.push(value))
+
+      const oom = Object.assign(new Error('heap'), { code: 'ERR_WORKER_OUT_OF_MEMORY' })
+      channel.kill()
+      resolveTerminate(1)
+      listeners['error']?.(oom as never)
+      await new Promise((resolve) => setTimeout(resolve, 20))
+
+      expect(exits).toEqual([{ code: 1, error: oom, outOfMemory: true }])
+    }
+  })
 })

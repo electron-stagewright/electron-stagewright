@@ -179,6 +179,28 @@ describe('utilityProcessTransport', () => {
     expect(forceKilled).toEqual([42])
   })
 
+  it('escalates after killGraceMs when child.kill() returns false after spawn', async () => {
+    const child = fakeChild()
+    const forceKilled: number[] = []
+    const channel = utilityProcessTransport({
+      entry: '/app/host.js',
+      killGraceMs: 25,
+      fork: () => child,
+      forceKill: (pid) => {
+        forceKilled.push(pid)
+        child.emit('exit', 137)
+      },
+    }).launch()
+
+    child.emit('spawn')
+    child.kill = () => false
+
+    channel.kill()
+    expect(forceKilled).toEqual([])
+    await settle(60)
+    expect(forceKilled).toEqual([42])
+  })
+
   it('swallows ESRCH or errors from forceKill cleanly', async () => {
     const child = fakeChild()
     const channel = utilityProcessTransport({
@@ -357,6 +379,35 @@ describe('createForceKill', () => {
     expect(fallbacks).toEqual([
       [4242, 'SIGKILL'],
       [4243, 'SIGKILL'],
+    ])
+  })
+
+  it('falls back to C:\\Windows when SystemRoot is empty or relative on Windows', () => {
+    const prev = process.env['SystemRoot']
+    const calls: string[] = []
+    const win = createForceKill({
+      platform: 'win32',
+      spawnTaskkill: (exe, _args, onDone) => {
+        calls.push(exe)
+        onDone(0)
+      },
+      kill: () => undefined,
+    })
+    try {
+      process.env['SystemRoot'] = ''
+      win(4242)
+      process.env['SystemRoot'] = 'relative\\dir'
+      win(4243)
+      process.env['SystemRoot'] = 'D:\\Win'
+      win(4244)
+    } finally {
+      if (prev === undefined) delete process.env['SystemRoot']
+      else process.env['SystemRoot'] = prev
+    }
+    expect(calls).toEqual([
+      'C:\\Windows\\System32\\taskkill.exe',
+      'C:\\Windows\\System32\\taskkill.exe',
+      'D:\\Win\\System32\\taskkill.exe',
     ])
   })
 })

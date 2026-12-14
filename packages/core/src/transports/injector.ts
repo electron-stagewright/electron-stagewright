@@ -120,6 +120,24 @@ const DEFAULT_BUSY_PROBE_TIMEOUT_MS = 2_000
 const PROBE_CLEANUP_TIMEOUT_MS = 1_000
 /** Maximum stack frames returned in `MAIN_THREAD_BUSY` details to keep error payloads compact. */
 const MAX_BUSY_STACK_FRAMES = 10
+/** Node's 32-bit signed timer cap (`setTimeout` overflows above this value). */
+const MAX_TIMER_MS = 2_147_483_647
+
+function checkTimeoutMs(
+  name: string,
+  value: number | undefined,
+  allowZero: boolean,
+): number | undefined {
+  if (value === undefined) return undefined
+  const lowerOk = allowZero ? value >= 0 : value > 0
+  if (Number.isFinite(value) && lowerOk && value <= MAX_TIMER_MS) return value
+  const bound = allowZero ? `between 0 and ${MAX_TIMER_MS}` : `> 0 and <= ${MAX_TIMER_MS}`
+  throw new StagewrightError(
+    'BAD_ARGUMENT',
+    `${name} must be a finite number ${bound} ms; got ${String(value)}.`,
+    { transport: TRANSPORT_ID, option: name, value },
+  )
+}
 
 /** One summarized call frame captured by the busy-main-thread debugger probe. */
 export interface MainThreadStackFrame {
@@ -419,7 +437,9 @@ class InjectorSession implements TransportSession {
    * sample the call stack and always resumes + disables the debugger in `finally`.
    */
   #probeMainThreadBusy(): Promise<BusyStackSummary | undefined> {
-    if (this.#disposed || this.#conn.closed) return Promise.resolve(undefined)
+    if (this.#disposed || this.#conn.closed || this.#deps.busyProbeTimeoutMs <= 0) {
+      return Promise.resolve(undefined)
+    }
     if (this.#busyProbe !== null) return this.#busyProbe
     const probe = this.#runBusyProbe().finally(() => {
       if (this.#busyProbe === probe) this.#busyProbe = null
@@ -430,6 +450,7 @@ class InjectorSession implements TransportSession {
 
   async #runBusyProbe(): Promise<BusyStackSummary | undefined> {
     const budgetMs = this.#deps.busyProbeTimeoutMs
+    if (budgetMs <= 0) return undefined
     const deadline = Date.now() + budgetMs
     const remainingMs = () => Math.max(1, deadline - Date.now())
     let debuggerEnabled = false
@@ -477,16 +498,19 @@ class InjectorSession implements TransportSession {
       unsubscribePaused?.()
       unsubscribeClose?.()
       if (debuggerEnabled && !this.#conn.closed) {
-        const cleanupTimeoutMs = Math.min(PROBE_CLEANUP_TIMEOUT_MS, budgetMs)
         if (pauseSent) {
           try {
-            await this.#conn.send('Debugger.resume', undefined, { timeoutMs: cleanupTimeoutMs })
+            await this.#conn.send('Debugger.resume', undefined, {
+              timeoutMs: PROBE_CLEANUP_TIMEOUT_MS,
+            })
           } catch {
             // Best-effort resume; Debugger.disable below also clears pause state.
           }
         }
         try {
-          await this.#conn.send('Debugger.disable', undefined, { timeoutMs: cleanupTimeoutMs })
+          await this.#conn.send('Debugger.disable', undefined, {
+            timeoutMs: PROBE_CLEANUP_TIMEOUT_MS,
+          })
         } catch {
           // Best-effort cleanup; never hang or mask the evaluation error.
         }
@@ -831,14 +855,18 @@ export class InjectorTransport implements ITransport {
   readonly #pollIntervalMs: number
 
   constructor(opts: InjectorTransportOptions = {}) {
+    const evalTimeoutMs = checkTimeoutMs('evalTimeoutMs', opts.evalTimeoutMs, false)
+    const busyProbeTimeoutMs =
+      checkTimeoutMs('busyProbeTimeoutMs', opts.busyProbeTimeoutMs, true) ??
+      DEFAULT_BUSY_PROBE_TIMEOUT_MS
     this.#wsFactory = opts.wsFactory
     this.#fetchJson = opts.fetchJson ?? defaultFetchJson
     this.#debugProcess = opts.debugProcess ?? defaultDebugProcess
     this.#sessionDeps = {
       killProcess: opts.killProcess ?? defaultKillProcess,
       processAlive: opts.processAlive ?? defaultProcessAlive,
-      ...(opts.evalTimeoutMs !== undefined ? { evalTimeoutMs: opts.evalTimeoutMs } : {}),
-      busyProbeTimeoutMs: opts.busyProbeTimeoutMs ?? DEFAULT_BUSY_PROBE_TIMEOUT_MS,
+      ...(evalTimeoutMs !== undefined ? { evalTimeoutMs } : {}),
+      busyProbeTimeoutMs,
     }
     this.#inspectorPort = opts.inspectorPort ?? DEFAULT_INSPECTOR_PORT
     this.#pollIntervalMs = opts.pollIntervalMs ?? DISCOVERY_POLL_MS

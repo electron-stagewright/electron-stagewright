@@ -80,11 +80,9 @@ export function createForceKill(deps: ForceKillDeps = {}): (pid: number) => void
     if (!Number.isSafeInteger(pid) || pid <= 0) return
     if (platform === 'win32') {
       // Full path avoids searching the working directory before System32.
-      const exe = path.win32.join(
-        process.env['SystemRoot'] ?? 'C:\\Windows',
-        'System32',
-        'taskkill.exe',
-      )
+      const root = process.env['SystemRoot']
+      const systemRoot = root && path.win32.isAbsolute(root) ? root : 'C:\\Windows'
+      const exe = path.win32.join(systemRoot, 'System32', 'taskkill.exe')
       spawnTaskkill(exe, ['/F', '/T', '/PID', String(pid)], (code) => {
         if (code !== 0) sigkill(kill, pid)
       })
@@ -179,11 +177,15 @@ export function utilityProcessTransport(options: UtilityProcessTransportOptions)
       })
       let error: Error | null = null
       let exited = false
+      let spawned = false
       let killRequested = false
       let escalationTimer: ReturnType<typeof setTimeout> | null = null
       const exitListeners: Array<(exit: ChannelExit) => void> = []
       let lastExit: ChannelExit | null = null
 
+      child.on('spawn', () => {
+        spawned = true
+      })
       child.on('error', (type, location) => {
         error = new Error(`The host process hit a fatal ${type} at ${location}`)
       })
@@ -232,12 +234,15 @@ export function utilityProcessTransport(options: UtilityProcessTransportOptions)
           const effectiveGraceMs = checkKillGraceMs(graceMs) ?? defaultKillGraceMs
           if (exited || killRequested) return
           killRequested = true
-          // Before 'spawn' Electron's kill() is a no-op that returns false.
-          if (child.kill()) {
+          // Before 'spawn' Electron's kill() is a no-op that returns false; after 'spawn' a false
+          // return means no future 'spawn' event will fire, so arm escalation immediately.
+          if (child.kill() || spawned) {
             armEscalation(effectiveGraceMs)
           } else {
+            let ran = false
             child.on('spawn', () => {
-              if (exited) return
+              if (exited || ran) return
+              ran = true
               child.kill()
               armEscalation(effectiveGraceMs)
             })

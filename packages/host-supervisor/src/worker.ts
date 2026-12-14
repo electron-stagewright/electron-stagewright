@@ -86,6 +86,17 @@ export function workerThreadTransport(options: WorkerThreadTransportOptions): Ho
       let lastExit: ChannelExit | null = null
       const exitListeners: Array<(exit: ChannelExit) => void> = []
 
+      function buildExit(code: number): ChannelExit {
+        return error
+          ? {
+              code,
+              error,
+              outOfMemory:
+                errorThisTick && (error as { code?: unknown }).code === 'ERR_WORKER_OUT_OF_MEMORY',
+            }
+          : { code }
+      }
+
       function deliverExit(exit: ChannelExit): void {
         if (exited) return
         exited = true
@@ -104,15 +115,7 @@ export function workerThreadTransport(options: WorkerThreadTransportOptions): Ho
         queueMicrotask(() => (errorThisTick = false))
       })
       worker.on('exit', (code) => {
-        const exit: ChannelExit = error
-          ? {
-              code,
-              error,
-              outOfMemory:
-                errorThisTick && (error as { code?: unknown }).code === 'ERR_WORKER_OUT_OF_MEMORY',
-            }
-          : { code }
-        deliverExit(exit)
+        deliverExit(buildExit(code))
       })
 
       return {
@@ -151,8 +154,13 @@ export function workerThreadTransport(options: WorkerThreadTransportOptions): Ho
           }
           termination.then(
             (code) => {
-              // Give a same-tick 'exit' event first priority so error/outOfMemory metadata wins.
-              queueMicrotask(() => deliverExit({ code }))
+              // Give a same-tick 'exit' event first priority while preserving recorded error/OOM
+              // metadata if terminate() settles without an 'exit' event.
+              const snapshot = buildExit(code)
+              queueMicrotask(() => {
+                const latest = buildExit(code)
+                deliverExit(latest.outOfMemory || !snapshot.outOfMemory ? latest : snapshot)
+              })
             },
             (cause: unknown) => {
               deliverExit({ code: null, error: toError(cause) })

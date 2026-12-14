@@ -12,10 +12,10 @@ import { runInNewContext } from 'node:vm'
 
 import { describe, expect, it } from 'vitest'
 
-import { buildEvalExpression } from '../src/transports/cdp-connection.js'
+import { buildEvalExpression, type WebSocketFactory } from '../src/transports/cdp-connection.js'
 import { InjectorTransport, withElectronModule } from '../src/transports/injector.js'
 import type { FetchJson } from '../src/transports/cdp.js'
-import { FakeCdpServer } from './helpers/fake-cdp.js'
+import { FakeCdpServer, type FakeSocket } from './helpers/fake-cdp.js'
 
 const NODE_WS = 'ws://127.0.0.1:9229/node/abc'
 const FOREIGN_NODE_WS = 'ws://127.0.0.1:9229/node/foreign'
@@ -575,5 +575,81 @@ describe('InjectorSession busy main-thread diagnosis', () => {
       code: 'EVAL_RUNTIME_ERROR',
     })
     expect(server.sent.filter((f) => f.method.startsWith('Debugger.'))).toEqual([])
+  })
+
+  it('skips the busy probe when busyProbeTimeoutMs is 0 without touching Debugger', async () => {
+    const { server, transport } = setup({ evalTimeoutMs: 30, busyProbeTimeoutMs: 0 })
+    const session = await transport.inject({ pid: 4242 })
+
+    server.neverReply('Runtime.evaluate')
+
+    await expect(session.evaluate('main', 'return 1')).rejects.toMatchObject({
+      code: 'CDP_TIMEOUT',
+    })
+    expect(server.sent.filter((f) => f.method.startsWith('Debugger.'))).toEqual([])
+  })
+
+  it('rejects invalid evalTimeoutMs and busyProbeTimeoutMs at construction', () => {
+    for (const bad of [0, -1, Number.NaN, Number.POSITIVE_INFINITY, 2_147_483_648]) {
+      expect(() => new InjectorTransport({ evalTimeoutMs: bad })).toThrowError(
+        expect.objectContaining({ code: 'BAD_ARGUMENT' }),
+      )
+    }
+    for (const bad of [-1, Number.NaN, Number.POSITIVE_INFINITY, 2_147_483_648]) {
+      expect(() => new InjectorTransport({ busyProbeTimeoutMs: bad })).toThrowError(
+        expect.objectContaining({ code: 'BAD_ARGUMENT' }),
+      )
+    }
+  })
+
+  it('gives Debugger.resume and Debugger.disable the full cleanup timeout even when busyProbeTimeoutMs is tiny', async () => {
+    const server = new FakeCdpServer()
+    server.respond('Runtime.evaluate', () => ({ result: { value: 4242 } }))
+    const order: string[] = []
+    const delayedFactory: WebSocketFactory = (url) => {
+      const socket = server.factory(url) as FakeSocket
+      const origSend = socket.send.bind(socket)
+      socket.send = (raw: string) => {
+        const frame = JSON.parse(raw) as { id: number; method: string }
+        if (frame.method === 'Debugger.resume' || frame.method === 'Debugger.disable') {
+          order.push(`send:${frame.method}`)
+          setTimeout(() => {
+            order.push(`reply:${frame.method}`)
+            socket.fire('message', { data: JSON.stringify({ id: frame.id, result: {} }) })
+          }, 60)
+          return
+        }
+        origSend(raw)
+      }
+      return socket
+    }
+    const transport = new InjectorTransport({
+      wsFactory: delayedFactory,
+      fetchJson: async () => [{ title: 'electron[4242]', webSocketDebuggerUrl: NODE_WS }],
+      debugProcess: () => undefined,
+      evalTimeoutMs: 30,
+      busyProbeTimeoutMs: 25,
+    })
+    const session = await transport.inject({ pid: 4242 })
+
+    server.neverReply('Runtime.evaluate')
+    server.respond('Debugger.pause', () => {
+      queueMicrotask(() => {
+        server.emit('node/abc', 'Debugger.paused', {
+          callFrames: [{ functionName: 'spin', url: 'main.js', location: { lineNumber: 0 } }],
+        })
+      })
+      return {}
+    })
+
+    await expect(session.evaluate('main', 'return 1')).rejects.toMatchObject({
+      code: 'MAIN_THREAD_BUSY',
+    })
+    expect(order).toEqual([
+      'send:Debugger.resume',
+      'reply:Debugger.resume',
+      'send:Debugger.disable',
+      'reply:Debugger.disable',
+    ])
   })
 })
