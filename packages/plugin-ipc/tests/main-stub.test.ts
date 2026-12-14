@@ -25,6 +25,7 @@ import ipcPlugin, {
   MAIN_STUB_ALLOWLIST,
   MAIN_STUB_BODY,
   isAllowedMainStubTarget,
+  redactMainStubCalls,
 } from '../src/index.js'
 
 const lifecycle = new TestLifecycle()
@@ -653,6 +654,22 @@ describe('ipc_main_stub plugin integration', () => {
     expect(urlCalls.calls[0]?.args[0]).not.toContain('secret123')
   })
 
+  it('redacts configured keys in a URL fragment passed to shell.openExternal', () => {
+    const [call] = redactMainStubCalls(
+      [
+        {
+          module: 'shell',
+          method: 'openExternal',
+          args: ['myapp://cb#token=frag-secret&state=s1'],
+          ts: 0,
+        },
+      ],
+      ['token'],
+    )
+    expect(call?.args[0]).not.toContain('frag-secret')
+    expect(call?.args[0]).toContain('state=s1')
+  })
+
   it('rejects empty rejectWith and set-only options on calls/clear with BAD_ARGUMENT', async () => {
     const { server } = await lifecycle.createPluginTestServer(ipcPlugin, {
       session: new FakeSession(),
@@ -687,43 +704,56 @@ describe('ipc_main_stub plugin integration', () => {
     let mode: 'set' | 'fail-calls' | 'fail-clear' | 'ok-clear' = 'set'
     const ops: string[] = []
     const { server } = await lifecycle.createPluginTestServer(ipcPlugin, {
-      session: new FakeSession({
-        evaluate: async (_t, _b, arg) => {
-          const op = (arg as { op?: string })?.op ?? ''
-          ops.push(op)
-          if (op === 'set') return { ok: true, stubbed: 'shell.beep' }
-          if (mode === 'fail-calls') return null
-          if (mode === 'fail-clear')
-            return { ok: false, error: 'restore blocked', failed: ['shell.beep'] }
-          return { ok: true, restored: ['shell.beep'], activeStubs: [], callsCleared: 0 }
-        },
+      transport: new FakeTransport({
+        session: new FakeSession({
+          id: 'track-s1',
+          ownsProcess: false,
+          evaluate: async (_t, _b, arg) => {
+            const op = (arg as { op?: string })?.op ?? ''
+            ops.push(op)
+            if (op === 'set') return { ok: true, stubbed: 'shell.beep' }
+            if (mode === 'fail-calls') return null
+            if (mode === 'fail-clear')
+              return { ok: false, error: 'restore blocked', failed: ['shell.beep'] }
+            return { ok: true, restored: ['shell.beep'], activeStubs: [], callsCleared: 0 }
+          },
+        }),
+        capabilities: fullCapabilities({ canAttach: true, supportsMainEval: true }),
       }),
       allowEval: { main: true, renderer: false },
     })
-    await lifecycle.launch(server)
+    const attached = (await server.dispatcher.dispatch('electron_attach', {
+      port: 9222,
+    })) as unknown as { ok: boolean; session_id: string }
+    const sessionId = attached.session_id
     await server.dispatcher.dispatch('ipc_main_stub', {
+      sessionId,
       module: 'shell',
       method: 'beep',
       response: null,
     })
 
     mode = 'fail-calls'
-    expect(await server.dispatcher.dispatch('ipc_main_stub', { action: 'calls' })).toMatchObject({
+    expect(
+      await server.dispatcher.dispatch('ipc_main_stub', { sessionId, action: 'calls' }),
+    ).toMatchObject({
       ok: false,
       code: 'ipc.MAIN_STUB_FAILED',
     })
 
     mode = 'fail-clear'
-    expect(await server.dispatcher.dispatch('ipc_main_stub', { action: 'clear' })).toMatchObject({
+    expect(
+      await server.dispatcher.dispatch('ipc_main_stub', { sessionId, action: 'clear' }),
+    ).toMatchObject({
       ok: false,
       code: 'ipc.MAIN_STUB_FAILED',
       details: { failed: ['shell.beep'] },
     })
 
-    // Because failed clear kept the session tracked, electron_stop still restores it via onSessionEnding.
+    // Because failed clear kept the session tracked, electron_detach still restores it via onSessionEnding.
     mode = 'ok-clear'
     ops.length = 0
-    await server.dispatcher.dispatch('electron_stop', {})
+    await server.dispatcher.dispatch('electron_detach', { sessionId })
     expect(ops).toContain('clear')
   })
 
@@ -781,6 +811,33 @@ describe('ipc_main_stub plugin integration', () => {
     // Original app.getPath must be restored after both complete.
     expect(electron.app.getPath('userData')).toBe('/real/userData')
     expect(realCalls).toEqual(['app.getPath:userData'])
+  })
+
+  it('stops a launched app without waiting on a hung set or restoring its stubs', async () => {
+    const mainOps: string[] = []
+    const { server } = await lifecycle.createPluginTestServer(ipcPlugin, {
+      session: new FakeSession({
+        evaluate: (_t, body, arg) => {
+          if (body !== MAIN_STUB_BODY) return Promise.resolve(undefined)
+          const op = (arg as { op?: string }).op ?? ''
+          mainOps.push(op)
+          return op === 'set' ? new Promise(() => {}) : Promise.resolve({ ok: true, restored: [] })
+        },
+      }),
+      allowEval: { main: true, renderer: false },
+    })
+    await lifecycle.launch(server)
+    void server.dispatcher.dispatch('ipc_main_stub', {
+      module: 'app',
+      method: 'getPath',
+      response: '/hung',
+    })
+    await new Promise((resolve) => setTimeout(resolve, 0))
+
+    const started = Date.now()
+    expect(await server.dispatcher.dispatch('electron_stop', {})).toMatchObject({ ok: true })
+    expect(Date.now() - started).toBeLessThan(1_000)
+    expect(mainOps).toEqual(['set'])
   })
 
   it('restores remaining stubs when plugin teardown runs directly', async () => {
@@ -938,8 +995,8 @@ describe('ipc_main_stub plugin integration', () => {
     ).toMatchObject({ ok: true, count: 2, active_stubs: ['shell.openExternal'] })
   })
 
-  it('automatically restores stubs BEFORE electron_stop and BEFORE electron_detach disconnect', async () => {
-    // 1) electron_stop restoration
+  it('leaves stubs to die with a stopped launched app and restores them BEFORE electron_detach disconnect', async () => {
+    // 1) electron_stop of an owned app sends no restore: the process exits with its stubs
     const { electron: stopElectron, realCalls: stopRealCalls } = makeMockElectron()
     const { server: stopServer } = await lifecycle.createPluginTestServer(ipcPlugin, {
       session: new FakeSession({
@@ -961,7 +1018,7 @@ describe('ipc_main_stub plugin integration', () => {
       stopped: true,
     })
     await stopElectron.shell.openExternal('https://after-stop.test')
-    expect(stopRealCalls).toEqual(['shell.openExternal:https://after-stop.test'])
+    expect(stopRealCalls).toEqual([])
 
     // 2) electron_detach restoration (must restore BEFORE socket detaches!)
     const { electron: detachElectron, realCalls: detachRealCalls } = makeMockElectron()

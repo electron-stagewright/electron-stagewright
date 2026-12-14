@@ -83,7 +83,7 @@ export function isAllowedMainStubTarget(mod: string, method: string): boolean {
 }
 
 function redactUrlQueryParams(value: string, keys: ReadonlySet<string>): string {
-  if (!value.includes('?')) return value
+  if (!value.includes('?') && !value.includes('#')) return value
   let parsed: URL
   try {
     parsed = new URL(value)
@@ -94,6 +94,21 @@ function redactUrlQueryParams(value: string, keys: ReadonlySet<string>): string 
   for (const key of [...parsed.searchParams.keys()]) {
     if (keys.has(key)) {
       parsed.searchParams.set(key, '[redacted]')
+      changed = true
+    }
+  }
+  // OAuth implicit flows carry tokens in the fragment (`#access_token=...`).
+  if (parsed.hash.length > 1) {
+    const fragment = new URLSearchParams(parsed.hash.slice(1))
+    let fragmentChanged = false
+    for (const key of [...fragment.keys()]) {
+      if (keys.has(key)) {
+        fragment.set(key, '[redacted]')
+        fragmentChanged = true
+      }
+    }
+    if (fragmentChanged) {
+      parsed.hash = fragment.toString()
       changed = true
     }
   }

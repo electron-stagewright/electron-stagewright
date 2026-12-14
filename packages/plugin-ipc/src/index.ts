@@ -114,26 +114,34 @@ interface PendingInstall {
 /** Per-session timeout (ms) for best-effort main-stub restoration during detach/stop/teardown. */
 const MAIN_STUB_RESTORE_TIMEOUT_MS = 2_000
 
-// Main stubs are owned by the (globally unique) transport session id, so one session never sees or
-// restores another's stubs in a shared app process.
-async function restoreMainStubsBounded(
-  sessionId: string,
-  session: TransportSession,
-): Promise<void> {
+/** Wait for `promise` or `ms`, whichever comes first. */
+async function settleWithin(promise: Promise<unknown>, ms: number): Promise<void> {
   let timer: ReturnType<typeof setTimeout> | undefined
   try {
     await Promise.race([
-      session
-        .evaluate('main', MAIN_STUB_BODY, { op: 'clear', owner: sessionId })
-        .catch(() => undefined),
+      promise,
       new Promise<void>((resolve) => {
-        timer = setTimeout(resolve, MAIN_STUB_RESTORE_TIMEOUT_MS)
+        timer = setTimeout(resolve, ms)
         timer.unref?.()
       }),
     ])
   } finally {
     if (timer !== undefined) clearTimeout(timer)
   }
+}
+
+// Main stubs are owned by the (globally unique) transport session id, so one session never sees or
+// restores another's stubs in a shared app process.
+async function restoreMainStubsBounded(
+  sessionId: string,
+  session: TransportSession,
+): Promise<void> {
+  await settleWithin(
+    session
+      .evaluate('main', MAIN_STUB_BODY, { op: 'clear', owner: sessionId })
+      .catch(() => undefined),
+    MAIN_STUB_RESTORE_TIMEOUT_MS,
+  )
 }
 
 // Capture state is created inside `createIpcPlugin`, keyed by the transport's globally-unique
@@ -221,12 +229,15 @@ export function createIpcPlugin(): StagewrightPlugin {
   }
 
   async function restoreMainStubsOnEnding(event: PluginSessionEndingEvent): Promise<void> {
-    // SIGKILL leaves nothing to restore, and an owned session cannot detach so it stays live.
-    if (event.reason === 'force_kill' || (event.reason === 'detach' && event.ownsProcess)) return
+    // A killed or stopped owned app takes its stubs with it, and an owned session cannot detach.
+    if (event.reason === 'force_kill' || event.ownsProcess) return
     mainStubEndingSessions.add(event.sessionId)
     try {
       // A failed detach keeps the session live, so the ending flag must not outlive this hook.
-      await Promise.allSettled([...(mainStubSetsInFlight.get(event.sessionId) ?? [])])
+      await settleWithin(
+        Promise.allSettled([...(mainStubSetsInFlight.get(event.sessionId) ?? [])]),
+        MAIN_STUB_RESTORE_TIMEOUT_MS,
+      )
       const session = mainStubSessions.get(event.sessionId)
       if (session === undefined) return
       mainStubSessions.delete(event.sessionId)

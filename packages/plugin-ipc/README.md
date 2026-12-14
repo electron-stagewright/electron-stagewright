@@ -58,7 +58,7 @@ The loader namespaces each tool under the plugin name `ipc`:
 - **`ipc_main_stub`** `{ action?, module?, method?, response?, rejectWith?, once?, sessionId? }` —
   stub an allowlisted Electron main-process API for the session, record every invocation, and
   restore the original descriptor on `action: "clear"` or automatically before `electron_stop`,
-  `electron_detach`, or server close. Stubs and recorded calls are scoped to the calling session; a
+  `electron_detach`, or server close (a stopped launched app simply exits with its stubs). Stubs and recorded calls are scoped to the calling session; a
   stub another hook has since wrapped turns inert instead of unwinding that hook. Allowed modules and methods (closed allowlist):
   - `shell`: `openExternal`, `openPath`, `showItemInFolder`, `beep`, `trashItem`
   - `dialog`: `showOpenDialog`, `showOpenDialogSync`, `showSaveDialog`, `showSaveDialogSync`,
