@@ -311,6 +311,7 @@ jobs:
             --filter @electron-stagewright/core \
             --filter @electron-stagewright/host-supervisor \
             --filter @electron-stagewright/origin-migration \
+            --filter @electron-stagewright/demo \
             add -D "electron@${ELECTRON_LINE}"
 
       - name: Resolve and verify installed Electron version
@@ -376,6 +377,7 @@ jobs:
             --filter @electron-stagewright/core \
             --filter @electron-stagewright/host-supervisor \
             --filter @electron-stagewright/origin-migration \
+            --filter @electron-stagewright/demo \
             add -D electron@beta
 
       - name: Resolve and verify installed Electron beta version
