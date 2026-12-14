@@ -3,7 +3,7 @@
  * benchmark job. These tests never spawn Electron or an MCP server.
  */
 
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it } from 'vite-plus/test'
 
 import {
   BENCHMARK_CHILD_ENVIRONMENT_VARIABLES,

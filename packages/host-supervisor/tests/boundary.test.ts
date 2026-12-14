@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it } from 'vite-plus/test'
 
 import {
   createHost,
@@ -218,7 +218,10 @@ describe('host info', () => {
       }),
     })
     const error = await rejection(host.start())
-    expect(String((error as { cause?: unknown }).cause ?? error)).toContain('setInfo received')
+    const cause = (error as { cause?: unknown }).cause ?? error
+    expect(
+      cause instanceof Error ? cause.message : typeof cause === 'string' ? cause : '',
+    ).toContain('setInfo received')
     await host.close()
   })
 

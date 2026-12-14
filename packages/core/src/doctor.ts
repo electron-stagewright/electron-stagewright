@@ -123,7 +123,7 @@ export interface DoctorDeps {
 }
 
 // Mirrors engines.node; the manifest drift test keeps them equal.
-export const NODE_FLOOR = '26.13.1'
+export const NODE_FLOOR = '26.15.0'
 // Playwright 1.64.1 fixed missing Electron windows that have not navigated yet at connect time.
 export const PLAYWRIGHT_MIN_RECOMMENDED = '1.64.1'
 // Playwright 1.66.0 strips ELECTRON_RUN_AS_NODE before spawning the Electron child process.

@@ -13,7 +13,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it } from 'vite-plus/test'
 
 import type { DoctorReport } from '../src/doctor.js'
 import {
@@ -404,5 +404,5 @@ describe('runInit', () => {
     expect(parsed.configPath).toBe(path.join(root, '.mcp.json'))
     expect(parsed.launchSpec.mode).toBe('npx-pinned')
     expect(parsed.launchSpec.args).toContain(`electron@${DEFAULT_ELECTRON_PIN}`)
-  })
+  }, 20_000)
 })

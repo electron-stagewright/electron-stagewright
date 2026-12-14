@@ -1,7 +1,7 @@
 /** Unit tests for the standalone replay runner's contracts and CI exit taxonomy. */
 
 import type { ToolResult } from '@electron-stagewright/core'
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it, vi } from 'vite-plus/test'
 
 import {
   REPLAY_EXIT_CODES,

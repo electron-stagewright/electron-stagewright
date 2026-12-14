@@ -5,7 +5,7 @@
  * and JSON-schema-renderable inputs.
  */
 
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it } from 'vite-plus/test'
 
 import { OperationTypeSchema } from '../src/errors/index.js'
 import { Dispatcher } from '../src/server/dispatcher.js'

@@ -1,7 +1,7 @@
 import { existsSync } from 'node:fs'
 import path from 'node:path'
 
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it } from 'vite-plus/test'
 
 import { SCENARIOS } from '../src/scenarios.js'
 import type { Driver, Envelope, Scenario, ScenarioMetrics } from '../src/harness.js'

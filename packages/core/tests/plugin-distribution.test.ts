@@ -12,7 +12,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it } from 'vite-plus/test'
 
 import {
   PLUGIN_MANIFEST_REL_PATH,
@@ -72,7 +72,6 @@ async function makeTempCopyOfRepoSubset(): Promise<string> {
       path.join(REPO_ROOT, 'packages', 'core', 'src', 'resources', 'generated-documents.ts'),
       path.join(dir, 'packages', 'core', 'src', 'resources', 'generated-documents.ts'),
     ),
-    cp(path.join(REPO_ROOT, '.prettierrc'), path.join(dir, '.prettierrc')),
   ])
   return dir
 }

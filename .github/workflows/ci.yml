@@ -34,6 +34,7 @@ jobs:
       - run: pnpm build
       - run: pnpm lint
       - run: pnpm typecheck
+      - run: pnpm format:check
       # Manifest budget gate (ADR-021): in-memory tools/list payload vs the committed baseline.
       # Reuses this build; the Build job below aggregates this job and every test cell.
       - run: pnpm manifest:check
@@ -74,7 +75,7 @@ jobs:
       # Coverage loads the same workspace package entrypoints as the test job.
       - run: pnpm build
       # Fails when line/branch/statement/function coverage drops below the floors in
-      # vitest.config.ts, so the token-economy and correctness suites can't silently decay.
+      # vite.config.ts, so the token-economy and correctness suites can't silently decay.
       - run: pnpm test:coverage
 
   build:

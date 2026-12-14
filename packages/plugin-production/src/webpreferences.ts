@@ -55,7 +55,11 @@ export interface WebPreferencesFinding {
   readonly web_contents_id: number
   readonly window_id?: number
   readonly setting:
-    'nodeIntegration' | 'contextIsolation' | 'sandbox' | 'webSecurity' | 'webPreferences'
+    | 'nodeIntegration'
+    | 'contextIsolation'
+    | 'sandbox'
+    | 'webSecurity'
+    | 'webPreferences'
   readonly actual: boolean | null
   readonly expected: boolean | 'inspectable'
   readonly recommendation: string

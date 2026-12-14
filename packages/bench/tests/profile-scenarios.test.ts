@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it } from 'vite-plus/test'
 
 import { PROFILE_SCENARIOS } from '../src/profile-scenarios.js'
 import type { Driver, Envelope, ScenarioMetrics } from '../src/harness.js'

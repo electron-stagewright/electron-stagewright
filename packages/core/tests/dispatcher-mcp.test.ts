@@ -16,7 +16,7 @@ import {
   ProgressNotificationSchema,
   type ProgressToken,
 } from '@modelcontextprotocol/sdk/types.js'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it } from 'vite-plus/test'
 import { z } from 'zod'
 
 import { makeSuccess } from '../src/errors/envelope.js'

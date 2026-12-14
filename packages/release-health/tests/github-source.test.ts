@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it, vi } from 'vite-plus/test'
 
 import {
   collectRepositoryDiscovery,
@@ -34,7 +34,14 @@ describe('GitHub clone traffic', () => {
     })
     expect(metric.snapshot_14_day).toEqual({ count: 105, unique_cloners: 17 })
     expect(metric.daily.reduce((total, day) => total + day.unique_cloners, 0)).not.toBe(17)
-    expect(String(fetchMock.mock.calls[0]?.[0])).toContain('/repos/owner/repository/traffic/clones')
+    const firstUrl = fetchMock.mock.calls[0]?.[0]
+    expect(
+      typeof firstUrl === 'string'
+        ? firstUrl
+        : firstUrl instanceof URL
+          ? firstUrl.href
+          : firstUrl?.url,
+    ).toContain('/repos/owner/repository/traffic/clones')
   })
 
   it('rejects daily data that cannot prove the source snapshot is complete', async () => {
@@ -64,7 +71,7 @@ describe('GitHub issue metadata', () => {
     const window = trailingInstantWindow(GENERATED_AT, 90, 7)
     const bodies: string[] = []
     const fetchImpl = vi.fn(async (_input: string | URL | Request, init?: RequestInit) => {
-      const body = String(init?.body)
+      const body = typeof init?.body === 'string' ? init.body : ''
       bodies.push(body)
       const variables = JSON.parse(body) as { variables: { cursor: string | null } }
       if (variables.variables.cursor === null) {
@@ -152,7 +159,7 @@ describe('GitHub merged pull request metadata', () => {
   it('requires complete pagination and retains only merge time plus transient actor fields', async () => {
     const bodies: string[] = []
     const fetchImpl = vi.fn(async (_input: string | URL | Request, init?: RequestInit) => {
-      const body = String(init?.body)
+      const body = typeof init?.body === 'string' ? init.body : ''
       bodies.push(body)
       const variables = JSON.parse(body) as { variables: { cursor: string | null } }
       return jsonResponse({

@@ -1,6 +1,6 @@
 /** Real Electron smoke for the optional packaged demo launched through the default-entry seam. */
 
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it } from 'vite-plus/test'
 
 import { resolveDemoMain } from '../src/demo.js'
 import type { SuccessResponse } from '../src/errors/envelope.js'

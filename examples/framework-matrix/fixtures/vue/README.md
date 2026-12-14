@@ -1,7 +1,7 @@
 # vue fixture
 
 The same UI contract as the other fixtures (a "Your name" input, a "Greet" button, a
-`#status` line), implemented as a Vue 3 single-file component and bundled with esbuild
+`#status` line), implemented as a Vue 3 single-file component and bundled with Rolldown
 via the official `@vue/compiler-sfc` (a small inline loader in `build-fixtures.mjs`, no
 third-party plugin).
 

@@ -131,7 +131,7 @@ function parseChord(chord: string): ParsedKey {
       ...(text !== undefined ? { text } : {}),
     }
   }
-  if ([...keyPart].length === 1) {
+  if (Array.from(keyPart).length === 1) {
     const ch = keyPart
     const upper = ch.toUpperCase()
     const isLetter = /^[a-zA-Z]$/.test(ch)

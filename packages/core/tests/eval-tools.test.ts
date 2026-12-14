@@ -5,7 +5,7 @@
  * transport must declare the relevant eval capability.
  */
 
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it } from 'vite-plus/test'
 
 import { type ErrorResponse, type SuccessResponse } from '../src/errors/envelope.js'
 import { StagewrightError } from '../src/errors/registry.js'

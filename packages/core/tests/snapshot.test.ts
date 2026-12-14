@@ -24,7 +24,7 @@ import { fileURLToPath } from 'node:url'
 import path from 'node:path'
 
 import { JSDOM } from 'jsdom'
-import { describe, expect, it, beforeEach } from 'vitest'
+import { describe, expect, it, beforeEach } from 'vite-plus/test'
 
 import {
   SnapshotJsonSchema,

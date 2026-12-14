@@ -3,7 +3,7 @@
  * switch_window, detach, and stop (graceful and forced).
  */
 
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it } from 'vite-plus/test'
 
 import { type ErrorResponse } from '../src/errors/envelope.js'
 import { StagewrightError } from '../src/errors/registry.js'

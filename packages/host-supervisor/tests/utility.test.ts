@@ -4,7 +4,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import type { utilityProcess } from 'electron'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it } from 'vite-plus/test'
 
 import { minimalEnvironment } from '../src/env.js'
 import { createHost, type ChannelExit } from '../src/index.js'

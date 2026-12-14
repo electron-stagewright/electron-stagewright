@@ -19,7 +19,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { createServer } from '@electron-stagewright/core'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it } from 'vite-plus/test'
 
 import { REPLAY_EXIT_CODES, runReplayCli, type ReplayCliIo } from '../src/cli.js'
 import tracePlugin from '../src/index.js'

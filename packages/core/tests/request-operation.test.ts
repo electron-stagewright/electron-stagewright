@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it, vi } from 'vite-plus/test'
 
 import { NOOP_LOGGER } from '../src/server/logger.js'
 import { RequestOperation } from '../src/server/request-operation.js'

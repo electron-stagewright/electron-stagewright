@@ -8,7 +8,7 @@
 
 import { EventEmitter } from 'node:events'
 
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it } from 'vite-plus/test'
 
 import { INSTRUMENT_BODY, filterEvents, redactEvents, type IpcEvent } from '../src/instrument.js'
 
@@ -45,7 +45,7 @@ describe('redactEvents', () => {
       nested: { token: '[redacted]' },
     })
     // The original is not mutated.
-    expect((events[0]?.args[0] as { token: string }).token).toBe('secret')
+    expect((events[0]?.args[0] as { token?: string } | undefined)?.token).toBe('secret')
   })
 })
 

@@ -10,8 +10,8 @@ serveHost<TestOps, { greeting: string }, { threadId: number }>({
   operations: TEST_OPERATIONS,
   streams: TEST_STREAMS,
   statsIntervalMs: 60_000,
-  start: ({ greeting }, { setInfo }) => {
-    setInfo({ threadId })
+  start: ({ greeting }, hostCtx) => {
+    hostCtx.setInfo({ threadId })
     return {
       echo: (value: string) => `${greeting} ${value}`,
       slow: (ms: number) => new Promise<string>((resolve) => setTimeout(() => resolve('done'), ms)),

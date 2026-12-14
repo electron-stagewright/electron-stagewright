@@ -235,7 +235,8 @@ export function serveHost<Ops extends Contract<Ops>, Payload = undefined, Info =
     if (stream) {
       try {
         const iterable = handler.apply(served, [...args, context]) as
-          AsyncIterable<unknown> | Iterable<unknown>
+          | AsyncIterable<unknown>
+          | Iterable<unknown>
         const iterator =
           Symbol.asyncIterator in iterable
             ? iterable[Symbol.asyncIterator]()

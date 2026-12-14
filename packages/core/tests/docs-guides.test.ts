@@ -21,7 +21,7 @@ import { readFile, readdir } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it } from 'vite-plus/test'
 
 import { createServer } from '../src/server/server.js'
 import { DEFAULT_TOOLS } from '../src/tools/index.js'

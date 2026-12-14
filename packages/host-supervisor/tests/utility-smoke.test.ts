@@ -8,7 +8,7 @@ import { spawn } from 'node:child_process'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it } from 'vite-plus/test'
 
 const RUN_E2E = process.env['STAGEWRIGHT_E2E'] === '1'
 const HERE = path.dirname(fileURLToPath(import.meta.url))

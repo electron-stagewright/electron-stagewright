@@ -1,17 +1,17 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it } from 'vite-plus/test'
 
 import { applyPlaywrightVersionCheck, isVersionAtLeast, runDoctorChecks } from '../src/doctor.js'
 import { NPX_PREFIX_REMEDY } from '../src/runtime/default-electron.js'
 
 const READY_DEPS = {
-  nodeVersion: 'v26.13.1',
+  nodeVersion: 'v26.15.0',
   platform: 'darwin' as const,
   env: {},
   resolvePackage: async () => {},
   inspectDirectory: async () => 'accessible' as const,
   serverRuntime: async () => ({
     core: '0.3.0',
-    node: 'v26.13.1',
+    node: 'v26.15.0',
     v8: '13.6.0',
     nodeModuleVersion: '137',
     playwright: '1.66.0',
@@ -27,9 +27,9 @@ const READY_DEPS = {
 
 describe('runDoctorChecks', () => {
   it.each([
-    ['v26.13.0', 'fail'],
-    ['v26.13.1', 'pass'],
-    ['v26.14.0', 'pass'],
+    ['v26.14.0', 'fail'],
+    ['v26.15.0', 'pass'],
+    ['v26.16.0', 'pass'],
     ['v27.0.0-alpha.0', 'pass'],
     ['v24.19.0', 'fail'],
   ])('checks Node %s against the full engines floor', async (nodeVersion, status) => {
@@ -591,7 +591,7 @@ describe('runDoctorChecks', () => {
         ...READY_DEPS,
         serverRuntime: async () => ({
           core: '0.11.0',
-          node: 'v26.13.1',
+          node: 'v26.15.0',
           playwright: '1.66.0',
           electron: '31.7.7',
           electronRuntime: {
@@ -628,7 +628,7 @@ describe('runDoctorChecks', () => {
         ...READY_DEPS,
         serverRuntime: async () => ({
           core: '0.11.0',
-          node: 'v26.13.1',
+          node: 'v26.15.0',
           playwright: '1.66.0',
           electron: '42.11.10',
           electronRuntime: {
@@ -687,7 +687,7 @@ describe('runDoctorChecks', () => {
           ...READY_DEPS,
           serverRuntime: async () => ({
             core: '0.11.0',
-            node: 'v26.13.1',
+            node: 'v26.15.0',
             playwright,
             electron,
             electronRuntime: {
@@ -725,7 +725,7 @@ describe('runDoctorChecks', () => {
   it('skips the server Electron compat warning when a project Electron runtime resolves', async () => {
     const serverWithOldElectron = async () => ({
       core: '0.11.0',
-      node: 'v26.13.1',
+      node: 'v26.15.0',
       playwright: '1.66.0',
       electron: '31.7.7',
       electronRuntime: {

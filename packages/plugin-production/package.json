@@ -49,13 +49,13 @@
   },
   "dependencies": {
     "@electron-stagewright/core": "workspace:*",
-    "zod": "^4.4.3"
+    "zod": "^4.6.6"
   },
   "devDependencies": {
     "@electron-stagewright/testkit": "workspace:*"
   },
   "engines": {
-    "node": ">=26.13.1"
+    "node": ">=26.15.0"
   },
   "publishConfig": {
     "access": "public"

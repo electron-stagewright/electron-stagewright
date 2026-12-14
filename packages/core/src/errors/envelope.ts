@@ -80,7 +80,8 @@ export type SuccessResponse<T extends object = Record<string, never>> = T & {
 
 /** Discriminated union returned from every tool dispatch. */
 export type ToolResponse<T extends object = Record<string, never>> =
-  ErrorResponse | SuccessResponse<T>
+  | ErrorResponse
+  | SuccessResponse<T>
 
 /** Approximate chars-per-token divisor for compact JSON MCP envelopes. */
 const CHARS_PER_TOKEN = 3.2

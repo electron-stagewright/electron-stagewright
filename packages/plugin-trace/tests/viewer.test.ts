@@ -6,7 +6,7 @@
  * markup into the report.
  */
 
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it } from 'vite-plus/test'
 
 import { escapeHtml, renderTraceHtml } from '../src/viewer.js'
 import type { ParsedTrace, TraceCallRecord } from '../src/recorder.js'

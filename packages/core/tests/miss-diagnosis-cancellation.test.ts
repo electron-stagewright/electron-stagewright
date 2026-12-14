@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it, vi } from 'vite-plus/test'
 
 import { StagewrightError } from '../src/errors/registry.js'
 import { Dispatcher } from '../src/server/dispatcher.js'

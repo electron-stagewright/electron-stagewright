@@ -14,7 +14,7 @@ import {
   fullCapabilities,
   type FakeEvaluate,
 } from '@electron-stagewright/testkit'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it } from 'vite-plus/test'
 
 import packageJson from '../package.json' with { type: 'json' }
 import budgetPlugin from '../src/index.js'

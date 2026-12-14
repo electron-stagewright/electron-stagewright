@@ -5,7 +5,7 @@
  * a new code without a registry entry will fail there, not here.
  */
 
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it } from 'vite-plus/test'
 
 import { fnv1a32 } from '../src/hash.js'
 import { estimateTokensForLength } from '../src/errors/envelope.js'

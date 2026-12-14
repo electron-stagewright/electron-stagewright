@@ -6,7 +6,7 @@
  * the real spawn path is exercised by `pnpm bench --compare`.
  */
 
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it } from 'vite-plus/test'
 
 import { electronDriverAdapters, stagewrightAdapters } from '../src/adapters.js'
 import {

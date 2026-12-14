@@ -22,7 +22,7 @@
  * clean retryable code, asserted below; the backstop is the last-resort bound above all of them.)
  */
 
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it } from 'vite-plus/test'
 
 import { ERROR_CODES, type ErrorCode, StagewrightError } from '../src/errors/registry.js'
 import { Dispatcher } from '../src/server/dispatcher.js'

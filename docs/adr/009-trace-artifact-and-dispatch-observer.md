@@ -136,7 +136,7 @@ pre-dispatch VETO — alongside observe and re-dispatch:
 - **Budget.** `trace_start` accepts `budgetTokens` (+ `warnThreshold`, default 0.8); the recorder
   tracks exact `spent` — counted BEFORE the record-cap drop, so an overflowed trace still reports
   the true total — and exposes `budgetStatus()` (`{ budget_tokens, spent, remaining, over_budget,
-near_budget, warn_threshold }`). The budget (and exact spent) persist in the JSONL `meta` header
+  near_budget, warn_threshold }`). The budget (and exact spent) persist in the JSONL `meta` header
   (additive optional fields; format version stays 1). `trace_status`, `trace_tokens`, the new
   `trace_budget`, and `trace_stop` all surface the nested `budget` object.
 - **Enforcement is opt-in.** By default the budget is advisory (report only; the agent polls

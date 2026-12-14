@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 
 import { FakeSession, FakeTransport } from './helpers/fake-transport.js'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vite-plus/test'
 
 import { detectAppEntry } from '../src/runtime/detect-app-entry.js'
 import { NOOP_LOGGER } from '../src/server/logger.js'

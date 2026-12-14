@@ -2,7 +2,7 @@
  * Dependency-free semver range matcher for plugin core-compatibility (ADR-004).
  */
 
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it } from 'vite-plus/test'
 
 import { satisfies } from '../src/plugins/semver.js'
 

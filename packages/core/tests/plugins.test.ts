@@ -8,7 +8,7 @@
  * the already-loaded plugins).
  */
 
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vite-plus/test'
 import { z } from 'zod'
 
 import { type ErrorResponse, makePluginError, makeSuccess } from '../src/errors/envelope.js'

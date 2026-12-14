@@ -8,7 +8,7 @@
 
 import { pathToFileURL } from 'node:url'
 
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it } from 'vite-plus/test'
 
 import {
   FILE_DIALOG_REGISTRY_GLOBAL,

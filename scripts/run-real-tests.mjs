@@ -190,7 +190,11 @@ async function main() {
   }
 
   const requireRoot = createRequire(path.join(root, 'package.json'))
-  const vitest = path.join(path.dirname(requireRoot.resolve('vitest/package.json')), 'vitest.mjs')
+  const requireVitePlus = createRequire(requireRoot.resolve('vite-plus/package.json'))
+  const vitest = path.join(
+    path.dirname(requireVitePlus.resolve('vitest/package.json')),
+    'vitest.mjs',
+  )
   const result = spawnSync(
     process.execPath,
     [

@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it } from 'vite-plus/test'
 
 import { startSampler } from '../src/measure.js'
 import type { MemoryMeasurement } from '../src/run.js'

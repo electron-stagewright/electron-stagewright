@@ -43,6 +43,7 @@ export const BLOCKED_NAVIGATION_SCHEMES: ReadonlySet<string> = new Set([
 ])
 
 /** ASCII C0 control characters and DEL, rejected in navigation inputs before URL parsing. */
+// oxlint-disable-next-line no-control-regex
 export const HAS_ASCII_CONTROL = /[\u0000-\u001f\u007f]/
 
 /** Whether a parsed `file:` URL targets a non-local host (e.g. a remote SMB/UNC share). */

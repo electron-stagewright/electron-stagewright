@@ -4,7 +4,7 @@
  * operation onto one DOMStorage command.
  */
 
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it } from 'vite-plus/test'
 
 import { type CdpSend, runDomStorage } from '../src/transports/dom-storage.js'
 

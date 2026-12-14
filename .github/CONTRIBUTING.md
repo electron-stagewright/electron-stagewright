@@ -39,6 +39,9 @@ pnpm install
 pnpm verify  # lint + typecheck + test + build + format check
 ```
 
+`pnpm install` sets `core.hooksPath` to `.vite-hooks/_`, so `.vite-hooks/pre-push` runs `pnpm verify`
+before each push; branches created before Vite+ was adopted should merge `main` to get that hook.
+
 ## Dependency updates
 
 Renovate opens a weekly grouped pull request for non-breaking npm maintenance; updates are never
@@ -64,8 +67,8 @@ First-party plugin packages live under `packages/plugin-*/` and publish as `@ele
 
 - TypeScript strict mode (see `tsconfig.base.json`).
 - ESM only — no CommonJS.
-- Prettier-formatted (run `pnpm format`).
-- ESLint with `@typescript-eslint`.
+- Oxfmt-formatted via Vite+ (run `pnpm format`).
+- Oxlint with type-aware rules via Vite+ (run `pnpm lint`).
 
 ## Public-repo content policy — no internal-planning references
 

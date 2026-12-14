@@ -1,7 +1,7 @@
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import path from 'node:path'
 
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it } from 'vite-plus/test'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const REPOSITORY_ROOT = path.resolve(HERE, '../../..')

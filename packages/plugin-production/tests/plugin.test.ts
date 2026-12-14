@@ -23,7 +23,7 @@ import {
   TestLifecycle,
   fullCapabilities,
 } from '@electron-stagewright/testkit'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it } from 'vite-plus/test'
 
 import packageJson from '../package.json' with { type: 'json' }
 import productionPlugin, { createProductionPlugin } from '../src/index.js'

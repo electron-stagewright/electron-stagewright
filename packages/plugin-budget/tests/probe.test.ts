@@ -1,6 +1,6 @@
 /** The main-process body run in Node against a stand-in electron module. */
 
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vite-plus/test'
 
 import { readProcStartTime } from '../src/memory.js'
 import { MAIN_BODY, MAX_WINDOW_MS, type FirstWindowStartup } from '../src/probe.js'

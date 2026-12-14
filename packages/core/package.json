@@ -60,25 +60,23 @@
     "check:resources": "tsx --tsconfig ../../tsconfig.tests.json scripts/build-agent-resources.mjs --check",
     "build:renderer": "node scripts/build-renderer-bundle.mjs",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "vitest run"
+    "test": "vp test run"
   },
   "dependencies": {
     "@electron/fuses": "^2.1.3",
     "@modelcontextprotocol/sdk": "^1.29.0",
     "acorn": "^8.17.0",
     "ajv": "^8.17.1",
-    "zod": "^4.4.3"
+    "zod": "^4.6.6"
   },
   "devDependencies": {
     "@electron-stagewright/demo": "workspace:*",
     "electron": "^45.7.0",
-    "esbuild": "^0.28.1",
     "highlight.js": "^11.11.1",
     "jsdom": "^29.1.1",
     "marked": "^18.0.6",
     "marked-highlight": "^2.2.4",
     "playwright": "^1.66.0",
-    "prettier": "^3.9.5",
     "tsx": "^4.23.0"
   },
   "peerDependencies": {
@@ -94,7 +92,7 @@
     }
   },
   "engines": {
-    "node": ">=26.13.1"
+    "node": ">=26.15.0"
   },
   "publishConfig": {
     "access": "public"

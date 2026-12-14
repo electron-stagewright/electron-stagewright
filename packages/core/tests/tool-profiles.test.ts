@@ -1,6 +1,6 @@
 /** Explicit core tool-profile contract and profile/eval composition tests. */
 
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it } from 'vite-plus/test'
 import { z } from 'zod'
 
 import { makeSuccess } from '../src/errors/envelope.js'

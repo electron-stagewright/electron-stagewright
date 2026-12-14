@@ -5,7 +5,7 @@
  */
 
 import { JSDOM } from 'jsdom'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it } from 'vite-plus/test'
 
 import { estimateTokens } from '../src/errors/envelope.js'
 import {

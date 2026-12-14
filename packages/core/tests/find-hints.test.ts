@@ -4,7 +4,7 @@
  */
 
 import { JSDOM } from 'jsdom'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it } from 'vite-plus/test'
 
 import { findHints, hintNextActions } from '../src/snapshot/find-hints.js'
 import { type FindQuery, walkAccessibilityTree } from '../src/snapshot/index.js'

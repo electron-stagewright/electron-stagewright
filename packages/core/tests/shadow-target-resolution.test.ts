@@ -1,8 +1,8 @@
 import { fileURLToPath } from 'node:url'
 
-import { buildSync } from 'esbuild'
 import { JSDOM } from 'jsdom'
-import { describe, expect, it, vi } from 'vitest'
+import { Rolldown } from 'vite-plus/pack'
+import { describe, expect, it, vi } from 'vite-plus/test'
 
 import { Dispatcher } from '../src/server/dispatcher.js'
 import { SessionManager } from '../src/server/session-manager.js'
@@ -29,13 +29,19 @@ import {
 import { FakeSession, FakeTransport } from './helpers/fake-transport.js'
 
 // Exercise the production bundle and inline bodies, not canned renderer replies.
-const bundle = buildSync({
-  entryPoints: [fileURLToPath(new URL('../src/snapshot/renderer-entry.ts', import.meta.url))],
-  bundle: true,
-  format: 'iife',
+const built = await Rolldown.build({
+  input: fileURLToPath(new URL('../src/snapshot/renderer-entry.ts', import.meta.url)),
   platform: 'browser',
+  transform: { target: 'es2022' },
   write: false,
-}).outputFiles[0]?.text
+  output: {
+    format: 'iife',
+    name: '__stagewrightWalkerBundle',
+    comments: false,
+  },
+})
+const firstOutput = built.output[0]
+const bundle = firstOutput && 'code' in firstOutput ? firstOutput.code : undefined
 if (bundle === undefined) throw new Error('Missing renderer bundle')
 const loadBundle = (): string => bundle
 

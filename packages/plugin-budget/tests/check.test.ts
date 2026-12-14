@@ -1,6 +1,6 @@
 /** Budget parsing, run summary, and the pure check. */
 
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it } from 'vite-plus/test'
 
 import { BudgetFileError, parseBudget, type Budget } from '../src/budget.js'
 import { checkRun } from '../src/check.js'

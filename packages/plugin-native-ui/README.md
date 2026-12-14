@@ -118,7 +118,7 @@ are in the trace too.
   how the app referenced the class. Under a `titleContains` filter the buffer records all and filters at
   read, so on a very noisy app a matching startup notification could be evicted past the 1000 cap before the read.
 - **File dialogs answer `dialog.show*Dialog`.** Apps that open pickers another way (an `<input
-type="file">` in the page, or a native module) are not covered; use `electron_set_files` for inputs.
+  type="file">` in the page, or a native module) are not covered; use `electron_set_files` for inputs.
 - **Playwright launch transport only.** The application menu lives in the Electron main-process Node
   context; only the Playwright transport reaches it (`electronApp.evaluate`). A CDP attach session
   exposes renderer targets only, with no main-process context, so it returns

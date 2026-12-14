@@ -44,7 +44,7 @@
     "electron": "^45.7.0"
   },
   "engines": {
-    "node": ">=26.13.1"
+    "node": ">=26.15.0"
   },
   "publishConfig": {
     "access": "public"

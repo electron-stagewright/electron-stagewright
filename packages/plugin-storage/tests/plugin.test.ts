@@ -14,7 +14,7 @@ import {
   type TransportCapabilities,
 } from '@electron-stagewright/core'
 import { FakeSession, fullCapabilities, TestLifecycle } from '@electron-stagewright/testkit'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it } from 'vite-plus/test'
 
 import packageJson from '../package.json' with { type: 'json' }
 import storagePlugin from '../src/index.js'

@@ -3,7 +3,7 @@ import { serveHost } from '../../../dist/index.js'
 serveHost({
   operations: ['echo', 'pid', 'slow', 'crash'],
   start: ({ greeting }) => ({
-    echo: (value) => `${greeting} ${value}`,
+    echo: (value) => `${String(greeting)} ${String(value)}`,
     pid: () => process.pid,
     slow: (ms) => new Promise((resolve) => setTimeout(() => resolve('done'), ms)),
     crash: () =>

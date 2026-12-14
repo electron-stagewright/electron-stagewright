@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it } from 'vite-plus/test'
 
 import type { Budget } from '../src/budget.js'
 import { checkRun } from '../src/check.js'

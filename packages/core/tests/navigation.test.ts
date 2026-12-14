@@ -3,7 +3,7 @@
  * mid-call match, and an error the evaluated code throws with the same words does not.
  */
 
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it } from 'vite-plus/test'
 
 import { StagewrightError } from '../src/errors/registry.js'
 import { isRendererNavigation } from '../src/transports/navigation.js'

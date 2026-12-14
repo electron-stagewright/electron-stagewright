@@ -10,7 +10,7 @@
 
 import { runInNewContext } from 'node:vm'
 
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it } from 'vite-plus/test'
 
 import { buildEvalExpression, type WebSocketFactory } from '../src/transports/cdp-connection.js'
 import { InjectorTransport, withElectronModule } from '../src/transports/injector.js'
@@ -318,7 +318,7 @@ describe('InjectorSession surface', () => {
     const { server, transport } = setup({ aliveSequence: [false] })
     const captured: string[] = []
     server.respond('Runtime.evaluate', (params) => {
-      const expr = String(params?.['expression'] ?? '')
+      const expr = typeof params?.['expression'] === 'string' ? params['expression'] : ''
       if (expr.includes('process.pid')) return { result: { value: 4242 } }
       captured.push(expr)
       if (expr.includes('getAllWindows')) return { result: { value: [] } }
@@ -397,7 +397,7 @@ describe('InjectorSession surface', () => {
   it('lists windows through the Electron API in the main process', async () => {
     const { server, transport } = setup()
     server.respond('Runtime.evaluate', (params) => {
-      const expr = String(params?.['expression'] ?? '')
+      const expr = typeof params?.['expression'] === 'string' ? params['expression'] : ''
       if (expr.includes('process.pid')) return { result: { value: 4242 } }
       if (expr.includes('getAllWindows')) {
         return {
@@ -476,7 +476,7 @@ describe('InjectorSession stop', () => {
     const { server, transport, killed } = setup({ aliveSequence: [false] })
     const quits: string[] = []
     server.respond('Runtime.evaluate', (params) => {
-      const expr = String(params?.['expression'] ?? '')
+      const expr = typeof params?.['expression'] === 'string' ? params['expression'] : ''
       if (expr.includes('process.pid')) return { result: { value: 4242 } }
       if (expr.includes('app.quit()')) quits.push(expr)
       return { result: { value: true } }

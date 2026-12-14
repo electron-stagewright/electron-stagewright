@@ -1,6 +1,6 @@
 import { createServer } from 'node:http'
 
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it, vi } from 'vite-plus/test'
 
 import { CdpConnection } from '../src/transports/cdp-connection.js'
 import { CDPTransport } from '../src/transports/cdp.js'

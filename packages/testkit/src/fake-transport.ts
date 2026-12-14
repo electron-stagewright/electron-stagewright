@@ -416,6 +416,7 @@ export class FakeSession implements TransportSession {
 
   #runDialogBody<T>(body: string, arg: unknown): T {
     // A fixed, in-repo body (the same string the launch transport runs in main); no outside input.
+    // oxlint-disable-next-line typescript/no-implied-eval
     const run = new Function('electron', 'host', 'arg', body) as (
       electron: unknown,
       host: unknown,

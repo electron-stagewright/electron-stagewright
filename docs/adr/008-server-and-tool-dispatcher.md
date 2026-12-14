@@ -29,7 +29,7 @@ accordion API.
 ## Decision
 
 1. **A tool is a plain `ToolDefinition` object**: `{ name, title?, description,
-inputSchema (Zod object), operationType, requiresEvalFlag?, handler }`. The
+   inputSchema (Zod object), operationType, requiresEvalFlag?, handler }`. The
    `description` embeds the possible error codes inline (ADR-007 Principle 1).
    `operationType` is internal manifest metadata, declared on the definition and
    NEVER on the agent-facing input (ADR-006 design). `defineTool` infers the input

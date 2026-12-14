@@ -5,7 +5,7 @@
 
 import { PassThrough } from 'node:stream'
 
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it, vi } from 'vite-plus/test'
 
 import { createCliShutdownController } from '../src/cli.js'
 import { NOOP_LOGGER } from '../src/server/logger.js'

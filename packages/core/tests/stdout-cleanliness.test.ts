@@ -20,7 +20,7 @@ import { join } from 'node:path'
 import { PassThrough } from 'node:stream'
 
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vite-plus/test'
 
 import { inspectDefaultElectron } from '../src/runtime/default-electron.js'
 import { createServer, type StagewrightServer } from '../src/server/server.js'

@@ -3,7 +3,10 @@ import type { UnavailableReason } from './errors.js'
 export const RELEASE_HEALTH_SCHEMA_VERSION = 1 as const
 
 export type ReleaseHealthSource =
-  'npm_downloads' | 'github_repository_traffic' | 'github_issues' | 'github_merged_pull_requests'
+  | 'npm_downloads'
+  | 'github_repository_traffic'
+  | 'github_issues'
+  | 'github_merged_pull_requests'
 
 export interface MetricWindow {
   readonly start: string

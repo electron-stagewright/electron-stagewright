@@ -14,7 +14,7 @@ ipcMain.handle('block', (_event, ms) => {
   return true
 })
 
-app.whenReady().then(() => {
+void app.whenReady().then(() => {
   const win = new BrowserWindow({
     width: 400,
     height: 300,

@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promi
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it } from 'vite-plus/test'
 
 import { resolveProjectElectron } from '../src/runtime/project-electron.js'
 import { prepareProjectRuntimeFixture } from './helpers/project-runtime-fixture.js'

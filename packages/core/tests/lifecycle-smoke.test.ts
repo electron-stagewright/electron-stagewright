@@ -16,7 +16,7 @@
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-import { afterAll, describe, expect, it, vi } from 'vitest'
+import { afterAll, describe, expect, it, vi } from 'vite-plus/test'
 
 import { type SuccessResponse } from '../src/errors/envelope.js'
 import { Dispatcher } from '../src/server/dispatcher.js'
@@ -157,7 +157,7 @@ describe('lifecycle smoke (real Electron)', () => {
       const windows = await dispatcher.dispatch('electron_windows_list', { sessionId })
       expect((windows as SuccessResponse & { count: number }).count).toBeGreaterThanOrEqual(1)
 
-      // Real renderer injection: the esbuild walker bundle runs in the page and
+      // Real renderer injection: the Rolldown walker bundle runs in the page and
       // returns the fixture's button as an interactive entry.
       const snapshot = await dispatcher.dispatch('electron_snapshot', { sessionId })
       expect(snapshot.ok).toBe(true)

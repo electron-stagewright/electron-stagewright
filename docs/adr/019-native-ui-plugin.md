@@ -269,7 +269,7 @@ gains a file-dialog surface:
   its kind, whether it was the sync form, the options the app passed (title, defaultPath, buttonLabel,
   message, filters, properties), the parent window's title, the answer given and, when cancelled
   without a queued cancel, the reason (`queue_empty` or `kind_mismatch`), and `warning:
-"multiple_paths"` when several paths answered a dialog that did not allow `multiSelections`. The buffer is bounded like
+  "multiple_paths"` when several paths answered a dialog that did not allow `multiSelections`. The buffer is bounded like
   notification capture. `native_file_dialog_disarm` restores the real dialogs and returns the events.
 - **Visible to traces.** Arming is an ordinary tool call, so the trace records the queued answers and
   a replayed trace re-arms them; the answers actually given reach the trace when the agent reads

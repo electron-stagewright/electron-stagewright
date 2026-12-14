@@ -6,7 +6,7 @@
  */
 
 import type { ErrorResponse, ToolResult } from '@electron-stagewright/core'
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it, vi } from 'vite-plus/test'
 
 import { replayTrace } from '../src/replay.js'
 import type { TraceCallRecord } from '../src/recorder.js'
@@ -88,8 +88,8 @@ describe('replayTrace — session remapping', () => {
     })
     // Launch ran with its recorded args; the two later calls were remapped S1 -> S2.
     expect(seen[0]?.args).toEqual({ main: '/abs/main.js' })
-    expect((seen[1]?.args as { sessionId?: string }).sessionId).toBe('S2')
-    expect((seen[2]?.args as { sessionId?: string }).sessionId).toBe('S2')
+    expect((seen[1]?.args as { sessionId?: string } | undefined)?.sessionId).toBe('S2')
+    expect((seen[2]?.args as { sessionId?: string } | undefined)?.sessionId).toBe('S2')
   })
 })
 

@@ -22,7 +22,7 @@ description: 'Run standalone and in-session Stagewright environment preflight ch
      (in `debug` / `full`) to find running debuggable Electron instances, and `electron_plugins`
      (when plugins are loaded) to confirm enabled plugin tools and gate status.
 3. **Fix each failed or warned check deterministically:**
-   - `node` failed: upgrade to Node.js 26.13.1 or newer.
+   - `node` failed: upgrade to Node.js 26.15.0 or newer.
    - `electron` binary missing: run `install-electron` outside the MCP session so download output
      never corrupts MCP stdout.
    - `playwright` or `electron` not found under `npx`: pass `--prefix ~/` right after `-y` and keep

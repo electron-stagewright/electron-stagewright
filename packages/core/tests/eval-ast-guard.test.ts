@@ -7,7 +7,7 @@
  * blocklist alone). They also document the honest limits: aliasing and dynamic keys still pass.
  */
 
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it } from 'vite-plus/test'
 
 import { inspectEvalAst } from '../src/errors/eval-ast-guard.js'
 

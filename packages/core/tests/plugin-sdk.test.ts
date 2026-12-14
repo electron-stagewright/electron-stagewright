@@ -1,6 +1,6 @@
 /** Tests for the stable plugin-authoring helpers exposed from the core plugin-sdk subpath. */
 
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it, vi } from 'vite-plus/test'
 import { z } from 'zod'
 
 import {
@@ -77,7 +77,7 @@ describe('plugin SDK config helpers', () => {
 })
 
 describe('plugin SDK lifecycle helpers', () => {
-  it('cleans released session state and unsubscribes before the final backstop', () => {
+  it('cleans released session state and unsubscribes before the final backstop', async () => {
     const listeners = new Set<(event: PluginSessionEndEvent) => void | Promise<void>>()
     const context: PluginServerContext = {
       onSessionEnd(listener) {
@@ -92,7 +92,7 @@ describe('plugin SDK lifecycle helpers', () => {
     cleanup.setup(context)
     expect(listeners).toHaveLength(1)
     for (const listener of listeners) {
-      listener({ sessionId: 'session-a', reason: 'stop', remainingSessionIds: [] })
+      await listener({ sessionId: 'session-a', reason: 'stop', remainingSessionIds: [] })
     }
     expect(released).toHaveBeenCalledWith('session-a')
 

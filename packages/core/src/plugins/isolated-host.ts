@@ -229,11 +229,15 @@ export interface IsolatedPluginHostHandlers {
 
 // Compile-time exhaustiveness link between ISOLATED_PLUGIN_OPERATIONS and the contract interfaces.
 type OperationName = (typeof ISOLATED_PLUGIN_OPERATIONS)[number]
-type AssertExact<A, B> = [A] extends [B] ? ([B] extends [A] ? true : never) : never
-const _CONTRACT_OPS_EXACT: AssertExact<OperationName, keyof IsolatedPluginContract> = true
-const _HANDLER_OPS_EXACT: AssertExact<OperationName, keyof IsolatedPluginHostHandlers> = true
-void _CONTRACT_OPS_EXACT
-void _HANDLER_OPS_EXACT
+// `Expect` fails compilation on drift; a bare alias would silently resolve to `false`.
+type AssertExact<A, B> = [A] extends [B] ? ([B] extends [A] ? true : false) : false
+type Expect<T extends true> = T
+export type _IsolatedContractOpsExact = Expect<
+  AssertExact<OperationName, keyof IsolatedPluginContract>
+>
+export type _IsolatedHandlerOpsExact = Expect<
+  AssertExact<OperationName, keyof IsolatedPluginHostHandlers>
+>
 
 type AdapterLifecycle = 'idle' | 'starting' | 'ready' | 'closing' | 'closed'
 
@@ -298,8 +302,8 @@ function sanitizeJsonValue(
     budget.bytes += value ? 4 : 5
     return budget.bytes <= MAX_OUTCOME_BYTES ? { ok: true, value } : { ok: false }
   }
-  if (kind === 'number') {
-    if (!Number.isFinite(value as number)) return { ok: false }
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value)) return { ok: false }
     budget.bytes += String(value).length
     return budget.bytes <= MAX_OUTCOME_BYTES ? { ok: true, value } : { ok: false }
   }

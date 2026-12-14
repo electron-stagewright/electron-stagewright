@@ -15,23 +15,24 @@
     "url": "https://github.com/electron-stagewright/electron-stagewright/issues"
   },
   "engines": {
-    "node": ">=26.13.1",
+    "node": ">=26.15.0",
     "pnpm": ">=11.0.0"
   },
   "packageManager": "pnpm@11.3.0",
   "scripts": {
-    "build": "pnpm -r --sort build",
+    "build": "vp run --filter \"./packages/*\" build",
     "start": "node packages/core/dist/cli.js",
-    "lint": "eslint .",
-    "typecheck": "pnpm -r typecheck && pnpm typecheck:tests",
+    "lint": "vp lint",
+    "typecheck": "vp run --filter \"./packages/*\" --filter \"./examples/*\" typecheck && vp run typecheck:tests",
     "typecheck:tests": "tsc -p tsconfig.tests.json",
-    "test": "vitest run --project unit",
+    "test": "vp test run --project unit",
     "test:real": "node scripts/run-real-tests.mjs",
     "test:real:compat": "node scripts/run-real-tests.mjs --compat",
-    "test:watch": "vitest --project unit",
-    "test:coverage": "vitest run --project unit --coverage",
-    "format": "prettier --write .",
-    "format:check": "prettier --check .",
+    "test:watch": "vp test --project unit",
+    "test:coverage": "vp test run --project unit --coverage",
+    "format": "vp fmt",
+    "format:check": "vp fmt --check",
+    "check": "vp check",
     "matrix": "pnpm --filter @electron-stagewright/framework-matrix matrix",
     "release-health": "pnpm --filter @electron-stagewright/release-health report",
     "bench": "pnpm --filter @electron-stagewright/bench bench",
@@ -47,22 +48,14 @@
     "docs:tools": "tsx packages/core/src/manifest/gen-tool-reference.ts TOOL-REFERENCE.md",
     "docs:site": "tsx packages/core/scripts/build-docs-site.ts",
     "verify": "pnpm build && pnpm lint && pnpm typecheck && pnpm test && pnpm format:check",
-    "prepare": "simple-git-hooks"
-  },
-  "simple-git-hooks": {
-    "pre-push": "pnpm verify"
+    "prepare": "vp config --no-agent"
   },
   "devDependencies": {
     "@types/jsdom": "^28.0.3",
     "@types/node": "^26.6.6",
-    "@typescript-eslint/eslint-plugin": "^8.63.0",
-    "@typescript-eslint/parser": "^8.63.0",
-    "@vitest/coverage-v8": "^4.1.10",
-    "eslint": "^10.7.0",
-    "prettier": "^3.9.5",
-    "simple-git-hooks": "^2.13.1",
+    "@vitest/coverage-v8": "^5.1.2",
     "tsx": "^4.23.0",
-    "typescript": "^6.0.3",
-    "vitest": "^4.1.10"
+    "typescript": "^7.0.2",
+    "vite-plus": "^1.10.0"
   }
 }

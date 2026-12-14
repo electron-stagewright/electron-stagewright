@@ -3,7 +3,7 @@ import os from 'node:os'
 import path from 'node:path'
 
 import { FuseState, FuseV1Options, FuseVersion } from '@electron/fuses'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it } from 'vite-plus/test'
 
 import {
   describeElectronFuses,

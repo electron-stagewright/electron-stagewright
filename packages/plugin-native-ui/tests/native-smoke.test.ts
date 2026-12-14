@@ -17,7 +17,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { createServer, type NativeMenu, type NativeMenuItem } from '@electron-stagewright/core'
-import { afterAll, describe, expect, it } from 'vitest'
+import { afterAll, describe, expect, it } from 'vite-plus/test'
 
 import nativeUiPlugin from '../src/index.js'
 

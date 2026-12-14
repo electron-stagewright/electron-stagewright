@@ -3,7 +3,7 @@
  * lookup, and the no-transport-qualifies error.
  */
 
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it } from 'vite-plus/test'
 
 import { StagewrightError } from '../src/errors/registry.js'
 import { TransportRegistry } from '../src/server/transport-registry.js'

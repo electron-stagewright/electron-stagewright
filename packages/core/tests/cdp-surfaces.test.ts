@@ -5,7 +5,7 @@
  * frame-owner offsets. Real Electron shapes are covered by `cdp-surface-targeting-smoke.test.ts`.
  */
 
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it } from 'vite-plus/test'
 
 import { CDPTransport, type FetchJson } from '../src/transports/cdp.js'
 import type { SurfaceDescriptor } from '../src/transports/index.js'
@@ -70,7 +70,7 @@ function setup() {
     return { frameTree: { frame: { id } } }
   })
   server.respond('Runtime.evaluate', (params) => {
-    const expr = String(params?.['expression'] ?? '')
+    const expr = typeof params?.['expression'] === 'string' ? params['expression'] : ''
     if (expr.includes('scrollIntoView({ block')) {
       return { result: { value: { status: 'ok', x: 10, y: 20, visible: true, disabled: false } } }
     }

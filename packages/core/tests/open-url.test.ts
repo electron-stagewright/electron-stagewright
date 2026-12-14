@@ -8,7 +8,7 @@
 import { EventEmitter } from 'node:events'
 import type { SpawnOptions } from 'node:child_process'
 
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vite-plus/test'
 
 import { FakeSession, FakeTransport } from './helpers/fake-transport.js'
 import { Dispatcher } from '../src/server/dispatcher.js'

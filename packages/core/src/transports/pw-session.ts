@@ -879,6 +879,7 @@ export class PlaywrightSession implements TransportSession {
     if (target === 'main') {
       return app.evaluate<T>(
         (electronApp, input) =>
+          // oxlint-disable-next-line typescript/no-implied-eval
           Function(
             'electronApp',
             'arg',
@@ -890,6 +891,7 @@ export class PlaywrightSession implements TransportSession {
     const { target: renderer } = await this.activeRenderer()
     return renderer.evaluate<T>(
       (input) =>
+        // oxlint-disable-next-line typescript/no-implied-eval
         Function('arg', `"use strict"; return (async () => {\n${input.body}\n})()`)(input.arg),
       payload,
     )
@@ -1449,6 +1451,7 @@ export class PlaywrightSession implements TransportSession {
       // report a phantom success it cannot diagnose.
       const found = await target.evaluate<boolean>(
         (input) =>
+          // oxlint-disable-next-line typescript/no-implied-eval
           Function('arg', `"use strict"; return (async () => { ${input.body} })()`)(input.arg),
         {
           body: buildScrollIntoViewBody(),
@@ -1470,6 +1473,7 @@ export class PlaywrightSession implements TransportSession {
     }
     await target.evaluate<void>(
       (input) =>
+        // oxlint-disable-next-line typescript/no-implied-eval
         Function('arg', `"use strict"; return window.scrollBy(arg.dx, arg.dy);`)(input.arg),
       { body: '', arg: { dx: opts.dx ?? 0, dy: opts.dy ?? 0 } },
     )

@@ -6,7 +6,7 @@
  * behaviour against a live app is the STAGEWRIGHT_E2E-gated cdp-attach-smoke.test.ts.
  */
 
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it, vi } from 'vite-plus/test'
 
 import {
   applyResponse,
