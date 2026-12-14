@@ -267,18 +267,21 @@ describe('publish-readiness — publishable package manifests', () => {
   })
 
   it('declares Playwright and Electron as optional peers for the default launch transport', async () => {
-    const core = (await loadManifests('packages')).find(
-      (manifest) => manifest.relDir === 'packages/core',
-    )
+    const manifests = await loadManifests('packages')
+    const core = manifests.find((manifest) => manifest.relDir === 'packages/core')
+    const demo = manifests.find((manifest) => manifest.relDir === 'packages/demo')
     expect(core, 'expected packages/core manifest').toBeDefined()
+    expect(demo, 'expected packages/demo manifest').toBeDefined()
     const peers = core?.pkg['peerDependencies'] as Record<string, string> | undefined
     const peerMeta = core?.pkg['peerDependenciesMeta'] as
       Record<string, { readonly optional?: unknown }> | undefined
+    const demoPeers = demo?.pkg['peerDependencies'] as Record<string, string> | undefined
 
     expect(peers?.['playwright']).toBe('>=1.49.0')
-    expect(peers?.['electron']).toBe('>=12.2.0')
+    expect(peers?.['electron']).toBe('>=32.0.0')
     expect(peerMeta?.['playwright']?.optional).toBe(true)
     expect(peerMeta?.['electron']?.optional).toBe(true)
+    expect(demoPeers?.['electron']).toBe('>=32.0.0')
   })
 
   it('publishes the stable plugin-sdk subpath from the core tarball', async () => {

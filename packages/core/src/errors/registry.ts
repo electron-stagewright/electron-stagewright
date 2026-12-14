@@ -436,8 +436,16 @@ export class StagewrightError extends Error {
   public readonly details?: Record<string, unknown>
   /** Overrides the registry hint for this concrete failure. */
   public readonly hint?: string
+  /** Overrides default recovery actions for this concrete failure. */
+  public readonly nextActions?: readonly string[]
 
-  constructor(code: ErrorCode, message?: string, details?: Record<string, unknown>, hint?: string) {
+  constructor(
+    code: ErrorCode,
+    message?: string,
+    details?: Record<string, unknown>,
+    hint?: string,
+    nextActions?: readonly string[],
+  ) {
     super(message ?? ERROR_CODES[code].hint)
     this.code = code
     if (details !== undefined) {
@@ -445,6 +453,9 @@ export class StagewrightError extends Error {
     }
     if (hint !== undefined) {
       this.hint = hint
+    }
+    if (nextActions !== undefined) {
+      this.nextActions = nextActions
     }
   }
 }

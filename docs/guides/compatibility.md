@@ -51,9 +51,18 @@ Every reviewed scenario, including native-addon recovery, must execute on all th
 runner rejects a skip on any of them. No successful unit result, fixture build or peer-range
 declaration replaces those checks.
 
-Published peer ranges remain broader to allow compatible applications, but those ranges are not a
-claim that every Electron/Playwright pair has been exercised. Run `electron-stagewright doctor --json`
-against your installation and keep Electron and Playwright aligned with your target app.
+Published peer ranges declare `electron >= 32.0.0` alongside `playwright >= 1.49.0`, but those
+ranges are not a claim that every Electron/Playwright pair has been exercised. Starting with
+Playwright 1.66.0, Playwright's Electron launcher resolves the main-process `electron` module via
+`process.getBuiltinModule('module').createRequire(process.execPath)('electron')`, which requires the
+Node runtime shipped in Electron 32 or newer. Applications still on Electron `< 32` can only use the
+Playwright launch transport by pinning Playwright to `< 1.66.0` (for example `playwright@1.65.x`).
+Because optional peer dependencies are still range-checked when `electron` is installed, those
+projects also need a peer override (`npm install --legacy-peer-deps` or
+`pnpm.peerDependencyRules.allowedVersions`). Both `electron_launch` and
+`electron-stagewright doctor --json` check for this mismatch before launching. Run
+`electron-stagewright doctor --json` against your installation and keep Electron and Playwright
+aligned with your target app.
 
 ## Transport matrix
 

@@ -24,7 +24,9 @@ walker's constraint) dispatches on `arg.op` over a persistent `globalThis.__swIp
 
 - **install** — wraps `ipcMain.handle` so a call to an allowlisted channel is recorded
   (`{ channel, type, args, ok, ms, ts }`); re-wraps already-registered handlers best-effort via the
-  internal `_invokeHandlers` map. With `captureSend` it also wraps `ipcMain.on` for fire-and-forget
+  internal `_invokeHandlers` map. If a prior `__swIpc` capture is still present in the main process
+  (for example after an abrupt disconnect), install runs the `stop` restoration first and then
+  performs a clean install so stale stubs and wrappers never leak across sessions. With `captureSend` it also wraps `ipcMain.on` for fire-and-forget
   capture — both future registrations and listeners already registered for an allowlisted channel
   (plain `on` listeners only; pre-existing `once` listeners are left intact to keep their one-shot
   semantics). With `captureSendToRenderer` it wraps `webContents.send`/`sendToFrame` on the shared
@@ -32,7 +34,9 @@ walker's constraint) dispatches on `arg.op` over a persistent `globalThis.__swIp
   from a live webContents; skipped if no window is open at install).
 - **read / stop** — return the buffered events; on stop, restore every wrapped handler, detach every
   wrapped `on` listener and restore the app's original, and restore the patched methods — leaving no
-  recording residue.
+  recording residue. When an attached or injected session (`ownsProcess === false`) disconnects via
+  `electron_detach` or server close, the plugin's `onSessionEnding` hook runs `stop` before the
+  transport closes so IPC wrappers are restored and stubs are cleared in the still-running app.
 - **invoke** — call a registered handle channel from main (driving the renderer's request), bounded
   by an optional timeout.
 - **stub** — make an allowlisted channel's handler return a canned value for the capture's duration.
@@ -95,9 +99,12 @@ payloads reach the agent.
 - One capture per session: concurrent app sessions capture independently, keyed by the unique
   session id. Every op resolves its session first, then looks up that session's capture — so a
   read/stop/stub cannot bleed across sessions, and the single-active-capture guard the first cut
-  needed is gone. The capture registry and config are module-level, so co-resident servers in the
-  same Node process still share plugin lifecycle/config; run fully independent server lifecycles in
-  separate processes. `send/on` capture is opt-in; on start it wraps
+  needed is gone. Each server receives its own plugin instance via `createInstance()`. Disconnecting
+  a non-owned session (`electron_attach` or `electron_inject`, including on server shutdown) runs
+  `stop` through the `onSessionEnding` lifecycle hook before the transport disconnects so original
+  `ipcMain.handle`, `ipcMain.on`, and `webContents.send`/`sendToFrame` methods are restored and
+  active stubs are cleared; owned-process `electron_stop` skips that eval so shutdown is not
+  delayed. `send/on` capture is opt-in; on start it wraps
   both new and already-registered `on` listeners for allowlisted channels, and on stop it detaches
   them cleanly. The main→renderer direction (`webContents.send`/`sendToFrame`) is captured under the
   `captureSendToRenderer` opt-in by wrapping the shared `WebContents` prototype (restored on stop).

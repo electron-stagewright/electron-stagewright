@@ -291,14 +291,21 @@ function summarizeCallFrames(raw: readonly unknown[] | undefined): BusyStackSumm
   }
 }
 
-/**
- * Main-process body: enumerate the Electron windows. Runs with the inspector's
- * command-line API so `require` resolves; a non-Electron Node process (or an
- * app before ready) reports an empty list rather than failing the call.
- */
+// Prefer process.getBuiltinModule (matching Playwright 1.66+, Node 22.3+ / 20.16+ / Electron 32+), falling back to require('electron') on older runtimes.
+const RESOLVE_ELECTRON_MODULE_EXPR = `(() => {
+  if (typeof process !== 'undefined' && typeof process.getBuiltinModule === 'function') {
+    const mod = process.getBuiltinModule('module');
+    if (mod && typeof mod.createRequire === 'function') {
+      return mod.createRequire(process.execPath)('electron');
+    }
+  }
+  return require('electron');
+})()`
+
+/** Enumerate Electron windows; non-Electron or pre-ready processes return an empty list. */
 const WINDOWS_LIST_BODY = `
 try {
-  const electron = require('electron');
+  const electron = ${RESOLVE_ELECTRON_MODULE_EXPR};
   return electron.BrowserWindow.getAllWindows().map((win, index) => ({
     id: String(win.id),
     index,
@@ -316,13 +323,14 @@ try {
  * the JSON `arg`, the same contract as the Playwright launch transport.
  */
 export function withElectronModule(body: string): string {
-  return `return (async function (electronApp, arg) { return (async () => {\n${body}\n})() })(require('electron'), arg)`
+  return `return (async function (electronApp, arg) { return (async () => {\n${body}\n})() })(${RESOLVE_ELECTRON_MODULE_EXPR}, arg)`
 }
 
 /** Main-process body: ask the app to quit gracefully. */
 const QUIT_BODY = `
 try {
-  require('electron').app.quit();
+  const electron = ${RESOLVE_ELECTRON_MODULE_EXPR};
+  electron.app.quit();
   return true;
 } catch {
   return false;
@@ -399,8 +407,8 @@ class InjectorSession implements TransportSession {
 
   async #evaluateMain<T>(body: string, arg?: unknown): Promise<T> {
     try {
-      // The Node inspector context has no global `require`; the command-line API
-      // exposes it, which is what makes Electron main-process drives possible.
+      // The command-line API stays on so Electron builds without
+      // process.getBuiltinModule can still fall back to `require`.
       return await evaluateExpression<T>(this.#conn, body, arg, {
         includeCommandLineAPI: true,
         ...(this.#deps.evalTimeoutMs !== undefined ? { timeoutMs: this.#deps.evalTimeoutMs } : {}),

@@ -36,7 +36,7 @@
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "peerDependencies": {
-    "electron": ">=12.2.0"
+    "electron": ">=32.0.0"
   },
   "engines": {
     "node": ">=26.13.1"

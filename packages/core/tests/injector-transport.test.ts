@@ -244,6 +244,140 @@ describe('InjectorSession surface', () => {
     expect(result).toEqual([true, 'function', 7])
   })
 
+  it('prefers process.getBuiltinModule over require when resolving electron in main', async () => {
+    const builtinElectron = { app: { getVersion: () => '32.0.0' } }
+    const seen: { builtin?: string; execPath?: string; moduleId?: string; requireCalled: boolean } =
+      {
+        requireCalled: false,
+      }
+    const expression = buildEvalExpression(
+      withElectronModule('return electronApp.app.getVersion()'),
+      undefined,
+    )
+
+    const esmResult: unknown = await runInNewContext(expression, {
+      process: {
+        execPath: '/opt/Electron',
+        getBuiltinModule: (name: string) => {
+          seen.builtin = name
+          return {
+            createRequire: (execPath: string) => {
+              seen.execPath = execPath
+              return (id: string) => {
+                seen.moduleId = id
+                return builtinElectron
+              }
+            },
+          }
+        },
+      },
+    })
+    expect(esmResult).toBe('32.0.0')
+    expect(seen).toEqual({
+      builtin: 'module',
+      execPath: '/opt/Electron',
+      moduleId: 'electron',
+      requireCalled: false,
+    })
+
+    // When both process.getBuiltinModule and require are present, getBuiltinModule wins.
+    const bothResult: unknown = await runInNewContext(expression, {
+      process: {
+        execPath: '/opt/Electron',
+        getBuiltinModule: () => ({
+          createRequire: () => () => builtinElectron,
+        }),
+      },
+      require: () => {
+        seen.requireCalled = true
+        return { app: { getVersion: () => 'fallback' } }
+      },
+    })
+    expect(bothResult).toBe('32.0.0')
+    expect(seen.requireCalled).toBe(false)
+  })
+
+  it('falls back to require("electron") when process.getBuiltinModule is unavailable', async () => {
+    const legacyElectron = { app: { getVersion: () => '31.7.7' } }
+    const expression = buildEvalExpression(
+      withElectronModule('return electronApp.app.getVersion()'),
+      undefined,
+    )
+
+    const legacyResult: unknown = await runInNewContext(expression, {
+      process: { execPath: '/opt/Electron' },
+      require: (id: string) => {
+        expect(id).toBe('electron')
+        return legacyElectron
+      },
+    })
+    expect(legacyResult).toBe('31.7.7')
+  })
+
+  it('uses the builtin-or-require electron loader in windowsList and stop expressions', async () => {
+    const { server, transport } = setup({ aliveSequence: [false] })
+    const captured: string[] = []
+    server.respond('Runtime.evaluate', (params) => {
+      const expr = String(params?.['expression'] ?? '')
+      if (expr.includes('process.pid')) return { result: { value: 4242 } }
+      captured.push(expr)
+      if (expr.includes('getAllWindows')) return { result: { value: [] } }
+      return { result: { value: true } }
+    })
+    const session = await transport.inject({ pid: 4242 })
+    await session.windowsList()
+    await transport.stop(session)
+
+    expect(captured).toHaveLength(2)
+    const [windowsExpr, quitExpr] = captured
+    if (windowsExpr === undefined || quitExpr === undefined) {
+      throw new Error('expected captured windowsList and quit expressions')
+    }
+    expect(windowsExpr).toContain("process.getBuiltinModule('module')")
+    expect(quitExpr).toContain("process.getBuiltinModule('module')")
+
+    let quitCount = 0
+    const mockElectron = {
+      BrowserWindow: {
+        getAllWindows: () => [
+          {
+            id: 9,
+            getTitle: () => 'ESM Window',
+            isVisible: () => true,
+            isFocused: () => false,
+          },
+        ],
+      },
+      app: {
+        quit: () => {
+          quitCount += 1
+        },
+      },
+    }
+    const esmContext = {
+      process: {
+        execPath: '/opt/Electron',
+        getBuiltinModule: () => ({ createRequire: () => () => mockElectron }),
+      },
+    }
+    await expect(runInNewContext(windowsExpr, esmContext)).resolves.toEqual([
+      { id: '9', index: 0, title: 'ESM Window', visible: true, focused: false },
+    ])
+    await expect(runInNewContext(quitExpr, esmContext)).resolves.toBe(true)
+    expect(quitCount).toBe(1)
+
+    // Verify fallback path on the same expressions when getBuiltinModule is absent.
+    const legacyContext = {
+      process: { execPath: '/opt/Electron' },
+      require: () => mockElectron,
+    }
+    await expect(runInNewContext(windowsExpr, legacyContext)).resolves.toEqual([
+      { id: '9', index: 0, title: 'ESM Window', visible: true, focused: false },
+    ])
+    await expect(runInNewContext(quitExpr, legacyContext)).resolves.toBe(true)
+    expect(quitCount).toBe(2)
+  })
+
   it('keeps the wrappers intact when the code ends in a line comment', async () => {
     const plain = buildEvalExpression('return arg.n // done', { n: 2 })
     await expect(runInNewContext(plain)).resolves.toBe(2)

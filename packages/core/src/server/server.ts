@@ -155,7 +155,7 @@ export async function createServer(opts: CreateServerOptions = {}): Promise<Stag
   const toolProfile = opts.toolProfile ?? DEFAULT_TOOL_PROFILE
   const coreTools = [...(opts.tools ?? resolveCoreToolProfile(DEFAULT_TOOLS, toolProfile))]
   const logger = opts.logger ?? new StderrLogger({ level: opts.logLevel ?? 'info' })
-  const sessions = new SessionManager()
+  const sessions = new SessionManager({ logger })
   const artifacts = new ArtifactStore()
   const transports = opts.transports ?? new TransportRegistry()
   const snapshots = new SnapshotStore()
@@ -187,6 +187,7 @@ export async function createServer(opts: CreateServerOptions = {}): Promise<Stag
         coreVersion: SERVER_VERSION,
         ...(opts.pluginConfigs !== undefined ? { configs: opts.pluginConfigs } : {}),
         context: {
+          onSessionEnding: (listener) => sessions.onSessionEnding(listener),
           onSessionEnd: (listener) => sessions.onSessionEnd(listener),
         },
       })
