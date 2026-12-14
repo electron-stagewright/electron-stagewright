@@ -74,13 +74,16 @@ import {
   STOP_GRACEFUL_BUDGET_MS,
   TRANSPORT_ID,
   applyFulfilled,
+  asCreatedWindowTarget,
   asRendererTargets,
   cdpCookieToStorage,
   delay,
+  destroyedTargetId,
   fetchHeaderEntries,
   findFrame,
   frameUrl,
   inflightKey,
+  inflightTargetPrefix,
   isWindowTarget,
   notImplemented,
   pointerNotDelivered,
@@ -158,10 +161,18 @@ export class CdpSession implements TransportSession {
   readonly #httpBase: string
   readonly #deps: CdpSessionDeps
   readonly #processControl: ProcessControl
-  /** The per-target connection pool: one WebSocket per page target, opened lazily. */
+  /** The per-target connection pool: window targets open eagerly, iframe targets lazily. */
   readonly #pool = new Map<string, CdpConnection>()
   /** In-flight opens so two concurrent calls never double-connect one target. */
-  readonly #opening = new Map<string, Promise<CdpConnection>>()
+  readonly #opening = new Map<
+    string,
+    {
+      readonly browser: CdpConnection
+      dropped: boolean
+      conn?: CdpConnection
+      promise?: Promise<CdpConnection>
+    }
+  >()
   /** Selected window target (page or webview); falls back deterministically when it disappears. */
   #activeTargetId: string | undefined
   /** Selected surface below the active window; undefined selects the window's root frame. */
@@ -215,12 +226,95 @@ export class CdpSession implements TransportSession {
   }
 
   #watchBrowser(browser: CdpConnection): void {
+    browser.on('Target.targetCreated', (params) => {
+      if (this.#disposed || this.#browser !== browser) return
+      const target = asCreatedWindowTarget(params, browser.url)
+      if (target === undefined) return
+      void this.connectionFor(target).catch(() => {
+        // Best-effort: a target that refuses or vanishes must not break the session.
+      })
+    })
+    browser.on('Target.targetDestroyed', (params) => {
+      if (this.#disposed || this.#browser !== browser) return
+      const targetId = destroyedTargetId(params)
+      if (targetId === undefined) return
+      this.#dropTarget(targetId)
+    })
     browser.onClose(() => {
       // Browser endpoint gone → every page socket opened through it is gone too.
       if (this.#browser !== browser) return
       for (const conn of this.#pool.values()) conn.close()
       this.#pool.clear()
+      for (const [id, entry] of this.#opening) {
+        if (entry.browser !== browser) continue
+        entry.dropped = true
+        entry.conn?.close()
+        this.#opening.delete(id)
+      }
     })
+  }
+
+  /** Ask the browser endpoint to announce created and destroyed targets. Best-effort. */
+  async enableTargetDiscovery(timeoutMs?: number): Promise<void> {
+    if (this.#disposed || this.#browser.closed) return
+    if (timeoutMs !== undefined && timeoutMs <= 0) return
+    const defaultTimeout =
+      this.#deps.defaultMethodTimeoutMs !== undefined && this.#deps.defaultMethodTimeoutMs > 0
+        ? this.#deps.defaultMethodTimeoutMs
+        : DISCOVERY_TIMEOUT_MS
+    const budget = Math.min(DISCOVERY_TIMEOUT_MS, timeoutMs ?? DISCOVERY_TIMEOUT_MS, defaultTimeout)
+    try {
+      await this.#browser.send(
+        'Target.setDiscoverTargets',
+        { discover: true },
+        { timeoutMs: Math.max(1, budget) },
+      )
+    } catch {
+      // Best-effort: endpoints without the Target domain still work via /json/list.
+    }
+  }
+
+  #sweepTargetRequests(targetId: string): void {
+    const prefix = inflightTargetPrefix(targetId)
+    for (const key of this.#inflight.keys()) {
+      if (key.startsWith(prefix)) this.#inflight.delete(key)
+    }
+    for (const key of this.#fulfilledAhead.keys()) {
+      if (key.startsWith(prefix)) this.#fulfilledAhead.delete(key)
+    }
+  }
+
+  /** Close any pooled or in-flight connection for a destroyed target so sockets do not leak. */
+  #dropTarget(targetId: string): void {
+    const conn = this.#pool.get(targetId)
+    if (conn !== undefined) {
+      this.#pool.delete(targetId)
+      conn.close()
+    }
+    const opening = this.#opening.get(targetId)
+    if (opening !== undefined) {
+      opening.dropped = true
+      opening.conn?.close()
+      this.#opening.delete(targetId)
+      if (opening.promise !== undefined) {
+        void opening.promise.then(
+          (opened) => {
+            const isCurrent = this.#pool.get(targetId) === opened
+            if (isCurrent) this.#pool.delete(targetId)
+            opened.close()
+            if (isCurrent || !this.#pool.has(targetId)) {
+              this.#sweepTargetRequests(targetId)
+            }
+          },
+          () => {
+            if (!this.#pool.has(targetId)) {
+              this.#sweepTargetRequests(targetId)
+            }
+          },
+        )
+      }
+    }
+    this.#sweepTargetRequests(targetId)
   }
 
   get ownsProcess(): boolean {
@@ -238,11 +332,38 @@ export class CdpSession implements TransportSession {
   /** Open (or reuse) the pooled connection for one page target. */
   async connectionFor(target: CdpTargetInfo): Promise<CdpConnection> {
     this.#requireRunning()
+    const browserAtStart = this.#browser
     const existing = this.#pool.get(target.id)
     if (existing !== undefined && !existing.closed) return existing
     const inFlight = this.#opening.get(target.id)
-    if (inFlight !== undefined) return inFlight
+    if (
+      inFlight !== undefined &&
+      !inFlight.dropped &&
+      inFlight.browser === browserAtStart &&
+      inFlight.promise !== undefined
+    ) {
+      return inFlight.promise
+    }
     assertLoopbackAttachTarget(TRANSPORT_ID, { cdpUrl: target.webSocketDebuggerUrl })
+    const entry: {
+      readonly browser: CdpConnection
+      dropped: boolean
+      conn?: CdpConnection
+      promise?: Promise<CdpConnection>
+    } = { browser: browserAtStart, dropped: false }
+    const isStale = (): boolean =>
+      this.#disposed || this.#browser !== browserAtStart || this.#browser.closed || entry.dropped
+    const abortOpen = (conn: CdpConnection): never => {
+      if (this.#pool.get(target.id) === conn) this.#pool.delete(target.id)
+      conn.close()
+      this.#sweepTargetRequests(target.id)
+      this.#requireRunning()
+      throw new StagewrightError(
+        'CDP_DISCONNECTED',
+        `CDP target ${target.id} closed while connecting.`,
+        { transport: TRANSPORT_ID, targetId: target.id },
+      )
+    }
     const opening = (async () => {
       const conn = await CdpConnection.open(target.webSocketDebuggerUrl, {
         ...(this.#deps.wsFactory !== undefined ? { factory: this.#deps.wsFactory } : {}),
@@ -250,31 +371,44 @@ export class CdpSession implements TransportSession {
           ? { defaultTimeoutMs: this.#deps.defaultMethodTimeoutMs }
           : {}),
       })
-      // A dispose that ran while this open was in flight already swept the
-      // pool; re-inserting would leak a live socket past the session's end.
-      if (this.#disposed || this.#browser.closed) {
-        conn.close()
-        this.#requireRunning()
-      }
+      // A dispose, reconnect, or targetDestroyed while this open was in flight
+      // means this socket must close immediately and never enter the pool.
+      if (isStale()) abortOpen(conn)
+      entry.conn = conn
       conn.onClose(() => {
         if (this.#pool.get(target.id) === conn) this.#pool.delete(target.id)
       })
-      this.#pool.set(target.id, conn)
       this.#trackFrameContexts(conn, target.id)
+      let captureState: { networkEnabled: boolean; fetchEnabled: boolean } | undefined
       if (isWindowTarget(target)) {
-        await this.#attachCapture(conn, target.id)
+        captureState = await this.#attachCapture(conn, target.id, isStale)
       } else {
         // An out-of-process iframe socket only drives frames; it does not join capture.
-        await conn.enable('Runtime').catch(() => undefined)
+        await this.#safeSend(() => conn.enable('Runtime')).catch(() => undefined)
+      }
+      if (isStale()) abortOpen(conn)
+      if (!conn.closed) {
+        this.#pool.set(target.id, conn)
+        if (
+          captureState !== undefined &&
+          (captureState.networkEnabled !== (this.#networkFilter !== null) ||
+            captureState.fetchEnabled !== this.#networkStubs.length > 0)
+        ) {
+          await this.#reconcileCapture(conn, captureState, isStale)
+          if (isStale()) abortOpen(conn)
+        }
       }
       this.#requireRunning()
       return conn
     })()
-    this.#opening.set(target.id, opening)
+    entry.promise = opening
+    this.#opening.set(target.id, entry)
     try {
       return await opening
     } finally {
-      this.#opening.delete(target.id)
+      if (this.#opening.get(target.id) === entry) {
+        this.#opening.delete(target.id)
+      }
     }
   }
 
@@ -301,8 +435,21 @@ export class CdpSession implements TransportSession {
     })
   }
 
+  /** Guard a best-effort CDP send so even a synchronous throw settles as a rejection. */
+  #safeSend(run: () => Promise<unknown>): Promise<unknown> {
+    try {
+      return run()
+    } catch (err) {
+      return Promise.reject(err)
+    }
+  }
+
   /** Console + dialog + network capture for one target. Best-effort: enable failures are non-fatal. */
-  async #attachCapture(conn: CdpConnection, targetId: string): Promise<void> {
+  async #attachCapture(
+    conn: CdpConnection,
+    targetId: string,
+    isStale: () => boolean,
+  ): Promise<{ networkEnabled: boolean; fetchEnabled: boolean }> {
     conn.on('Runtime.consoleAPICalled', (params) => {
       this.#pushConsole((params ?? {}) as ConsoleApiCalledParams, targetId)
     })
@@ -324,28 +471,53 @@ export class CdpSession implements TransportSession {
     conn.on('Fetch.requestPaused', (p) => {
       void this.#onFetchPaused(conn, targetId, p).catch(() => {})
     })
-    try {
-      await conn.enable('Runtime')
-      await conn.enable('Page')
-    } catch {
-      // Capture is best-effort — a target that refuses an enable still evals.
+    const state = {
+      networkEnabled: this.#networkFilter !== null,
+      fetchEnabled: this.#networkStubs.length > 0,
     }
+    const enables: Promise<unknown>[] = [
+      this.#safeSend(() => conn.enable('Runtime')),
+      this.#safeSend(() => conn.enable('Page')),
+    ]
     // A page target opened while capture/stubbing is already armed must catch up, so a window opened
     // mid-capture is covered (the multi-window contract). Direct send (not the enable cache) so a
     // later re-arm after stopNetworkCapture re-enables the domain.
-    if (this.#networkFilter !== null) {
-      try {
-        await conn.send('Network.enable')
-      } catch {
-        // Non-fatal: this target simply will not contribute capture events.
-      }
+    if (state.networkEnabled) {
+      enables.push(this.#safeSend(() => conn.send('Network.enable')))
     }
-    if (this.#networkStubs.length > 0) {
-      try {
-        await this.#enableFetch(conn)
-      } catch {
-        // Non-fatal: this target's requests simply are not intercepted.
+    if (state.fetchEnabled) {
+      enables.push(this.#safeSend(() => this.#enableFetch(conn)))
+    }
+    // Capture is best-effort — a target that refuses an enable still evals.
+    await Promise.allSettled(enables)
+    await this.#reconcileCapture(conn, state, isStale)
+    return state
+  }
+
+  /** Reconcile Network/Fetch domains when capture or stubs armed/disarmed mid-open. */
+  async #reconcileCapture(
+    conn: CdpConnection,
+    state: { networkEnabled: boolean; fetchEnabled: boolean },
+    isStale: () => boolean,
+  ): Promise<void> {
+    while (!isStale() && !conn.closed) {
+      const wantNetwork = this.#networkFilter !== null
+      const wantFetch = this.#networkStubs.length > 0
+      if (wantNetwork === state.networkEnabled && wantFetch === state.fetchEnabled) return
+      const ops: Promise<unknown>[] = []
+      if (wantNetwork !== state.networkEnabled) {
+        state.networkEnabled = wantNetwork
+        ops.push(
+          this.#safeSend(() => conn.send(wantNetwork ? 'Network.enable' : 'Network.disable')),
+        )
       }
+      if (wantFetch !== state.fetchEnabled) {
+        state.fetchEnabled = wantFetch
+        ops.push(
+          this.#safeSend(() => (wantFetch ? this.#enableFetch(conn) : conn.send('Fetch.disable'))),
+        )
+      }
+      await Promise.allSettled(ops)
     }
   }
 
@@ -765,7 +937,27 @@ export class CdpSession implements TransportSession {
       }
       this.#browser = browser
       this.#watchBrowser(browser)
+      const discoveryBudget = deadline - Date.now()
+      if (discoveryBudget > 0) {
+        await this.enableTargetDiscovery(discoveryBudget)
+      }
+      if (this.#disposed) {
+        browser.close()
+        this.#requireNotDisposed()
+      }
+      if (this.#browser !== browser || browser.closed) {
+        lastCause = new Error('CDP browser connection closed during target discovery.')
+        continue
+      }
       await this.#restoreTargets()
+      if (this.#disposed) {
+        browser.close()
+        this.#requireNotDisposed()
+      }
+      if (this.#browser !== browser || browser.closed) {
+        lastCause = new Error('CDP browser connection closed while restoring targets.')
+        continue
+      }
       for (const listener of this.#reconnectListeners) {
         try {
           listener()
@@ -2081,6 +2273,11 @@ export class CdpSession implements TransportSession {
   #closeAll(): void {
     for (const conn of this.#pool.values()) conn.close()
     this.#pool.clear()
+    for (const entry of this.#opening.values()) {
+      entry.dropped = true
+      entry.conn?.close()
+    }
+    this.#opening.clear()
     this.#browser.close()
   }
 

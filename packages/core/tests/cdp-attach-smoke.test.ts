@@ -560,4 +560,91 @@ describe('CDP attach smoke (real Electron)', () => {
     },
     30_000,
   )
+
+  it.skipIf(!RUN_E2E)(
+    'captures dialogs, console logs, and network traffic on a window opened after attach without touching it',
+    async () => {
+      const { cdpUrl, proc } = await spawnWithCdp()
+      const session = await new CDPTransport().attach({ cdpUrl })
+      try {
+        const [initialWindow] = await session.windowsList()
+        expect(initialWindow).toBeDefined()
+        const initialId = initialWindow?.id
+
+        await session.setDialogPolicy({ action: 'accept' })
+        await session.startNetworkCapture({ urls: ['/api/'] })
+        await session.stubNetwork({
+          urls: ['/api/popup-probe'],
+          fulfill: { status: 200, contentType: 'application/json', body: '{"popup":true}' },
+        })
+
+        // Open a second window from window 1; never list, switch to, or eval against window 2.
+        await session.evaluate(
+          'renderer',
+          `return await new Promise((resolve, reject) => {
+            const popup = window.open(location.href, 'stagewright-popup');
+            if (!popup) return reject(new Error('window.open returned null'));
+            window.__swPopup = popup;
+            popup.addEventListener('load', () => resolve(true), { once: true });
+          });`,
+        )
+
+        // Wait briefly for the newly created target socket to finish enabling capture domains,
+        // then fire console, network, and a synchronous confirm() directly on the new window.
+        await expect
+          .poll(async () => {
+            await session.evaluate(
+              'renderer',
+              'window.__swPopup.console.log("after-attach-probe"); return true;',
+            )
+            const { entries } = await session.consoleLogs()
+            return entries.some(
+              (entry) => entry.text.includes('after-attach-probe') && entry.windowId !== initialId,
+            )
+          })
+          .toBe(true)
+
+        const confirmed = await session.evaluate<boolean>(
+          'renderer',
+          `void window.__swPopup.fetch('https://stagewright.invalid/api/popup-probe')
+            .then((r) => r.text())
+            .catch(() => {});
+          return window.__swPopup.confirm('popup-dialog-check');`,
+        )
+        expect(confirmed).toBe(true)
+
+        await expect
+          .poll(async () => {
+            const { entries } = await session.dialogEvents()
+            return entries.find(
+              (entry) =>
+                entry.message === 'popup-dialog-check' &&
+                entry.action === 'accept' &&
+                entry.windowId !== initialId,
+            )
+          })
+          .toBeDefined()
+
+        await expect
+          .poll(async () => {
+            const { events } = await session.networkEvents()
+            return events.find(
+              (event) =>
+                event.url.includes('/api/popup-probe') &&
+                event.status === 200 &&
+                event.windowId !== initialId,
+            )
+          })
+          .toBeDefined()
+
+        await session.evaluate('renderer', 'window.__swPopup?.close(); return true;')
+        await session.clearNetworkStubs()
+        await session.stopNetworkCapture()
+      } finally {
+        await session.detach().catch(() => {})
+        if (proc.exitCode === null) proc.kill('SIGKILL')
+      }
+    },
+    60_000,
+  )
 })
