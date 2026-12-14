@@ -66,14 +66,36 @@ const g = globalThis;
 const op = arg && arg.op;
 if (!ipcMain) return { ok: false, error: 'ipcMain unavailable in this main process' };
 
-if (op === 'install') {
-  if (g.__swIpc && g.__swIpc.installed) {
-    g.__swIpc.allow = arg.allow.slice();
-    g.__swIpc.captureSend = !!arg.captureSend;
-    g.__swIpc.captureSendToRenderer = !!arg.captureSendToRenderer;
-    g.__swIpc.events = []; // fresh start: never hand back the previous capture's events
-    return { installed: true, channels: g.__swIpc.allow, reinstalled: true };
+const restoreState = (prev) => {
+  if (!prev || !prev.installed) return { stopped: false, events: 0 };
+  ipcMain.handle = prev.origHandle;
+  for (const channel of prev.wrappedChannels) {
+    if (prev.origRemoveHandler) prev.origRemoveHandler(channel);
+    if (prev.origHandlers[channel]) prev.origHandle(channel, prev.origHandlers[channel]);
   }
+  if (prev.captureSend) {
+    ipcMain.on = prev.origOn;
+    // Detach each wrapped on-listener and restore the app's original, so the capture leaves no
+    // recording residue (the wrappers previously kept forwarding to the app until it exited).
+    for (const w of prev.wrappedListeners || []) {
+      if (prev.origRemoveListener) prev.origRemoveListener(w.channel, w.wrapper);
+      prev.origOn(w.channel, w.original);
+    }
+  }
+  if (prev.sendProto && prev.origSend) {
+    // Restore the WebContents prototype methods so main->renderer pushes are no longer recorded.
+    prev.sendProto.send = prev.origSend;
+    if (prev.origSendToFrame) prev.sendProto.sendToFrame = prev.origSendToFrame;
+  }
+  const count = prev.events.length;
+  delete g.__swIpc;
+  return { stopped: true, events: count };
+};
+
+if (op === 'install') {
+  const reinstalled = !!(g.__swIpc && g.__swIpc.installed);
+  // Restore any prior capture first so stale stubs and wrappers never leak across sessions.
+  if (reinstalled) restoreState(g.__swIpc);
   const state = {
     installed: true,
     allow: arg.allow.slice(),
@@ -205,7 +227,9 @@ if (op === 'install') {
     }
   }
   g.__swIpc = state;
-  return { installed: true, channels: state.allow };
+  return reinstalled
+    ? { installed: true, channels: state.allow, reinstalled: true }
+    : { installed: true, channels: state.allow };
 }
 
 const s = g.__swIpc;
@@ -215,29 +239,7 @@ if (op === 'read') {
 }
 
 if (op === 'stop') {
-  if (!s || !s.installed) return { stopped: false, events: 0 };
-  ipcMain.handle = s.origHandle;
-  for (const channel of s.wrappedChannels) {
-    if (s.origRemoveHandler) s.origRemoveHandler(channel);
-    if (s.origHandlers[channel]) s.origHandle(channel, s.origHandlers[channel]);
-  }
-  if (s.captureSend) {
-    ipcMain.on = s.origOn;
-    // Detach each wrapped on-listener and restore the app's original, so the capture leaves no
-    // recording residue (the wrappers previously kept forwarding to the app until it exited).
-    for (const w of s.wrappedListeners || []) {
-      if (s.origRemoveListener) s.origRemoveListener(w.channel, w.wrapper);
-      s.origOn(w.channel, w.original);
-    }
-  }
-  if (s.sendProto && s.origSend) {
-    // Restore the WebContents prototype methods so main->renderer pushes are no longer recorded.
-    s.sendProto.send = s.origSend;
-    if (s.origSendToFrame) s.sendProto.sendToFrame = s.origSendToFrame;
-  }
-  const count = s.events.length;
-  delete g.__swIpc;
-  return { stopped: true, events: count };
+  return restoreState(s);
 }
 
 if (op === 'stub') {

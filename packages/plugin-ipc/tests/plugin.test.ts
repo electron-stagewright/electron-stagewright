@@ -56,6 +56,8 @@ function fakeMain(): FakeEvaluate {
       case 'stop': {
         const n = state.events.length
         state.installed = false
+        state.events = []
+        state.stubs = {}
         return { stopped: true, events: n }
       }
       case 'stub':
@@ -526,5 +528,182 @@ describe('ipc plugin (invoke allowlist, simulated main)', () => {
       code: 'ipc.CHANNEL_NOT_ALLOWED',
       details: { channel: 'save', allowed: ['other'] },
     })
+  })
+})
+
+describe('ipc plugin session-ending cleanup (attached & injected sessions)', () => {
+  it('evaluates op: stop before electron_detach on an attached session and clears stubs', async () => {
+    const ops: string[] = []
+    const main = fakeMain()
+    const session = new FakeSession({
+      id: 'attached-1',
+      transport: 'cdp',
+      ownsProcess: false,
+      evaluate: async (target, body, arg) => {
+        ops.push(`eval:${String((arg as { op?: string } | undefined)?.op)}`)
+        return main(target, body, arg)
+      },
+    })
+    const origDetach = session.detach.bind(session)
+    session.detach = async () => {
+      ops.push('detach')
+      return origDetach()
+    }
+    const { server } = await lifecycle.createPluginTestServer(ipcPlugin, {
+      session,
+      allowEval: true,
+    })
+    server.sessions.register(new FakeTransport({ session }), session)
+
+    await server.dispatcher.dispatch('ipc_capture_start', {
+      sessionId: session.id,
+      channels: ['save'],
+    })
+    await server.dispatcher.dispatch('ipc_stub', {
+      sessionId: session.id,
+      channel: 'save',
+      response: { stubbed: true },
+    })
+
+    expect(
+      await server.dispatcher.dispatch('electron_detach', { sessionId: session.id }),
+    ).toMatchObject({ ok: true, detached: true })
+
+    expect(ops).toEqual(['eval:install', 'eval:stub', 'eval:stop', 'detach'])
+    // Simulating a subsequent read/invoke directly against the still-running app confirms
+    // instrumentation was stopped and the stub was cleared before detach.
+    expect(await main('main', '', { op: 'read' })).toEqual({ installed: false, events: [] })
+    expect(await main('main', '', { op: 'invoke', channel: 'save', args: ['real'] })).toEqual({
+      ok: true,
+      result: { saved: 'real' },
+    })
+  })
+
+  it('evaluates op: stop before electron_detach on an injected session', async () => {
+    const ops: string[] = []
+    const main = fakeMain()
+    const session = new FakeSession({
+      id: 'injected-1',
+      transport: 'injector',
+      evaluate: async (target, body, arg) => {
+        ops.push(`eval:${String((arg as { op?: string } | undefined)?.op)}`)
+        return main(target, body, arg)
+      },
+    })
+    expect(session.ownsProcess).toBe(false)
+    const origDetach = session.detach.bind(session)
+    session.detach = async () => {
+      ops.push('detach')
+      return origDetach()
+    }
+    const { server } = await lifecycle.createPluginTestServer(ipcPlugin, {
+      session,
+      allowEval: true,
+    })
+    server.sessions.register(new FakeTransport({ session }), session)
+
+    await server.dispatcher.dispatch('ipc_capture_start', {
+      sessionId: session.id,
+      channels: ['save'],
+    })
+    expect(
+      await server.dispatcher.dispatch('electron_detach', { sessionId: session.id }),
+    ).toMatchObject({ ok: true, detached: true })
+
+    expect(ops).toEqual(['eval:install', 'eval:stop', 'detach'])
+  })
+
+  it('evaluates op: stop before server.close() detaches an attached session', async () => {
+    const ops: string[] = []
+    const main = fakeMain()
+    const session = new FakeSession({
+      id: 'attached-close',
+      transport: 'cdp',
+      ownsProcess: false,
+      evaluate: async (target, body, arg) => {
+        ops.push(`eval:${String((arg as { op?: string } | undefined)?.op)}`)
+        return main(target, body, arg)
+      },
+    })
+    const origDetach = session.detach.bind(session)
+    session.detach = async () => {
+      ops.push('detach')
+      return origDetach()
+    }
+    const { server } = await lifecycle.createPluginTestServer(ipcPlugin, {
+      session,
+      allowEval: true,
+    })
+    server.sessions.register(new FakeTransport({ session }), session)
+
+    await server.dispatcher.dispatch('ipc_capture_start', {
+      sessionId: session.id,
+      channels: ['save'],
+    })
+    await server.close()
+
+    expect(ops).toEqual(['eval:install', 'eval:stop', 'detach'])
+  })
+
+  it('does not evaluate op: stop during electron_stop on an owned launched session', async () => {
+    const ops: string[] = []
+    const main = fakeMain()
+    const session = new FakeSession({
+      id: 'owned-1',
+      ownsProcess: true,
+      evaluate: async (target, body, arg) => {
+        const op = (arg as { op?: string } | undefined)?.op
+        if (op !== undefined) ops.push(op)
+        return main(target, body, arg)
+      },
+    })
+    const { server } = await lifecycle.createPluginTestServer(ipcPlugin, {
+      session,
+      allowEval: true,
+    })
+    const sessionId = await launch(server)
+
+    await server.dispatcher.dispatch('ipc_capture_start', { sessionId, channels: ['save'] })
+    await server.dispatcher.dispatch('ipc_stub', {
+      sessionId,
+      channel: 'save',
+      response: { stubbed: true },
+    })
+
+    expect(await server.dispatcher.dispatch('electron_stop', { sessionId })).toMatchObject({
+      ok: true,
+      stopped: true,
+    })
+    expect(ops).toEqual(['install', 'stub'])
+  })
+
+  it('still completes electron_detach cleanly when op: stop evaluation fails', async () => {
+    const main = fakeMain()
+    const session = new FakeSession({
+      id: 'attached-broken',
+      transport: 'cdp',
+      ownsProcess: false,
+      evaluate: async (target, body, arg) => {
+        if ((arg as { op?: string } | undefined)?.op === 'stop') {
+          throw new Error('main process unreachable')
+        }
+        return main(target, body, arg)
+      },
+    })
+    const { server } = await lifecycle.createPluginTestServer(ipcPlugin, {
+      session,
+      allowEval: true,
+    })
+    server.sessions.register(new FakeTransport({ session }), session)
+
+    await server.dispatcher.dispatch('ipc_capture_start', {
+      sessionId: session.id,
+      channels: ['save'],
+    })
+
+    expect(
+      await server.dispatcher.dispatch('electron_detach', { sessionId: session.id }),
+    ).toMatchObject({ ok: true, detached: true })
+    expect(session.detachCount).toBe(1)
   })
 })

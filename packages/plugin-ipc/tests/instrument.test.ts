@@ -260,18 +260,121 @@ describe('INSTRUMENT_BODY main->renderer capture (real shim, mock webContents)',
     expect(JSON.parse(JSON.stringify(read.events))).toEqual(read.events)
   })
 
-  it('does not double-wrap webContents.send on re-install', async () => {
+  it('does not double-wrap webContents.send on re-install and restores cleanly on stop', async () => {
     const wc = makeWebContents(5)
     const electronApp = appWith([wc])
+    const proto = Object.getPrototypeOf(wc)
+    const beforeSend = proto.send
     await runShim(electronApp, installToRenderer)
-    const afterFirst = Object.getPrototypeOf(wc).send
-    // A second install hits the already-installed reinstall path, which must not re-wrap the
-    // prototype (a double wrap would record — and forward — every push twice).
-    await runShim(electronApp, installToRenderer)
-    expect(Object.getPrototypeOf(wc).send).toBe(afterFirst)
+    // A second install runs stop restoration first before installing cleanly, so the prototype is
+    // never double-wrapped (each push forwards and records once, and one stop restores original).
+    expect(await runShim(electronApp, installToRenderer)).toMatchObject({
+      installed: true,
+      reinstalled: true,
+    })
     wc.send('push', { x: 1 })
     expect(wc.sent).toEqual([{ channel: 'push', args: [{ x: 1 }] }])
     const read = (await runShim(electronApp, { op: 'read' })) as { events?: unknown[] }
     expect(read.events).toHaveLength(1)
+    await runShim(electronApp, { op: 'stop' })
+    expect(proto.send).toBe(beforeSend)
+  })
+})
+
+describe('INSTRUMENT_BODY clean reinstall (real shim, mock ipcMain + webContents)', () => {
+  afterEach(() => {
+    delete (globalThis as { __swIpc?: unknown }).__swIpc
+  })
+
+  const fakeEvent = { sender: null, frameId: 0, processId: 0 }
+
+  it('restores prior handlers, clears stale stubs, and cleanly installs the new allowlist', async () => {
+    const ipcMain = makeIpcMain()
+    const saveHandler = (_e: unknown, payload: unknown) => ({ saved: payload })
+    const openHandler = (_e: unknown, payload: unknown) => ({ opened: payload })
+    ipcMain.handle('save', saveHandler)
+    ipcMain.handle('open', openHandler)
+
+    // Session 1 captures and stubs 'save'.
+    await shim(ipcMain, { op: 'install', allow: ['save'], maxEvents: 1000 })
+    await shim(ipcMain, { op: 'stub', channel: 'save', response: { stubbed: true } })
+    expect(await shim(ipcMain, { op: 'invoke', channel: 'save', args: [1] })).toEqual({
+      ok: true,
+      result: { stubbed: true },
+    })
+
+    // Session 2 reinstalls over the still-instrumented app with allow: ['open'].
+    expect(await shim(ipcMain, { op: 'install', allow: ['open'], maxEvents: 1000 })).toEqual({
+      installed: true,
+      channels: ['open'],
+      reinstalled: true,
+    })
+
+    // Prior 'save' handler is restored (no stale stub or wrapper) and 'open' is newly wrapped.
+    expect(ipcMain._invokeHandlers.get('save')).toBe(saveHandler)
+    expect(await shim(ipcMain, { op: 'invoke', channel: 'save', args: ['real'] })).toEqual({
+      ok: true,
+      result: { saved: 'real' },
+    })
+    expect(await shim(ipcMain, { op: 'invoke', channel: 'open', args: ['doc'] })).toEqual({
+      ok: true,
+      result: { opened: 'doc' },
+    })
+    expect(await shim(ipcMain, { op: 'read' })).toMatchObject({
+      events: [{ channel: 'open', type: 'invoke', args: ['doc'] }],
+    })
+  })
+
+  it('clears stubs even when reinstalling with the same channel allowlist', async () => {
+    const ipcMain = makeIpcMain()
+    ipcMain.handle('save', (_e: unknown, v: unknown) => ({ real: v }))
+
+    await shim(ipcMain, { op: 'install', allow: ['save'], maxEvents: 1000 })
+    await shim(ipcMain, { op: 'stub', channel: 'save', response: { fake: true } })
+    await shim(ipcMain, { op: 'install', allow: ['save'], maxEvents: 1000 })
+
+    expect(await shim(ipcMain, { op: 'invoke', channel: 'save', args: [42] })).toEqual({
+      ok: true,
+      result: { real: 42 },
+    })
+  })
+
+  it('restores ipcMain.on and WebContents.send when opt-in capture flags are disabled on reinstall', async () => {
+    const wc = makeWebContents(9)
+    const electronApp = appWith([wc])
+    const proto = Object.getPrototypeOf(wc)
+    const origSend = proto.send
+    const origSendToFrame = proto.sendToFrame
+    const seen: unknown[] = []
+    const origListener = (_e: unknown, payload: unknown): number => seen.push(payload)
+    electronApp.ipcMain.on('ping', origListener)
+
+    await runShim(electronApp, {
+      op: 'install',
+      allow: ['ping', 'push'],
+      captureSend: true,
+      captureSendToRenderer: true,
+      maxEvents: 1000,
+    })
+    expect(proto.send).not.toBe(origSend)
+    expect(electronApp.ipcMain.listeners('ping')).not.toEqual([origListener])
+
+    // Reinstall with only handle capture enabled.
+    await runShim(electronApp, {
+      op: 'install',
+      allow: ['save'],
+      captureSend: false,
+      captureSendToRenderer: false,
+      maxEvents: 1000,
+    })
+
+    expect(proto.send).toBe(origSend)
+    expect(proto.sendToFrame).toBe(origSendToFrame)
+    expect(electronApp.ipcMain.listeners('ping')).toEqual([origListener])
+
+    electronApp.ipcMain.emit('ping', fakeEvent, 'after')
+    wc.send('push', { after: true })
+    expect(seen).toEqual(['after'])
+    expect(await runShim(electronApp, { op: 'read' })).toMatchObject({ events: [] })
   })
 })

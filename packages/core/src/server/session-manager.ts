@@ -34,9 +34,21 @@
 
 import { StagewrightError } from '../errors/registry.js'
 import type { ITransport, SessionId, StopResult, TransportSession } from '../transports/types.js'
+import type { Logger } from './logger.js'
 
 /** Why a session was released from this manager. */
 export type SessionEndReason = 'stop' | 'force_kill' | 'detach' | 'server_close'
+
+/** A pre-disconnect lifecycle notification emitted while the session is still active/resolvable. */
+export interface SessionEndingEvent {
+  readonly sessionId: SessionId
+  readonly reason: SessionEndReason
+  /** True when the session launched and owns the Electron process; false for attach/inject. */
+  readonly ownsProcess: boolean
+}
+
+/** An asynchronous observer run before transport teardown to restore target-process state. */
+export type SessionEndingListener = (event: SessionEndingEvent) => void | Promise<void>
 
 /** A post-release lifecycle notification for server-owned integrations. */
 export interface SessionEndEvent {
@@ -48,6 +60,14 @@ export interface SessionEndEvent {
 /** An asynchronous observer that may discard state associated with a released session. */
 export type SessionEndListener = (event: SessionEndEvent) => void | Promise<void>
 
+/** Optional settings for {@link SessionManager}. */
+export interface SessionManagerOptions {
+  /** Optional logger for best-effort lifecycle hook warnings. */
+  readonly logger?: Logger
+  /** Upper bound (ms) per `onSessionEnding` listener before disconnect proceeds. */
+  readonly sessionEndingTimeoutMs?: number
+}
+
 /** A live session plus the transport that owns its lifecycle. */
 export interface ManagedSession {
   readonly id: SessionId
@@ -57,6 +77,8 @@ export interface ManagedSession {
 
 /** Upper bound for detaching a non-owned session during server shutdown. */
 const DETACH_SHUTDOWN_BUDGET_MS = 3_000
+/** Upper bound per `onSessionEnding` listener so slow cleanup never blocks disconnect. */
+export const DEFAULT_SESSION_ENDING_TIMEOUT_MS = 2_000
 
 async function runWithinBudget(work: () => Promise<void>, budgetMs: number): Promise<boolean> {
   let timer: ReturnType<typeof setTimeout> | undefined
@@ -79,9 +101,18 @@ async function runWithinBudget(work: () => Promise<void>, budgetMs: number): Pro
  */
 export class SessionManager {
   readonly #sessions = new Map<SessionId, ManagedSession>()
+  readonly #ending = new Set<SessionId>()
+  readonly #endingListeners = new Set<SessionEndingListener>()
   readonly #endListeners = new Set<SessionEndListener>()
   readonly #reconnectListeners = new Set<(sessionId: SessionId) => void>()
   readonly #reconnectSubscriptions = new Map<SessionId, () => void>()
+  readonly #logger: Logger | undefined
+  readonly #sessionEndingTimeoutMs: number
+
+  constructor(opts: SessionManagerOptions = {}) {
+    this.#logger = opts.logger
+    this.#sessionEndingTimeoutMs = opts.sessionEndingTimeoutMs ?? DEFAULT_SESSION_ENDING_TIMEOUT_MS
+  }
 
   /**
    * Record a freshly launched/attached/injected session. Returns the managed
@@ -132,6 +163,18 @@ export class SessionManager {
   /** Snapshot of all live sessions, in insertion order. */
   list(): readonly ManagedSession[] {
     return [...this.#sessions.values()]
+  }
+
+  /**
+   * Observe an impending session disconnect before transport `detach`/`stop` runs, while the
+   * session is still active and resolvable. Listeners are bounded by a timeout and isolated from
+   * disconnect failures so slow or failing cleanup never blocks teardown.
+   */
+  onSessionEnding(listener: SessionEndingListener): () => void {
+    this.#endingListeners.add(listener)
+    return () => {
+      this.#endingListeners.delete(listener)
+    }
   }
 
   /**
@@ -209,12 +252,16 @@ export class SessionManager {
     opts: { readonly force?: boolean; readonly timeoutMs?: number; readonly detach?: boolean } = {},
   ): Promise<StopResult> {
     const managed = this.#sessions.get(id)
-    if (managed === undefined) return { escalated: false }
-    // Delete first so a concurrent remove/disposeAll cannot double-stop. The
-    // transport's stop escalates to SIGKILL on timeout, so releasing the id up
-    // front can no longer orphan a process without a handle.
-    this.#sessions.delete(id)
+    if (managed === undefined || this.#ending.has(id)) return { escalated: false }
+    const reason: SessionEndReason =
+      opts.detach === true ? 'detach' : opts.force === true ? 'force_kill' : 'stop'
+    this.#ending.add(id)
     try {
+      await this.#notifySessionEnding(managed, reason)
+      // Delete before transport teardown so a concurrent remove/disposeAll cannot double-stop.
+      // The transport's stop escalates to SIGKILL on timeout, so releasing the id up front can
+      // no longer orphan a process without a handle.
+      this.#sessions.delete(id)
       // Cancelled initialization must forget its unpublished handle even if disconnect fails.
       // The explicit detach tool keeps its separate restore-on-failure semantics.
       if (opts.detach === true) {
@@ -230,23 +277,22 @@ export class SessionManager {
         opts.timeoutMs !== undefined ? { timeoutMs: opts.timeoutMs } : undefined,
       )
     } finally {
-      await this.#notifySessionEnd(
-        id,
-        opts.detach === true ? 'detach' : opts.force === true ? 'force_kill' : 'stop',
-      )
+      this.#sessions.delete(id)
+      this.#ending.delete(id)
+      await this.#notifySessionEnd(id, reason)
     }
   }
 
   /**
-   * Release an attached/injected session without asking its app to stop. The
-   * session is removed before awaiting the transport disconnect so concurrent
-   * callers cannot act through a handle that is being detached. If the
-   * disconnect itself fails, the original managed entry is restored unless a
-   * new session claimed the id in the meantime.
+   * Release an attached/injected session without asking its app to stop. Pre-disconnect hooks run
+   * while the session is still resolvable; the session is then removed before awaiting the
+   * transport disconnect so concurrent callers cannot act through a handle that is being detached.
+   * If the disconnect itself fails, the original managed entry is restored unless a new session
+   * claimed the id in the meantime.
    */
   async detach(id: SessionId): Promise<void> {
     const managed = this.#sessions.get(id)
-    if (managed === undefined) {
+    if (managed === undefined || this.#ending.has(id)) {
       throw new StagewrightError(
         'NOT_RUNNING',
         `No session with id "${id}". It may have been stopped.`,
@@ -255,14 +301,24 @@ export class SessionManager {
         },
       )
     }
-    this.#sessions.delete(id)
+    this.#ending.add(id)
+    let detached = false
     try {
-      await managed.session.detach()
-    } catch (cause) {
-      if (!this.#sessions.has(id)) this.#sessions.set(id, managed)
-      throw cause
+      await this.#notifySessionEnding(managed, 'detach')
+      this.#sessions.delete(id)
+      try {
+        await managed.session.detach()
+        detached = true
+      } catch (cause) {
+        if (!this.#sessions.has(id)) this.#sessions.set(id, managed)
+        throw cause
+      }
+    } finally {
+      this.#ending.delete(id)
     }
-    await this.#notifySessionEnd(id, 'detach')
+    if (detached) {
+      await this.#notifySessionEnd(id, 'detach')
+    }
   }
 
   /**
@@ -272,36 +328,78 @@ export class SessionManager {
    * regardless so a retry never double-stops.
    */
   async disposeAll(opts?: { readonly detachBudgetMs?: number }): Promise<void> {
-    const all = [...this.#sessions.values()]
-    this.#sessions.clear()
-    const detachBudgetMs = opts?.detachBudgetMs ?? DETACH_SHUTDOWN_BUDGET_MS
-    await Promise.allSettled(
-      all.map(async (m) => {
-        if (!m.session.ownsProcess) {
-          let detached = false
-          try {
-            detached = await runWithinBudget(
-              () => Promise.resolve(m.session.detach()),
-              detachBudgetMs,
-            )
-          } catch {
-            detached = false
+    const all = [...this.#sessions.values()].filter((m) => !this.#ending.has(m.id))
+    if (all.length === 0) return
+    for (const m of all) this.#ending.add(m.id)
+    try {
+      await Promise.all(all.map((m) => this.#notifySessionEnding(m, 'server_close')))
+      for (const m of all) this.#sessions.delete(m.id)
+      const detachBudgetMs = opts?.detachBudgetMs ?? DETACH_SHUTDOWN_BUDGET_MS
+      await Promise.allSettled(
+        all.map(async (m) => {
+          if (!m.session.ownsProcess) {
+            let detached = false
+            try {
+              detached = await runWithinBudget(
+                () => Promise.resolve(m.session.detach()),
+                detachBudgetMs,
+              )
+            } catch {
+              detached = false
+            }
+            if (!detached) {
+              await runWithinBudget(
+                () => Promise.resolve(m.session.dispose()),
+                detachBudgetMs,
+              ).catch(() => {})
+            }
+            return
           }
-          if (!detached) {
-            await runWithinBudget(() => Promise.resolve(m.session.dispose()), detachBudgetMs).catch(
-              () => {},
-            )
-          }
-          return
-        }
-        await m.transport.stop(m.session)
-      }),
-    )
+          await m.transport.stop(m.session)
+        }),
+      )
+    } finally {
+      for (const m of all) {
+        this.#sessions.delete(m.id)
+        this.#ending.delete(m.id)
+      }
+    }
     await Promise.all(all.map((managed) => this.#notifySessionEnd(managed.id, 'server_close')))
   }
 
   #ids(): readonly string[] {
     return [...this.#sessions.keys()]
+  }
+
+  async #notifySessionEnding(managed: ManagedSession, reason: SessionEndReason): Promise<void> {
+    if (this.#endingListeners.size === 0) return
+    const event: SessionEndingEvent = {
+      sessionId: managed.id,
+      reason,
+      ownsProcess: managed.session.ownsProcess,
+    }
+    await Promise.allSettled(
+      [...this.#endingListeners].map(async (listener) => {
+        try {
+          const completed = await runWithinBudget(async () => {
+            await listener(event)
+          }, this.#sessionEndingTimeoutMs)
+          if (!completed) {
+            this.#logger?.warn('onSessionEnding listener timed out; proceeding with disconnect', {
+              sessionId: managed.id,
+              reason,
+              timeoutMs: this.#sessionEndingTimeoutMs,
+            })
+          }
+        } catch (err) {
+          this.#logger?.warn('onSessionEnding listener failed; proceeding with disconnect', {
+            sessionId: managed.id,
+            reason,
+            error: err instanceof Error ? err.message : String(err),
+          })
+        }
+      }),
+    )
   }
 
   async #notifySessionEnd(sessionId: SessionId, reason: SessionEndReason): Promise<void> {

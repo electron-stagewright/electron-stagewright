@@ -61,7 +61,9 @@ function makeInProcessHost(
 describe('createIsolatedPlugin (ADR-033)', () => {
   it('dispatches tools, forwards config and session-end events, and tears down cleanly over host-supervisor', async () => {
     let seenConfig: unknown
+    const endingEvents: Array<{ sessionId: string; reason: string; ownsProcess: boolean }> = []
     const endedSessions: string[] = []
+    const order: string[] = []
     let tornDown = false
 
     const host = makeInProcessHost({
@@ -97,8 +99,13 @@ describe('createIsolatedPlugin (ADR-033)', () => {
           message: 'bad input',
         }),
       },
+      onSessionEnding: (event) => {
+        endingEvents.push(event)
+        order.push(`ending:${event.sessionId}`)
+      },
       onSessionEnd: (event) => {
         endedSessions.push(event.sessionId)
+        order.push(`end:${event.sessionId}`)
       },
       teardown: () => {
         tornDown = true
@@ -198,6 +205,10 @@ describe('createIsolatedPlugin (ADR-033)', () => {
       await vi.waitFor(() => {
         expect(endedSessions).toContain(fakeSession.id)
       })
+      expect(endingEvents).toEqual([
+        { sessionId: fakeSession.id, reason: 'stop', ownsProcess: true },
+      ])
+      expect(order).toEqual([`ending:${fakeSession.id}`, `end:${fakeSession.id}`])
     } finally {
       await server.close()
       // Second close is idempotent.
@@ -632,6 +643,7 @@ describe('createIsolatedPlugin (ADR-033)', () => {
       }
       return Promise.resolve(undefined as never)
     })
+    const onSessionEndingSpy = vi.fn(() => () => {})
     const onSessionEndSpy = vi.fn(() => () => {})
 
     const racingPlugin = createIsolatedPlugin({
@@ -652,13 +664,17 @@ describe('createIsolatedPlugin (ADR-033)', () => {
       },
     })
 
-    const setupPromise = racingPlugin.setup?.({}, { onSessionEnd: onSessionEndSpy })
+    const setupPromise = racingPlugin.setup?.(
+      {},
+      { onSessionEnding: onSessionEndingSpy, onSessionEnd: onSessionEndSpy },
+    )
     // Teardown fires while setup is still in flight; remote teardown is skipped because host isn't ready.
     await racingPlugin.teardown?.()
     resolveSetup()
     await setupPromise
 
     expect(closeSpy).toHaveBeenCalledTimes(1)
+    expect(onSessionEndingSpy).not.toHaveBeenCalled()
     expect(onSessionEndSpy).not.toHaveBeenCalled()
     expect(callSpy.mock.calls.map(([op]) => op)).toEqual(['setup'])
 

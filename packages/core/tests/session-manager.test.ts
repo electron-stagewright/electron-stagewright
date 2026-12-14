@@ -3,10 +3,15 @@
  * teardown, and the empty-id guard.
  */
 
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 
 import { StagewrightError } from '../src/errors/registry.js'
-import { SessionManager } from '../src/server/session-manager.js'
+import type { Logger } from '../src/server/logger.js'
+import {
+  DEFAULT_SESSION_ENDING_TIMEOUT_MS,
+  SessionManager,
+  type SessionEndingEvent,
+} from '../src/server/session-manager.js'
 import { FakeSession, FakeTransport } from './helpers/fake-transport.js'
 
 function setup() {
@@ -195,5 +200,186 @@ describe('SessionManager teardown', () => {
     expect(manager.size).toBe(0)
     await manager.disposeAll()
     expect(transport.stopCount).toBe(2)
+  })
+})
+
+describe('SessionManager.onSessionEnding', () => {
+  function recordingLogger(): {
+    logger: Logger
+    warnings: Array<{ msg: string; fields?: unknown }>
+  } {
+    const warnings: Array<{ msg: string; fields?: unknown }> = []
+    const logger: Logger = {
+      debug: () => {},
+      info: () => {},
+      warn: (msg, fields) => {
+        warnings.push({ msg, fields })
+      },
+      error: () => {},
+    }
+    return { logger, warnings }
+  }
+
+  it('runs before detach while the session is still active and resolvable', async () => {
+    const { manager, transport } = setup()
+    const order: string[] = []
+    const session = new FakeSession({ id: 'attached-1', ownsProcess: false })
+    const origDetach = session.detach.bind(session)
+    session.detach = async () => {
+      order.push('detach')
+      return origDetach()
+    }
+    manager.register(transport, session)
+
+    const events: SessionEndingEvent[] = []
+    manager.onSessionEnding((event) => {
+      events.push(event)
+      expect(manager.has(event.sessionId)).toBe(true)
+      expect(manager.resolve(event.sessionId).session).toBe(session)
+      order.push('ending')
+    })
+    manager.onSessionEnd(() => {
+      expect(manager.has('attached-1')).toBe(false)
+      order.push('end')
+    })
+
+    await manager.detach('attached-1')
+
+    expect(order).toEqual(['ending', 'detach', 'end'])
+    expect(events).toEqual([{ sessionId: 'attached-1', reason: 'detach', ownsProcess: false }])
+  })
+
+  it('runs before stop and force_kill while the session is still resolvable', async () => {
+    const { manager } = setup()
+    const order: string[] = []
+    const events: SessionEndingEvent[] = []
+
+    const stopSession = new FakeSession({ id: 'owned-stop', ownsProcess: true })
+    const stopTransport = new FakeTransport({ session: stopSession })
+    const origStop = stopTransport.stop.bind(stopTransport)
+    stopTransport.stop = async (s, opts) => {
+      order.push(`stop:${s.id}`)
+      return origStop(s, opts)
+    }
+    manager.register(stopTransport, stopSession)
+
+    const killSession = new FakeSession({ id: 'owned-kill', ownsProcess: true })
+    const killTransport = new FakeTransport({ session: killSession })
+    const origKill = killTransport.forceKill.bind(killTransport)
+    killTransport.forceKill = async (s) => {
+      order.push(`kill:${s.id}`)
+      return origKill(s)
+    }
+    manager.register(killTransport, killSession)
+
+    manager.onSessionEnding((event) => {
+      events.push(event)
+      expect(manager.resolve(event.sessionId).id).toBe(event.sessionId)
+      order.push(`ending:${event.sessionId}`)
+    })
+
+    await manager.remove('owned-stop')
+    await manager.remove('owned-kill', { force: true })
+
+    expect(order).toEqual([
+      'ending:owned-stop',
+      'stop:owned-stop',
+      'ending:owned-kill',
+      'kill:owned-kill',
+    ])
+    expect(events).toEqual([
+      { sessionId: 'owned-stop', reason: 'stop', ownsProcess: true },
+      { sessionId: 'owned-kill', reason: 'force_kill', ownsProcess: true },
+    ])
+  })
+
+  it('runs before disposeAll detaches or stops sessions', async () => {
+    const { manager, transport } = setup()
+    const order: string[] = []
+    const attached = new FakeSession({ id: 'close-attached', ownsProcess: false })
+    const origDetach = attached.detach.bind(attached)
+    attached.detach = async () => {
+      order.push('detach:close-attached')
+      return origDetach()
+    }
+    manager.register(transport, attached)
+
+    manager.onSessionEnding((event) => {
+      expect(manager.has(event.sessionId)).toBe(true)
+      order.push(`ending:${event.sessionId}:${event.reason}:${String(event.ownsProcess)}`)
+    })
+    manager.onSessionEnd((event) => {
+      order.push(`end:${event.sessionId}:${event.reason}`)
+    })
+
+    await manager.disposeAll()
+
+    expect(order).toEqual([
+      'ending:close-attached:server_close:false',
+      'detach:close-attached',
+      'end:close-attached:server_close',
+    ])
+  })
+
+  it('bounds slow listeners with sessionEndingTimeoutMs and proceeds with disconnect', async () => {
+    expect(DEFAULT_SESSION_ENDING_TIMEOUT_MS).toBe(2_000)
+    const { logger, warnings } = recordingLogger()
+    const manager = new SessionManager({ logger, sessionEndingTimeoutMs: 40 })
+    const transport = new FakeTransport()
+    const session = new FakeSession({ id: 'slow-hook', ownsProcess: false })
+    manager.register(transport, session)
+
+    manager.onSessionEnding(
+      () =>
+        new Promise<void>(() => {
+          // Intentionally never settles.
+        }),
+    )
+
+    const startedAt = Date.now()
+    await manager.detach('slow-hook')
+    const elapsedMs = Date.now() - startedAt
+
+    expect(session.detachCount).toBe(1)
+    expect(manager.has('slow-hook')).toBe(false)
+    expect(elapsedMs).toBeLessThan(1_000)
+    expect(warnings).toHaveLength(1)
+    expect(warnings[0]?.msg).toContain('timed out')
+  })
+
+  it('catches and logs synchronous and asynchronous listener errors without failing disconnect', async () => {
+    const { logger, warnings } = recordingLogger()
+    const manager = new SessionManager({ logger })
+    const transport = new FakeTransport()
+    const session = new FakeSession({ id: 'err-hook', ownsProcess: false })
+    manager.register(transport, session)
+
+    const goodListener = vi.fn()
+    manager.onSessionEnding(() => {
+      throw new Error('sync boom')
+    })
+    manager.onSessionEnding(async () => {
+      throw new Error('async boom')
+    })
+    manager.onSessionEnding(goodListener)
+
+    await expect(manager.detach('err-hook')).resolves.toBeUndefined()
+
+    expect(session.detachCount).toBe(1)
+    expect(manager.has('err-hook')).toBe(false)
+    expect(goodListener).toHaveBeenCalledTimes(1)
+    expect(warnings).toHaveLength(2)
+  })
+
+  it('stops invoking a listener after unsubscribe', async () => {
+    const { manager, transport } = setup()
+    const listener = vi.fn()
+    const unsubscribe = manager.onSessionEnding(listener)
+    unsubscribe()
+
+    manager.register(transport, new FakeSession({ id: 'unsub', ownsProcess: false }))
+    await manager.detach('unsub')
+
+    expect(listener).not.toHaveBeenCalled()
   })
 })

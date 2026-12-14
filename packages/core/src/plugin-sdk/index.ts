@@ -15,7 +15,11 @@ export {
   type DeepReadonly,
   type PluginConfigState,
 } from './config.js'
-export { createSessionCleanup, type PluginSessionCleanup } from './lifecycle.js'
+export {
+  createSessionCleanup,
+  type PluginSessionCleanup,
+  type PluginSessionCleanupOptions,
+} from './lifecycle.js'
 export { requireTransportCapability, type TransportCapabilityCheck } from './capability.js'
 export { sessionIdField } from './schemas.js'
 export { artifactOutputFields } from '../tools/output-schema.js'

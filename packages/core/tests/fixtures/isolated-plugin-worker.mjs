@@ -4,9 +4,10 @@
  */
 import { serveHost } from '../../../host-supervisor/dist/index.js'
 
-const OPERATIONS = ['setup', 'callTool', 'onSessionEnd', 'teardown']
+const OPERATIONS = ['setup', 'callTool', 'onSessionEnding', 'onSessionEnd', 'teardown']
 
 let prefix = ''
+const endingSessions = []
 const endedSessions = []
 
 serveHost({
@@ -26,7 +27,11 @@ serveHost({
           const text = typeof request.args?.text === 'string' ? request.args.text : ''
           return {
             ok: true,
-            data: { echoed: `${prefix}${text}`, endedSessions: [...endedSessions] },
+            data: {
+              echoed: `${prefix}${text}`,
+              endingSessions: [...endingSessions],
+              endedSessions: [...endedSessions],
+            },
           }
         }
         if (request.tool === 'hang') {
@@ -48,10 +53,14 @@ serveHost({
         }
         return { ok: false, code: 'NOT_IMPLEMENTED', message: `Unknown tool ${request.tool}` }
       },
+      async onSessionEnding(event) {
+        endingSessions.push(event.sessionId)
+      },
       async onSessionEnd(event) {
         endedSessions.push(event.sessionId)
       },
       async teardown() {
+        endingSessions.length = 0
         endedSessions.length = 0
       },
     }

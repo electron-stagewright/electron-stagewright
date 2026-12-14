@@ -90,6 +90,7 @@ const DEFAULT_CONFIG: IpcConfig = { redact: [], maxEvents: 1000 }
  */
 interface SessionCapture {
   readonly channels: readonly string[]
+  readonly session: TransportSession
 }
 
 // Capture state is created inside `createIpcPlugin`, keyed by the transport's globally-unique
@@ -104,6 +105,17 @@ export function createIpcPlugin(): StagewrightPlugin {
     () => {
       captures.clear()
       config.reset()
+    },
+    {
+      onSessionEnding: async (event) => {
+        if (event.ownsProcess || event.reason === 'force_kill') return
+        const capture = captures.get(event.sessionId)
+        if (capture === undefined) return
+        // Restore ipcMain/webContents wrappers and clear stubs before disconnecting a non-owned
+        // (attached/injected) app so instrumentation does not outlive the session.
+        await capture.session.evaluate('main', INSTRUMENT_BODY, { op: 'stop' })
+        captures.delete(event.sessionId)
+      },
     },
   )
 
@@ -233,7 +245,7 @@ export function createIpcPlugin(): StagewrightPlugin {
         captureSendToRenderer: args.captureSendToRenderer === true,
         maxEvents: config.current.maxEvents,
       })
-      captures.set(guard.sessionId, { channels: args.channels })
+      captures.set(guard.sessionId, { channels: args.channels, session: guard.session })
       return makeSuccess({ capturing: true, channels: args.channels }, meta)
     },
   })
@@ -459,9 +471,8 @@ export function createIpcPlugin(): StagewrightPlugin {
       sessionCleanup.setup(context)
     },
     teardown: async () => {
-      // Forget every session's capture flag. The main-process __swIpc state lives in each app process,
-      // which the server stops as part of close — so there is no separate handler to restore here (and
-      // no session handle at teardown to evaluate against). ipc_capture_stop is the in-session restore.
+      // Non-owned sessions are restored via onSessionEnding before disconnect; teardown is the
+      // final per-server backstop for clearing local capture state and config.
       sessionCleanup.teardown()
     },
   }

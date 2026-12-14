@@ -11,7 +11,11 @@ import {
   requireTransportCapability,
   sessionIdField,
 } from '../src/plugin-sdk/index.js'
-import type { PluginSessionEndEvent, PluginServerContext } from '../src/plugins/types.js'
+import type {
+  PluginServerContext,
+  PluginSessionEndEvent,
+  PluginSessionEndingEvent,
+} from '../src/plugins/types.js'
 import type { TransportCapabilities } from '../src/transports/types.js'
 
 const CAPABILITIES: TransportCapabilities = {
@@ -99,6 +103,43 @@ describe('plugin SDK lifecycle helpers', () => {
     cleanup.teardown()
     cleanup.setup(context)
     expect(listeners).toHaveLength(0)
+    expect(final).toHaveBeenCalledTimes(1)
+  })
+
+  it('wires optional onSessionEnding and unsubscribes both hooks on teardown', async () => {
+    const endListeners = new Set<(event: PluginSessionEndEvent) => void | Promise<void>>()
+    const endingListeners = new Set<(event: PluginSessionEndingEvent) => void | Promise<void>>()
+    const context: PluginServerContext = {
+      onSessionEnding(listener) {
+        endingListeners.add(listener)
+        return () => endingListeners.delete(listener)
+      },
+      onSessionEnd(listener) {
+        endListeners.add(listener)
+        return () => endListeners.delete(listener)
+      },
+    }
+    const ending = vi.fn()
+    const released = vi.fn()
+    const final = vi.fn()
+    const cleanup = createSessionCleanup(released, final, { onSessionEnding: ending })
+
+    cleanup.setup(context)
+    expect(endingListeners).toHaveLength(1)
+    expect(endListeners).toHaveLength(1)
+
+    for (const listener of endingListeners) {
+      await listener({ sessionId: 'session-b', reason: 'detach', ownsProcess: false })
+    }
+    expect(ending).toHaveBeenCalledWith({
+      sessionId: 'session-b',
+      reason: 'detach',
+      ownsProcess: false,
+    })
+
+    cleanup.teardown()
+    expect(endingListeners).toHaveLength(0)
+    expect(endListeners).toHaveLength(0)
     expect(final).toHaveBeenCalledTimes(1)
   })
 })
