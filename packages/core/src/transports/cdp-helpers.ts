@@ -245,9 +245,14 @@ export function delay(ms: number): Promise<void> {
   })
 }
 
+/** The composite key prefix for one target's in-flight entries. */
+export function inflightTargetPrefix(targetId: string): string {
+  return `${targetId} `
+}
+
 /** The composite key for the in-flight correlation map: a request id is unique per target only. */
 export function inflightKey(targetId: string, requestId: string): string {
-  return `${targetId} ${requestId}`
+  return `${inflightTargetPrefix(targetId)}${requestId}`
 }
 
 /** A registered stub plus its remaining-use budget (`Infinity` when {@link NetworkStub.times} is unset). */
@@ -377,12 +382,17 @@ export function isWindowTarget(target: CdpTargetInfo): boolean {
   return isWindowTargetType(target.type)
 }
 
-/** Derive the per-target CDP WebSocket URL on the same host as the browser socket. */
+/** Derive the per-target CDP WebSocket URL from the browser socket URL. */
 export function pageWebSocketUrl(browserWsUrl: string, targetId: string): string | undefined {
+  if (targetId === '') return undefined
   try {
     const parsed = new URL(browserWsUrl)
     if (parsed.protocol !== 'ws:' && parsed.protocol !== 'wss:') return undefined
-    return `${parsed.protocol}//${parsed.host}/devtools/page/${encodeURIComponent(targetId)}`
+    const match = /^(.*?)\/devtools\/browser(?:\/|$)/.exec(parsed.pathname)
+    const prefix = match?.[1] ?? ''
+    parsed.pathname = `${prefix}/devtools/page/${encodeURIComponent(targetId)}`
+    parsed.hash = ''
+    return parsed.toString()
   } catch {
     return undefined
   }
@@ -399,10 +409,14 @@ export function asCreatedWindowTarget(
   const t = info as {
     readonly targetId?: unknown
     readonly type?: unknown
+    readonly subtype?: unknown
     readonly title?: unknown
     readonly url?: unknown
   }
   if (!isWindowTargetType(t.type)) return undefined
+  if (t.subtype === 'prerender') return undefined
+  const url = typeof t.url === 'string' ? t.url : ''
+  if (/^(?:chrome-)?devtools:\/\//i.test(url)) return undefined
   if (typeof t.targetId !== 'string' || t.targetId === '') return undefined
   const webSocketDebuggerUrl = pageWebSocketUrl(browserWsUrl, t.targetId)
   if (webSocketDebuggerUrl === undefined) return undefined
@@ -410,7 +424,7 @@ export function asCreatedWindowTarget(
     id: t.targetId,
     type: t.type,
     title: typeof t.title === 'string' ? t.title : '',
-    url: typeof t.url === 'string' ? t.url : '',
+    url,
     webSocketDebuggerUrl,
   }
 }

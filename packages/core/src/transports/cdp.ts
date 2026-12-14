@@ -315,6 +315,9 @@ export class CDPTransport implements ITransport {
     // also enforces it, but a direct API caller must not be able to point the
     // discovery probe at an arbitrary host (see transports/loopback.ts).
     assertLoopbackAttachTarget(TRANSPORT_ID, opts)
+    const deadline = opts.timeoutMs !== undefined ? Date.now() + opts.timeoutMs : undefined
+    const remainingBudget = (cap: number): number =>
+      deadline === undefined ? cap : Math.min(cap, Math.max(0, deadline - Date.now()))
     let httpBase: string
     let browserWsUrl: string
 
@@ -334,7 +337,10 @@ export class CDPTransport implements ITransport {
       httpBase = `http://${formatLoopbackHostForHttp(host)}:${opts.port}`
       let version: unknown
       try {
-        version = await this.#deps.fetchJson(`${httpBase}/json/version`, DISCOVERY_TIMEOUT_MS)
+        version = await this.#deps.fetchJson(
+          `${httpBase}/json/version`,
+          Math.max(1, remainingBudget(DISCOVERY_TIMEOUT_MS)),
+        )
       } catch (cause) {
         throw new StagewrightError(
           'CDP_DISCONNECTED',
@@ -360,29 +366,54 @@ export class CDPTransport implements ITransport {
     }
 
     assertLoopbackAttachTarget(TRANSPORT_ID, { cdpUrl: browserWsUrl })
+    const connectBudget = deadline === undefined ? undefined : Math.max(1, deadline - Date.now())
     const browser = await CdpConnection.open(browserWsUrl, {
       ...(this.#deps.wsFactory !== undefined ? { factory: this.#deps.wsFactory } : {}),
       ...(this.#deps.defaultMethodTimeoutMs !== undefined
         ? { defaultTimeoutMs: this.#deps.defaultMethodTimeoutMs }
         : {}),
-      ...(opts.timeoutMs !== undefined ? { connectTimeoutMs: opts.timeoutMs } : {}),
+      ...(connectBudget !== undefined ? { connectTimeoutMs: connectBudget } : {}),
     })
     const session = new CdpSession(browser, httpBase, this.#deps, processControl)
 
     // Enable live target discovery before /json/list so a window opened mid-attach
     // is never missed between the initial snapshot and the event stream.
-    await session.enableTargetDiscovery(opts.timeoutMs)
+    const discoveryBudget = deadline === undefined ? undefined : deadline - Date.now()
+    if (discoveryBudget === undefined || discoveryBudget > 0) {
+      await session.enableTargetDiscovery(discoveryBudget)
+    }
 
     // Open pooled connections for the targets that already exist so console and
     // dialog capture aggregates across every current window from attach onward.
     // Best-effort: a target that refuses must not fail the attach.
-    try {
-      const targets = asWindowTargets(
-        await this.#deps.fetchJson(`${httpBase}/json/list`, DISCOVERY_TIMEOUT_MS),
-      )
-      await Promise.allSettled(targets.map((t) => session.connectionFor(t)))
-    } catch {
-      // Discovery hiccups at attach time are tolerated; windowsList retries.
+    const listBudget = remainingBudget(DISCOVERY_TIMEOUT_MS)
+    if (deadline === undefined || listBudget > 0) {
+      try {
+        const targets = asWindowTargets(
+          await this.#deps.fetchJson(`${httpBase}/json/list`, listBudget),
+        )
+        if (targets.length > 0) {
+          const openAll = Promise.allSettled(targets.map((t) => session.connectionFor(t)))
+          if (deadline === undefined) {
+            await openAll
+          } else {
+            const poolBudget = deadline - Date.now()
+            if (poolBudget > 0) {
+              let timer: ReturnType<typeof setTimeout> | undefined
+              await Promise.race([
+                openAll,
+                new Promise<void>((resolve) => {
+                  timer = setTimeout(resolve, poolBudget)
+                  timer.unref?.()
+                }),
+              ])
+              if (timer !== undefined) clearTimeout(timer)
+            }
+          }
+        }
+      } catch {
+        // Discovery hiccups at attach time are tolerated; windowsList retries.
+      }
     }
 
     return session

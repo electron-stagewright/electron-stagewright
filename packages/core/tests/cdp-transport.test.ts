@@ -16,9 +16,10 @@ import { EventEmitter } from 'node:events'
 import { describe, expect, it, vi } from 'vitest'
 
 import { CDPTransport, type FetchJson } from '../src/transports/cdp.js'
+import { asCreatedWindowTarget, pageWebSocketUrl } from '../src/transports/cdp-helpers.js'
 import type { ConsoleEntry } from '../src/transports/index.js'
 import { runWalk } from '../src/tools/snapshot/inject.js'
-import { FakeCdpServer, type Json } from './helpers/fake-cdp.js'
+import { FakeCdpServer, type FakeSocket, type Json } from './helpers/fake-cdp.js'
 
 const BROWSER_WS = 'ws://127.0.0.1:9222/devtools/browser/b1'
 const PAGE_T1_WS = 'ws://127.0.0.1:9222/devtools/page/T1'
@@ -1092,6 +1093,201 @@ describe('CDP live target discovery', () => {
     })
     await new Promise((resolve) => setTimeout(resolve, 10))
     expect(server.sockets).toHaveLength(socketsAfterDetach)
+  })
+
+  it('pageWebSocketUrl preserves credentials, proxy prefix, and query string and rejects empty targetId', () => {
+    expect(
+      pageWebSocketUrl(
+        'ws://user:pass@127.0.0.1:9222/proxy/v1/devtools/browser/b1?token=secret#frag',
+        'T2',
+      ),
+    ).toBe('ws://user:pass@127.0.0.1:9222/proxy/v1/devtools/page/T2?token=secret')
+    expect(pageWebSocketUrl('wss://127.0.0.1:9222/base/devtools/browser?k=1', 'T/2')).toBe(
+      'wss://127.0.0.1:9222/base/devtools/page/T%2F2?k=1',
+    )
+    expect(pageWebSocketUrl(BROWSER_WS, '')).toBeUndefined()
+    expect(pageWebSocketUrl('http://127.0.0.1:9222/devtools/browser/b1', 'T2')).toBeUndefined()
+  })
+
+  it('asCreatedWindowTarget rejects prerender pages and devtools:// URLs', () => {
+    expect(
+      asCreatedWindowTarget(
+        {
+          targetInfo: {
+            targetId: 'PR1',
+            type: 'page',
+            subtype: 'prerender',
+            title: 'Prerender',
+            url: 'https://app.test/next',
+          },
+        },
+        BROWSER_WS,
+      ),
+    ).toBeUndefined()
+    expect(
+      asCreatedWindowTarget(
+        {
+          targetInfo: {
+            targetId: 'DT1',
+            type: 'page',
+            title: 'DevTools',
+            url: 'devtools://devtools/bundled/inspector.html',
+          },
+        },
+        BROWSER_WS,
+      ),
+    ).toBeUndefined()
+    expect(
+      asCreatedWindowTarget(
+        {
+          targetInfo: {
+            targetId: 'DT2',
+            type: 'page',
+            title: 'Legacy DevTools',
+            url: 'chrome-devtools://devtools/bundled/inspector.html',
+          },
+        },
+        BROWSER_WS,
+      ),
+    ).toBeUndefined()
+    expect(
+      asCreatedWindowTarget(
+        {
+          targetInfo: {
+            targetId: 'OK1',
+            type: 'page',
+            title: 'Main',
+            url: 'app://index.html',
+          },
+        },
+        'ws://127.0.0.1:9222/proxy/devtools/browser/b1?token=xyz',
+      ),
+    ).toEqual({
+      id: 'OK1',
+      type: 'page',
+      title: 'Main',
+      url: 'app://index.html',
+      webSocketDebuggerUrl: 'ws://127.0.0.1:9222/proxy/devtools/page/OK1?token=xyz',
+    })
+  })
+
+  it('closes an in-flight targetCreated socket without pooling it when dispose() runs mid-open', async () => {
+    const server = new FakeCdpServer()
+    let heldOpen: (() => void) | undefined
+    const fetchJson: FetchJson = async (url) => {
+      if (url.endsWith('/json/version')) return { webSocketDebuggerUrl: BROWSER_WS }
+      if (url.endsWith('/json/list')) {
+        return [
+          {
+            id: 'T1',
+            type: 'page',
+            title: 'Main',
+            url: 'app://index.html',
+            webSocketDebuggerUrl: PAGE_T1_WS,
+          },
+        ]
+      }
+      throw new Error(`unexpected discovery url ${url}`)
+    }
+    const transport = new CDPTransport({
+      wsFactory: (url) => {
+        const socket = server.factory(url)
+        if (!url.includes('page/T2')) return socket
+        return {
+          send: (data: string) => socket.send(data),
+          close: () => socket.close(),
+          addEventListener: (type, listener) => {
+            if (type === 'open') {
+              heldOpen = () => listener({})
+              return
+            }
+            socket.addEventListener(type, listener)
+          },
+        }
+      },
+      fetchJson,
+      killProcess: () => {},
+      defaultMethodTimeoutMs: 250,
+    })
+
+    const session = await transport.attach({ port: 9222 })
+    server.emit('browser/b1', 'Target.targetCreated', {
+      targetInfo: { targetId: 'T2', type: 'page', title: 'Late', url: 'app://late.html' },
+    })
+    await vi.waitFor(() => {
+      expect(heldOpen).toBeDefined()
+    })
+    const t2Socket = server.sockets.find((s) => s.url.includes('page/T2'))
+    let t2Closed = false
+    t2Socket?.addEventListener('close', () => {
+      t2Closed = true
+    })
+
+    await session.dispose()
+    heldOpen?.()
+    await vi.waitFor(() => {
+      expect(t2Closed).toBe(true)
+    })
+    expect(server.sentTo('page/T2', 'Page.enable')).toHaveLength(0)
+    expect(server.sentTo('page/T2', 'Runtime.enable')).toHaveLength(0)
+  })
+
+  it('ignores non-positive defaultMethodTimeoutMs in enableTargetDiscovery and shares attach timeoutMs across steps', async () => {
+    const server = new FakeCdpServer()
+    let discoveryReplied = false
+    const listBudgets: number[] = []
+    const fetchJson: FetchJson = async (url, timeoutMs) => {
+      if (url.endsWith('/json/version')) {
+        await new Promise((resolve) => setTimeout(resolve, 25))
+        return { webSocketDebuggerUrl: BROWSER_WS }
+      }
+      if (url.endsWith('/json/list')) {
+        listBudgets.push(timeoutMs)
+        return [
+          {
+            id: 'T1',
+            type: 'page',
+            title: 'Main',
+            url: 'app://index.html',
+            webSocketDebuggerUrl: PAGE_T1_WS,
+          },
+        ]
+      }
+      throw new Error(`unexpected discovery url ${url}`)
+    }
+    const transport = new CDPTransport({
+      wsFactory: (url) => {
+        const socket = server.factory(url) as FakeSocket
+        if (!url.includes('browser/b1')) return socket
+        return {
+          close: () => socket.close(),
+          addEventListener: (type, listener) => socket.addEventListener(type, listener),
+          send: (raw: string) => {
+            const frame = JSON.parse(raw) as { id: number; method: string }
+            if (frame.method === 'Target.setDiscoverTargets') {
+              server.sent.push({ url: socket.url, method: frame.method })
+              setTimeout(() => {
+                discoveryReplied = true
+                socket.fire('message', { data: JSON.stringify({ id: frame.id, result: {} }) })
+              }, 20)
+              return
+            }
+            socket.send(raw)
+          },
+        }
+      },
+      fetchJson,
+      killProcess: () => {},
+      defaultMethodTimeoutMs: 0,
+    })
+
+    const session = await transport.attach({ port: 9222, timeoutMs: 200 })
+    // With defaultMethodTimeoutMs: 0, enableTargetDiscovery must not collapse to a 1ms timeout.
+    expect(discoveryReplied).toBe(true)
+    // Remaining budget passed to /json/list is strictly less than the initial attach timeoutMs.
+    expect(listBudgets).toHaveLength(1)
+    expect(listBudgets[0]).toBeLessThan(200)
+    await session.dispose()
   })
 })
 

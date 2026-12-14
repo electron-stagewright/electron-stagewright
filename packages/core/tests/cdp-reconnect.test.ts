@@ -7,11 +7,11 @@
 import { type ChildProcess } from 'node:child_process'
 import { EventEmitter } from 'node:events'
 
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 
 import { ERROR_CODES } from '../src/errors/registry.js'
 import { CDPTransport, type FetchJson } from '../src/transports/cdp.js'
-import { FakeCdpServer, type Json } from './helpers/fake-cdp.js'
+import { FakeCdpServer, type FakeSocket, type Json } from './helpers/fake-cdp.js'
 
 const BROWSER_WS = 'ws://127.0.0.1:9222/devtools/browser/b1'
 
@@ -100,6 +100,125 @@ describe('CDP attach reconnect', () => {
     expect((await session.consoleLogs()).entries).toContainEqual(
       expect.objectContaining({ text: 'post-reconnect-window', windowId: 'T3' }),
     )
+  })
+
+  it('aborts reconnect without restoring targets or firing observers if disposed during enableTargetDiscovery', async () => {
+    const server = new FakeCdpServer()
+    let browserConnects = 0
+    let listCalls = 0
+    let releaseDiscovery: (() => void) | undefined
+    const fetchJson: FetchJson = async (url) => {
+      if (url.endsWith('/json/version')) return { webSocketDebuggerUrl: BROWSER_WS }
+      if (url.endsWith('/json/list')) {
+        listCalls += 1
+        return [page('T1', 'Main')]
+      }
+      throw new Error(`unexpected discovery url ${url}`)
+    }
+    const transport = new CDPTransport({
+      wsFactory: (url) => {
+        const socket = server.factory(url) as FakeSocket
+        if (url !== BROWSER_WS) return socket
+        browserConnects += 1
+        if (browserConnects !== 2) return socket
+        return {
+          close: () => socket.close(),
+          addEventListener: (type, listener) => socket.addEventListener(type, listener),
+          send: (raw: string) => {
+            const frame = JSON.parse(raw) as { id: number; method: string }
+            if (frame.method === 'Target.setDiscoverTargets') {
+              server.sent.push({ url: socket.url, method: frame.method })
+              releaseDiscovery = () =>
+                socket.fire('message', { data: JSON.stringify({ id: frame.id, result: {} }) })
+              return
+            }
+            socket.send(raw)
+          },
+        }
+      },
+      fetchJson,
+      killProcess: () => {},
+      defaultMethodTimeoutMs: 500,
+    })
+
+    const session = await transport.attach({ port: 9222 })
+    let reconnects = 0
+    session.onReconnect?.(() => {
+      reconnects += 1
+    })
+    const listCallsAtAttach = listCalls
+
+    server.closeSockets('browser')
+    const evalPromise = session.evaluate('renderer', 'return 1;')
+    await vi.waitFor(() => {
+      expect(releaseDiscovery).toBeDefined()
+    })
+    const secondBrowser = server.sockets.filter((s) => s.url === BROWSER_WS)[1]
+    let secondClosed = false
+    secondBrowser?.addEventListener('close', () => {
+      secondClosed = true
+    })
+
+    await session.dispose()
+    releaseDiscovery?.()
+
+    await expect(evalPromise).rejects.toMatchObject({ code: 'NOT_RUNNING' })
+    expect(secondClosed).toBe(true)
+    expect(listCalls).toBe(listCallsAtAttach)
+    expect(reconnects).toBe(0)
+  })
+
+  it('retries reconnect cleanly if the replacement browser socket drops during enableTargetDiscovery', async () => {
+    const server = new FakeCdpServer()
+    let browserConnects = 0
+    let dropSecondBrowser: (() => void) | undefined
+    const fetchJson: FetchJson = async (url) => {
+      if (url.endsWith('/json/version')) return { webSocketDebuggerUrl: BROWSER_WS }
+      if (url.endsWith('/json/list')) return [page('T1', 'Main')]
+      throw new Error(`unexpected discovery url ${url}`)
+    }
+    const transport = new CDPTransport({
+      wsFactory: (url) => {
+        const socket = server.factory(url) as FakeSocket
+        if (url !== BROWSER_WS) return socket
+        browserConnects += 1
+        if (browserConnects !== 2) return socket
+        return {
+          close: () => socket.close(),
+          addEventListener: (type, listener) => socket.addEventListener(type, listener),
+          send: (raw: string) => {
+            const frame = JSON.parse(raw) as { id: number; method: string }
+            if (frame.method === 'Target.setDiscoverTargets') {
+              server.sent.push({ url: socket.url, method: frame.method })
+              dropSecondBrowser = () => socket.fire('close')
+              return
+            }
+            socket.send(raw)
+          },
+        }
+      },
+      fetchJson,
+      killProcess: () => {},
+      defaultMethodTimeoutMs: 500,
+    })
+    server.respond('Runtime.evaluate', (_params, url) => ({ result: { value: url } }))
+
+    const session = await transport.attach({ port: 9222 })
+    let reconnects = 0
+    session.onReconnect?.(() => {
+      reconnects += 1
+    })
+
+    server.closeSockets('browser')
+    const evalPromise = session.evaluate('renderer', 'return 1;')
+    await vi.waitFor(() => {
+      expect(dropSecondBrowser).toBeDefined()
+    })
+    dropSecondBrowser?.()
+
+    await expect(evalPromise).resolves.toContain('page/T1')
+    expect(browserConnects).toBe(3)
+    expect(reconnects).toBe(1)
   })
 
   it('re-arms active network capture on the reconnected page sockets', async () => {
