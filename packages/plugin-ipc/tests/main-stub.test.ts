@@ -732,6 +732,40 @@ describe('ipc_main_stub plugin integration', () => {
     expect(realCalls).toEqual(['app.getPath:userData'])
   })
 
+  it('accepts new stubs again after a failed detach keeps an attached session live', async () => {
+    const { electron } = makeMockElectron()
+    const { server } = await lifecycle.createPluginTestServer(ipcPlugin, {
+      transport: new FakeTransport({
+        session: new FakeSession({
+          id: 'detach-fail-s1',
+          ownsProcess: false,
+          detachError: new Error('socket busy'),
+          evaluate: (_t, _b, arg) => runMainStubShim(electron, arg),
+        }),
+        capabilities: fullCapabilities({ canAttach: true, supportsMainEval: true }),
+      }),
+      allowEval: { main: true, renderer: false },
+    })
+    const attached = (await server.dispatcher.dispatch('electron_attach', {
+      port: 9222,
+    })) as unknown as { ok: boolean; session_id: string }
+    expect(attached.ok).toBe(true)
+    const stub = { sessionId: attached.session_id, module: 'app', method: 'getPath' }
+    expect(
+      await server.dispatcher.dispatch('ipc_main_stub', { ...stub, response: '/first' }),
+    ).toMatchObject({ ok: true })
+
+    expect(
+      (await server.dispatcher.dispatch('electron_detach', { sessionId: attached.session_id })).ok,
+    ).toBe(false)
+    expect(electron.app.getPath('userData')).toBe('/real/userData')
+
+    expect(
+      await server.dispatcher.dispatch('ipc_main_stub', { ...stub, response: '/second' }),
+    ).toMatchObject({ ok: true })
+    expect(electron.app.getPath('userData')).toBe('/second')
+  })
+
   it('keeps stubs on a rejected detach of a launched session and skips restore on forced stop', async () => {
     const { electron } = makeMockElectron()
     const ops: string[] = []

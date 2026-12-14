@@ -141,8 +141,9 @@ export function createIpcPlugin(): StagewrightPlugin {
   let installSeq = 0
   // Sessions with active (or in-flight) main-process module stubs; restored before detach/stop/teardown.
   const mainStubSessions = new Map<string, TransportSession>()
-  // Sessions past their ending notification (until released) so an in-flight `set` undoes itself.
+  // Sessions whose ending hook is running, so an in-flight `set` undoes itself.
   const mainStubEndingSessions = new Set<string>()
+  const mainStubSetsInFlight = new Map<string, Set<Promise<unknown>>>()
   const sessionCleanup = createSessionCleanup(
     (sessionId) => {
       const pending = pendingInstalls.get(sessionId)
@@ -216,10 +217,16 @@ export function createIpcPlugin(): StagewrightPlugin {
     // SIGKILL leaves nothing to restore, and an owned session cannot detach so it stays live.
     if (event.reason === 'force_kill' || (event.reason === 'detach' && event.ownsProcess)) return
     mainStubEndingSessions.add(event.sessionId)
-    const session = mainStubSessions.get(event.sessionId)
-    if (session === undefined) return
-    mainStubSessions.delete(event.sessionId)
-    await restoreMainStubsBounded(session)
+    try {
+      // A failed detach keeps the session live, so the ending flag must not outlive this hook.
+      await Promise.allSettled([...(mainStubSetsInFlight.get(event.sessionId) ?? [])])
+      const session = mainStubSessions.get(event.sessionId)
+      if (session === undefined) return
+      mainStubSessions.delete(event.sessionId)
+      await restoreMainStubsBounded(session)
+    } finally {
+      mainStubEndingSessions.delete(event.sessionId)
+    }
   }
 
   /** The envelope meta a plugin tool threads into `makeSuccess` / `makePluginError`. */
@@ -653,7 +660,7 @@ export function createIpcPlugin(): StagewrightPlugin {
         // queues restoration even if `set` is still in flight or times out mid-install.
         const wasTracked = mainStubSessions.has(guard.sessionId)
         mainStubSessions.set(guard.sessionId, guard.session)
-        const rawRes = await guard.session.evaluate<unknown>('main', MAIN_STUB_BODY, {
+        const evaluation = guard.session.evaluate<unknown>('main', MAIN_STUB_BODY, {
           op: 'set',
           module: args.module,
           method: args.method,
@@ -663,6 +670,18 @@ export function createIpcPlugin(): StagewrightPlugin {
           once: args.once === true,
           maxCalls: config.current.maxEvents,
         })
+        const inFlight = mainStubSetsInFlight.get(guard.sessionId) ?? new Set<Promise<unknown>>()
+        mainStubSetsInFlight.set(guard.sessionId, inFlight)
+        inFlight.add(evaluation)
+        let rawRes: unknown
+        try {
+          rawRes = await evaluation
+        } finally {
+          inFlight.delete(evaluation)
+          if (inFlight.size === 0 && mainStubSetsInFlight.get(guard.sessionId) === inFlight) {
+            mainStubSetsInFlight.delete(guard.sessionId)
+          }
+        }
         const res =
           typeof rawRes === 'object' && rawRes !== null
             ? (rawRes as { ok?: unknown; stubbed?: unknown; error?: unknown })
