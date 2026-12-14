@@ -114,11 +114,18 @@ interface PendingInstall {
 /** Per-session timeout (ms) for best-effort main-stub restoration during detach/stop/teardown. */
 const MAIN_STUB_RESTORE_TIMEOUT_MS = 2_000
 
-async function restoreMainStubsBounded(session: TransportSession): Promise<void> {
+// Main stubs are owned by the (globally unique) transport session id, so one session never sees or
+// restores another's stubs in a shared app process.
+async function restoreMainStubsBounded(
+  sessionId: string,
+  session: TransportSession,
+): Promise<void> {
   let timer: ReturnType<typeof setTimeout> | undefined
   try {
     await Promise.race([
-      session.evaluate('main', MAIN_STUB_BODY, { op: 'clear' }).catch(() => undefined),
+      session
+        .evaluate('main', MAIN_STUB_BODY, { op: 'clear', owner: sessionId })
+        .catch(() => undefined),
       new Promise<void>((resolve) => {
         timer = setTimeout(resolve, MAIN_STUB_RESTORE_TIMEOUT_MS)
         timer.unref?.()
@@ -223,7 +230,7 @@ export function createIpcPlugin(): StagewrightPlugin {
       const session = mainStubSessions.get(event.sessionId)
       if (session === undefined) return
       mainStubSessions.delete(event.sessionId)
-      await restoreMainStubsBounded(session)
+      await restoreMainStubsBounded(event.sessionId, session)
     } finally {
       mainStubEndingSessions.delete(event.sessionId)
     }
@@ -577,7 +584,7 @@ export function createIpcPlugin(): StagewrightPlugin {
     title: 'Stub allowed main-process Electron APIs',
     description: [
       'Mock allowlisted main-process Electron APIs (shell, dialog, app, Notification) for the',
-      'session, record their calls, and restore originals on action "clear" or session end',
+      'session (stubs and calls are scoped to it), record their calls, and restore originals on action "clear" or session end',
       '(electron_stop / electron_detach). Requires --allow-eval=main and supportsMainEval.',
       'Actions: "set" (default; needs module + method, optional response or rejectWith, once),',
       '"calls" (read recorded calls, optional module/method filter; redacts configured keys),',
@@ -662,6 +669,7 @@ export function createIpcPlugin(): StagewrightPlugin {
         mainStubSessions.set(guard.sessionId, guard.session)
         const evaluation = guard.session.evaluate<unknown>('main', MAIN_STUB_BODY, {
           op: 'set',
+          owner: guard.sessionId,
           module: args.module,
           method: args.method,
           response: args.response,
@@ -701,7 +709,7 @@ export function createIpcPlugin(): StagewrightPlugin {
         // rather than leaving a detached app patched or retaining a dead session handle.
         if (mainStubEndingSessions.has(guard.sessionId)) {
           mainStubSessions.delete(guard.sessionId)
-          await restoreMainStubsBounded(guard.session)
+          await restoreMainStubsBounded(guard.sessionId, guard.session)
         }
         return makeSuccess(
           {
@@ -751,6 +759,7 @@ export function createIpcPlugin(): StagewrightPlugin {
       if (args.action === 'calls') {
         const rawRes = await guard.session.evaluate<unknown>('main', MAIN_STUB_BODY, {
           op: 'calls',
+          owner: guard.sessionId,
           ...(args.module !== undefined ? { module: args.module } : {}),
           ...(args.method !== undefined ? { method: args.method } : {}),
         })
@@ -789,6 +798,7 @@ export function createIpcPlugin(): StagewrightPlugin {
 
       const rawRes = await guard.session.evaluate<unknown>('main', MAIN_STUB_BODY, {
         op: 'clear',
+        owner: guard.sessionId,
         ...(args.module !== undefined ? { module: args.module } : {}),
         ...(args.method !== undefined ? { method: args.method } : {}),
       })
@@ -887,10 +897,12 @@ export function createIpcPlugin(): StagewrightPlugin {
     teardown: async () => {
       // Non-owned sessions are restored via onSessionEnding before disconnect; restore any main
       // stubs still tracked (teardown without an ending notification) before clearing local state.
-      const remaining = [...mainStubSessions.values()]
+      const remaining = [...mainStubSessions.entries()]
       mainStubSessions.clear()
       if (remaining.length > 0) {
-        await Promise.allSettled(remaining.map((session) => restoreMainStubsBounded(session)))
+        await Promise.allSettled(
+          remaining.map(([sessionId, session]) => restoreMainStubsBounded(sessionId, session)),
+        )
       }
       sessionCleanup.teardown()
     },

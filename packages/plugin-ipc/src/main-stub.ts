@@ -120,15 +120,16 @@ export function redactMainStubCalls(
 
 /**
  * Self-contained main-process body evaluated via `session.evaluate('main', MAIN_STUB_BODY, arg)`.
- * Manages `globalThis.__swMainStubs` cleanly, preserves original property descriptors across
- * repeated stubs, handles async/sync methods, `app.isPackaged` getter, and `Notification.prototype.show`,
- * and restores every original descriptor on `clear`.
+ * State in `globalThis.__swMainStubs` is scoped by `arg.owner`, so `calls` and `clear` only see the
+ * caller's stubs. A wrapper restores the descriptor it replaced only while it is still on top; under a
+ * foreign wrapper (e.g. the native file-dialog hook) it turns into a passthrough instead.
  */
 export const MAIN_STUB_BODY = `
 'use strict';
 const E = electronApp;
 const g = globalThis;
 const op = arg && arg.op;
+const owner = arg && typeof arg.owner === 'string' && arg.owner.length > 0 ? arg.owner : 'default';
 const ALLOW = ${JSON.stringify(MAIN_STUB_ALLOWLIST)};
 const ASYNC_KEYS = ${JSON.stringify(ASYNC_METHODS)};
 const PROP_KEYS = ${JSON.stringify(PROPERTY_METHODS)};
@@ -229,9 +230,21 @@ const snapshotArgs = (mod, method, rawArgs, self) => {
   return rawArgs.map((item) => sanitizeForCdp(item, new WeakSet(), 0));
 };
 
+const isOnTop = (entry) => {
+  const desc = Object.getOwnPropertyDescriptor(entry.target, entry.prop);
+  if (desc === undefined || entry.installedFn === null) return false;
+  return entry.isProp ? desc.get === entry.installedFn : desc.value === entry.installedFn;
+};
+
 const restoreOne = (state, key) => {
   if (!state || !hasOwn(state.stubs, key)) return false;
   const entry = state.stubs[key];
+  // Something wrapped our stub since install: leave it in place and pass through underneath it.
+  if (!isOnTop(entry)) {
+    entry.active = false;
+    delete state.stubs[key];
+    return true;
+  }
   try {
     if (entry.hadOwn && entry.origDesc) {
       Object.defineProperty(entry.target, entry.prop, entry.origDesc);
@@ -242,12 +255,14 @@ const restoreOne = (state, key) => {
     } else {
       return false;
     }
+    entry.active = false;
     delete state.stubs[key];
     return true;
   } catch {
     if (entry.isProp) return false;
     try {
       entry.target[entry.prop] = entry.origValue;
+      entry.active = false;
       delete state.stubs[key];
       return true;
     } catch {
@@ -272,15 +287,17 @@ if (op === 'set') {
   if (!target || (typeof target !== 'object' && typeof target !== 'function')) {
     return { ok: false, error: 'Module unavailable in main process: ' + mod };
   }
-  if (!g.__swMainStubs) {
-    g.__swMainStubs = {
+  if (!g.__swMainStubs) g.__swMainStubs = { owners: Object.create(null) };
+  const owners = g.__swMainStubs.owners;
+  if (!hasOwn(owners, owner)) {
+    owners[owner] = {
       maxCalls: resolveMaxCalls(arg.maxCalls),
       droppedCalls: 0,
       stubs: Object.create(null),
       calls: [],
     };
   }
-  const state = g.__swMainStubs;
+  const state = owners[owner];
   if (arg.maxCalls !== undefined) {
     state.maxCalls = resolveMaxCalls(arg.maxCalls);
     while (state.calls.length > state.maxCalls) {
@@ -289,24 +306,26 @@ if (op === 'set') {
     }
   }
   const existing = hasOwn(state.stubs, key) ? state.stubs[key] : null;
-  const hadOwn = existing ? existing.hadOwn : hasOwn(target, method);
-  const origDesc = existing ? existing.origDesc : Object.getOwnPropertyDescriptor(target, method);
-  const origValue = existing ? existing.origValue : target[method];
-
-  const entry = {
-    target,
-    prop: method,
-    hadOwn,
-    origDesc,
-    origValue,
-    isProp,
-    isAsync,
+  const config = {
     response: arg.response,
     hasReject: !!arg.hasReject,
     rejectWith: typeof arg.rejectWith === 'string' && arg.rejectWith.length > 0 ? arg.rejectWith : 'Stubbed error',
     once: !!arg.once,
-    installedFn: existing ? existing.installedFn : null,
   };
+  if (existing && isOnTop(existing)) {
+    Object.assign(existing, config);
+    return { ok: true, stubbed: key, module: mod, method };
+  }
+
+  // Wrap whatever sits there now, so a foreign wrapper over an older stub of ours stays in the chain.
+  const origDesc = Object.getOwnPropertyDescriptor(target, method);
+  const origValue = target[method];
+  const entry = Object.assign(
+    { target, prop: method, hadOwn: hasOwn(target, method), origDesc, origValue, isProp, isAsync },
+    config,
+    { active: true, installedFn: null },
+  );
+  if (existing) existing.active = false;
   state.stubs[key] = entry;
 
   const recordCall = (rawArgs, self, rejected) => {
@@ -324,81 +343,69 @@ if (op === 'set') {
     state.calls.push(rec);
   };
 
-  const currentDesc = Object.getOwnPropertyDescriptor(target, method);
-  const alreadyInstalled =
-    existing !== null &&
-    entry.installedFn !== null &&
-    currentDesc !== undefined &&
-    (isProp ? currentDesc.get === entry.installedFn : currentDesc.value === entry.installedFn);
-
-  if (!alreadyInstalled) {
-    try {
-      if (isProp) {
-        const getter = function () {
-          const current = hasOwn(state.stubs, key) ? state.stubs[key] : null;
-          if (!current) {
-            return origDesc && typeof origDesc.get === 'function'
-              ? origDesc.get.call(this)
-              : origValue;
-          }
-          recordCall([], this, current.hasReject);
-          const shouldRestore = current.once;
-          const reject = current.hasReject;
-          const rejectMsg = current.rejectWith;
-          const val = cloneResponse(current.response);
-          if (shouldRestore) restoreOne(state, key);
-          if (reject) throw new Error(rejectMsg);
-          return val;
-        };
-        Object.defineProperty(target, method, {
-          configurable: true,
-          enumerable: origDesc ? origDesc.enumerable : true,
-          get: getter,
-        });
-        entry.installedFn = getter;
-      } else {
-        const wrapper = function (...callArgs) {
-          const current = hasOwn(state.stubs, key) ? state.stubs[key] : null;
-          if (!current) {
-            return typeof origValue === 'function' ? origValue.apply(this, callArgs) : undefined;
-          }
-          recordCall(callArgs, this, current.hasReject);
-          const shouldRestore = current.once;
-          const reject = current.hasReject;
-          const rejectMsg = current.rejectWith;
-          const val = current.response === undefined ? undefined : cloneResponse(current.response);
-          if (shouldRestore) restoreOne(state, key);
-          if (reject) {
-            if (current.isAsync) return Promise.reject(new Error(rejectMsg));
-            throw new Error(rejectMsg);
-          }
-          if (current.isAsync) return Promise.resolve(val);
-          return val;
-        };
-        Object.defineProperty(target, method, {
-          configurable: true,
-          writable: true,
-          enumerable: origDesc ? origDesc.enumerable : true,
-          value: wrapper,
-        });
-        entry.installedFn = wrapper;
-      }
-    } catch (err) {
-      if (existing) {
-        state.stubs[key] = existing;
-      } else {
-        delete state.stubs[key];
-      }
-      return {
-        ok: false,
-        error: 'Could not stub ' + key + ': ' + String((err && err.message) || err),
+  try {
+    if (isProp) {
+      const getter = function () {
+        if (!entry.active) {
+          return origDesc && typeof origDesc.get === 'function' ? origDesc.get.call(this) : origValue;
+        }
+        recordCall([], this, entry.hasReject);
+        const reject = entry.hasReject;
+        const rejectMsg = entry.rejectWith;
+        const val = cloneResponse(entry.response);
+        if (entry.once) restoreOne(state, key);
+        if (reject) throw new Error(rejectMsg);
+        return val;
       };
+      Object.defineProperty(target, method, {
+        configurable: true,
+        enumerable: origDesc ? origDesc.enumerable : true,
+        get: getter,
+      });
+      entry.installedFn = getter;
+    } else {
+      const wrapper = function (...callArgs) {
+        if (!entry.active) {
+          return typeof origValue === 'function' ? origValue.apply(this, callArgs) : undefined;
+        }
+        recordCall(callArgs, this, entry.hasReject);
+        const reject = entry.hasReject;
+        const rejectMsg = entry.rejectWith;
+        const val = entry.response === undefined ? undefined : cloneResponse(entry.response);
+        if (entry.once) restoreOne(state, key);
+        if (reject) {
+          if (entry.isAsync) return Promise.reject(new Error(rejectMsg));
+          throw new Error(rejectMsg);
+        }
+        if (entry.isAsync) return Promise.resolve(val);
+        return val;
+      };
+      Object.defineProperty(target, method, {
+        configurable: true,
+        writable: true,
+        enumerable: origDesc ? origDesc.enumerable : true,
+        value: wrapper,
+      });
+      entry.installedFn = wrapper;
     }
+  } catch (err) {
+    entry.active = false;
+    if (existing) {
+      existing.active = true;
+      state.stubs[key] = existing;
+    } else {
+      delete state.stubs[key];
+    }
+    return {
+      ok: false,
+      error: 'Could not stub ' + key + ': ' + String((err && err.message) || err),
+    };
   }
   return { ok: true, stubbed: key, module: mod, method };
 }
 
-const state = g.__swMainStubs;
+const all = g.__swMainStubs;
+const state = all && all.owners && hasOwn(all.owners, owner) ? all.owners[owner] : null;
 
 if (op === 'calls') {
   if (!state) return { ok: true, calls: [], activeStubs: [], droppedCalls: 0 };
@@ -435,7 +442,8 @@ if (op === 'clear') {
   let callsCleared = 0;
   if (!arg.module && !arg.method && activeStubs.length === 0) {
     callsCleared = state.calls.length;
-    delete g.__swMainStubs;
+    delete all.owners[owner];
+    if (Object.keys(all.owners).length === 0) delete g.__swMainStubs;
   }
   if (failed.length > 0) {
     return {

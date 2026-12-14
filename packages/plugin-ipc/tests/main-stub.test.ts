@@ -17,6 +17,10 @@ import {
 } from '@electron-stagewright/testkit'
 import { afterEach, describe, expect, it } from 'vitest'
 
+import {
+  ARM_FILE_DIALOGS_BODY,
+  FILE_DIALOG_STATE_BODY,
+} from '../../core/src/transports/native-instrumentation.js'
 import ipcPlugin, {
   MAIN_STUB_ALLOWLIST,
   MAIN_STUB_BODY,
@@ -401,12 +405,8 @@ describe('MAIN_STUB_BODY (real shim, mock Electron)', () => {
       method: 'beep',
       response: undefined,
     })
-    // Simulate app code locking the property non-configurable & non-writable.
-    Object.defineProperty(electron.shell, 'beep', {
-      configurable: false,
-      writable: false,
-      value: () => {},
-    })
+    // Simulate app code locking the installed stub non-configurable & non-writable.
+    Object.defineProperty(electron.shell, 'beep', { configurable: false, writable: false })
 
     const cleared = await runMainStubShim(electron, { op: 'clear' })
     expect(cleared).toMatchObject({
@@ -418,7 +418,7 @@ describe('MAIN_STUB_BODY (real shim, mock Electron)', () => {
     expect((globalThis as { __swMainStubs?: unknown }).__swMainStubs).toBeDefined()
   })
 
-  it('reinstalls the stub wrapper on re-set if app code overwrote the method', async () => {
+  it('re-set over a foreign wrapper stacks on top of it and clear restores that wrapper', async () => {
     const { electron } = makeMockElectron()
     await runMainStubShim(electron, {
       op: 'set',
@@ -426,11 +426,13 @@ describe('MAIN_STUB_BODY (real shim, mock Electron)', () => {
       method: 'getName',
       response: 'FirstStub',
     })
-    // App code overwrites app.getName with its own function.
-    electron.app.getName = () => 'AppOverride'
-    expect(electron.app.getName()).toBe('AppOverride')
+    // App code wraps the stubbed method with its own delegating function.
+    const inner = electron.app.getName
+    electron.app.getName = function (this: unknown) {
+      return `wrapped:${inner.call(this)}`
+    }
+    expect(electron.app.getName()).toBe('wrapped:FirstStub')
 
-    // Re-setting must reinstall the wrapper and keep the original getName for clear.
     await runMainStubShim(electron, {
       op: 'set',
       module: 'app',
@@ -439,8 +441,85 @@ describe('MAIN_STUB_BODY (real shim, mock Electron)', () => {
     })
     expect(electron.app.getName()).toBe('SecondStub')
 
-    await runMainStubShim(electron, { op: 'clear' })
-    expect(electron.app.getName()).toBe('RealApp')
+    expect(await runMainStubShim(electron, { op: 'clear' })).toMatchObject({ ok: true })
+    expect(electron.app.getName()).toBe('wrapped:RealApp')
+  })
+
+  it('clear on a dialog stub keeps the native file-dialog hook that wrapped it', async () => {
+    const { electron, realCalls } = makeMockElectron()
+    const host: Record<string, unknown> = {}
+    const runDialogBody = (body: string, arg: unknown): unknown =>
+      (
+        new Function('electron', 'host', 'arg', body) as (
+          e: unknown,
+          h: unknown,
+          a: unknown,
+        ) => unknown
+      )(electron, host, arg)
+    await runMainStubShim(electron, {
+      op: 'set',
+      module: 'dialog',
+      method: 'showOpenDialog',
+      response: { canceled: false, filePaths: ['/stub'] },
+    })
+    runDialogBody(ARM_FILE_DIALOGS_BODY, {
+      responses: [
+        { kind: 'open', paths: ['/hook-1'] },
+        { kind: 'open', paths: ['/hook-2'] },
+      ],
+    })
+    await expect(electron.dialog.showOpenDialog({})).resolves.toEqual({
+      canceled: false,
+      filePaths: ['/hook-1'],
+    })
+
+    expect(
+      await runMainStubShim(electron, { op: 'clear', module: 'dialog', method: 'showOpenDialog' }),
+    ).toMatchObject({ ok: true, restored: ['dialog.showOpenDialog'], activeStubs: [] })
+    await expect(electron.dialog.showOpenDialog({})).resolves.toEqual({
+      canceled: false,
+      filePaths: ['/hook-2'],
+    })
+
+    // Disarmed, the hook falls through the inert stub to the real dialog.
+    runDialogBody(FILE_DIALOG_STATE_BODY, { disarm: true })
+    await electron.dialog.showOpenDialog({})
+    expect(realCalls).toEqual(['dialog.showOpenDialog'])
+  })
+
+  it('scopes stubs and recorded calls by owner', async () => {
+    const { electron, realCalls } = makeMockElectron()
+    await runMainStubShim(electron, {
+      op: 'set',
+      owner: 'A',
+      module: 'shell',
+      method: 'openExternal',
+      response: null,
+    })
+    await runMainStubShim(electron, {
+      op: 'set',
+      owner: 'B',
+      module: 'app',
+      method: 'getPath',
+      response: '/b',
+    })
+    await electron.shell.openExternal('https://secret-a.test')
+
+    expect(await runMainStubShim(electron, { op: 'calls', owner: 'B' })).toMatchObject({
+      ok: true,
+      calls: [],
+      activeStubs: ['app.getPath'],
+    })
+    expect(await runMainStubShim(electron, { op: 'clear', owner: 'B' })).toMatchObject({
+      ok: true,
+      restored: ['app.getPath'],
+    })
+    await electron.shell.openExternal('https://still-stubbed.test')
+    expect(realCalls).toEqual([])
+    expect(await runMainStubShim(electron, { op: 'calls', owner: 'A' })).toMatchObject({
+      calls: [{ args: ['https://secret-a.test'] }, { args: ['https://still-stubbed.test'] }],
+      activeStubs: ['shell.openExternal'],
+    })
   })
 
   it('bounds maxCalls with a ring buffer and reports droppedCalls on overflow', async () => {
@@ -800,6 +879,63 @@ describe('ipc_main_stub plugin integration', () => {
 
     expect((await server.dispatcher.dispatch('electron_stop', { force: true })).ok).toBe(true)
     expect(ops).toEqual(['set', 'set'])
+  })
+
+  it("keeps one session's stubs and calls out of another session on the same app", async () => {
+    const { electron, realCalls } = makeMockElectron()
+    const attachServer = async (id: string) => {
+      const { server } = await lifecycle.createPluginTestServer(ipcPlugin, {
+        transport: new FakeTransport({
+          session: new FakeSession({
+            id,
+            ownsProcess: false,
+            evaluate: (_t, _b, arg) => runMainStubShim(electron, arg),
+          }),
+          capabilities: fullCapabilities({ canAttach: true, supportsMainEval: true }),
+        }),
+        allowEval: { main: true, renderer: false },
+      })
+      const attached = (await server.dispatcher.dispatch('electron_attach', {
+        port: 9222,
+      })) as unknown as { ok: boolean; session_id: string }
+      expect(attached.ok).toBe(true)
+      return { server, sessionId: attached.session_id }
+    }
+    const a = await attachServer('owner-a')
+    const b = await attachServer('owner-b')
+    await a.server.dispatcher.dispatch('ipc_main_stub', {
+      sessionId: a.sessionId,
+      module: 'shell',
+      method: 'openExternal',
+      response: null,
+    })
+    await b.server.dispatcher.dispatch('ipc_main_stub', {
+      sessionId: b.sessionId,
+      module: 'app',
+      method: 'getPath',
+      response: '/b',
+    })
+    await electron.shell.openExternal('https://a-only.test')
+
+    expect(
+      await b.server.dispatcher.dispatch('ipc_main_stub', {
+        sessionId: b.sessionId,
+        action: 'calls',
+      }),
+    ).toMatchObject({ ok: true, count: 0, active_stubs: ['app.getPath'] })
+    expect(
+      await b.server.dispatcher.dispatch('electron_detach', { sessionId: b.sessionId }),
+    ).toMatchObject({ ok: true })
+
+    expect(electron.app.getPath('userData')).toBe('/real/userData')
+    await electron.shell.openExternal('https://after-b-detach.test')
+    expect(realCalls).toEqual(['app.getPath:userData'])
+    expect(
+      await a.server.dispatcher.dispatch('ipc_main_stub', {
+        sessionId: a.sessionId,
+        action: 'calls',
+      }),
+    ).toMatchObject({ ok: true, count: 2, active_stubs: ['shell.openExternal'] })
   })
 
   it('automatically restores stubs BEFORE electron_stop and BEFORE electron_detach disconnect', async () => {
