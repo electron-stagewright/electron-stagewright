@@ -932,12 +932,17 @@ export class Dispatcher {
         : 'INTERNAL_ERROR'
     const details = err instanceof StagewrightError ? err.details : undefined
     const hint = err instanceof StagewrightError ? err.hint : undefined
+    const nextActions = navigated
+      ? ['electron_snapshot()']
+      : err instanceof StagewrightError
+        ? err.nextActions
+        : undefined
     const base = {
       message,
       startedAt,
       now: this.#now,
       ...(hint !== undefined ? { hint } : {}),
-      ...(navigated ? { next_actions: ['electron_snapshot()'] } : {}),
+      ...(nextActions !== undefined ? { next_actions: nextActions } : {}),
     }
     if (details !== undefined) {
       try {

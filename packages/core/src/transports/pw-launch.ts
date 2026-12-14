@@ -11,6 +11,12 @@ import {
   inspectDefaultElectron,
   type DefaultElectronStatus,
 } from '../runtime/default-electron.js'
+import {
+  PLAYWRIGHT_ELECTRON_COMPAT_NEXT_ACTIONS,
+  checkPlaywrightElectronCompatibility,
+  inspectExecutableElectronVersion,
+  readResolvedPlaywrightVersion,
+} from '../runtime/playwright-electron-compat.js'
 import { credentialStoreArgs } from './credential-store.js'
 import type { PWElectron, PWModule } from './playwright-electron-api.js'
 import type { KillProcessTree } from './process-tree.js'
@@ -42,6 +48,10 @@ export interface PlaywrightLaunchOptions {
 export interface LoadPlaywrightElectronDeps {
   readonly importPlaywright?: () => Promise<PWModule>
   readonly inspectElectron?: () => Promise<DefaultElectronStatus>
+  readonly readPlaywrightVersion?: () => Promise<string | undefined>
+  readonly inspectExecutableElectronVersion?: (
+    executablePath: string,
+  ) => Promise<string | undefined>
 }
 
 export function electronRuntimeMissing(
@@ -90,8 +100,12 @@ export async function loadPlaywrightElectron(
     )
   }
   const inspect = deps.inspectElectron ?? (() => inspectDefaultElectron())
+  const readPlaywright = deps.readPlaywrightVersion ?? readResolvedPlaywrightVersion
+  const inspectExecutableVersion =
+    deps.inspectExecutableElectronVersion ?? inspectExecutableElectronVersion
   return {
     async launch(opts) {
+      let targetElectronVersion: string | undefined
       if (opts.executablePath === undefined) {
         const runtime = await inspect()
         if (!runtime.ok) {
@@ -99,6 +113,30 @@ export async function loadPlaywrightElectron(
             runtime.reason,
             runtime.message,
             runtime.version !== undefined ? { electron_version: runtime.version } : {},
+          )
+        }
+        targetElectronVersion = runtime.version
+      } else {
+        targetElectronVersion = await inspectExecutableVersion(opts.executablePath)
+      }
+      if (targetElectronVersion !== undefined) {
+        const playwrightVersion = await readPlaywright()
+        const incompatibility = checkPlaywrightElectronCompatibility(
+          playwrightVersion,
+          targetElectronVersion,
+        )
+        if (incompatibility !== undefined) {
+          throw new StagewrightError(
+            'LAUNCH_FAILED',
+            incompatibility.message,
+            {
+              transport: TRANSPORT_ID,
+              reason: incompatibility.reason,
+              playwright_version: incompatibility.playwrightVersion,
+              electron_version: incompatibility.electronVersion,
+            },
+            incompatibility.hint,
+            PLAYWRIGHT_ELECTRON_COMPAT_NEXT_ACTIONS,
           )
         }
       }

@@ -413,4 +413,142 @@ describe('runDoctorChecks', () => {
       message: expect.stringContaining('fixed runtime probe failed: not executable'),
     })
   })
+
+  it('warns when server Playwright >= 1.66 is paired with server Electron < 32', async () => {
+    const report = await runDoctorChecks(
+      { allowEvalMain: false, allowEvalRenderer: false },
+      {
+        ...READY_DEPS,
+        serverRuntime: async () => ({
+          core: '0.11.0',
+          node: 'v26.13.1',
+          playwright: '1.66.0',
+          electron: '31.7.7',
+          electronRuntime: {
+            electron: '31.7.7',
+            node: '20.15.1',
+            v8: '12.6.228.30-electron.0',
+            nodeModuleVersion: '125',
+          },
+        }),
+      },
+    )
+
+    expect(report.ok).toBe(true)
+    expect(report.checks.find((check) => check.id === 'electron')).toMatchObject({
+      status: 'warn',
+      message: expect.stringContaining('Playwright 1.66.0 requires Electron >= 32.0.0'),
+      hint: expect.stringContaining('playwright@1.65.x'),
+      details: {
+        reason: 'playwright_requires_electron_32',
+        playwright_version: '1.66.0',
+        electron_version: '31.7.7',
+      },
+    })
+  })
+
+  it('warns on project_runtime when Playwright >= 1.66 is paired with project Electron < 32', async () => {
+    const report = await runDoctorChecks(
+      {
+        appRoot: '/app',
+        allowEvalMain: false,
+        allowEvalRenderer: false,
+      },
+      {
+        ...READY_DEPS,
+        serverRuntime: async () => ({
+          core: '0.11.0',
+          node: 'v26.13.1',
+          playwright: '1.66.0',
+          electron: '42.11.10',
+          electronRuntime: {
+            electron: '42.11.10',
+            node: '24.18.0',
+            v8: '14.8.0-electron.0',
+            nodeModuleVersion: '146',
+          },
+        }),
+        resolveProjectElectron: async () => ({
+          ok: true as const,
+          electron: {
+            executablePath: '/app/node_modules/electron/dist/electron',
+            packageJsonPath: '/app/node_modules/electron/package.json',
+            version: '31.7.7',
+          },
+        }),
+        readDeclaredElectronVersion: async () => '31.7.7',
+        probeElectronRuntime: async () => ({
+          electron: '31.7.7',
+          node: '20.15.1',
+          v8: '12.6.228.30-electron.0',
+          nodeModuleVersion: '125',
+        }),
+        inventoryNativeAddons: async () => ({ paths: [], truncated: false }),
+      },
+    )
+
+    expect(report.ok).toBe(true)
+    expect(report.checks.find((check) => check.id === 'electron')?.status).toBe('pass')
+    expect(report.checks.find((check) => check.id === 'project_runtime')).toMatchObject({
+      status: 'warn',
+      message: expect.stringContaining('Playwright 1.66.0 requires Electron >= 32.0.0'),
+      hint: expect.stringContaining('playwright@1.65.x'),
+      details: {
+        reason: 'playwright_requires_electron_32',
+        playwright_version: '1.66.0',
+        electron_version: '31.7.7',
+      },
+    })
+  })
+
+  it.each([
+    ['1.65.0', '31.7.7'],
+    ['1.66.0', '32.0.0'],
+  ])(
+    'does not warn for compatible pair Playwright %s + Electron %s',
+    async (playwright, electron) => {
+      const report = await runDoctorChecks(
+        {
+          appRoot: '/app',
+          allowEvalMain: false,
+          allowEvalRenderer: false,
+        },
+        {
+          ...READY_DEPS,
+          serverRuntime: async () => ({
+            core: '0.11.0',
+            node: 'v26.13.1',
+            playwright,
+            electron,
+            electronRuntime: {
+              electron,
+              node: '20.16.0',
+              v8: '12.8.0-electron.0',
+              nodeModuleVersion: '128',
+            },
+          }),
+          resolveProjectElectron: async () => ({
+            ok: true as const,
+            electron: {
+              executablePath: '/app/node_modules/electron/dist/electron',
+              packageJsonPath: '/app/node_modules/electron/package.json',
+              version: electron,
+            },
+          }),
+          readDeclaredElectronVersion: async () => electron,
+          probeElectronRuntime: async () => ({
+            electron,
+            node: '20.16.0',
+            v8: '12.8.0-electron.0',
+            nodeModuleVersion: '128',
+          }),
+          inventoryNativeAddons: async () => ({ paths: [], truncated: false }),
+        },
+      )
+
+      expect(report.ok).toBe(true)
+      expect(report.checks.find((check) => check.id === 'electron')?.status).toBe('pass')
+      expect(report.checks.find((check) => check.id === 'project_runtime')?.status).toBe('pass')
+    },
+  )
 })
