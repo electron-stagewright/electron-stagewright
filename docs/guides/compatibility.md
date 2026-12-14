@@ -17,14 +17,17 @@ but are not yet part of the maintained matrix.
 
 ### Source resolution (not a qualification claim)
 
-Source-resolved Electron: `42.11.10`; Playwright: `1.63.0`.
+Source-resolved Electron: `42.11.10`; Playwright: `1.66.0`.
 
 These exact development versions come from the `packages/core` importer in the frozen lockfile.
 A unit consistency test checks only this source-resolution field. Installation or source checking
 does not promote a combination to real-runtime verified compatibility.
 
 The install commands in the README and guides pin this same pair (`electron@42.11.10`,
-`playwright@1.63.0`), so a documented install uses the versions the real-Electron CI jobs run.
+`playwright@1.66.0`), so a documented install uses the versions the real-Electron CI jobs run.
+Playwright `1.66` requires Electron 32 or newer; projects pinned to an older Electron major must
+stay on a compatible Playwright release (note that Playwright `< 1.64.1` can miss startup windows
+that have not navigated yet).
 
 ### Qualified compatibility evidence
 

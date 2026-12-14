@@ -14,7 +14,7 @@ const READY_DEPS = {
     node: 'v26.13.1',
     v8: '13.6.0',
     nodeModuleVersion: '137',
-    playwright: '1.61.1',
+    playwright: '1.66.0',
     electron: '42.6.2',
     electronRuntime: {
       electron: '42.6.2',
@@ -52,6 +52,7 @@ describe('runDoctorChecks', () => {
       'node',
       'playwright',
       'electron',
+      'electron_env',
       'display',
       'app_root',
       'screenshot_dir',
@@ -412,5 +413,64 @@ describe('runDoctorChecks', () => {
       status: 'warn',
       message: expect.stringContaining('fixed runtime probe failed: not executable'),
     })
+  })
+
+  it.each([
+    ['1.63.0', 'warn'],
+    ['1.64.0', 'warn'],
+    ['1.64.1-beta.1', 'warn'],
+    ['1.64.1', 'pass'],
+    ['1.66.0', 'pass'],
+  ] as const)(
+    'reports Playwright %s as %s against the 1.64.1 unnavigated-window fix floor',
+    async (playwrightVersion, status) => {
+      const report = await runDoctorChecks(
+        { allowEvalMain: false, allowEvalRenderer: false },
+        {
+          ...READY_DEPS,
+          serverRuntime: async () => ({
+            ...(await READY_DEPS.serverRuntime()),
+            playwright: playwrightVersion,
+          }),
+        },
+      )
+
+      expect(report.ok).toBe(true)
+      const check = report.checks.find((entry) => entry.id === 'playwright')
+      expect(check?.status).toBe(status)
+      if (status === 'warn') {
+        expect(check?.message).toContain('1.64.1')
+        expect(check?.hint).toContain('1.66.0')
+        expect(check?.details).toEqual({ version: playwrightVersion, min_recommended: '1.64.1' })
+      }
+    },
+  )
+
+  it('warns when ELECTRON_RUN_AS_NODE is set in the environment and passes when unset', async () => {
+    const warned = await runDoctorChecks(
+      { allowEvalMain: false, allowEvalRenderer: false },
+      { ...READY_DEPS, env: { ELECTRON_RUN_AS_NODE: '1' } },
+    )
+    expect(warned.ok).toBe(true)
+    expect(warned.checks.find((check) => check.id === 'electron_env')).toMatchObject({
+      status: 'warn',
+      message: expect.stringContaining('ELECTRON_RUN_AS_NODE'),
+      hint: expect.stringContaining('Unset ELECTRON_RUN_AS_NODE'),
+      details: { variable: 'ELECTRON_RUN_AS_NODE' },
+    })
+
+    const clean = await runDoctorChecks(
+      { allowEvalMain: false, allowEvalRenderer: false },
+      { ...READY_DEPS, env: {} },
+    )
+    expect(clean.ok).toBe(true)
+    expect(clean.checks.find((check) => check.id === 'electron_env')?.status).toBe('pass')
+
+    const empty = await runDoctorChecks(
+      { allowEvalMain: false, allowEvalRenderer: false },
+      { ...READY_DEPS, env: { ELECTRON_RUN_AS_NODE: '' } },
+    )
+    expect(empty.ok).toBe(true)
+    expect(empty.checks.find((check) => check.id === 'electron_env')?.status).toBe('pass')
   })
 })

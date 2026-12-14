@@ -4,6 +4,8 @@ import { fileURLToPath } from 'node:url'
 
 import { beforeAll, describe, expect, it } from 'vitest'
 
+import { DEFAULT_PLAYWRIGHT_PIN } from '../src/init.js'
+
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..')
 const FIELD_PREFIX = 'Source-resolved Electron:'
 
@@ -43,6 +45,15 @@ function assertDocumentSource(lock: string, rawGuide: string): void {
     throw new Error(
       `Source-resolution field differs from frozen lockfile; expected exactly one line: ${field}`,
     )
+}
+
+function assertPinnedPlaywrightMatchesLock(lock: string, pin: string): void {
+  const { playwright } = sourceTuple(lock)
+  if (playwright !== pin) {
+    throw new Error(
+      `DEFAULT_PLAYWRIGHT_PIN (${pin}) differs from pnpm-lock.yaml packages/core playwright (${playwright}).`,
+    )
+  }
 }
 
 describe('source resolution is distinct from compatibility qualification', () => {
@@ -129,8 +140,15 @@ describe('source resolution is distinct from compatibility qualification', () =>
     expect(() => sourceTuple(synthetic)).toThrow('Missing locked source version: playwright')
   })
 
+  it('keeps DEFAULT_PLAYWRIGHT_PIN aligned with the frozen lockfile version', () => {
+    expect(() => assertPinnedPlaywrightMatchesLock(lock, DEFAULT_PLAYWRIGHT_PIN)).not.toThrow()
+    expect(() => assertPinnedPlaywrightMatchesLock(lock, '1.63.0')).toThrow(
+      'DEFAULT_PLAYWRIGHT_PIN',
+    )
+  })
+
   it('refuses an absent importer instead of looking at unrelated package snapshots', () => {
-    expect(() => sourceTuple('packages:\n  electron@42.11.10:\n  playwright@1.63.0:\n')).toThrow(
+    expect(() => sourceTuple('packages:\n  electron@42.11.10:\n  playwright@1.66.0:\n')).toThrow(
       'Missing packages/core',
     )
   })

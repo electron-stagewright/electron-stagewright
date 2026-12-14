@@ -35,6 +35,7 @@ export interface DoctorCheck {
     | 'node'
     | 'playwright'
     | 'electron'
+    | 'electron_env'
     | 'display'
     | 'app_root'
     | 'screenshot_dir'
@@ -117,6 +118,8 @@ export interface DoctorDeps {
 
 // Mirrors engines.node; the manifest drift test keeps them equal.
 export const NODE_FLOOR = '26.13.1'
+// Playwright 1.64.1 fixed missing Electron windows that have not navigated yet at connect time.
+export const PLAYWRIGHT_MIN_RECOMMENDED = '1.64.1'
 
 async function resolvePackage(name: 'playwright' | 'electron'): Promise<void> {
   // Doctor only needs to establish that the optional peer can be resolved. Importing Electron's
@@ -218,6 +221,32 @@ async function inspectDirectory(
   }
 }
 
+function parseSemver(
+  version: string,
+): { readonly core: readonly [number, number, number]; readonly prerelease: boolean } | undefined {
+  const match = /^v?(\d+)\.(\d+)\.(\d+)(-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/.exec(
+    version.trim(),
+  )
+  if (match === null) return undefined
+  return {
+    core: [Number(match[1]), Number(match[2]), Number(match[3])],
+    prerelease: match[4] !== undefined,
+  }
+}
+
+function isVersionAtLeast(actual: string, floor: string): boolean | undefined {
+  const parsedActual = parseSemver(actual)
+  const parsedFloor = parseSemver(floor)
+  if (parsedActual === undefined || parsedFloor === undefined) return undefined
+  for (let i = 0; i < 3; i += 1) {
+    const a = parsedActual.core[i] ?? 0
+    const b = parsedFloor.core[i] ?? 0
+    if (a !== b) return a > b
+  }
+  if (parsedActual.prerelease && !parsedFloor.prerelease) return false
+  return true
+}
+
 function nodeCheck(nodeVersion: string): DoctorCheck {
   const actual = nodeVersion
     .replace(/^v/, '')
@@ -269,6 +298,44 @@ async function packageCheck(
         projectCopy !== undefined ? `${projectCopyPeerHint(name, projectCopy)} ${remedy}` : remedy,
       ...(projectCopy !== undefined ? { details: { project_copy: projectCopy } } : {}),
     }
+  }
+}
+
+async function playwrightCheck(
+  resolve: (name: 'playwright' | 'electron') => Promise<void>,
+  projectCopyOf: (name: 'playwright' | 'electron') => string | undefined,
+  resolvedVersion: string | undefined,
+): Promise<DoctorCheck> {
+  const base = await packageCheck('playwright', resolve, projectCopyOf)
+  if (base.status !== 'pass' || resolvedVersion === undefined) return base
+  if (isVersionAtLeast(resolvedVersion, PLAYWRIGHT_MIN_RECOMMENDED) === false) {
+    return {
+      id: 'playwright',
+      status: 'warn',
+      message: `Playwright ${resolvedVersion} is older than ${PLAYWRIGHT_MIN_RECOMMENDED} and may miss Electron startup windows that have not navigated yet.`,
+      hint: 'Upgrade to playwright >= 1.66.0 (requires Electron 32+) so unnavigated startup windows are tracked and ELECTRON_RUN_AS_NODE is stripped from launched apps.',
+      details: { version: resolvedVersion, min_recommended: PLAYWRIGHT_MIN_RECOMMENDED },
+    }
+  }
+  return base
+}
+
+function electronEnvCheck(env: NodeJS.ProcessEnv): DoctorCheck {
+  const value = env['ELECTRON_RUN_AS_NODE']
+  if (value !== undefined && value !== '') {
+    return {
+      id: 'electron_env',
+      status: 'warn',
+      message:
+        'ELECTRON_RUN_AS_NODE is set in the server environment; older Playwright releases (< 1.66.0) inherit it and can launch Electron as plain Node.',
+      hint: 'Unset ELECTRON_RUN_AS_NODE in the shell or MCP host environment before starting the server.',
+      details: { variable: 'ELECTRON_RUN_AS_NODE' },
+    }
+  }
+  return {
+    id: 'electron_env',
+    status: 'pass',
+    message: 'ELECTRON_RUN_AS_NODE is not set in the server environment.',
   }
 }
 
@@ -553,10 +620,11 @@ export async function runDoctorChecks(
   const projectRuntime = await inspectProjectRuntime(opts.appRoot, serverRuntime, deps)
   const checks = [
     nodeCheck(deps.nodeVersion ?? process.version),
-    await packageCheck('playwright', resolve, projectCopyOf),
+    await playwrightCheck(resolve, projectCopyOf, serverRuntime.playwright),
     projectRuntime.resolved === true
       ? optionalServerElectron(await packageCheck('electron', resolve, projectCopyOf))
       : await packageCheck('electron', resolve, projectCopyOf),
+    electronEnvCheck(env),
     displayCheck(platform, env),
     await directoryCheck('app_root', opts.appRoot, inspect),
     await directoryCheck('screenshot_dir', opts.screenshotDir, inspect),
