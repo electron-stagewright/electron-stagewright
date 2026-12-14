@@ -116,7 +116,7 @@ describe('validateProductionApp', () => {
 
   // Keep artifact-default coverage at the library seam so platform validators stay injected and
   // deterministic instead of making the MCP adapter suite spawn host tools such as PowerShell.
-  it('selects Windows Authenticode by default for .exe and .msi artifacts', async () => {
+  it('selects security-posture and Windows Authenticode by default for .exe and .msi artifacts', async () => {
     const root = await mkdtemp(path.join(tmpdir(), 'stagewright-production-api-'))
     created.push(root)
 
@@ -137,8 +137,11 @@ describe('validateProductionApp', () => {
         app_path: artifactPath,
         artifact_type: 'windows-artifact',
         passed: true,
-        summary: { pass: 1, fail: 0, unknown: 0 },
-        checks: [{ id: 'windows-authenticode', status: 'pass' }],
+        summary: { pass: 1, warn: 0, fail: 0, unknown: 1 },
+        checks: [
+          { id: 'security-posture', status: 'unknown' },
+          { id: 'windows-authenticode', status: 'pass' },
+        ],
       })
     }
   })

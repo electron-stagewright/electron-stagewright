@@ -557,11 +557,11 @@ function renderBrandMark(className = 'brand-mark'): string {
 }
 
 const INSTALL_CMD =
-  'pnpm add -D -E @electron-stagewright/core@0.11.0 playwright@1.63.0 electron@45.7.0'
+  'pnpm add -D -E @electron-stagewright/core@0.11.0 playwright@1.66.0 electron@45.7.0'
 
 const QUICKSTART_LINES = [
   'pnpm add -D -E @electron-stagewright/core@0.11.0 \\',
-  '  playwright@1.63.0 electron@45.7.0',
+  '  playwright@1.66.0 electron@45.7.0',
   '',
   'pnpm exec electron-stagewright init \\',
   '  --client claude-code \\',
@@ -654,7 +654,7 @@ function renderHomePage(): string {
     'npx -y --prefix ~/ \\',
     '  --package @electron-stagewright/core@0.11.0 \\',
     '  --package @electron-stagewright/plugin-trace@0.6.0 \\',
-    '  --package playwright@1.63.0 \\',
+    '  --package playwright@1.66.0 \\',
     '  --package electron@45.7.0 \\',
     '  electron-stagewright --plugin trace \\',
     '  --app-root ./desktop-app',
@@ -721,7 +721,7 @@ ${panelsHtml}
 <h3>Launch Electron dev builds</h3>
 <p>Boot Electron with test credential-store defaults, env vars, arguments, and main-process hooks.</p>
 <div class="transport-snippet">
-<div class="transport-snippet__bar"><strong>Playwright</strong><span>Electron &gt;= 12.2.0</span></div>
+<div class="transport-snippet__bar"><strong>Playwright</strong><span>Electron &gt;= 32.0.0</span></div>
 <pre><code class="hljs language-typescript">${highlightCode(['electron_launch({', '  main: "/abs/app/dist/main.js",', '  cwd: "/workspace/app",', '  readyTimeoutMs: 5000', '})', '', '// transport: "playwright-electron"'], 'typescript')}</code></pre>
 </div>
 <a class="inline-link" href="guides/launch-or-attach.html">Launch guide →</a>

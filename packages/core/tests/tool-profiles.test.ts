@@ -7,11 +7,14 @@ import { makeSuccess } from '../src/errors/envelope.js'
 import type { StagewrightPlugin } from '../src/plugins/types.js'
 import { createServer } from '../src/server/server.js'
 import {
+  compareMcpToolNames,
   coveringToolProfile,
   DEBUG_CORE_TOOL_NAMES,
   DEFAULT_TOOLS,
   ESSENTIAL_CORE_TOOL_NAMES,
   excludedCoreToolProfileHints,
+  formatToolProfileList,
+  MINIMAL_CORE_TOOL_NAMES,
   resolveCoreToolProfile,
   TESTING_CORE_TOOL_NAMES,
 } from '../src/tools/index.js'
@@ -25,7 +28,7 @@ afterEach(async () => {
       .catch(() => undefined)
 })
 
-function safeNames(profile: 'essential' | 'testing' | 'debug' | 'full'): string[] {
+function safeNames(profile: 'minimal' | 'essential' | 'testing' | 'debug' | 'full'): string[] {
   return resolveCoreToolProfile(DEFAULT_TOOLS, profile)
     .filter((tool) => tool.requiresEvalFlag !== true)
     .map((tool) => tool.name)
@@ -50,6 +53,9 @@ function plugin(name: string): StagewrightPlugin {
 
 describe('core tool profiles', () => {
   it('keeps each named safe profile explicit and its resolved manifest canonical', () => {
+    expect(safeNames('minimal')).toEqual([...MINIMAL_CORE_TOOL_NAMES].sort())
+    expect(MINIMAL_CORE_TOOL_NAMES.length).toBeGreaterThanOrEqual(18)
+    expect(MINIMAL_CORE_TOOL_NAMES.length).toBeLessThanOrEqual(22)
     expect(safeNames('essential')).toEqual([...ESSENTIAL_CORE_TOOL_NAMES].sort())
     expect(safeNames('testing')).toEqual([...TESTING_CORE_TOOL_NAMES].sort())
     expect(safeNames('debug')).toEqual([...DEBUG_CORE_TOOL_NAMES].sort())
@@ -60,12 +66,16 @@ describe('core tool profiles', () => {
     )
   })
 
-  it('keeps broader named profiles as explicit supersets of the essential workflow', () => {
+  it('keeps broader named profiles as explicit supersets of minimal and essential', () => {
+    const minimal = safeNames('minimal')
     const essential = safeNames('essential')
     const testing = safeNames('testing')
     const debug = safeNames('debug')
     const full = safeNames('full')
 
+    for (const name of minimal) {
+      expect(essential).toContain(name)
+    }
     for (const name of essential) {
       expect(testing).toContain(name)
       expect(debug).toContain(name)
@@ -73,6 +83,57 @@ describe('core tool profiles', () => {
     for (const name of [...testing, ...debug]) {
       expect(full).toContain(name)
     }
+  })
+
+  it('keeps the core workflow inside minimal and emits tools/list in priority-tiered order', async () => {
+    const minimal = safeNames('minimal')
+    for (const name of [
+      'electron_launch',
+      'electron_attach',
+      'electron_stop',
+      'electron_detach',
+      'electron_status',
+      'electron_windows_list',
+      'electron_switch_window',
+      'electron_snapshot',
+      'electron_find',
+      'electron_click',
+      'electron_type',
+      'electron_key',
+      'electron_navigate',
+      'electron_reload',
+      'electron_screenshot',
+      'electron_console_logs',
+      'electron_wait_for_selector',
+      'electron_wait_for_state',
+    ]) {
+      expect(minimal, name).toContain(name)
+    }
+
+    const server = await createServer({
+      toolProfile: 'testing',
+      allowEval: { main: false, renderer: true },
+      plugins: [plugin('zeta'), plugin('alpha')],
+    })
+    closers.push(() => server.close())
+
+    const listed = server.dispatcher.listMcpTools().map((tool) => tool.name)
+    // First 20 tools are the minimal workflow, surviving a host 25-tool cap intact.
+    expect(listed.slice(0, MINIMAL_CORE_TOOL_NAMES.length)).toEqual([...MINIMAL_CORE_TOOL_NAMES])
+    // Next come the rest of essential tools.
+    expect(listed.slice(0, ESSENTIAL_CORE_TOOL_NAMES.length)).toEqual([
+      ...ESSENTIAL_CORE_TOOL_NAMES,
+    ])
+    // Extended electron_* tools (including eval_renderer) follow alphabetically, before plugins.
+    const extendedAndPlugins = listed.slice(ESSENTIAL_CORE_TOOL_NAMES.length)
+    const firstPluginIndex = extendedAndPlugins.findIndex((name) => !name.startsWith('electron_'))
+    expect(firstPluginIndex).toBeGreaterThan(0)
+    const extendedCore = extendedAndPlugins.slice(0, firstPluginIndex)
+    const pluginTools = extendedAndPlugins.slice(firstPluginIndex)
+    expect(extendedCore).toEqual([...extendedCore].sort())
+    expect(pluginTools).toEqual([...pluginTools].sort())
+    expect(pluginTools).toContain('alpha_inspect')
+    expect(pluginTools).toContain('zeta_inspect')
   })
 
   it('includes attach, window management, screenshot, console logs, and dialog handling in essential', () => {
@@ -189,6 +250,15 @@ describe('core tool profiles', () => {
 
     expect(first.dispatcher.listMcpTools().map((tool) => tool.name)).toEqual(
       second.dispatcher.listMcpTools().map((tool) => tool.name),
+    )
+  })
+
+  it('orders non-essential tools by deterministic code-point order and formats profile lists consistently', () => {
+    expect(compareMcpToolNames('electron_a_b', 'electron_ab')).toBe(-1)
+    expect(compareMcpToolNames('plugin_B', 'plugin_a')).toBe(-1)
+    expect(formatToolProfileList()).toBe('minimal, essential, testing, debug, or full')
+    expect(formatToolProfileList({ markDefault: true })).toBe(
+      'minimal, essential (default), testing, debug, or full',
     )
   })
 })

@@ -39,6 +39,43 @@ With `--app-root` configured, `electron_launch {}` auto-detects the built Electr
 project (`package.json` `main`, `.vite/build/main.js`, `out/main/index.js`, `dist-electron/main.js`,
 or `dist/main.js`).
 
+## Install as a plugin with skills
+
+In addition to per-project configs from `init`, this repository ships a ready-to-load plugin
+manifest ([`.claude-plugin/plugin.json`](../../.claude-plugin/plugin.json)) and four Agent Skills
+under [`skills/`](../../skills/verify-desktop-change/SKILL.md) so compatible clients receive both
+the MCP server and the recommended workflows in one step:
+
+- `verify-desktop-change` — end-to-end UI change verification (launch, act, assert, console check,
+  screenshot, stop).
+- `assert-ui-state` — ref-first targeting, single-call `electron_expect_*` assertions, snapshot
+  diffs, and error recovery.
+- `capture-diagnostics` — fresh screenshots, console logs, native dialog inspection, and optional
+  network/trace/production diagnostics.
+- `doctor` — standalone CLI and in-session environment preflight plus deterministic fixes.
+
+Load the repository directly as a plugin in Claude Code:
+
+```sh
+# Prime Electron once outside MCP stdio so first launch does not print download progress to stdout:
+npx -y --prefix ~/ --package @electron-stagewright/core@0.11.0 \
+  --package playwright@1.66.0 --package electron@45.7.0 install-electron
+
+# Run Claude Code with the plugin manifest and all four bundled skills:
+claude --plugin-dir /absolute/path/to/electron-stagewright
+```
+
+The plugin manifest configures `electron-stagewright` with the same pinned
+`npx -y --prefix ~/ --package …` stack, `--tool-profile essential`, and `--app-root .` (with
+`npm_config_loglevel=silent` and `npm_config_foreground_scripts=false` to keep MCP stdio clean).
+Prime Electron once with `install-electron` above so the first launch does not hit a cold-download
+MCP startup timeout. On native Windows (where `npx` is `npx.cmd` and hosts spawn without a shell),
+use `electron-stagewright init --client <client> --write` or the `cmd.exe /d /c npx.cmd` wrapper
+below. For any client that supports the Agent Skills layout (`skills/<name>/SKILL.md`), copy or
+link the `skills/` folders alongside your `electron-stagewright init` MCP configuration. Keep
+`electron-stagewright init` when you want a project-local `node_modules` install, custom `--plugin`
+flags, or a client-specific config file.
+
 ## Pick how the client launches the server
 
 The client needs a `command` and `args` that start the stdio server. Prefer a pinned, project-local
@@ -51,7 +88,7 @@ and gives `--app-root` a stable security boundary.
 
   ```sh
   cd /absolute/path/to/your-electron-app
-  pnpm add --save-dev --save-exact @electron-stagewright/core@0.11.0 playwright@1.63.0
+  pnpm add --save-dev --save-exact @electron-stagewright/core@0.11.0 playwright@1.66.0
   # Only when the project does not already pin a compatible Electron:
   pnpm add --save-dev --save-exact electron@45.7.0
   # Electron fetches its binary on first use; download it now, outside any MCP session:
@@ -97,7 +134,7 @@ and gives `--app-root` a stable security boundary.
       "--package",
       "@electron-stagewright/core@0.11.0",
       "--package",
-      "playwright@1.63.0",
+      "playwright@1.66.0",
       "--package",
       "electron@45.7.0",
       "electron-stagewright",
@@ -125,7 +162,7 @@ and gives `--app-root` a stable security boundary.
       "--package",
       "@electron-stagewright/core@0.11.0",
       "--package",
-      "playwright@1.63.0",
+      "playwright@1.66.0",
       "--package",
       "electron@45.7.0",
       "electron-stagewright",
@@ -142,9 +179,9 @@ and gives `--app-root` a stable security boundary.
 
   ```sh
   npx -y --prefix ~/ --package @electron-stagewright/core@0.11.0 \
-    --package playwright@1.63.0 --package electron@45.7.0 install-electron
+    --package playwright@1.66.0 --package electron@45.7.0 install-electron
   npx -y --prefix ~/ --package @electron-stagewright/core@0.11.0 \
-    --package playwright@1.63.0 --package electron@45.7.0 \
+    --package playwright@1.66.0 --package electron@45.7.0 \
     electron-stagewright doctor --json \
     --app-root /absolute/path/to/your-electron-app
   ```
@@ -169,7 +206,7 @@ and gives `--app-root` a stable security boundary.
 
   ```sh
   pnpm add --global --save-exact @electron-stagewright/core@0.11.0 \
-    playwright@1.63.0 electron@45.7.0
+    playwright@1.66.0 electron@45.7.0
   install-electron
   ```
 
@@ -216,7 +253,7 @@ picked above:
 ```sh
 claude mcp add electron-stagewright -- \
   npx -y --prefix ~/ --package @electron-stagewright/core@0.11.0 \
-  --package playwright@1.63.0 --package electron@45.7.0 \
+  --package playwright@1.66.0 --package electron@45.7.0 \
   electron-stagewright --tool-profile essential
 ```
 
@@ -232,7 +269,7 @@ Run the terminal bootstrap above first, then register the server with `codex mcp
 ```sh
 codex mcp add electron-stagewright -- \
   npx -y --prefix ~/ --package @electron-stagewright/core@0.11.0 \
-  --package playwright@1.63.0 --package electron@45.7.0 \
+  --package playwright@1.66.0 --package electron@45.7.0 \
   electron-stagewright --tool-profile essential
 ```
 
@@ -246,7 +283,7 @@ args = [
   "-y",
   "--prefix", "~/",
   "--package", "@electron-stagewright/core@0.11.0",
-  "--package", "playwright@1.63.0",
+  "--package", "playwright@1.66.0",
   "--package", "electron@45.7.0",
   "electron-stagewright",
   "--tool-profile", "essential",
@@ -326,7 +363,7 @@ VS Code reads `.vscode/mcp.json` in the workspace. Its top-level key is `servers
         "--package",
         "@electron-stagewright/core@0.11.0",
         "--package",
-        "playwright@1.63.0",
+        "playwright@1.66.0",
         "--package",
         "electron@45.7.0",
         "electron-stagewright",
@@ -361,7 +398,7 @@ one array:
         "--package",
         "@electron-stagewright/core@0.11.0",
         "--package",
-        "playwright@1.63.0",
+        "playwright@1.66.0",
         "--package",
         "electron@45.7.0",
         "electron-stagewright",
@@ -413,7 +450,8 @@ Append flags to `args` (after the package/CLI). The common ones:
   `--allow-eval=renderer` or `--allow-eval=main`. Read the [security model](./security-model.md)
   before enabling it.
 - `--tool-profile essential` (the default) starts with the focused launch/attach, window, snapshot,
-  interact, assert, screenshot, console-log, and dialog core surface. `testing` adds broader
+  interact, navigate/reload, assert, screenshot, console-log, and dialog core surface. `minimal`
+  (20 tools) narrows it further for hosts with strict tool or context caps, `testing` adds broader
   test-driving tools, `debug` adds inspector injection and discovery diagnostics, and `full` exposes
   the complete core catalog. This flag does not enable eval or load plugins.
 - `--screenshot-dir <dir>` sets a stable location for captured screenshots.
@@ -458,7 +496,7 @@ With `npx`, server flags follow the `electron-stagewright` bin name:
     "--package",
     "@electron-stagewright/core@0.11.0",
     "--package",
-    "playwright@1.63.0",
+    "playwright@1.66.0",
     "--package",
     "electron@45.7.0",
     "electron-stagewright",
@@ -509,6 +547,42 @@ the client:
 
 No host handy? The [Getting started](./getting-started.md) scripted scenario connects a real MCP
 client over stdio without any host, which is a quick way to confirm the server itself runs.
+
+<!-- stagewright-skill:begin -->
+
+### Agent quick reference: environment doctor
+
+1. **Run the standalone preflight first** (outside MCP stdio, with the exact flags the host uses):
+   - Project-local install: `pnpm exec electron-stagewright doctor --json --app-root "$PWD"`
+   - Pinned `npx` install: run `install-electron` first, then run
+     `npx -y --prefix ~/ --package … -- electron-stagewright doctor --json` with the exact same
+     `--prefix ~/` and `--package` list as the host config (placing `--prefix` and `--package`
+     before `electron-stagewright`). Never append `doctor` to MCP server `args`.
+2. **Inspect live session diagnostics when connected.**
+   - Call `electron_doctor` (available under `--tool-profile debug` or `--tool-profile full`) to
+     read `{ doctor_ok, checks, runtime }` inside a session without launching an app.
+   - Use `electron_status` and `electron_info` to inspect an active session, `electron_discover_running`
+     (in `debug` / `full`) to find running debuggable Electron instances, and `electron_plugins`
+     (when plugins are loaded) to confirm enabled plugin tools and gate status.
+3. **Fix each failed or warned check deterministically:**
+   - `node` failed: upgrade to Node.js 26.13.1 or newer.
+   - `electron` binary missing: run `install-electron` outside the MCP session so download output
+     never corrupts MCP stdout.
+   - `playwright` or `electron` not found under `npx`: pass `--prefix ~/` right after `-y` and keep
+     the `--package` list identical across `install-electron`, `doctor`, and host config.
+   - `npx` fails with `ENOENT` on native Windows or times out on first start: on Windows, wrap
+     `npx.cmd` with `cmd.exe /d /c npx.cmd` (or run `electron-stagewright init --write` for a
+     project-local `node` launch); on cold caches, pre-warm with `install-electron` or raise the
+     client startup timeout.
+   - `display` failed on Linux: forward `DISPLAY`, `WAYLAND_DISPLAY`, and `XAUTHORITY` into the MCP
+     host, or wrap startup with `xvfb-run -a`.
+   - `project_runtime` warned about ABI or native addons: configure `--app-root <project>` so
+     `electron_launch` uses the app-local Electron binary instead of `runtime: "server"`.
+4. **Regenerate host configuration when needed.** Run
+   `electron-stagewright init --client <claude-code|cursor|codex|vscode|claude-desktop> --app-root "$PWD" --write`
+   to verify Electron, re-run `doctor`, and atomically update the client config.
+
+<!-- stagewright-skill:end -->
 
 ## Update to a new release
 

@@ -4,7 +4,7 @@
 // CLI may append a server-configuration check that loads only plugins explicitly
 // selected by the operator, then tears them down without connecting stdio.
 
-import { access, readFile, stat } from 'node:fs/promises'
+import { access, stat } from 'node:fs/promises'
 import { constants } from 'node:fs'
 import { createRequire } from 'node:module'
 import { dirname, join } from 'node:path'
@@ -14,6 +14,12 @@ import {
   NPX_PREFIX_REMEDY,
   inspectDefaultElectron,
 } from './runtime/default-electron.js'
+import {
+  ELECTRON_MIN_FOR_PLAYWRIGHT_166,
+  PLAYWRIGHT_ELECTRON_32_FLOOR,
+  checkPlaywrightElectronCompatibility,
+  readResolvedPlaywrightVersion,
+} from './runtime/playwright-electron-compat.js'
 import {
   inventoryNativeAddons,
   probeElectronRuntime,
@@ -35,6 +41,7 @@ export interface DoctorCheck {
     | 'node'
     | 'playwright'
     | 'electron'
+    | 'electron_env'
     | 'display'
     | 'app_root'
     | 'screenshot_dir'
@@ -117,6 +124,10 @@ export interface DoctorDeps {
 
 // Mirrors engines.node; the manifest drift test keeps them equal.
 export const NODE_FLOOR = '26.13.1'
+// Playwright 1.64.1 fixed missing Electron windows that have not navigated yet at connect time.
+export const PLAYWRIGHT_MIN_RECOMMENDED = '1.64.1'
+// Playwright 1.66.0 strips ELECTRON_RUN_AS_NODE before spawning the Electron child process.
+export const PLAYWRIGHT_RUN_AS_NODE_FIX = PLAYWRIGHT_ELECTRON_32_FLOOR
 
 async function resolvePackage(name: 'playwright' | 'electron'): Promise<void> {
   // Doctor only needs to establish that the optional peer can be resolved. Importing Electron's
@@ -154,17 +165,6 @@ export function projectCopyPeerHint(name: string, projectCopy: string): string {
   return `${name} is available in the current project (${projectCopy}) but is not resolvable by the server. ${NPX_PREFIX_REMEDY}`
 }
 
-async function packageVersion(name: 'playwright' | 'electron'): Promise<string | undefined> {
-  try {
-    const requireFromHere = createRequire(import.meta.url)
-    const packageJsonPath = requireFromHere.resolve(`${name}/package.json`)
-    const manifest = JSON.parse(await readFile(packageJsonPath, 'utf8')) as { version?: unknown }
-    return typeof manifest.version === 'string' ? manifest.version : undefined
-  } catch {
-    return undefined
-  }
-}
-
 async function resolveServerElectron(): Promise<ResolvedProjectElectron | undefined> {
   try {
     const requireFromHere = createRequire(import.meta.url)
@@ -179,7 +179,7 @@ async function resolveServerElectron(): Promise<ResolvedProjectElectron | undefi
 
 async function serverRuntimeDetails(): Promise<ServerRuntimeDetails> {
   const [playwright, installedElectron] = await Promise.all([
-    packageVersion('playwright'),
+    readResolvedPlaywrightVersion(),
     resolveServerElectron(),
   ])
   let electronRuntime: ElectronRuntimeVersions | undefined
@@ -216,6 +216,38 @@ async function inspectDirectory(
   } catch {
     return 'missing'
   }
+}
+
+function parseSemver(
+  version: string,
+): { readonly core: readonly [number, number, number]; readonly prerelease: boolean } | undefined {
+  const match = /^v?(\d+)\.(\d+)\.(\d+)(-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/.exec(
+    version.trim(),
+  )
+  if (match === null) return undefined
+  return {
+    core: [Number(match[1]), Number(match[2]), Number(match[3])],
+    prerelease: match[4] !== undefined,
+  }
+}
+
+/**
+ * Compare a semver string against a stable release floor (`major.minor.patch`).
+ * Returns `undefined` when either version cannot be parsed or when `floor` is a prerelease.
+ */
+export function isVersionAtLeast(actual: string, floor: string): boolean | undefined {
+  const parsedActual = parseSemver(actual)
+  const parsedFloor = parseSemver(floor)
+  if (parsedActual === undefined || parsedFloor === undefined || parsedFloor.prerelease) {
+    return undefined
+  }
+  for (let i = 0; i < 3; i += 1) {
+    const a = parsedActual.core[i] ?? 0
+    const b = parsedFloor.core[i] ?? 0
+    if (a !== b) return a > b
+  }
+  if (parsedActual.prerelease) return false
+  return true
 }
 
 function nodeCheck(nodeVersion: string): DoctorCheck {
@@ -272,6 +304,105 @@ async function packageCheck(
   }
 }
 
+/** Apply the Playwright minimum-version diagnostic on top of a passing resolution check. */
+export function applyPlaywrightVersionCheck(
+  base: DoctorCheck,
+  resolvedVersion: string | undefined,
+): DoctorCheck {
+  if (base.status !== 'pass' || resolvedVersion === undefined) return base
+  if (isVersionAtLeast(resolvedVersion, PLAYWRIGHT_MIN_RECOMMENDED) === false) {
+    return {
+      ...base,
+      status: 'warn',
+      message: `Playwright ${resolvedVersion} is older than ${PLAYWRIGHT_MIN_RECOMMENDED} and may miss Electron startup windows that have not navigated yet.`,
+      hint: `Upgrade to playwright >= ${PLAYWRIGHT_RUN_AS_NODE_FIX} (requires Electron >= ${ELECTRON_MIN_FOR_PLAYWRIGHT_166}) so unnavigated startup windows are tracked and ELECTRON_RUN_AS_NODE is stripped from launched apps.`,
+      details: {
+        ...base.details,
+        version: resolvedVersion,
+        min_recommended: PLAYWRIGHT_MIN_RECOMMENDED,
+      },
+    }
+  }
+  return {
+    ...base,
+    details: {
+      ...base.details,
+      version: resolvedVersion,
+    },
+  }
+}
+
+async function playwrightCheck(
+  resolve: (name: 'playwright' | 'electron') => Promise<void>,
+  projectCopyOf: (name: 'playwright' | 'electron') => string | undefined,
+  resolvedVersion: string | undefined,
+): Promise<DoctorCheck> {
+  const base = await packageCheck('playwright', resolve, projectCopyOf)
+  return applyPlaywrightVersionCheck(base, resolvedVersion)
+}
+
+function readEnvVar(
+  env: NodeJS.ProcessEnv,
+  name: string,
+  platform: NodeJS.Platform,
+): string | undefined {
+  const direct = env[name]
+  if (direct !== undefined) return direct
+  if (platform !== 'win32') return undefined
+  const target = name.toLowerCase()
+  for (const [key, value] of Object.entries(env)) {
+    if (key.toLowerCase() === target && value !== undefined) return value
+  }
+  return undefined
+}
+
+function electronEnvCheck(
+  env: NodeJS.ProcessEnv,
+  platform: NodeJS.Platform,
+  resolvedPlaywright: string | undefined,
+): DoctorCheck {
+  const value = readEnvVar(env, 'ELECTRON_RUN_AS_NODE', platform)
+  if (value !== undefined && value !== '') {
+    const stripComparison =
+      resolvedPlaywright !== undefined
+        ? isVersionAtLeast(resolvedPlaywright, PLAYWRIGHT_RUN_AS_NODE_FIX)
+        : undefined
+    if (stripComparison === true) {
+      return {
+        id: 'electron_env',
+        status: 'warn',
+        message: `ELECTRON_RUN_AS_NODE is set in the server environment. Playwright ${resolvedPlaywright} strips it during electron_launch, but direct Electron spawns or older Playwright copies can still inherit it and launch Electron as plain Node.`,
+        hint: 'Unset ELECTRON_RUN_AS_NODE in the MCP server entry env if direct Electron spawns are affected; do not unset it globally when the MCP host itself runs under Electron (such as VS Code or Cursor).',
+        details: {
+          variable: 'ELECTRON_RUN_AS_NODE',
+          playwright: resolvedPlaywright,
+          playwright_strips_var: true,
+        },
+      }
+    }
+    const message =
+      stripComparison === false
+        ? `ELECTRON_RUN_AS_NODE is set in the server environment; Playwright ${resolvedPlaywright} (< ${PLAYWRIGHT_RUN_AS_NODE_FIX}) inherits it and can launch Electron as plain Node.`
+        : `ELECTRON_RUN_AS_NODE is set in the server environment; Playwright releases older than ${PLAYWRIGHT_RUN_AS_NODE_FIX} inherit it and can launch Electron as plain Node.`
+    return {
+      id: 'electron_env',
+      status: 'warn',
+      message,
+      hint: `Upgrade to playwright >= ${PLAYWRIGHT_RUN_AS_NODE_FIX} (requires Electron >= ${ELECTRON_MIN_FOR_PLAYWRIGHT_166}) or unset ELECTRON_RUN_AS_NODE in the MCP server entry env (do not unset it globally when the MCP host itself runs under Electron).`,
+      details: {
+        variable: 'ELECTRON_RUN_AS_NODE',
+        ...(resolvedPlaywright !== undefined ? { playwright: resolvedPlaywright } : {}),
+        ...(stripComparison === false ? { playwright_strips_var: false } : {}),
+      },
+    }
+  }
+  return {
+    id: 'electron_env',
+    status: 'pass',
+    message: 'ELECTRON_RUN_AS_NODE is not set in the server environment.',
+  }
+}
+
 /** Under --app-root with a project Electron that runs, the server's own copy is only a fallback. */
 function optionalServerElectron(check: DoctorCheck): DoctorCheck {
   if (check.status !== 'fail') return check
@@ -280,6 +411,29 @@ function optionalServerElectron(check: DoctorCheck): DoctorCheck {
     status: 'warn',
     message: `${check.message} Launches use the project Electron under --app-root.`,
     hint: 'Only runtime:"server", or a project Electron whose fuses block Playwright, falls back to the server Electron; add --package electron@<version> if you need that fallback.',
+  }
+}
+
+function checkServerElectronCompatibility(
+  check: DoctorCheck,
+  server: ServerRuntimeDetails,
+): DoctorCheck {
+  if (check.status !== 'pass') return check
+  const incompatibility = checkPlaywrightElectronCompatibility(
+    server.playwright,
+    server.electronRuntime?.electron ?? server.electron,
+  )
+  if (incompatibility === undefined) return check
+  return {
+    id: check.id,
+    status: 'warn',
+    message: incompatibility.message,
+    hint: incompatibility.hint,
+    details: {
+      reason: incompatibility.reason,
+      playwright_version: incompatibility.playwrightVersion,
+      electron_version: incompatibility.electronVersion,
+    },
   }
 }
 
@@ -435,12 +589,29 @@ function projectRuntimeCheck(
     warnings.push(`Native-addon inventory failed: ${project.nativeAddonInventoryError}`)
     hints.push('Correct app-root permissions, then rerun doctor.')
   }
+  const compatWarning = checkPlaywrightElectronCompatibility(
+    server.playwright,
+    project?.target?.electron ?? installed,
+  )
+  if (compatWarning !== undefined) {
+    warnings.push(compatWarning.message)
+    hints.push(compatWarning.hint)
+  }
   if (warnings.length > 0) {
     return {
       id: 'project_runtime',
       status: 'warn',
       message: warnings.join(' '),
       hint: hints.join(' '),
+      ...(compatWarning !== undefined
+        ? {
+            details: {
+              reason: compatWarning.reason,
+              playwright_version: compatWarning.playwrightVersion,
+              electron_version: compatWarning.electronVersion,
+            },
+          }
+        : {}),
     }
   }
   const inventorySuffix =
@@ -551,12 +722,16 @@ export async function runDoctorChecks(
   const env = deps.env ?? process.env
   const serverRuntime = await (deps.serverRuntime ?? serverRuntimeDetails)()
   const projectRuntime = await inspectProjectRuntime(opts.appRoot, serverRuntime, deps)
+  const rawElectronCheck = await packageCheck('electron', resolve, projectCopyOf)
+  const electronCheck =
+    projectRuntime.resolved === true
+      ? optionalServerElectron(rawElectronCheck)
+      : checkServerElectronCompatibility(rawElectronCheck, serverRuntime)
   const checks = [
     nodeCheck(deps.nodeVersion ?? process.version),
-    await packageCheck('playwright', resolve, projectCopyOf),
-    projectRuntime.resolved === true
-      ? optionalServerElectron(await packageCheck('electron', resolve, projectCopyOf))
-      : await packageCheck('electron', resolve, projectCopyOf),
+    await playwrightCheck(resolve, projectCopyOf, serverRuntime.playwright),
+    electronCheck,
+    electronEnvCheck(env, platform, serverRuntime.playwright),
     displayCheck(platform, env),
     await directoryCheck('app_root', opts.appRoot, inspect),
     await directoryCheck('screenshot_dir', opts.screenshotDir, inspect),

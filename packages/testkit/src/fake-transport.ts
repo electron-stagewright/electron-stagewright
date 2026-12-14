@@ -32,6 +32,8 @@ import type {
   NativeMenu,
   NativeNotification,
   NativeTray,
+  NavigateRequest,
+  NavigateResult,
   NetworkCaptureFilter,
   NetworkEvent,
   NetworkEventsOptions,
@@ -479,6 +481,23 @@ export class FakeSession implements TransportSession {
 
   async reload(target: WindowRef, opts?: ReloadOptions): Promise<void> {
     this.reloadCalls.push({ target, ...(opts !== undefined ? { opts } : {}) })
+  }
+
+  /** Recorded navigate calls, for asserting window targeting and action/URL resolution. */
+  readonly navigateCalls: { readonly target: WindowRef; readonly request: NavigateRequest }[] = []
+  /** Configurable outcome returned by {@link FakeSession.navigate}. Defaults to `{ navigated: true }`. */
+  navigateResult:
+    | NavigateResult
+    | ((request: NavigateRequest, target: WindowRef) => NavigateResult | Promise<NavigateResult>) =
+    {
+      navigated: true,
+    }
+
+  async navigate(target: WindowRef, request: NavigateRequest): Promise<NavigateResult> {
+    this.navigateCalls.push({ target, request })
+    return typeof this.navigateResult === 'function'
+      ? await this.navigateResult(request, target)
+      : this.navigateResult
   }
 
   /** Native window the fake resizes: outer size, frame around the content, and limits. */

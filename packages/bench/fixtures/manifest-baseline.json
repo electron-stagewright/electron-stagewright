@@ -1,139 +1,166 @@
 {
   "schemaVersion": 1,
-  "reason": "Document --app-root entry auto-detection in electron_launch",
+  "reason": "Add electron_navigate, minimal tool profile, priority-tiered tools/list ordering, strict input schemas, launch waitForSelector/waitForUrl, status config introspection, and plugin-production security-posture fuse check and production_expect_secure_webpreferences tool",
   "variants": {
     "core-safe": {
-      "toolCount": 50,
-      "characters": 71227,
-      "utf8Bytes": 71261,
-      "bpe": 16592,
+      "toolCount": 51,
+      "characters": 75190,
+      "utf8Bytes": 75224,
+      "bpe": 17364,
       "toolNames": [
+        "electron_launch",
         "electron_attach",
-        "electron_check",
-        "electron_click",
-        "electron_console_logs",
+        "electron_stop",
         "electron_detach",
+        "electron_status",
+        "electron_windows_list",
+        "electron_switch_window",
+        "electron_snapshot",
+        "electron_find",
+        "electron_click",
+        "electron_type",
+        "electron_key",
+        "electron_scroll",
+        "electron_navigate",
+        "electron_reload",
+        "electron_wait_for_selector",
+        "electron_wait_for_state",
+        "electron_screenshot",
+        "electron_console_logs",
         "electron_dialog_handler",
+        "electron_select_option",
+        "electron_check",
+        "electron_expect_text",
+        "electron_expect_state",
+        "electron_expect_value",
+        "electron_expect_url",
+        "electron_expect_count",
+        "electron_get_text",
+        "electron_get_value",
+        "electron_get_state",
+        "electron_exists",
+        "electron_info",
         "electron_discover_running",
         "electron_doctor",
         "electron_drag",
         "electron_drop_file",
         "electron_elements_list",
-        "electron_exists",
-        "electron_expect_count",
-        "electron_expect_state",
-        "electron_expect_text",
-        "electron_expect_url",
-        "electron_expect_value",
-        "electron_find",
         "electron_focused_element",
         "electron_get_attribute",
         "electron_get_bbox",
         "electron_get_computed_style",
-        "electron_get_state",
-        "electron_get_text",
-        "electron_get_value",
         "electron_hover",
-        "electron_info",
         "electron_inject",
-        "electron_key",
         "electron_keyboard_type",
-        "electron_launch",
-        "electron_reload",
-        "electron_screenshot",
-        "electron_scroll",
-        "electron_select_option",
         "electron_set_files",
         "electron_set_window_size",
-        "electron_snapshot",
-        "electron_status",
-        "electron_stop",
         "electron_surfaces_list",
         "electron_switch_surface",
-        "electron_switch_window",
-        "electron_type",
         "electron_type_into_editor",
         "electron_wait",
-        "electron_wait_for_event",
-        "electron_wait_for_selector",
-        "electron_wait_for_state",
-        "electron_windows_list"
+        "electron_wait_for_event"
       ],
       "topTools": [
         {
           "name": "electron_screenshot",
-          "characters": 4763,
-          "utf8Bytes": 4763,
-          "bpe": 1131
+          "characters": 4810,
+          "utf8Bytes": 4810,
+          "bpe": 1139
         },
         {
           "name": "electron_launch",
-          "characters": 3636,
-          "utf8Bytes": 3636,
-          "bpe": 784
+          "characters": 4069,
+          "utf8Bytes": 4069,
+          "bpe": 884
         },
         {
           "name": "electron_snapshot",
-          "characters": 2675,
-          "utf8Bytes": 2675,
-          "bpe": 602
+          "characters": 2830,
+          "utf8Bytes": 2830,
+          "bpe": 634
         },
         {
           "name": "electron_dialog_handler",
-          "characters": 2196,
-          "utf8Bytes": 2196,
-          "bpe": 514
+          "characters": 2225,
+          "utf8Bytes": 2225,
+          "bpe": 518
         },
         {
           "name": "electron_expect_text",
-          "characters": 2168,
-          "utf8Bytes": 2168,
-          "bpe": 508
+          "characters": 2197,
+          "utf8Bytes": 2197,
+          "bpe": 512
         },
         {
           "name": "electron_key",
-          "characters": 1993,
-          "utf8Bytes": 1993,
-          "bpe": 489
+          "characters": 2022,
+          "utf8Bytes": 2022,
+          "bpe": 493
         },
         {
           "name": "electron_expect_value",
-          "characters": 1926,
-          "utf8Bytes": 1926,
-          "bpe": 450
+          "characters": 1955,
+          "utf8Bytes": 1955,
+          "bpe": 454
         },
         {
           "name": "electron_drop_file",
-          "characters": 1911,
-          "utf8Bytes": 1913,
-          "bpe": 444
+          "characters": 1940,
+          "utf8Bytes": 1942,
+          "bpe": 448
         },
         {
           "name": "electron_expect_count",
-          "characters": 1912,
-          "utf8Bytes": 1912,
-          "bpe": 438
+          "characters": 1941,
+          "utf8Bytes": 1941,
+          "bpe": 442
         },
         {
-          "name": "electron_keyboard_type",
-          "characters": 1766,
-          "utf8Bytes": 1766,
-          "bpe": 418
+          "name": "electron_navigate",
+          "characters": 1883,
+          "utf8Bytes": 1883,
+          "bpe": 423
         }
       ]
     },
     "core-eval": {
-      "toolCount": 52,
-      "characters": 74184,
-      "utf8Bytes": 74218,
-      "bpe": 17285,
+      "toolCount": 53,
+      "characters": 78205,
+      "utf8Bytes": 78239,
+      "bpe": 18065,
       "toolNames": [
+        "electron_launch",
         "electron_attach",
-        "electron_check",
-        "electron_click",
-        "electron_console_logs",
+        "electron_stop",
         "electron_detach",
+        "electron_status",
+        "electron_windows_list",
+        "electron_switch_window",
+        "electron_snapshot",
+        "electron_find",
+        "electron_click",
+        "electron_type",
+        "electron_key",
+        "electron_scroll",
+        "electron_navigate",
+        "electron_reload",
+        "electron_wait_for_selector",
+        "electron_wait_for_state",
+        "electron_screenshot",
+        "electron_console_logs",
         "electron_dialog_handler",
+        "electron_select_option",
+        "electron_check",
+        "electron_expect_text",
+        "electron_expect_state",
+        "electron_expect_value",
+        "electron_expect_url",
+        "electron_expect_count",
+        "electron_get_text",
+        "electron_get_value",
+        "electron_get_state",
+        "electron_exists",
+        "electron_info",
         "electron_discover_running",
         "electron_doctor",
         "electron_drag",
@@ -141,912 +168,1103 @@
         "electron_elements_list",
         "electron_eval_main",
         "electron_eval_renderer",
-        "electron_exists",
-        "electron_expect_count",
-        "electron_expect_state",
-        "electron_expect_text",
-        "electron_expect_url",
-        "electron_expect_value",
-        "electron_find",
         "electron_focused_element",
         "electron_get_attribute",
         "electron_get_bbox",
         "electron_get_computed_style",
-        "electron_get_state",
-        "electron_get_text",
-        "electron_get_value",
         "electron_hover",
-        "electron_info",
         "electron_inject",
-        "electron_key",
         "electron_keyboard_type",
-        "electron_launch",
-        "electron_reload",
-        "electron_screenshot",
-        "electron_scroll",
-        "electron_select_option",
         "electron_set_files",
         "electron_set_window_size",
-        "electron_snapshot",
-        "electron_status",
-        "electron_stop",
         "electron_surfaces_list",
         "electron_switch_surface",
-        "electron_switch_window",
-        "electron_type",
         "electron_type_into_editor",
         "electron_wait",
-        "electron_wait_for_event",
-        "electron_wait_for_selector",
-        "electron_wait_for_state",
-        "electron_windows_list"
+        "electron_wait_for_event"
       ],
       "topTools": [
         {
           "name": "electron_screenshot",
-          "characters": 4763,
-          "utf8Bytes": 4763,
-          "bpe": 1131
+          "characters": 4810,
+          "utf8Bytes": 4810,
+          "bpe": 1139
         },
         {
           "name": "electron_launch",
-          "characters": 3636,
-          "utf8Bytes": 3636,
-          "bpe": 784
+          "characters": 4069,
+          "utf8Bytes": 4069,
+          "bpe": 884
         },
         {
           "name": "electron_snapshot",
-          "characters": 2675,
-          "utf8Bytes": 2675,
-          "bpe": 602
+          "characters": 2830,
+          "utf8Bytes": 2830,
+          "bpe": 634
         },
         {
           "name": "electron_dialog_handler",
-          "characters": 2196,
-          "utf8Bytes": 2196,
-          "bpe": 514
+          "characters": 2225,
+          "utf8Bytes": 2225,
+          "bpe": 518
         },
         {
           "name": "electron_expect_text",
-          "characters": 2168,
-          "utf8Bytes": 2168,
-          "bpe": 508
+          "characters": 2197,
+          "utf8Bytes": 2197,
+          "bpe": 512
         },
         {
           "name": "electron_key",
-          "characters": 1993,
-          "utf8Bytes": 1993,
-          "bpe": 489
+          "characters": 2022,
+          "utf8Bytes": 2022,
+          "bpe": 493
         },
         {
           "name": "electron_expect_value",
-          "characters": 1926,
-          "utf8Bytes": 1926,
-          "bpe": 450
+          "characters": 1955,
+          "utf8Bytes": 1955,
+          "bpe": 454
         },
         {
           "name": "electron_drop_file",
-          "characters": 1911,
-          "utf8Bytes": 1913,
-          "bpe": 444
+          "characters": 1940,
+          "utf8Bytes": 1942,
+          "bpe": 448
         },
         {
           "name": "electron_expect_count",
-          "characters": 1912,
-          "utf8Bytes": 1912,
-          "bpe": 438
+          "characters": 1941,
+          "utf8Bytes": 1941,
+          "bpe": 442
         },
         {
-          "name": "electron_keyboard_type",
-          "characters": 1766,
-          "utf8Bytes": 1766,
-          "bpe": 418
+          "name": "electron_navigate",
+          "characters": 1883,
+          "utf8Bytes": 1883,
+          "bpe": 423
+        }
+      ]
+    },
+    "minimal-safe": {
+      "toolCount": 20,
+      "characters": 34950,
+      "utf8Bytes": 34956,
+      "bpe": 8050,
+      "toolNames": [
+        "electron_launch",
+        "electron_attach",
+        "electron_stop",
+        "electron_detach",
+        "electron_status",
+        "electron_windows_list",
+        "electron_switch_window",
+        "electron_snapshot",
+        "electron_find",
+        "electron_click",
+        "electron_type",
+        "electron_key",
+        "electron_scroll",
+        "electron_navigate",
+        "electron_reload",
+        "electron_wait_for_selector",
+        "electron_wait_for_state",
+        "electron_screenshot",
+        "electron_console_logs",
+        "electron_dialog_handler"
+      ],
+      "topTools": [
+        {
+          "name": "electron_screenshot",
+          "characters": 4810,
+          "utf8Bytes": 4810,
+          "bpe": 1139
+        },
+        {
+          "name": "electron_launch",
+          "characters": 4069,
+          "utf8Bytes": 4069,
+          "bpe": 884
+        },
+        {
+          "name": "electron_snapshot",
+          "characters": 2830,
+          "utf8Bytes": 2830,
+          "bpe": 634
+        },
+        {
+          "name": "electron_dialog_handler",
+          "characters": 2225,
+          "utf8Bytes": 2225,
+          "bpe": 518
+        },
+        {
+          "name": "electron_key",
+          "characters": 2022,
+          "utf8Bytes": 2022,
+          "bpe": 493
+        },
+        {
+          "name": "electron_navigate",
+          "characters": 1883,
+          "utf8Bytes": 1883,
+          "bpe": 423
+        },
+        {
+          "name": "electron_wait_for_state",
+          "characters": 1763,
+          "utf8Bytes": 1763,
+          "bpe": 412
+        },
+        {
+          "name": "electron_click",
+          "characters": 1705,
+          "utf8Bytes": 1707,
+          "bpe": 403
+        },
+        {
+          "name": "electron_type",
+          "characters": 1446,
+          "utf8Bytes": 1446,
+          "bpe": 344
+        },
+        {
+          "name": "electron_find",
+          "characters": 1539,
+          "utf8Bytes": 1539,
+          "bpe": 336
+        }
+      ]
+    },
+    "minimal-eval": {
+      "toolCount": 22,
+      "characters": 37965,
+      "utf8Bytes": 37971,
+      "bpe": 8751,
+      "toolNames": [
+        "electron_launch",
+        "electron_attach",
+        "electron_stop",
+        "electron_detach",
+        "electron_status",
+        "electron_windows_list",
+        "electron_switch_window",
+        "electron_snapshot",
+        "electron_find",
+        "electron_click",
+        "electron_type",
+        "electron_key",
+        "electron_scroll",
+        "electron_navigate",
+        "electron_reload",
+        "electron_wait_for_selector",
+        "electron_wait_for_state",
+        "electron_screenshot",
+        "electron_console_logs",
+        "electron_dialog_handler",
+        "electron_eval_main",
+        "electron_eval_renderer"
+      ],
+      "topTools": [
+        {
+          "name": "electron_screenshot",
+          "characters": 4810,
+          "utf8Bytes": 4810,
+          "bpe": 1139
+        },
+        {
+          "name": "electron_launch",
+          "characters": 4069,
+          "utf8Bytes": 4069,
+          "bpe": 884
+        },
+        {
+          "name": "electron_snapshot",
+          "characters": 2830,
+          "utf8Bytes": 2830,
+          "bpe": 634
+        },
+        {
+          "name": "electron_dialog_handler",
+          "characters": 2225,
+          "utf8Bytes": 2225,
+          "bpe": 518
+        },
+        {
+          "name": "electron_key",
+          "characters": 2022,
+          "utf8Bytes": 2022,
+          "bpe": 493
+        },
+        {
+          "name": "electron_navigate",
+          "characters": 1883,
+          "utf8Bytes": 1883,
+          "bpe": 423
+        },
+        {
+          "name": "electron_wait_for_state",
+          "characters": 1763,
+          "utf8Bytes": 1763,
+          "bpe": 412
+        },
+        {
+          "name": "electron_click",
+          "characters": 1705,
+          "utf8Bytes": 1707,
+          "bpe": 403
+        },
+        {
+          "name": "electron_eval_main",
+          "characters": 1567,
+          "utf8Bytes": 1567,
+          "bpe": 369
+        },
+        {
+          "name": "electron_type",
+          "characters": 1446,
+          "utf8Bytes": 1446,
+          "bpe": 344
         }
       ]
     },
     "essential-safe": {
-      "toolCount": 30,
-      "characters": 47030,
-      "utf8Bytes": 47050,
-      "bpe": 10939,
+      "toolCount": 32,
+      "characters": 51874,
+      "utf8Bytes": 51894,
+      "bpe": 11962,
       "toolNames": [
-        "electron_attach",
-        "electron_check",
-        "electron_click",
-        "electron_console_logs",
-        "electron_detach",
-        "electron_dialog_handler",
-        "electron_exists",
-        "electron_expect_count",
-        "electron_expect_state",
-        "electron_expect_text",
-        "electron_expect_url",
-        "electron_expect_value",
-        "electron_find",
-        "electron_get_state",
-        "electron_get_text",
-        "electron_get_value",
-        "electron_info",
-        "electron_key",
         "electron_launch",
-        "electron_screenshot",
-        "electron_scroll",
-        "electron_select_option",
-        "electron_snapshot",
-        "electron_status",
+        "electron_attach",
         "electron_stop",
+        "electron_detach",
+        "electron_status",
+        "electron_windows_list",
         "electron_switch_window",
+        "electron_snapshot",
+        "electron_find",
+        "electron_click",
         "electron_type",
+        "electron_key",
+        "electron_scroll",
+        "electron_navigate",
+        "electron_reload",
         "electron_wait_for_selector",
         "electron_wait_for_state",
-        "electron_windows_list"
+        "electron_screenshot",
+        "electron_console_logs",
+        "electron_dialog_handler",
+        "electron_select_option",
+        "electron_check",
+        "electron_expect_text",
+        "electron_expect_state",
+        "electron_expect_value",
+        "electron_expect_url",
+        "electron_expect_count",
+        "electron_get_text",
+        "electron_get_value",
+        "electron_get_state",
+        "electron_exists",
+        "electron_info"
       ],
       "topTools": [
         {
           "name": "electron_screenshot",
-          "characters": 4763,
-          "utf8Bytes": 4763,
-          "bpe": 1131
+          "characters": 4810,
+          "utf8Bytes": 4810,
+          "bpe": 1139
         },
         {
           "name": "electron_launch",
-          "characters": 3636,
-          "utf8Bytes": 3636,
-          "bpe": 784
+          "characters": 4069,
+          "utf8Bytes": 4069,
+          "bpe": 884
         },
         {
           "name": "electron_snapshot",
-          "characters": 2675,
-          "utf8Bytes": 2675,
-          "bpe": 602
+          "characters": 2830,
+          "utf8Bytes": 2830,
+          "bpe": 634
         },
         {
           "name": "electron_dialog_handler",
-          "characters": 2196,
-          "utf8Bytes": 2196,
-          "bpe": 514
+          "characters": 2225,
+          "utf8Bytes": 2225,
+          "bpe": 518
         },
         {
           "name": "electron_expect_text",
-          "characters": 2168,
-          "utf8Bytes": 2168,
-          "bpe": 508
+          "characters": 2197,
+          "utf8Bytes": 2197,
+          "bpe": 512
         },
         {
           "name": "electron_key",
-          "characters": 1993,
-          "utf8Bytes": 1993,
-          "bpe": 489
+          "characters": 2022,
+          "utf8Bytes": 2022,
+          "bpe": 493
         },
         {
           "name": "electron_expect_value",
-          "characters": 1926,
-          "utf8Bytes": 1926,
-          "bpe": 450
+          "characters": 1955,
+          "utf8Bytes": 1955,
+          "bpe": 454
         },
         {
           "name": "electron_expect_count",
-          "characters": 1912,
-          "utf8Bytes": 1912,
-          "bpe": 438
+          "characters": 1941,
+          "utf8Bytes": 1941,
+          "bpe": 442
+        },
+        {
+          "name": "electron_navigate",
+          "characters": 1883,
+          "utf8Bytes": 1883,
+          "bpe": 423
         },
         {
           "name": "electron_expect_state",
-          "characters": 1740,
-          "utf8Bytes": 1740,
-          "bpe": 410
-        },
-        {
-          "name": "electron_wait_for_state",
-          "characters": 1734,
-          "utf8Bytes": 1734,
-          "bpe": 408
+          "characters": 1769,
+          "utf8Bytes": 1769,
+          "bpe": 414
         }
       ]
     },
     "essential-eval": {
-      "toolCount": 32,
-      "characters": 49987,
-      "utf8Bytes": 50007,
-      "bpe": 11632,
+      "toolCount": 34,
+      "characters": 54889,
+      "utf8Bytes": 54909,
+      "bpe": 12663,
       "toolNames": [
-        "electron_attach",
-        "electron_check",
-        "electron_click",
-        "electron_console_logs",
-        "electron_detach",
-        "electron_dialog_handler",
-        "electron_eval_main",
-        "electron_eval_renderer",
-        "electron_exists",
-        "electron_expect_count",
-        "electron_expect_state",
-        "electron_expect_text",
-        "electron_expect_url",
-        "electron_expect_value",
-        "electron_find",
-        "electron_get_state",
-        "electron_get_text",
-        "electron_get_value",
-        "electron_info",
-        "electron_key",
         "electron_launch",
-        "electron_screenshot",
-        "electron_scroll",
-        "electron_select_option",
-        "electron_snapshot",
-        "electron_status",
+        "electron_attach",
         "electron_stop",
+        "electron_detach",
+        "electron_status",
+        "electron_windows_list",
         "electron_switch_window",
+        "electron_snapshot",
+        "electron_find",
+        "electron_click",
         "electron_type",
+        "electron_key",
+        "electron_scroll",
+        "electron_navigate",
+        "electron_reload",
         "electron_wait_for_selector",
         "electron_wait_for_state",
-        "electron_windows_list"
+        "electron_screenshot",
+        "electron_console_logs",
+        "electron_dialog_handler",
+        "electron_select_option",
+        "electron_check",
+        "electron_expect_text",
+        "electron_expect_state",
+        "electron_expect_value",
+        "electron_expect_url",
+        "electron_expect_count",
+        "electron_get_text",
+        "electron_get_value",
+        "electron_get_state",
+        "electron_exists",
+        "electron_info",
+        "electron_eval_main",
+        "electron_eval_renderer"
       ],
       "topTools": [
         {
           "name": "electron_screenshot",
-          "characters": 4763,
-          "utf8Bytes": 4763,
-          "bpe": 1131
+          "characters": 4810,
+          "utf8Bytes": 4810,
+          "bpe": 1139
         },
         {
           "name": "electron_launch",
-          "characters": 3636,
-          "utf8Bytes": 3636,
-          "bpe": 784
+          "characters": 4069,
+          "utf8Bytes": 4069,
+          "bpe": 884
         },
         {
           "name": "electron_snapshot",
-          "characters": 2675,
-          "utf8Bytes": 2675,
-          "bpe": 602
+          "characters": 2830,
+          "utf8Bytes": 2830,
+          "bpe": 634
         },
         {
           "name": "electron_dialog_handler",
-          "characters": 2196,
-          "utf8Bytes": 2196,
-          "bpe": 514
+          "characters": 2225,
+          "utf8Bytes": 2225,
+          "bpe": 518
         },
         {
           "name": "electron_expect_text",
-          "characters": 2168,
-          "utf8Bytes": 2168,
-          "bpe": 508
+          "characters": 2197,
+          "utf8Bytes": 2197,
+          "bpe": 512
         },
         {
           "name": "electron_key",
-          "characters": 1993,
-          "utf8Bytes": 1993,
-          "bpe": 489
+          "characters": 2022,
+          "utf8Bytes": 2022,
+          "bpe": 493
         },
         {
           "name": "electron_expect_value",
-          "characters": 1926,
-          "utf8Bytes": 1926,
-          "bpe": 450
+          "characters": 1955,
+          "utf8Bytes": 1955,
+          "bpe": 454
         },
         {
           "name": "electron_expect_count",
-          "characters": 1912,
-          "utf8Bytes": 1912,
-          "bpe": 438
+          "characters": 1941,
+          "utf8Bytes": 1941,
+          "bpe": 442
+        },
+        {
+          "name": "electron_navigate",
+          "characters": 1883,
+          "utf8Bytes": 1883,
+          "bpe": 423
         },
         {
           "name": "electron_expect_state",
-          "characters": 1740,
-          "utf8Bytes": 1740,
-          "bpe": 410
-        },
-        {
-          "name": "electron_wait_for_state",
-          "characters": 1734,
-          "utf8Bytes": 1734,
-          "bpe": 408
+          "characters": 1769,
+          "utf8Bytes": 1769,
+          "bpe": 414
         }
       ]
     },
     "testing-safe": {
-      "toolCount": 47,
-      "characters": 68449,
-      "utf8Bytes": 68481,
-      "bpe": 15941,
+      "toolCount": 48,
+      "characters": 72325,
+      "utf8Bytes": 72357,
+      "bpe": 16701,
       "toolNames": [
+        "electron_launch",
         "electron_attach",
-        "electron_check",
-        "electron_click",
-        "electron_console_logs",
+        "electron_stop",
         "electron_detach",
+        "electron_status",
+        "electron_windows_list",
+        "electron_switch_window",
+        "electron_snapshot",
+        "electron_find",
+        "electron_click",
+        "electron_type",
+        "electron_key",
+        "electron_scroll",
+        "electron_navigate",
+        "electron_reload",
+        "electron_wait_for_selector",
+        "electron_wait_for_state",
+        "electron_screenshot",
+        "electron_console_logs",
         "electron_dialog_handler",
+        "electron_select_option",
+        "electron_check",
+        "electron_expect_text",
+        "electron_expect_state",
+        "electron_expect_value",
+        "electron_expect_url",
+        "electron_expect_count",
+        "electron_get_text",
+        "electron_get_value",
+        "electron_get_state",
+        "electron_exists",
+        "electron_info",
         "electron_drag",
         "electron_drop_file",
         "electron_elements_list",
-        "electron_exists",
-        "electron_expect_count",
-        "electron_expect_state",
-        "electron_expect_text",
-        "electron_expect_url",
-        "electron_expect_value",
-        "electron_find",
         "electron_focused_element",
         "electron_get_attribute",
         "electron_get_bbox",
         "electron_get_computed_style",
-        "electron_get_state",
-        "electron_get_text",
-        "electron_get_value",
         "electron_hover",
-        "electron_info",
-        "electron_key",
         "electron_keyboard_type",
-        "electron_launch",
-        "electron_reload",
-        "electron_screenshot",
-        "electron_scroll",
-        "electron_select_option",
         "electron_set_files",
         "electron_set_window_size",
-        "electron_snapshot",
-        "electron_status",
-        "electron_stop",
         "electron_surfaces_list",
         "electron_switch_surface",
-        "electron_switch_window",
-        "electron_type",
         "electron_type_into_editor",
         "electron_wait",
-        "electron_wait_for_event",
-        "electron_wait_for_selector",
-        "electron_wait_for_state",
-        "electron_windows_list"
+        "electron_wait_for_event"
       ],
       "topTools": [
         {
           "name": "electron_screenshot",
-          "characters": 4763,
-          "utf8Bytes": 4763,
-          "bpe": 1131
+          "characters": 4810,
+          "utf8Bytes": 4810,
+          "bpe": 1139
         },
         {
           "name": "electron_launch",
-          "characters": 3636,
-          "utf8Bytes": 3636,
-          "bpe": 784
+          "characters": 4069,
+          "utf8Bytes": 4069,
+          "bpe": 884
         },
         {
           "name": "electron_snapshot",
-          "characters": 2675,
-          "utf8Bytes": 2675,
-          "bpe": 602
+          "characters": 2830,
+          "utf8Bytes": 2830,
+          "bpe": 634
         },
         {
           "name": "electron_dialog_handler",
-          "characters": 2196,
-          "utf8Bytes": 2196,
-          "bpe": 514
+          "characters": 2225,
+          "utf8Bytes": 2225,
+          "bpe": 518
         },
         {
           "name": "electron_expect_text",
-          "characters": 2168,
-          "utf8Bytes": 2168,
-          "bpe": 508
+          "characters": 2197,
+          "utf8Bytes": 2197,
+          "bpe": 512
         },
         {
           "name": "electron_key",
-          "characters": 1993,
-          "utf8Bytes": 1993,
-          "bpe": 489
+          "characters": 2022,
+          "utf8Bytes": 2022,
+          "bpe": 493
         },
         {
           "name": "electron_expect_value",
-          "characters": 1926,
-          "utf8Bytes": 1926,
-          "bpe": 450
+          "characters": 1955,
+          "utf8Bytes": 1955,
+          "bpe": 454
         },
         {
           "name": "electron_drop_file",
-          "characters": 1911,
-          "utf8Bytes": 1913,
-          "bpe": 444
+          "characters": 1940,
+          "utf8Bytes": 1942,
+          "bpe": 448
         },
         {
           "name": "electron_expect_count",
-          "characters": 1912,
-          "utf8Bytes": 1912,
-          "bpe": 438
+          "characters": 1941,
+          "utf8Bytes": 1941,
+          "bpe": 442
         },
         {
-          "name": "electron_keyboard_type",
-          "characters": 1766,
-          "utf8Bytes": 1766,
-          "bpe": 418
+          "name": "electron_navigate",
+          "characters": 1883,
+          "utf8Bytes": 1883,
+          "bpe": 423
         }
       ]
     },
     "testing-eval": {
-      "toolCount": 49,
-      "characters": 71406,
-      "utf8Bytes": 71438,
-      "bpe": 16634,
+      "toolCount": 50,
+      "characters": 75340,
+      "utf8Bytes": 75372,
+      "bpe": 17402,
       "toolNames": [
+        "electron_launch",
         "electron_attach",
-        "electron_check",
-        "electron_click",
-        "electron_console_logs",
+        "electron_stop",
         "electron_detach",
+        "electron_status",
+        "electron_windows_list",
+        "electron_switch_window",
+        "electron_snapshot",
+        "electron_find",
+        "electron_click",
+        "electron_type",
+        "electron_key",
+        "electron_scroll",
+        "electron_navigate",
+        "electron_reload",
+        "electron_wait_for_selector",
+        "electron_wait_for_state",
+        "electron_screenshot",
+        "electron_console_logs",
         "electron_dialog_handler",
+        "electron_select_option",
+        "electron_check",
+        "electron_expect_text",
+        "electron_expect_state",
+        "electron_expect_value",
+        "electron_expect_url",
+        "electron_expect_count",
+        "electron_get_text",
+        "electron_get_value",
+        "electron_get_state",
+        "electron_exists",
+        "electron_info",
         "electron_drag",
         "electron_drop_file",
         "electron_elements_list",
         "electron_eval_main",
         "electron_eval_renderer",
-        "electron_exists",
-        "electron_expect_count",
-        "electron_expect_state",
-        "electron_expect_text",
-        "electron_expect_url",
-        "electron_expect_value",
-        "electron_find",
         "electron_focused_element",
         "electron_get_attribute",
         "electron_get_bbox",
         "electron_get_computed_style",
-        "electron_get_state",
-        "electron_get_text",
-        "electron_get_value",
         "electron_hover",
-        "electron_info",
-        "electron_key",
         "electron_keyboard_type",
-        "electron_launch",
-        "electron_reload",
-        "electron_screenshot",
-        "electron_scroll",
-        "electron_select_option",
         "electron_set_files",
         "electron_set_window_size",
-        "electron_snapshot",
-        "electron_status",
-        "electron_stop",
         "electron_surfaces_list",
         "electron_switch_surface",
-        "electron_switch_window",
-        "electron_type",
         "electron_type_into_editor",
         "electron_wait",
-        "electron_wait_for_event",
-        "electron_wait_for_selector",
-        "electron_wait_for_state",
-        "electron_windows_list"
+        "electron_wait_for_event"
       ],
       "topTools": [
         {
           "name": "electron_screenshot",
-          "characters": 4763,
-          "utf8Bytes": 4763,
-          "bpe": 1131
+          "characters": 4810,
+          "utf8Bytes": 4810,
+          "bpe": 1139
         },
         {
           "name": "electron_launch",
-          "characters": 3636,
-          "utf8Bytes": 3636,
-          "bpe": 784
+          "characters": 4069,
+          "utf8Bytes": 4069,
+          "bpe": 884
         },
         {
           "name": "electron_snapshot",
-          "characters": 2675,
-          "utf8Bytes": 2675,
-          "bpe": 602
+          "characters": 2830,
+          "utf8Bytes": 2830,
+          "bpe": 634
         },
         {
           "name": "electron_dialog_handler",
-          "characters": 2196,
-          "utf8Bytes": 2196,
-          "bpe": 514
+          "characters": 2225,
+          "utf8Bytes": 2225,
+          "bpe": 518
         },
         {
           "name": "electron_expect_text",
-          "characters": 2168,
-          "utf8Bytes": 2168,
-          "bpe": 508
+          "characters": 2197,
+          "utf8Bytes": 2197,
+          "bpe": 512
         },
         {
           "name": "electron_key",
-          "characters": 1993,
-          "utf8Bytes": 1993,
-          "bpe": 489
+          "characters": 2022,
+          "utf8Bytes": 2022,
+          "bpe": 493
         },
         {
           "name": "electron_expect_value",
-          "characters": 1926,
-          "utf8Bytes": 1926,
-          "bpe": 450
+          "characters": 1955,
+          "utf8Bytes": 1955,
+          "bpe": 454
         },
         {
           "name": "electron_drop_file",
-          "characters": 1911,
-          "utf8Bytes": 1913,
-          "bpe": 444
+          "characters": 1940,
+          "utf8Bytes": 1942,
+          "bpe": 448
         },
         {
           "name": "electron_expect_count",
-          "characters": 1912,
-          "utf8Bytes": 1912,
-          "bpe": 438
+          "characters": 1941,
+          "utf8Bytes": 1941,
+          "bpe": 442
         },
         {
-          "name": "electron_keyboard_type",
-          "characters": 1766,
-          "utf8Bytes": 1766,
-          "bpe": 418
+          "name": "electron_navigate",
+          "characters": 1883,
+          "utf8Bytes": 1883,
+          "bpe": 423
         }
       ]
     },
     "debug-safe": {
-      "toolCount": 44,
-      "characters": 61800,
-      "utf8Bytes": 61832,
-      "bpe": 14363,
+      "toolCount": 45,
+      "characters": 65589,
+      "utf8Bytes": 65621,
+      "bpe": 15111,
       "toolNames": [
+        "electron_launch",
         "electron_attach",
-        "electron_check",
-        "electron_click",
-        "electron_console_logs",
+        "electron_stop",
         "electron_detach",
+        "electron_status",
+        "electron_windows_list",
+        "electron_switch_window",
+        "electron_snapshot",
+        "electron_find",
+        "electron_click",
+        "electron_type",
+        "electron_key",
+        "electron_scroll",
+        "electron_navigate",
+        "electron_reload",
+        "electron_wait_for_selector",
+        "electron_wait_for_state",
+        "electron_screenshot",
+        "electron_console_logs",
         "electron_dialog_handler",
+        "electron_select_option",
+        "electron_check",
+        "electron_expect_text",
+        "electron_expect_state",
+        "electron_expect_value",
+        "electron_expect_url",
+        "electron_expect_count",
+        "electron_get_text",
+        "electron_get_value",
+        "electron_get_state",
+        "electron_exists",
+        "electron_info",
         "electron_discover_running",
         "electron_doctor",
         "electron_elements_list",
-        "electron_exists",
-        "electron_expect_count",
-        "electron_expect_state",
-        "electron_expect_text",
-        "electron_expect_url",
-        "electron_expect_value",
-        "electron_find",
         "electron_focused_element",
         "electron_get_attribute",
         "electron_get_bbox",
         "electron_get_computed_style",
-        "electron_get_state",
-        "electron_get_text",
-        "electron_get_value",
-        "electron_info",
         "electron_inject",
-        "electron_key",
-        "electron_launch",
-        "electron_reload",
-        "electron_screenshot",
-        "electron_scroll",
-        "electron_select_option",
         "electron_set_window_size",
-        "electron_snapshot",
-        "electron_status",
-        "electron_stop",
         "electron_surfaces_list",
         "electron_switch_surface",
-        "electron_switch_window",
-        "electron_type",
         "electron_wait",
-        "electron_wait_for_event",
-        "electron_wait_for_selector",
-        "electron_wait_for_state",
-        "electron_windows_list"
+        "electron_wait_for_event"
       ],
       "topTools": [
         {
           "name": "electron_screenshot",
-          "characters": 4763,
-          "utf8Bytes": 4763,
-          "bpe": 1131
+          "characters": 4810,
+          "utf8Bytes": 4810,
+          "bpe": 1139
         },
         {
           "name": "electron_launch",
-          "characters": 3636,
-          "utf8Bytes": 3636,
-          "bpe": 784
+          "characters": 4069,
+          "utf8Bytes": 4069,
+          "bpe": 884
         },
         {
           "name": "electron_snapshot",
-          "characters": 2675,
-          "utf8Bytes": 2675,
-          "bpe": 602
+          "characters": 2830,
+          "utf8Bytes": 2830,
+          "bpe": 634
         },
         {
           "name": "electron_dialog_handler",
-          "characters": 2196,
-          "utf8Bytes": 2196,
-          "bpe": 514
+          "characters": 2225,
+          "utf8Bytes": 2225,
+          "bpe": 518
         },
         {
           "name": "electron_expect_text",
-          "characters": 2168,
-          "utf8Bytes": 2168,
-          "bpe": 508
+          "characters": 2197,
+          "utf8Bytes": 2197,
+          "bpe": 512
         },
         {
           "name": "electron_key",
-          "characters": 1993,
-          "utf8Bytes": 1993,
-          "bpe": 489
+          "characters": 2022,
+          "utf8Bytes": 2022,
+          "bpe": 493
         },
         {
           "name": "electron_expect_value",
-          "characters": 1926,
-          "utf8Bytes": 1926,
-          "bpe": 450
+          "characters": 1955,
+          "utf8Bytes": 1955,
+          "bpe": 454
         },
         {
           "name": "electron_expect_count",
-          "characters": 1912,
-          "utf8Bytes": 1912,
-          "bpe": 438
+          "characters": 1941,
+          "utf8Bytes": 1941,
+          "bpe": 442
+        },
+        {
+          "name": "electron_navigate",
+          "characters": 1883,
+          "utf8Bytes": 1883,
+          "bpe": 423
         },
         {
           "name": "electron_expect_state",
-          "characters": 1740,
-          "utf8Bytes": 1740,
-          "bpe": 410
-        },
-        {
-          "name": "electron_wait_for_state",
-          "characters": 1734,
-          "utf8Bytes": 1734,
-          "bpe": 408
+          "characters": 1769,
+          "utf8Bytes": 1769,
+          "bpe": 414
         }
       ]
     },
     "debug-eval": {
-      "toolCount": 46,
-      "characters": 64757,
-      "utf8Bytes": 64789,
-      "bpe": 15056,
+      "toolCount": 47,
+      "characters": 68604,
+      "utf8Bytes": 68636,
+      "bpe": 15812,
       "toolNames": [
+        "electron_launch",
         "electron_attach",
-        "electron_check",
-        "electron_click",
-        "electron_console_logs",
+        "electron_stop",
         "electron_detach",
+        "electron_status",
+        "electron_windows_list",
+        "electron_switch_window",
+        "electron_snapshot",
+        "electron_find",
+        "electron_click",
+        "electron_type",
+        "electron_key",
+        "electron_scroll",
+        "electron_navigate",
+        "electron_reload",
+        "electron_wait_for_selector",
+        "electron_wait_for_state",
+        "electron_screenshot",
+        "electron_console_logs",
         "electron_dialog_handler",
+        "electron_select_option",
+        "electron_check",
+        "electron_expect_text",
+        "electron_expect_state",
+        "electron_expect_value",
+        "electron_expect_url",
+        "electron_expect_count",
+        "electron_get_text",
+        "electron_get_value",
+        "electron_get_state",
+        "electron_exists",
+        "electron_info",
         "electron_discover_running",
         "electron_doctor",
         "electron_elements_list",
         "electron_eval_main",
         "electron_eval_renderer",
-        "electron_exists",
-        "electron_expect_count",
-        "electron_expect_state",
-        "electron_expect_text",
-        "electron_expect_url",
-        "electron_expect_value",
-        "electron_find",
         "electron_focused_element",
         "electron_get_attribute",
         "electron_get_bbox",
         "electron_get_computed_style",
-        "electron_get_state",
-        "electron_get_text",
-        "electron_get_value",
-        "electron_info",
         "electron_inject",
-        "electron_key",
-        "electron_launch",
-        "electron_reload",
-        "electron_screenshot",
-        "electron_scroll",
-        "electron_select_option",
         "electron_set_window_size",
-        "electron_snapshot",
-        "electron_status",
-        "electron_stop",
         "electron_surfaces_list",
         "electron_switch_surface",
-        "electron_switch_window",
-        "electron_type",
         "electron_wait",
-        "electron_wait_for_event",
-        "electron_wait_for_selector",
-        "electron_wait_for_state",
-        "electron_windows_list"
+        "electron_wait_for_event"
       ],
       "topTools": [
         {
           "name": "electron_screenshot",
-          "characters": 4763,
-          "utf8Bytes": 4763,
-          "bpe": 1131
+          "characters": 4810,
+          "utf8Bytes": 4810,
+          "bpe": 1139
         },
         {
           "name": "electron_launch",
-          "characters": 3636,
-          "utf8Bytes": 3636,
-          "bpe": 784
+          "characters": 4069,
+          "utf8Bytes": 4069,
+          "bpe": 884
         },
         {
           "name": "electron_snapshot",
-          "characters": 2675,
-          "utf8Bytes": 2675,
-          "bpe": 602
+          "characters": 2830,
+          "utf8Bytes": 2830,
+          "bpe": 634
         },
         {
           "name": "electron_dialog_handler",
-          "characters": 2196,
-          "utf8Bytes": 2196,
-          "bpe": 514
+          "characters": 2225,
+          "utf8Bytes": 2225,
+          "bpe": 518
         },
         {
           "name": "electron_expect_text",
-          "characters": 2168,
-          "utf8Bytes": 2168,
-          "bpe": 508
+          "characters": 2197,
+          "utf8Bytes": 2197,
+          "bpe": 512
         },
         {
           "name": "electron_key",
-          "characters": 1993,
-          "utf8Bytes": 1993,
-          "bpe": 489
+          "characters": 2022,
+          "utf8Bytes": 2022,
+          "bpe": 493
         },
         {
           "name": "electron_expect_value",
-          "characters": 1926,
-          "utf8Bytes": 1926,
-          "bpe": 450
+          "characters": 1955,
+          "utf8Bytes": 1955,
+          "bpe": 454
         },
         {
           "name": "electron_expect_count",
-          "characters": 1912,
-          "utf8Bytes": 1912,
-          "bpe": 438
+          "characters": 1941,
+          "utf8Bytes": 1941,
+          "bpe": 442
+        },
+        {
+          "name": "electron_navigate",
+          "characters": 1883,
+          "utf8Bytes": 1883,
+          "bpe": 423
         },
         {
           "name": "electron_expect_state",
-          "characters": 1740,
-          "utf8Bytes": 1740,
-          "bpe": 410
-        },
-        {
-          "name": "electron_wait_for_state",
-          "characters": 1734,
-          "utf8Bytes": 1734,
-          "bpe": 408
+          "characters": 1769,
+          "utf8Bytes": 1769,
+          "bpe": 414
         }
       ]
     },
     "plugin-a11y-safe": {
-      "toolCount": 52,
-      "characters": 74464,
-      "utf8Bytes": 74498,
-      "bpe": 17323,
+      "toolCount": 53,
+      "characters": 78485,
+      "utf8Bytes": 78519,
+      "bpe": 18103,
       "toolNames": [
-        "a11y_audit",
+        "electron_launch",
         "electron_attach",
-        "electron_check",
-        "electron_click",
-        "electron_console_logs",
+        "electron_stop",
         "electron_detach",
+        "electron_status",
+        "electron_windows_list",
+        "electron_switch_window",
+        "electron_snapshot",
+        "electron_find",
+        "electron_click",
+        "electron_type",
+        "electron_key",
+        "electron_scroll",
+        "electron_navigate",
+        "electron_reload",
+        "electron_wait_for_selector",
+        "electron_wait_for_state",
+        "electron_screenshot",
+        "electron_console_logs",
         "electron_dialog_handler",
+        "electron_select_option",
+        "electron_check",
+        "electron_expect_text",
+        "electron_expect_state",
+        "electron_expect_value",
+        "electron_expect_url",
+        "electron_expect_count",
+        "electron_get_text",
+        "electron_get_value",
+        "electron_get_state",
+        "electron_exists",
+        "electron_info",
         "electron_discover_running",
         "electron_doctor",
         "electron_drag",
         "electron_drop_file",
         "electron_elements_list",
-        "electron_exists",
-        "electron_expect_count",
-        "electron_expect_state",
-        "electron_expect_text",
-        "electron_expect_url",
-        "electron_expect_value",
-        "electron_find",
         "electron_focused_element",
         "electron_get_attribute",
         "electron_get_bbox",
         "electron_get_computed_style",
-        "electron_get_state",
-        "electron_get_text",
-        "electron_get_value",
         "electron_hover",
-        "electron_info",
         "electron_inject",
-        "electron_key",
         "electron_keyboard_type",
-        "electron_launch",
         "electron_plugins",
-        "electron_reload",
-        "electron_screenshot",
-        "electron_scroll",
-        "electron_select_option",
         "electron_set_files",
         "electron_set_window_size",
-        "electron_snapshot",
-        "electron_status",
-        "electron_stop",
         "electron_surfaces_list",
         "electron_switch_surface",
-        "electron_switch_window",
-        "electron_type",
         "electron_type_into_editor",
         "electron_wait",
         "electron_wait_for_event",
-        "electron_wait_for_selector",
-        "electron_wait_for_state",
-        "electron_windows_list"
+        "a11y_audit"
       ],
       "topTools": [
         {
           "name": "electron_screenshot",
-          "characters": 4763,
-          "utf8Bytes": 4763,
-          "bpe": 1131
+          "characters": 4810,
+          "utf8Bytes": 4810,
+          "bpe": 1139
         },
         {
           "name": "electron_launch",
-          "characters": 3636,
-          "utf8Bytes": 3636,
-          "bpe": 784
+          "characters": 4069,
+          "utf8Bytes": 4069,
+          "bpe": 884
         },
         {
           "name": "electron_snapshot",
-          "characters": 2675,
-          "utf8Bytes": 2675,
-          "bpe": 602
+          "characters": 2830,
+          "utf8Bytes": 2830,
+          "bpe": 634
         },
         {
           "name": "a11y_audit",
-          "characters": 2461,
-          "utf8Bytes": 2461,
-          "bpe": 564
+          "characters": 2490,
+          "utf8Bytes": 2490,
+          "bpe": 568
         },
         {
           "name": "electron_dialog_handler",
-          "characters": 2196,
-          "utf8Bytes": 2196,
-          "bpe": 514
+          "characters": 2225,
+          "utf8Bytes": 2225,
+          "bpe": 518
         },
         {
           "name": "electron_expect_text",
-          "characters": 2168,
-          "utf8Bytes": 2168,
-          "bpe": 508
+          "characters": 2197,
+          "utf8Bytes": 2197,
+          "bpe": 512
         },
         {
           "name": "electron_key",
-          "characters": 1993,
-          "utf8Bytes": 1993,
-          "bpe": 489
+          "characters": 2022,
+          "utf8Bytes": 2022,
+          "bpe": 493
         },
         {
           "name": "electron_expect_value",
-          "characters": 1926,
-          "utf8Bytes": 1926,
-          "bpe": 450
+          "characters": 1955,
+          "utf8Bytes": 1955,
+          "bpe": 454
         },
         {
           "name": "electron_drop_file",
-          "characters": 1911,
-          "utf8Bytes": 1913,
-          "bpe": 444
+          "characters": 1940,
+          "utf8Bytes": 1942,
+          "bpe": 448
         },
         {
           "name": "electron_expect_count",
-          "characters": 1912,
-          "utf8Bytes": 1912,
-          "bpe": 438
+          "characters": 1941,
+          "utf8Bytes": 1941,
+          "bpe": 442
         }
       ]
     },
     "plugin-a11y-eval": {
-      "toolCount": 54,
-      "characters": 77421,
-      "utf8Bytes": 77455,
-      "bpe": 18016,
+      "toolCount": 55,
+      "characters": 81500,
+      "utf8Bytes": 81534,
+      "bpe": 18804,
       "toolNames": [
-        "a11y_audit",
+        "electron_launch",
         "electron_attach",
-        "electron_check",
-        "electron_click",
-        "electron_console_logs",
+        "electron_stop",
         "electron_detach",
+        "electron_status",
+        "electron_windows_list",
+        "electron_switch_window",
+        "electron_snapshot",
+        "electron_find",
+        "electron_click",
+        "electron_type",
+        "electron_key",
+        "electron_scroll",
+        "electron_navigate",
+        "electron_reload",
+        "electron_wait_for_selector",
+        "electron_wait_for_state",
+        "electron_screenshot",
+        "electron_console_logs",
         "electron_dialog_handler",
+        "electron_select_option",
+        "electron_check",
+        "electron_expect_text",
+        "electron_expect_state",
+        "electron_expect_value",
+        "electron_expect_url",
+        "electron_expect_count",
+        "electron_get_text",
+        "electron_get_value",
+        "electron_get_state",
+        "electron_exists",
+        "electron_info",
         "electron_discover_running",
         "electron_doctor",
         "electron_drag",
@@ -1054,247 +1272,247 @@
         "electron_elements_list",
         "electron_eval_main",
         "electron_eval_renderer",
-        "electron_exists",
-        "electron_expect_count",
-        "electron_expect_state",
-        "electron_expect_text",
-        "electron_expect_url",
-        "electron_expect_value",
-        "electron_find",
         "electron_focused_element",
         "electron_get_attribute",
         "electron_get_bbox",
         "electron_get_computed_style",
-        "electron_get_state",
-        "electron_get_text",
-        "electron_get_value",
         "electron_hover",
-        "electron_info",
         "electron_inject",
-        "electron_key",
         "electron_keyboard_type",
-        "electron_launch",
         "electron_plugins",
-        "electron_reload",
-        "electron_screenshot",
-        "electron_scroll",
-        "electron_select_option",
         "electron_set_files",
         "electron_set_window_size",
-        "electron_snapshot",
-        "electron_status",
-        "electron_stop",
         "electron_surfaces_list",
         "electron_switch_surface",
-        "electron_switch_window",
-        "electron_type",
         "electron_type_into_editor",
         "electron_wait",
         "electron_wait_for_event",
-        "electron_wait_for_selector",
-        "electron_wait_for_state",
-        "electron_windows_list"
+        "a11y_audit"
       ],
       "topTools": [
         {
           "name": "electron_screenshot",
-          "characters": 4763,
-          "utf8Bytes": 4763,
-          "bpe": 1131
+          "characters": 4810,
+          "utf8Bytes": 4810,
+          "bpe": 1139
         },
         {
           "name": "electron_launch",
-          "characters": 3636,
-          "utf8Bytes": 3636,
-          "bpe": 784
+          "characters": 4069,
+          "utf8Bytes": 4069,
+          "bpe": 884
         },
         {
           "name": "electron_snapshot",
-          "characters": 2675,
-          "utf8Bytes": 2675,
-          "bpe": 602
+          "characters": 2830,
+          "utf8Bytes": 2830,
+          "bpe": 634
         },
         {
           "name": "a11y_audit",
-          "characters": 2461,
-          "utf8Bytes": 2461,
-          "bpe": 564
+          "characters": 2490,
+          "utf8Bytes": 2490,
+          "bpe": 568
         },
         {
           "name": "electron_dialog_handler",
-          "characters": 2196,
-          "utf8Bytes": 2196,
-          "bpe": 514
+          "characters": 2225,
+          "utf8Bytes": 2225,
+          "bpe": 518
         },
         {
           "name": "electron_expect_text",
-          "characters": 2168,
-          "utf8Bytes": 2168,
-          "bpe": 508
+          "characters": 2197,
+          "utf8Bytes": 2197,
+          "bpe": 512
         },
         {
           "name": "electron_key",
-          "characters": 1993,
-          "utf8Bytes": 1993,
-          "bpe": 489
+          "characters": 2022,
+          "utf8Bytes": 2022,
+          "bpe": 493
         },
         {
           "name": "electron_expect_value",
-          "characters": 1926,
-          "utf8Bytes": 1926,
-          "bpe": 450
+          "characters": 1955,
+          "utf8Bytes": 1955,
+          "bpe": 454
         },
         {
           "name": "electron_drop_file",
-          "characters": 1911,
-          "utf8Bytes": 1913,
-          "bpe": 444
+          "characters": 1940,
+          "utf8Bytes": 1942,
+          "bpe": 448
         },
         {
           "name": "electron_expect_count",
-          "characters": 1912,
-          "utf8Bytes": 1912,
-          "bpe": 438
+          "characters": 1941,
+          "utf8Bytes": 1941,
+          "bpe": 442
         }
       ]
     },
     "plugin-budget-safe": {
-      "toolCount": 52,
-      "characters": 73577,
-      "utf8Bytes": 73611,
-      "bpe": 17111,
+      "toolCount": 53,
+      "characters": 77598,
+      "utf8Bytes": 77632,
+      "bpe": 17891,
       "toolNames": [
-        "budget_check",
+        "electron_launch",
         "electron_attach",
-        "electron_check",
-        "electron_click",
-        "electron_console_logs",
+        "electron_stop",
         "electron_detach",
+        "electron_status",
+        "electron_windows_list",
+        "electron_switch_window",
+        "electron_snapshot",
+        "electron_find",
+        "electron_click",
+        "electron_type",
+        "electron_key",
+        "electron_scroll",
+        "electron_navigate",
+        "electron_reload",
+        "electron_wait_for_selector",
+        "electron_wait_for_state",
+        "electron_screenshot",
+        "electron_console_logs",
         "electron_dialog_handler",
+        "electron_select_option",
+        "electron_check",
+        "electron_expect_text",
+        "electron_expect_state",
+        "electron_expect_value",
+        "electron_expect_url",
+        "electron_expect_count",
+        "electron_get_text",
+        "electron_get_value",
+        "electron_get_state",
+        "electron_exists",
+        "electron_info",
         "electron_discover_running",
         "electron_doctor",
         "electron_drag",
         "electron_drop_file",
         "electron_elements_list",
-        "electron_exists",
-        "electron_expect_count",
-        "electron_expect_state",
-        "electron_expect_text",
-        "electron_expect_url",
-        "electron_expect_value",
-        "electron_find",
         "electron_focused_element",
         "electron_get_attribute",
         "electron_get_bbox",
         "electron_get_computed_style",
-        "electron_get_state",
-        "electron_get_text",
-        "electron_get_value",
         "electron_hover",
-        "electron_info",
         "electron_inject",
-        "electron_key",
         "electron_keyboard_type",
-        "electron_launch",
         "electron_plugins",
-        "electron_reload",
-        "electron_screenshot",
-        "electron_scroll",
-        "electron_select_option",
         "electron_set_files",
         "electron_set_window_size",
-        "electron_snapshot",
-        "electron_status",
-        "electron_stop",
         "electron_surfaces_list",
         "electron_switch_surface",
-        "electron_switch_window",
-        "electron_type",
         "electron_type_into_editor",
         "electron_wait",
         "electron_wait_for_event",
-        "electron_wait_for_selector",
-        "electron_wait_for_state",
-        "electron_windows_list"
+        "budget_check"
       ],
       "topTools": [
         {
           "name": "electron_screenshot",
-          "characters": 4763,
-          "utf8Bytes": 4763,
-          "bpe": 1131
+          "characters": 4810,
+          "utf8Bytes": 4810,
+          "bpe": 1139
         },
         {
           "name": "electron_launch",
-          "characters": 3636,
-          "utf8Bytes": 3636,
-          "bpe": 784
+          "characters": 4069,
+          "utf8Bytes": 4069,
+          "bpe": 884
         },
         {
           "name": "electron_snapshot",
-          "characters": 2675,
-          "utf8Bytes": 2675,
-          "bpe": 602
+          "characters": 2830,
+          "utf8Bytes": 2830,
+          "bpe": 634
         },
         {
           "name": "electron_dialog_handler",
-          "characters": 2196,
-          "utf8Bytes": 2196,
-          "bpe": 514
+          "characters": 2225,
+          "utf8Bytes": 2225,
+          "bpe": 518
         },
         {
           "name": "electron_expect_text",
-          "characters": 2168,
-          "utf8Bytes": 2168,
-          "bpe": 508
+          "characters": 2197,
+          "utf8Bytes": 2197,
+          "bpe": 512
         },
         {
           "name": "electron_key",
-          "characters": 1993,
-          "utf8Bytes": 1993,
-          "bpe": 489
+          "characters": 2022,
+          "utf8Bytes": 2022,
+          "bpe": 493
         },
         {
           "name": "electron_expect_value",
-          "characters": 1926,
-          "utf8Bytes": 1926,
-          "bpe": 450
+          "characters": 1955,
+          "utf8Bytes": 1955,
+          "bpe": 454
         },
         {
           "name": "electron_drop_file",
-          "characters": 1911,
-          "utf8Bytes": 1913,
-          "bpe": 444
+          "characters": 1940,
+          "utf8Bytes": 1942,
+          "bpe": 448
         },
         {
           "name": "electron_expect_count",
-          "characters": 1912,
-          "utf8Bytes": 1912,
-          "bpe": 438
+          "characters": 1941,
+          "utf8Bytes": 1941,
+          "bpe": 442
         },
         {
-          "name": "electron_keyboard_type",
-          "characters": 1766,
-          "utf8Bytes": 1766,
-          "bpe": 418
+          "name": "electron_navigate",
+          "characters": 1883,
+          "utf8Bytes": 1883,
+          "bpe": 423
         }
       ]
     },
     "plugin-budget-eval": {
-      "toolCount": 56,
-      "characters": 79350,
-      "utf8Bytes": 79384,
-      "bpe": 18441,
+      "toolCount": 57,
+      "characters": 83487,
+      "utf8Bytes": 83521,
+      "bpe": 19237,
       "toolNames": [
-        "budget_check",
-        "budget_measure",
-        "budget_start",
+        "electron_launch",
         "electron_attach",
-        "electron_check",
-        "electron_click",
-        "electron_console_logs",
+        "electron_stop",
         "electron_detach",
+        "electron_status",
+        "electron_windows_list",
+        "electron_switch_window",
+        "electron_snapshot",
+        "electron_find",
+        "electron_click",
+        "electron_type",
+        "electron_key",
+        "electron_scroll",
+        "electron_navigate",
+        "electron_reload",
+        "electron_wait_for_selector",
+        "electron_wait_for_state",
+        "electron_screenshot",
+        "electron_console_logs",
         "electron_dialog_handler",
+        "electron_select_option",
+        "electron_check",
+        "electron_expect_text",
+        "electron_expect_state",
+        "electron_expect_value",
+        "electron_expect_url",
+        "electron_expect_count",
+        "electron_get_text",
+        "electron_get_value",
+        "electron_get_state",
+        "electron_exists",
+        "electron_info",
         "electron_discover_running",
         "electron_doctor",
         "electron_drag",
@@ -1302,249 +1520,251 @@
         "electron_elements_list",
         "electron_eval_main",
         "electron_eval_renderer",
-        "electron_exists",
-        "electron_expect_count",
-        "electron_expect_state",
-        "electron_expect_text",
-        "electron_expect_url",
-        "electron_expect_value",
-        "electron_find",
         "electron_focused_element",
         "electron_get_attribute",
         "electron_get_bbox",
         "electron_get_computed_style",
-        "electron_get_state",
-        "electron_get_text",
-        "electron_get_value",
         "electron_hover",
-        "electron_info",
         "electron_inject",
-        "electron_key",
         "electron_keyboard_type",
-        "electron_launch",
         "electron_plugins",
-        "electron_reload",
-        "electron_screenshot",
-        "electron_scroll",
-        "electron_select_option",
         "electron_set_files",
         "electron_set_window_size",
-        "electron_snapshot",
-        "electron_status",
-        "electron_stop",
         "electron_surfaces_list",
         "electron_switch_surface",
-        "electron_switch_window",
-        "electron_type",
         "electron_type_into_editor",
         "electron_wait",
         "electron_wait_for_event",
-        "electron_wait_for_selector",
-        "electron_wait_for_state",
-        "electron_windows_list"
+        "budget_check",
+        "budget_measure",
+        "budget_start"
       ],
       "topTools": [
         {
           "name": "electron_screenshot",
-          "characters": 4763,
-          "utf8Bytes": 4763,
-          "bpe": 1131
+          "characters": 4810,
+          "utf8Bytes": 4810,
+          "bpe": 1139
         },
         {
           "name": "electron_launch",
-          "characters": 3636,
-          "utf8Bytes": 3636,
-          "bpe": 784
+          "characters": 4069,
+          "utf8Bytes": 4069,
+          "bpe": 884
         },
         {
           "name": "electron_snapshot",
-          "characters": 2675,
-          "utf8Bytes": 2675,
-          "bpe": 602
+          "characters": 2830,
+          "utf8Bytes": 2830,
+          "bpe": 634
         },
         {
           "name": "electron_dialog_handler",
-          "characters": 2196,
-          "utf8Bytes": 2196,
-          "bpe": 514
+          "characters": 2225,
+          "utf8Bytes": 2225,
+          "bpe": 518
         },
         {
           "name": "electron_expect_text",
-          "characters": 2168,
-          "utf8Bytes": 2168,
-          "bpe": 508
+          "characters": 2197,
+          "utf8Bytes": 2197,
+          "bpe": 512
         },
         {
           "name": "electron_key",
-          "characters": 1993,
-          "utf8Bytes": 1993,
-          "bpe": 489
+          "characters": 2022,
+          "utf8Bytes": 2022,
+          "bpe": 493
         },
         {
           "name": "electron_expect_value",
-          "characters": 1926,
-          "utf8Bytes": 1926,
-          "bpe": 450
+          "characters": 1955,
+          "utf8Bytes": 1955,
+          "bpe": 454
         },
         {
           "name": "electron_drop_file",
-          "characters": 1911,
-          "utf8Bytes": 1913,
-          "bpe": 444
+          "characters": 1940,
+          "utf8Bytes": 1942,
+          "bpe": 448
         },
         {
           "name": "electron_expect_count",
-          "characters": 1912,
-          "utf8Bytes": 1912,
-          "bpe": 438
+          "characters": 1941,
+          "utf8Bytes": 1941,
+          "bpe": 442
         },
         {
-          "name": "electron_keyboard_type",
-          "characters": 1766,
-          "utf8Bytes": 1766,
-          "bpe": 418
+          "name": "electron_navigate",
+          "characters": 1883,
+          "utf8Bytes": 1883,
+          "bpe": 423
         }
       ]
     },
     "plugin-clock-safe": {
-      "toolCount": 54,
-      "characters": 74704,
-      "utf8Bytes": 74738,
-      "bpe": 17396,
+      "toolCount": 55,
+      "characters": 78783,
+      "utf8Bytes": 78817,
+      "bpe": 18184,
       "toolNames": [
-        "clock_advance",
-        "clock_control",
-        "clock_status",
+        "electron_launch",
         "electron_attach",
-        "electron_check",
-        "electron_click",
-        "electron_console_logs",
+        "electron_stop",
         "electron_detach",
+        "electron_status",
+        "electron_windows_list",
+        "electron_switch_window",
+        "electron_snapshot",
+        "electron_find",
+        "electron_click",
+        "electron_type",
+        "electron_key",
+        "electron_scroll",
+        "electron_navigate",
+        "electron_reload",
+        "electron_wait_for_selector",
+        "electron_wait_for_state",
+        "electron_screenshot",
+        "electron_console_logs",
         "electron_dialog_handler",
+        "electron_select_option",
+        "electron_check",
+        "electron_expect_text",
+        "electron_expect_state",
+        "electron_expect_value",
+        "electron_expect_url",
+        "electron_expect_count",
+        "electron_get_text",
+        "electron_get_value",
+        "electron_get_state",
+        "electron_exists",
+        "electron_info",
         "electron_discover_running",
         "electron_doctor",
         "electron_drag",
         "electron_drop_file",
         "electron_elements_list",
-        "electron_exists",
-        "electron_expect_count",
-        "electron_expect_state",
-        "electron_expect_text",
-        "electron_expect_url",
-        "electron_expect_value",
-        "electron_find",
         "electron_focused_element",
         "electron_get_attribute",
         "electron_get_bbox",
         "electron_get_computed_style",
-        "electron_get_state",
-        "electron_get_text",
-        "electron_get_value",
         "electron_hover",
-        "electron_info",
         "electron_inject",
-        "electron_key",
         "electron_keyboard_type",
-        "electron_launch",
         "electron_plugins",
-        "electron_reload",
-        "electron_screenshot",
-        "electron_scroll",
-        "electron_select_option",
         "electron_set_files",
         "electron_set_window_size",
-        "electron_snapshot",
-        "electron_status",
-        "electron_stop",
         "electron_surfaces_list",
         "electron_switch_surface",
-        "electron_switch_window",
-        "electron_type",
         "electron_type_into_editor",
         "electron_wait",
         "electron_wait_for_event",
-        "electron_wait_for_selector",
-        "electron_wait_for_state",
-        "electron_windows_list"
+        "clock_advance",
+        "clock_control",
+        "clock_status"
       ],
       "topTools": [
         {
           "name": "electron_screenshot",
-          "characters": 4763,
-          "utf8Bytes": 4763,
-          "bpe": 1131
+          "characters": 4810,
+          "utf8Bytes": 4810,
+          "bpe": 1139
         },
         {
           "name": "electron_launch",
-          "characters": 3636,
-          "utf8Bytes": 3636,
-          "bpe": 784
+          "characters": 4069,
+          "utf8Bytes": 4069,
+          "bpe": 884
         },
         {
           "name": "electron_snapshot",
-          "characters": 2675,
-          "utf8Bytes": 2675,
-          "bpe": 602
+          "characters": 2830,
+          "utf8Bytes": 2830,
+          "bpe": 634
         },
         {
           "name": "electron_dialog_handler",
-          "characters": 2196,
-          "utf8Bytes": 2196,
-          "bpe": 514
+          "characters": 2225,
+          "utf8Bytes": 2225,
+          "bpe": 518
         },
         {
           "name": "electron_expect_text",
-          "characters": 2168,
-          "utf8Bytes": 2168,
-          "bpe": 508
+          "characters": 2197,
+          "utf8Bytes": 2197,
+          "bpe": 512
         },
         {
           "name": "electron_key",
-          "characters": 1993,
-          "utf8Bytes": 1993,
-          "bpe": 489
+          "characters": 2022,
+          "utf8Bytes": 2022,
+          "bpe": 493
         },
         {
           "name": "electron_expect_value",
-          "characters": 1926,
-          "utf8Bytes": 1926,
-          "bpe": 450
+          "characters": 1955,
+          "utf8Bytes": 1955,
+          "bpe": 454
         },
         {
           "name": "electron_drop_file",
-          "characters": 1911,
-          "utf8Bytes": 1913,
-          "bpe": 444
+          "characters": 1940,
+          "utf8Bytes": 1942,
+          "bpe": 448
         },
         {
           "name": "electron_expect_count",
-          "characters": 1912,
-          "utf8Bytes": 1912,
-          "bpe": 438
+          "characters": 1941,
+          "utf8Bytes": 1941,
+          "bpe": 442
         },
         {
-          "name": "electron_keyboard_type",
-          "characters": 1766,
-          "utf8Bytes": 1766,
-          "bpe": 418
+          "name": "electron_navigate",
+          "characters": 1883,
+          "utf8Bytes": 1883,
+          "bpe": 423
         }
       ]
     },
     "plugin-clock-eval": {
-      "toolCount": 56,
-      "characters": 77661,
-      "utf8Bytes": 77695,
-      "bpe": 18089,
+      "toolCount": 57,
+      "characters": 81798,
+      "utf8Bytes": 81832,
+      "bpe": 18885,
       "toolNames": [
-        "clock_advance",
-        "clock_control",
-        "clock_status",
+        "electron_launch",
         "electron_attach",
-        "electron_check",
-        "electron_click",
-        "electron_console_logs",
+        "electron_stop",
         "electron_detach",
+        "electron_status",
+        "electron_windows_list",
+        "electron_switch_window",
+        "electron_snapshot",
+        "electron_find",
+        "electron_click",
+        "electron_type",
+        "electron_key",
+        "electron_scroll",
+        "electron_navigate",
+        "electron_reload",
+        "electron_wait_for_selector",
+        "electron_wait_for_state",
+        "electron_screenshot",
+        "electron_console_logs",
         "electron_dialog_handler",
+        "electron_select_option",
+        "electron_check",
+        "electron_expect_text",
+        "electron_expect_state",
+        "electron_expect_value",
+        "electron_expect_url",
+        "electron_expect_count",
+        "electron_get_text",
+        "electron_get_value",
+        "electron_get_state",
+        "electron_exists",
+        "electron_info",
         "electron_discover_running",
         "electron_doctor",
         "electron_drag",
@@ -1552,167 +1772,146 @@
         "electron_elements_list",
         "electron_eval_main",
         "electron_eval_renderer",
-        "electron_exists",
-        "electron_expect_count",
-        "electron_expect_state",
-        "electron_expect_text",
-        "electron_expect_url",
-        "electron_expect_value",
-        "electron_find",
         "electron_focused_element",
         "electron_get_attribute",
         "electron_get_bbox",
         "electron_get_computed_style",
-        "electron_get_state",
-        "electron_get_text",
-        "electron_get_value",
         "electron_hover",
-        "electron_info",
         "electron_inject",
-        "electron_key",
         "electron_keyboard_type",
-        "electron_launch",
         "electron_plugins",
-        "electron_reload",
-        "electron_screenshot",
-        "electron_scroll",
-        "electron_select_option",
         "electron_set_files",
         "electron_set_window_size",
-        "electron_snapshot",
-        "electron_status",
-        "electron_stop",
         "electron_surfaces_list",
         "electron_switch_surface",
-        "electron_switch_window",
-        "electron_type",
         "electron_type_into_editor",
         "electron_wait",
         "electron_wait_for_event",
-        "electron_wait_for_selector",
-        "electron_wait_for_state",
-        "electron_windows_list"
+        "clock_advance",
+        "clock_control",
+        "clock_status"
       ],
       "topTools": [
         {
           "name": "electron_screenshot",
-          "characters": 4763,
-          "utf8Bytes": 4763,
-          "bpe": 1131
+          "characters": 4810,
+          "utf8Bytes": 4810,
+          "bpe": 1139
         },
         {
           "name": "electron_launch",
-          "characters": 3636,
-          "utf8Bytes": 3636,
-          "bpe": 784
+          "characters": 4069,
+          "utf8Bytes": 4069,
+          "bpe": 884
         },
         {
           "name": "electron_snapshot",
-          "characters": 2675,
-          "utf8Bytes": 2675,
-          "bpe": 602
+          "characters": 2830,
+          "utf8Bytes": 2830,
+          "bpe": 634
         },
         {
           "name": "electron_dialog_handler",
-          "characters": 2196,
-          "utf8Bytes": 2196,
-          "bpe": 514
+          "characters": 2225,
+          "utf8Bytes": 2225,
+          "bpe": 518
         },
         {
           "name": "electron_expect_text",
-          "characters": 2168,
-          "utf8Bytes": 2168,
-          "bpe": 508
+          "characters": 2197,
+          "utf8Bytes": 2197,
+          "bpe": 512
         },
         {
           "name": "electron_key",
-          "characters": 1993,
-          "utf8Bytes": 1993,
-          "bpe": 489
+          "characters": 2022,
+          "utf8Bytes": 2022,
+          "bpe": 493
         },
         {
           "name": "electron_expect_value",
-          "characters": 1926,
-          "utf8Bytes": 1926,
-          "bpe": 450
+          "characters": 1955,
+          "utf8Bytes": 1955,
+          "bpe": 454
         },
         {
           "name": "electron_drop_file",
-          "characters": 1911,
-          "utf8Bytes": 1913,
-          "bpe": 444
+          "characters": 1940,
+          "utf8Bytes": 1942,
+          "bpe": 448
         },
         {
           "name": "electron_expect_count",
-          "characters": 1912,
-          "utf8Bytes": 1912,
-          "bpe": 438
+          "characters": 1941,
+          "utf8Bytes": 1941,
+          "bpe": 442
         },
         {
-          "name": "electron_keyboard_type",
-          "characters": 1766,
-          "utf8Bytes": 1766,
-          "bpe": 418
+          "name": "electron_navigate",
+          "characters": 1883,
+          "utf8Bytes": 1883,
+          "bpe": 423
         }
       ]
     },
     "plugin-ipc-safe": {
-      "toolCount": 56,
-      "characters": 76979,
-      "utf8Bytes": 77021,
-      "bpe": 17894,
+      "toolCount": 57,
+      "characters": 81116,
+      "utf8Bytes": 81158,
+      "bpe": 18690,
       "toolNames": [
+        "electron_launch",
         "electron_attach",
-        "electron_check",
-        "electron_click",
-        "electron_console_logs",
+        "electron_stop",
         "electron_detach",
+        "electron_status",
+        "electron_windows_list",
+        "electron_switch_window",
+        "electron_snapshot",
+        "electron_find",
+        "electron_click",
+        "electron_type",
+        "electron_key",
+        "electron_scroll",
+        "electron_navigate",
+        "electron_reload",
+        "electron_wait_for_selector",
+        "electron_wait_for_state",
+        "electron_screenshot",
+        "electron_console_logs",
         "electron_dialog_handler",
+        "electron_select_option",
+        "electron_check",
+        "electron_expect_text",
+        "electron_expect_state",
+        "electron_expect_value",
+        "electron_expect_url",
+        "electron_expect_count",
+        "electron_get_text",
+        "electron_get_value",
+        "electron_get_state",
+        "electron_exists",
+        "electron_info",
         "electron_discover_running",
         "electron_doctor",
         "electron_drag",
         "electron_drop_file",
         "electron_elements_list",
-        "electron_exists",
-        "electron_expect_count",
-        "electron_expect_state",
-        "electron_expect_text",
-        "electron_expect_url",
-        "electron_expect_value",
-        "electron_find",
         "electron_focused_element",
         "electron_get_attribute",
         "electron_get_bbox",
         "electron_get_computed_style",
-        "electron_get_state",
-        "electron_get_text",
-        "electron_get_value",
         "electron_hover",
-        "electron_info",
         "electron_inject",
-        "electron_key",
         "electron_keyboard_type",
-        "electron_launch",
         "electron_plugins",
-        "electron_reload",
-        "electron_screenshot",
-        "electron_scroll",
-        "electron_select_option",
         "electron_set_files",
         "electron_set_window_size",
-        "electron_snapshot",
-        "electron_status",
-        "electron_stop",
         "electron_surfaces_list",
         "electron_switch_surface",
-        "electron_switch_window",
-        "electron_type",
         "electron_type_into_editor",
         "electron_wait",
         "electron_wait_for_event",
-        "electron_wait_for_selector",
-        "electron_wait_for_state",
-        "electron_windows_list",
         "ipc_capture_start",
         "ipc_capture_stop",
         "ipc_captured",
@@ -1722,78 +1921,104 @@
       "topTools": [
         {
           "name": "electron_screenshot",
-          "characters": 4763,
-          "utf8Bytes": 4763,
-          "bpe": 1131
+          "characters": 4810,
+          "utf8Bytes": 4810,
+          "bpe": 1139
         },
         {
           "name": "electron_launch",
-          "characters": 3636,
-          "utf8Bytes": 3636,
-          "bpe": 784
+          "characters": 4069,
+          "utf8Bytes": 4069,
+          "bpe": 884
         },
         {
           "name": "electron_snapshot",
-          "characters": 2675,
-          "utf8Bytes": 2675,
-          "bpe": 602
+          "characters": 2830,
+          "utf8Bytes": 2830,
+          "bpe": 634
         },
         {
           "name": "electron_dialog_handler",
-          "characters": 2196,
-          "utf8Bytes": 2196,
-          "bpe": 514
+          "characters": 2225,
+          "utf8Bytes": 2225,
+          "bpe": 518
         },
         {
           "name": "electron_expect_text",
-          "characters": 2168,
-          "utf8Bytes": 2168,
-          "bpe": 508
+          "characters": 2197,
+          "utf8Bytes": 2197,
+          "bpe": 512
         },
         {
           "name": "electron_key",
-          "characters": 1993,
-          "utf8Bytes": 1993,
-          "bpe": 489
+          "characters": 2022,
+          "utf8Bytes": 2022,
+          "bpe": 493
         },
         {
           "name": "electron_expect_value",
-          "characters": 1926,
-          "utf8Bytes": 1926,
-          "bpe": 450
+          "characters": 1955,
+          "utf8Bytes": 1955,
+          "bpe": 454
         },
         {
           "name": "electron_drop_file",
-          "characters": 1911,
-          "utf8Bytes": 1913,
-          "bpe": 444
+          "characters": 1940,
+          "utf8Bytes": 1942,
+          "bpe": 448
         },
         {
           "name": "electron_expect_count",
-          "characters": 1912,
-          "utf8Bytes": 1912,
-          "bpe": 438
+          "characters": 1941,
+          "utf8Bytes": 1941,
+          "bpe": 442
         },
         {
-          "name": "electron_keyboard_type",
-          "characters": 1766,
-          "utf8Bytes": 1766,
-          "bpe": 418
+          "name": "electron_navigate",
+          "characters": 1883,
+          "utf8Bytes": 1883,
+          "bpe": 423
         }
       ]
     },
     "plugin-ipc-eval": {
-      "toolCount": 58,
-      "characters": 79936,
-      "utf8Bytes": 79978,
-      "bpe": 18587,
+      "toolCount": 59,
+      "characters": 84131,
+      "utf8Bytes": 84173,
+      "bpe": 19391,
       "toolNames": [
+        "electron_launch",
         "electron_attach",
-        "electron_check",
-        "electron_click",
-        "electron_console_logs",
+        "electron_stop",
         "electron_detach",
+        "electron_status",
+        "electron_windows_list",
+        "electron_switch_window",
+        "electron_snapshot",
+        "electron_find",
+        "electron_click",
+        "electron_type",
+        "electron_key",
+        "electron_scroll",
+        "electron_navigate",
+        "electron_reload",
+        "electron_wait_for_selector",
+        "electron_wait_for_state",
+        "electron_screenshot",
+        "electron_console_logs",
         "electron_dialog_handler",
+        "electron_select_option",
+        "electron_check",
+        "electron_expect_text",
+        "electron_expect_state",
+        "electron_expect_value",
+        "electron_expect_url",
+        "electron_expect_count",
+        "electron_get_text",
+        "electron_get_value",
+        "electron_get_state",
+        "electron_exists",
+        "electron_info",
         "electron_discover_running",
         "electron_doctor",
         "electron_drag",
@@ -1801,46 +2026,21 @@
         "electron_elements_list",
         "electron_eval_main",
         "electron_eval_renderer",
-        "electron_exists",
-        "electron_expect_count",
-        "electron_expect_state",
-        "electron_expect_text",
-        "electron_expect_url",
-        "electron_expect_value",
-        "electron_find",
         "electron_focused_element",
         "electron_get_attribute",
         "electron_get_bbox",
         "electron_get_computed_style",
-        "electron_get_state",
-        "electron_get_text",
-        "electron_get_value",
         "electron_hover",
-        "electron_info",
         "electron_inject",
-        "electron_key",
         "electron_keyboard_type",
-        "electron_launch",
         "electron_plugins",
-        "electron_reload",
-        "electron_screenshot",
-        "electron_scroll",
-        "electron_select_option",
         "electron_set_files",
         "electron_set_window_size",
-        "electron_snapshot",
-        "electron_status",
-        "electron_stop",
         "electron_surfaces_list",
         "electron_switch_surface",
-        "electron_switch_window",
-        "electron_type",
         "electron_type_into_editor",
         "electron_wait",
         "electron_wait_for_event",
-        "electron_wait_for_selector",
-        "electron_wait_for_state",
-        "electron_windows_list",
         "ipc_capture_start",
         "ipc_capture_stop",
         "ipc_captured",
@@ -1850,123 +2050,124 @@
       "topTools": [
         {
           "name": "electron_screenshot",
-          "characters": 4763,
-          "utf8Bytes": 4763,
-          "bpe": 1131
+          "characters": 4810,
+          "utf8Bytes": 4810,
+          "bpe": 1139
         },
         {
           "name": "electron_launch",
-          "characters": 3636,
-          "utf8Bytes": 3636,
-          "bpe": 784
+          "characters": 4069,
+          "utf8Bytes": 4069,
+          "bpe": 884
         },
         {
           "name": "electron_snapshot",
-          "characters": 2675,
-          "utf8Bytes": 2675,
-          "bpe": 602
+          "characters": 2830,
+          "utf8Bytes": 2830,
+          "bpe": 634
         },
         {
           "name": "electron_dialog_handler",
-          "characters": 2196,
-          "utf8Bytes": 2196,
-          "bpe": 514
+          "characters": 2225,
+          "utf8Bytes": 2225,
+          "bpe": 518
         },
         {
           "name": "electron_expect_text",
-          "characters": 2168,
-          "utf8Bytes": 2168,
-          "bpe": 508
+          "characters": 2197,
+          "utf8Bytes": 2197,
+          "bpe": 512
         },
         {
           "name": "electron_key",
-          "characters": 1993,
-          "utf8Bytes": 1993,
-          "bpe": 489
+          "characters": 2022,
+          "utf8Bytes": 2022,
+          "bpe": 493
         },
         {
           "name": "electron_expect_value",
-          "characters": 1926,
-          "utf8Bytes": 1926,
-          "bpe": 450
+          "characters": 1955,
+          "utf8Bytes": 1955,
+          "bpe": 454
         },
         {
           "name": "electron_drop_file",
-          "characters": 1911,
-          "utf8Bytes": 1913,
-          "bpe": 444
+          "characters": 1940,
+          "utf8Bytes": 1942,
+          "bpe": 448
         },
         {
           "name": "electron_expect_count",
-          "characters": 1912,
-          "utf8Bytes": 1912,
-          "bpe": 438
+          "characters": 1941,
+          "utf8Bytes": 1941,
+          "bpe": 442
         },
         {
-          "name": "electron_keyboard_type",
-          "characters": 1766,
-          "utf8Bytes": 1766,
-          "bpe": 418
+          "name": "electron_navigate",
+          "characters": 1883,
+          "utf8Bytes": 1883,
+          "bpe": 423
         }
       ]
     },
     "plugin-native-safe": {
-      "toolCount": 55,
-      "characters": 77027,
-      "utf8Bytes": 77061,
-      "bpe": 17953,
+      "toolCount": 56,
+      "characters": 81135,
+      "utf8Bytes": 81169,
+      "bpe": 18745,
       "toolNames": [
+        "electron_launch",
         "electron_attach",
-        "electron_check",
-        "electron_click",
-        "electron_console_logs",
+        "electron_stop",
         "electron_detach",
+        "electron_status",
+        "electron_windows_list",
+        "electron_switch_window",
+        "electron_snapshot",
+        "electron_find",
+        "electron_click",
+        "electron_type",
+        "electron_key",
+        "electron_scroll",
+        "electron_navigate",
+        "electron_reload",
+        "electron_wait_for_selector",
+        "electron_wait_for_state",
+        "electron_screenshot",
+        "electron_console_logs",
         "electron_dialog_handler",
+        "electron_select_option",
+        "electron_check",
+        "electron_expect_text",
+        "electron_expect_state",
+        "electron_expect_value",
+        "electron_expect_url",
+        "electron_expect_count",
+        "electron_get_text",
+        "electron_get_value",
+        "electron_get_state",
+        "electron_exists",
+        "electron_info",
         "electron_discover_running",
         "electron_doctor",
         "electron_drag",
         "electron_drop_file",
         "electron_elements_list",
-        "electron_exists",
-        "electron_expect_count",
-        "electron_expect_state",
-        "electron_expect_text",
-        "electron_expect_url",
-        "electron_expect_value",
-        "electron_find",
         "electron_focused_element",
         "electron_get_attribute",
         "electron_get_bbox",
         "electron_get_computed_style",
-        "electron_get_state",
-        "electron_get_text",
-        "electron_get_value",
         "electron_hover",
-        "electron_info",
         "electron_inject",
-        "electron_key",
         "electron_keyboard_type",
-        "electron_launch",
         "electron_plugins",
-        "electron_reload",
-        "electron_screenshot",
-        "electron_scroll",
-        "electron_select_option",
         "electron_set_files",
         "electron_set_window_size",
-        "electron_snapshot",
-        "electron_status",
-        "electron_stop",
         "electron_surfaces_list",
         "electron_switch_surface",
-        "electron_switch_window",
-        "electron_type",
         "electron_type_into_editor",
         "electron_wait",
         "electron_wait_for_event",
-        "electron_wait_for_selector",
-        "electron_wait_for_state",
-        "electron_windows_list",
         "native_file_dialog",
         "native_menu",
         "native_notifications",
@@ -1975,78 +2176,104 @@
       "topTools": [
         {
           "name": "electron_screenshot",
-          "characters": 4763,
-          "utf8Bytes": 4763,
-          "bpe": 1131
+          "characters": 4810,
+          "utf8Bytes": 4810,
+          "bpe": 1139
         },
         {
           "name": "electron_launch",
-          "characters": 3636,
-          "utf8Bytes": 3636,
-          "bpe": 784
+          "characters": 4069,
+          "utf8Bytes": 4069,
+          "bpe": 884
         },
         {
           "name": "electron_snapshot",
-          "characters": 2675,
-          "utf8Bytes": 2675,
-          "bpe": 602
+          "characters": 2830,
+          "utf8Bytes": 2830,
+          "bpe": 634
         },
         {
           "name": "electron_dialog_handler",
-          "characters": 2196,
-          "utf8Bytes": 2196,
-          "bpe": 514
+          "characters": 2225,
+          "utf8Bytes": 2225,
+          "bpe": 518
         },
         {
           "name": "electron_expect_text",
-          "characters": 2168,
-          "utf8Bytes": 2168,
-          "bpe": 508
+          "characters": 2197,
+          "utf8Bytes": 2197,
+          "bpe": 512
         },
         {
           "name": "electron_key",
-          "characters": 1993,
-          "utf8Bytes": 1993,
-          "bpe": 489
+          "characters": 2022,
+          "utf8Bytes": 2022,
+          "bpe": 493
         },
         {
           "name": "electron_expect_value",
-          "characters": 1926,
-          "utf8Bytes": 1926,
-          "bpe": 450
+          "characters": 1955,
+          "utf8Bytes": 1955,
+          "bpe": 454
         },
         {
           "name": "electron_drop_file",
-          "characters": 1911,
-          "utf8Bytes": 1913,
-          "bpe": 444
+          "characters": 1940,
+          "utf8Bytes": 1942,
+          "bpe": 448
         },
         {
           "name": "native_file_dialog",
-          "characters": 1805,
-          "utf8Bytes": 1805,
-          "bpe": 439
+          "characters": 1834,
+          "utf8Bytes": 1834,
+          "bpe": 443
         },
         {
           "name": "electron_expect_count",
-          "characters": 1912,
-          "utf8Bytes": 1912,
-          "bpe": 438
+          "characters": 1941,
+          "utf8Bytes": 1941,
+          "bpe": 442
         }
       ]
     },
     "plugin-native-eval": {
-      "toolCount": 57,
-      "characters": 79984,
-      "utf8Bytes": 80018,
-      "bpe": 18646,
+      "toolCount": 58,
+      "characters": 84150,
+      "utf8Bytes": 84184,
+      "bpe": 19446,
       "toolNames": [
+        "electron_launch",
         "electron_attach",
-        "electron_check",
-        "electron_click",
-        "electron_console_logs",
+        "electron_stop",
         "electron_detach",
+        "electron_status",
+        "electron_windows_list",
+        "electron_switch_window",
+        "electron_snapshot",
+        "electron_find",
+        "electron_click",
+        "electron_type",
+        "electron_key",
+        "electron_scroll",
+        "electron_navigate",
+        "electron_reload",
+        "electron_wait_for_selector",
+        "electron_wait_for_state",
+        "electron_screenshot",
+        "electron_console_logs",
         "electron_dialog_handler",
+        "electron_select_option",
+        "electron_check",
+        "electron_expect_text",
+        "electron_expect_state",
+        "electron_expect_value",
+        "electron_expect_url",
+        "electron_expect_count",
+        "electron_get_text",
+        "electron_get_value",
+        "electron_get_state",
+        "electron_exists",
+        "electron_info",
         "electron_discover_running",
         "electron_doctor",
         "electron_drag",
@@ -2054,46 +2281,21 @@
         "electron_elements_list",
         "electron_eval_main",
         "electron_eval_renderer",
-        "electron_exists",
-        "electron_expect_count",
-        "electron_expect_state",
-        "electron_expect_text",
-        "electron_expect_url",
-        "electron_expect_value",
-        "electron_find",
         "electron_focused_element",
         "electron_get_attribute",
         "electron_get_bbox",
         "electron_get_computed_style",
-        "electron_get_state",
-        "electron_get_text",
-        "electron_get_value",
         "electron_hover",
-        "electron_info",
         "electron_inject",
-        "electron_key",
         "electron_keyboard_type",
-        "electron_launch",
         "electron_plugins",
-        "electron_reload",
-        "electron_screenshot",
-        "electron_scroll",
-        "electron_select_option",
         "electron_set_files",
         "electron_set_window_size",
-        "electron_snapshot",
-        "electron_status",
-        "electron_stop",
         "electron_surfaces_list",
         "electron_switch_surface",
-        "electron_switch_window",
-        "electron_type",
         "electron_type_into_editor",
         "electron_wait",
         "electron_wait_for_event",
-        "electron_wait_for_selector",
-        "electron_wait_for_state",
-        "electron_windows_list",
         "native_file_dialog",
         "native_menu",
         "native_notifications",
@@ -2102,123 +2304,124 @@
       "topTools": [
         {
           "name": "electron_screenshot",
-          "characters": 4763,
-          "utf8Bytes": 4763,
-          "bpe": 1131
+          "characters": 4810,
+          "utf8Bytes": 4810,
+          "bpe": 1139
         },
         {
           "name": "electron_launch",
-          "characters": 3636,
-          "utf8Bytes": 3636,
-          "bpe": 784
+          "characters": 4069,
+          "utf8Bytes": 4069,
+          "bpe": 884
         },
         {
           "name": "electron_snapshot",
-          "characters": 2675,
-          "utf8Bytes": 2675,
-          "bpe": 602
+          "characters": 2830,
+          "utf8Bytes": 2830,
+          "bpe": 634
         },
         {
           "name": "electron_dialog_handler",
-          "characters": 2196,
-          "utf8Bytes": 2196,
-          "bpe": 514
+          "characters": 2225,
+          "utf8Bytes": 2225,
+          "bpe": 518
         },
         {
           "name": "electron_expect_text",
-          "characters": 2168,
-          "utf8Bytes": 2168,
-          "bpe": 508
+          "characters": 2197,
+          "utf8Bytes": 2197,
+          "bpe": 512
         },
         {
           "name": "electron_key",
-          "characters": 1993,
-          "utf8Bytes": 1993,
-          "bpe": 489
+          "characters": 2022,
+          "utf8Bytes": 2022,
+          "bpe": 493
         },
         {
           "name": "electron_expect_value",
-          "characters": 1926,
-          "utf8Bytes": 1926,
-          "bpe": 450
+          "characters": 1955,
+          "utf8Bytes": 1955,
+          "bpe": 454
         },
         {
           "name": "electron_drop_file",
-          "characters": 1911,
-          "utf8Bytes": 1913,
-          "bpe": 444
+          "characters": 1940,
+          "utf8Bytes": 1942,
+          "bpe": 448
         },
         {
           "name": "native_file_dialog",
-          "characters": 1805,
-          "utf8Bytes": 1805,
-          "bpe": 439
+          "characters": 1834,
+          "utf8Bytes": 1834,
+          "bpe": 443
         },
         {
           "name": "electron_expect_count",
-          "characters": 1912,
-          "utf8Bytes": 1912,
-          "bpe": 438
+          "characters": 1941,
+          "utf8Bytes": 1941,
+          "bpe": 442
         }
       ]
     },
     "plugin-network-safe": {
-      "toolCount": 56,
-      "characters": 79145,
-      "utf8Bytes": 79187,
-      "bpe": 18371,
+      "toolCount": 57,
+      "characters": 83282,
+      "utf8Bytes": 83324,
+      "bpe": 19167,
       "toolNames": [
+        "electron_launch",
         "electron_attach",
-        "electron_check",
-        "electron_click",
-        "electron_console_logs",
+        "electron_stop",
         "electron_detach",
+        "electron_status",
+        "electron_windows_list",
+        "electron_switch_window",
+        "electron_snapshot",
+        "electron_find",
+        "electron_click",
+        "electron_type",
+        "electron_key",
+        "electron_scroll",
+        "electron_navigate",
+        "electron_reload",
+        "electron_wait_for_selector",
+        "electron_wait_for_state",
+        "electron_screenshot",
+        "electron_console_logs",
         "electron_dialog_handler",
+        "electron_select_option",
+        "electron_check",
+        "electron_expect_text",
+        "electron_expect_state",
+        "electron_expect_value",
+        "electron_expect_url",
+        "electron_expect_count",
+        "electron_get_text",
+        "electron_get_value",
+        "electron_get_state",
+        "electron_exists",
+        "electron_info",
         "electron_discover_running",
         "electron_doctor",
         "electron_drag",
         "electron_drop_file",
         "electron_elements_list",
-        "electron_exists",
-        "electron_expect_count",
-        "electron_expect_state",
-        "electron_expect_text",
-        "electron_expect_url",
-        "electron_expect_value",
-        "electron_find",
         "electron_focused_element",
         "electron_get_attribute",
         "electron_get_bbox",
         "electron_get_computed_style",
-        "electron_get_state",
-        "electron_get_text",
-        "electron_get_value",
         "electron_hover",
-        "electron_info",
         "electron_inject",
-        "electron_key",
         "electron_keyboard_type",
-        "electron_launch",
         "electron_plugins",
-        "electron_reload",
-        "electron_screenshot",
-        "electron_scroll",
-        "electron_select_option",
         "electron_set_files",
         "electron_set_window_size",
-        "electron_snapshot",
-        "electron_status",
-        "electron_stop",
         "electron_surfaces_list",
         "electron_switch_surface",
-        "electron_switch_window",
-        "electron_type",
         "electron_type_into_editor",
         "electron_wait",
         "electron_wait_for_event",
-        "electron_wait_for_selector",
-        "electron_wait_for_state",
-        "electron_windows_list",
         "network_capture_start",
         "network_capture_stop",
         "network_captured",
@@ -2228,78 +2431,104 @@
       "topTools": [
         {
           "name": "electron_screenshot",
-          "characters": 4763,
-          "utf8Bytes": 4763,
-          "bpe": 1131
+          "characters": 4810,
+          "utf8Bytes": 4810,
+          "bpe": 1139
         },
         {
           "name": "electron_launch",
-          "characters": 3636,
-          "utf8Bytes": 3636,
-          "bpe": 784
+          "characters": 4069,
+          "utf8Bytes": 4069,
+          "bpe": 884
         },
         {
           "name": "electron_snapshot",
-          "characters": 2675,
-          "utf8Bytes": 2675,
-          "bpe": 602
+          "characters": 2830,
+          "utf8Bytes": 2830,
+          "bpe": 634
         },
         {
           "name": "network_stub",
-          "characters": 2643,
-          "utf8Bytes": 2647,
-          "bpe": 602
+          "characters": 2672,
+          "utf8Bytes": 2676,
+          "bpe": 606
         },
         {
           "name": "electron_dialog_handler",
-          "characters": 2196,
-          "utf8Bytes": 2196,
-          "bpe": 514
+          "characters": 2225,
+          "utf8Bytes": 2225,
+          "bpe": 518
         },
         {
           "name": "network_capture_start",
-          "characters": 2274,
-          "utf8Bytes": 2278,
-          "bpe": 514
+          "characters": 2303,
+          "utf8Bytes": 2307,
+          "bpe": 518
         },
         {
           "name": "electron_expect_text",
-          "characters": 2168,
-          "utf8Bytes": 2168,
-          "bpe": 508
+          "characters": 2197,
+          "utf8Bytes": 2197,
+          "bpe": 512
         },
         {
           "name": "electron_key",
-          "characters": 1993,
-          "utf8Bytes": 1993,
-          "bpe": 489
+          "characters": 2022,
+          "utf8Bytes": 2022,
+          "bpe": 493
         },
         {
           "name": "electron_expect_value",
-          "characters": 1926,
-          "utf8Bytes": 1926,
-          "bpe": 450
+          "characters": 1955,
+          "utf8Bytes": 1955,
+          "bpe": 454
         },
         {
           "name": "electron_drop_file",
-          "characters": 1911,
-          "utf8Bytes": 1913,
-          "bpe": 444
+          "characters": 1940,
+          "utf8Bytes": 1942,
+          "bpe": 448
         }
       ]
     },
     "plugin-network-eval": {
-      "toolCount": 58,
-      "characters": 82102,
-      "utf8Bytes": 82144,
-      "bpe": 19064,
+      "toolCount": 59,
+      "characters": 86297,
+      "utf8Bytes": 86339,
+      "bpe": 19868,
       "toolNames": [
+        "electron_launch",
         "electron_attach",
-        "electron_check",
-        "electron_click",
-        "electron_console_logs",
+        "electron_stop",
         "electron_detach",
+        "electron_status",
+        "electron_windows_list",
+        "electron_switch_window",
+        "electron_snapshot",
+        "electron_find",
+        "electron_click",
+        "electron_type",
+        "electron_key",
+        "electron_scroll",
+        "electron_navigate",
+        "electron_reload",
+        "electron_wait_for_selector",
+        "electron_wait_for_state",
+        "electron_screenshot",
+        "electron_console_logs",
         "electron_dialog_handler",
+        "electron_select_option",
+        "electron_check",
+        "electron_expect_text",
+        "electron_expect_state",
+        "electron_expect_value",
+        "electron_expect_url",
+        "electron_expect_count",
+        "electron_get_text",
+        "electron_get_value",
+        "electron_get_state",
+        "electron_exists",
+        "electron_info",
         "electron_discover_running",
         "electron_doctor",
         "electron_drag",
@@ -2307,46 +2536,21 @@
         "electron_elements_list",
         "electron_eval_main",
         "electron_eval_renderer",
-        "electron_exists",
-        "electron_expect_count",
-        "electron_expect_state",
-        "electron_expect_text",
-        "electron_expect_url",
-        "electron_expect_value",
-        "electron_find",
         "electron_focused_element",
         "electron_get_attribute",
         "electron_get_bbox",
         "electron_get_computed_style",
-        "electron_get_state",
-        "electron_get_text",
-        "electron_get_value",
         "electron_hover",
-        "electron_info",
         "electron_inject",
-        "electron_key",
         "electron_keyboard_type",
-        "electron_launch",
         "electron_plugins",
-        "electron_reload",
-        "electron_screenshot",
-        "electron_scroll",
-        "electron_select_option",
         "electron_set_files",
         "electron_set_window_size",
-        "electron_snapshot",
-        "electron_status",
-        "electron_stop",
         "electron_surfaces_list",
         "electron_switch_surface",
-        "electron_switch_window",
-        "electron_type",
         "electron_type_into_editor",
         "electron_wait",
         "electron_wait_for_event",
-        "electron_wait_for_selector",
-        "electron_wait_for_state",
-        "electron_windows_list",
         "network_capture_start",
         "network_capture_stop",
         "network_captured",
@@ -2356,200 +2560,227 @@
       "topTools": [
         {
           "name": "electron_screenshot",
-          "characters": 4763,
-          "utf8Bytes": 4763,
-          "bpe": 1131
+          "characters": 4810,
+          "utf8Bytes": 4810,
+          "bpe": 1139
         },
         {
           "name": "electron_launch",
-          "characters": 3636,
-          "utf8Bytes": 3636,
-          "bpe": 784
+          "characters": 4069,
+          "utf8Bytes": 4069,
+          "bpe": 884
         },
         {
           "name": "electron_snapshot",
-          "characters": 2675,
-          "utf8Bytes": 2675,
-          "bpe": 602
+          "characters": 2830,
+          "utf8Bytes": 2830,
+          "bpe": 634
         },
         {
           "name": "network_stub",
-          "characters": 2643,
-          "utf8Bytes": 2647,
-          "bpe": 602
+          "characters": 2672,
+          "utf8Bytes": 2676,
+          "bpe": 606
         },
         {
           "name": "electron_dialog_handler",
-          "characters": 2196,
-          "utf8Bytes": 2196,
-          "bpe": 514
+          "characters": 2225,
+          "utf8Bytes": 2225,
+          "bpe": 518
         },
         {
           "name": "network_capture_start",
-          "characters": 2274,
-          "utf8Bytes": 2278,
-          "bpe": 514
+          "characters": 2303,
+          "utf8Bytes": 2307,
+          "bpe": 518
         },
         {
           "name": "electron_expect_text",
-          "characters": 2168,
-          "utf8Bytes": 2168,
-          "bpe": 508
+          "characters": 2197,
+          "utf8Bytes": 2197,
+          "bpe": 512
         },
         {
           "name": "electron_key",
-          "characters": 1993,
-          "utf8Bytes": 1993,
-          "bpe": 489
+          "characters": 2022,
+          "utf8Bytes": 2022,
+          "bpe": 493
         },
         {
           "name": "electron_expect_value",
-          "characters": 1926,
-          "utf8Bytes": 1926,
-          "bpe": 450
+          "characters": 1955,
+          "utf8Bytes": 1955,
+          "bpe": 454
         },
         {
           "name": "electron_drop_file",
-          "characters": 1911,
-          "utf8Bytes": 1913,
-          "bpe": 444
+          "characters": 1940,
+          "utf8Bytes": 1942,
+          "bpe": 448
         }
       ]
     },
     "plugin-production-safe": {
-      "toolCount": 52,
-      "characters": 73705,
-      "utf8Bytes": 73739,
-      "bpe": 17154,
+      "toolCount": 53,
+      "characters": 77646,
+      "utf8Bytes": 77680,
+      "bpe": 17921,
       "toolNames": [
+        "electron_launch",
         "electron_attach",
-        "electron_check",
-        "electron_click",
-        "electron_console_logs",
+        "electron_stop",
         "electron_detach",
+        "electron_status",
+        "electron_windows_list",
+        "electron_switch_window",
+        "electron_snapshot",
+        "electron_find",
+        "electron_click",
+        "electron_type",
+        "electron_key",
+        "electron_scroll",
+        "electron_navigate",
+        "electron_reload",
+        "electron_wait_for_selector",
+        "electron_wait_for_state",
+        "electron_screenshot",
+        "electron_console_logs",
         "electron_dialog_handler",
+        "electron_select_option",
+        "electron_check",
+        "electron_expect_text",
+        "electron_expect_state",
+        "electron_expect_value",
+        "electron_expect_url",
+        "electron_expect_count",
+        "electron_get_text",
+        "electron_get_value",
+        "electron_get_state",
+        "electron_exists",
+        "electron_info",
         "electron_discover_running",
         "electron_doctor",
         "electron_drag",
         "electron_drop_file",
         "electron_elements_list",
-        "electron_exists",
-        "electron_expect_count",
-        "electron_expect_state",
-        "electron_expect_text",
-        "electron_expect_url",
-        "electron_expect_value",
-        "electron_find",
         "electron_focused_element",
         "electron_get_attribute",
         "electron_get_bbox",
         "electron_get_computed_style",
-        "electron_get_state",
-        "electron_get_text",
-        "electron_get_value",
         "electron_hover",
-        "electron_info",
         "electron_inject",
-        "electron_key",
         "electron_keyboard_type",
-        "electron_launch",
         "electron_plugins",
-        "electron_reload",
-        "electron_screenshot",
-        "electron_scroll",
-        "electron_select_option",
         "electron_set_files",
         "electron_set_window_size",
-        "electron_snapshot",
-        "electron_status",
-        "electron_stop",
         "electron_surfaces_list",
         "electron_switch_surface",
-        "electron_switch_window",
-        "electron_type",
         "electron_type_into_editor",
         "electron_wait",
         "electron_wait_for_event",
-        "electron_wait_for_selector",
-        "electron_wait_for_state",
-        "electron_windows_list",
         "production_validate"
       ],
       "topTools": [
         {
           "name": "electron_screenshot",
-          "characters": 4763,
-          "utf8Bytes": 4763,
-          "bpe": 1131
+          "characters": 4810,
+          "utf8Bytes": 4810,
+          "bpe": 1139
         },
         {
           "name": "electron_launch",
-          "characters": 3636,
-          "utf8Bytes": 3636,
-          "bpe": 784
+          "characters": 4069,
+          "utf8Bytes": 4069,
+          "bpe": 884
         },
         {
           "name": "electron_snapshot",
-          "characters": 2675,
-          "utf8Bytes": 2675,
-          "bpe": 602
+          "characters": 2830,
+          "utf8Bytes": 2830,
+          "bpe": 634
         },
         {
           "name": "electron_dialog_handler",
-          "characters": 2196,
-          "utf8Bytes": 2196,
-          "bpe": 514
+          "characters": 2225,
+          "utf8Bytes": 2225,
+          "bpe": 518
         },
         {
           "name": "electron_expect_text",
-          "characters": 2168,
-          "utf8Bytes": 2168,
-          "bpe": 508
+          "characters": 2197,
+          "utf8Bytes": 2197,
+          "bpe": 512
         },
         {
           "name": "electron_key",
-          "characters": 1993,
-          "utf8Bytes": 1993,
-          "bpe": 489
+          "characters": 2022,
+          "utf8Bytes": 2022,
+          "bpe": 493
         },
         {
           "name": "electron_expect_value",
-          "characters": 1926,
-          "utf8Bytes": 1926,
-          "bpe": 450
+          "characters": 1955,
+          "utf8Bytes": 1955,
+          "bpe": 454
         },
         {
           "name": "electron_drop_file",
-          "characters": 1911,
-          "utf8Bytes": 1913,
-          "bpe": 444
+          "characters": 1940,
+          "utf8Bytes": 1942,
+          "bpe": 448
         },
         {
           "name": "electron_expect_count",
-          "characters": 1912,
-          "utf8Bytes": 1912,
-          "bpe": 438
+          "characters": 1941,
+          "utf8Bytes": 1941,
+          "bpe": 442
         },
         {
-          "name": "electron_keyboard_type",
-          "characters": 1766,
-          "utf8Bytes": 1766,
-          "bpe": 418
+          "name": "electron_navigate",
+          "characters": 1883,
+          "utf8Bytes": 1883,
+          "bpe": 423
         }
       ]
     },
     "plugin-production-eval": {
-      "toolCount": 54,
-      "characters": 76662,
-      "utf8Bytes": 76696,
-      "bpe": 17847,
+      "toolCount": 56,
+      "characters": 82075,
+      "utf8Bytes": 82109,
+      "bpe": 18926,
       "toolNames": [
+        "electron_launch",
         "electron_attach",
-        "electron_check",
-        "electron_click",
-        "electron_console_logs",
+        "electron_stop",
         "electron_detach",
+        "electron_status",
+        "electron_windows_list",
+        "electron_switch_window",
+        "electron_snapshot",
+        "electron_find",
+        "electron_click",
+        "electron_type",
+        "electron_key",
+        "electron_scroll",
+        "electron_navigate",
+        "electron_reload",
+        "electron_wait_for_selector",
+        "electron_wait_for_state",
+        "electron_screenshot",
+        "electron_console_logs",
         "electron_dialog_handler",
+        "electron_select_option",
+        "electron_check",
+        "electron_expect_text",
+        "electron_expect_state",
+        "electron_expect_value",
+        "electron_expect_url",
+        "electron_expect_count",
+        "electron_get_text",
+        "electron_get_value",
+        "electron_get_state",
+        "electron_exists",
+        "electron_info",
         "electron_discover_running",
         "electron_doctor",
         "electron_drag",
@@ -2557,168 +2788,145 @@
         "electron_elements_list",
         "electron_eval_main",
         "electron_eval_renderer",
-        "electron_exists",
-        "electron_expect_count",
-        "electron_expect_state",
-        "electron_expect_text",
-        "electron_expect_url",
-        "electron_expect_value",
-        "electron_find",
         "electron_focused_element",
         "electron_get_attribute",
         "electron_get_bbox",
         "electron_get_computed_style",
-        "electron_get_state",
-        "electron_get_text",
-        "electron_get_value",
         "electron_hover",
-        "electron_info",
         "electron_inject",
-        "electron_key",
         "electron_keyboard_type",
-        "electron_launch",
         "electron_plugins",
-        "electron_reload",
-        "electron_screenshot",
-        "electron_scroll",
-        "electron_select_option",
         "electron_set_files",
         "electron_set_window_size",
-        "electron_snapshot",
-        "electron_status",
-        "electron_stop",
         "electron_surfaces_list",
         "electron_switch_surface",
-        "electron_switch_window",
-        "electron_type",
         "electron_type_into_editor",
         "electron_wait",
         "electron_wait_for_event",
-        "electron_wait_for_selector",
-        "electron_wait_for_state",
-        "electron_windows_list",
+        "production_expect_secure_webpreferences",
         "production_validate"
       ],
       "topTools": [
         {
           "name": "electron_screenshot",
-          "characters": 4763,
-          "utf8Bytes": 4763,
-          "bpe": 1131
+          "characters": 4810,
+          "utf8Bytes": 4810,
+          "bpe": 1139
         },
         {
           "name": "electron_launch",
-          "characters": 3636,
-          "utf8Bytes": 3636,
-          "bpe": 784
+          "characters": 4069,
+          "utf8Bytes": 4069,
+          "bpe": 884
         },
         {
           "name": "electron_snapshot",
-          "characters": 2675,
-          "utf8Bytes": 2675,
-          "bpe": 602
+          "characters": 2830,
+          "utf8Bytes": 2830,
+          "bpe": 634
         },
         {
           "name": "electron_dialog_handler",
-          "characters": 2196,
-          "utf8Bytes": 2196,
-          "bpe": 514
+          "characters": 2225,
+          "utf8Bytes": 2225,
+          "bpe": 518
         },
         {
           "name": "electron_expect_text",
-          "characters": 2168,
-          "utf8Bytes": 2168,
-          "bpe": 508
+          "characters": 2197,
+          "utf8Bytes": 2197,
+          "bpe": 512
         },
         {
           "name": "electron_key",
-          "characters": 1993,
-          "utf8Bytes": 1993,
-          "bpe": 489
+          "characters": 2022,
+          "utf8Bytes": 2022,
+          "bpe": 493
         },
         {
           "name": "electron_expect_value",
-          "characters": 1926,
-          "utf8Bytes": 1926,
-          "bpe": 450
+          "characters": 1955,
+          "utf8Bytes": 1955,
+          "bpe": 454
         },
         {
           "name": "electron_drop_file",
-          "characters": 1911,
-          "utf8Bytes": 1913,
-          "bpe": 444
+          "characters": 1940,
+          "utf8Bytes": 1942,
+          "bpe": 448
         },
         {
           "name": "electron_expect_count",
-          "characters": 1912,
-          "utf8Bytes": 1912,
-          "bpe": 438
+          "characters": 1941,
+          "utf8Bytes": 1941,
+          "bpe": 442
         },
         {
-          "name": "electron_keyboard_type",
-          "characters": 1766,
-          "utf8Bytes": 1766,
-          "bpe": 418
+          "name": "electron_navigate",
+          "characters": 1883,
+          "utf8Bytes": 1883,
+          "bpe": 423
         }
       ]
     },
     "plugin-storage-safe": {
-      "toolCount": 54,
-      "characters": 75745,
-      "utf8Bytes": 75787,
-      "bpe": 17656,
+      "toolCount": 55,
+      "characters": 79824,
+      "utf8Bytes": 79866,
+      "bpe": 18444,
       "toolNames": [
+        "electron_launch",
         "electron_attach",
-        "electron_check",
-        "electron_click",
-        "electron_console_logs",
+        "electron_stop",
         "electron_detach",
+        "electron_status",
+        "electron_windows_list",
+        "electron_switch_window",
+        "electron_snapshot",
+        "electron_find",
+        "electron_click",
+        "electron_type",
+        "electron_key",
+        "electron_scroll",
+        "electron_navigate",
+        "electron_reload",
+        "electron_wait_for_selector",
+        "electron_wait_for_state",
+        "electron_screenshot",
+        "electron_console_logs",
         "electron_dialog_handler",
+        "electron_select_option",
+        "electron_check",
+        "electron_expect_text",
+        "electron_expect_state",
+        "electron_expect_value",
+        "electron_expect_url",
+        "electron_expect_count",
+        "electron_get_text",
+        "electron_get_value",
+        "electron_get_state",
+        "electron_exists",
+        "electron_info",
         "electron_discover_running",
         "electron_doctor",
         "electron_drag",
         "electron_drop_file",
         "electron_elements_list",
-        "electron_exists",
-        "electron_expect_count",
-        "electron_expect_state",
-        "electron_expect_text",
-        "electron_expect_url",
-        "electron_expect_value",
-        "electron_find",
         "electron_focused_element",
         "electron_get_attribute",
         "electron_get_bbox",
         "electron_get_computed_style",
-        "electron_get_state",
-        "electron_get_text",
-        "electron_get_value",
         "electron_hover",
-        "electron_info",
         "electron_inject",
-        "electron_key",
         "electron_keyboard_type",
-        "electron_launch",
         "electron_plugins",
-        "electron_reload",
-        "electron_screenshot",
-        "electron_scroll",
-        "electron_select_option",
         "electron_set_files",
         "electron_set_window_size",
-        "electron_snapshot",
-        "electron_status",
-        "electron_stop",
         "electron_surfaces_list",
         "electron_switch_surface",
-        "electron_switch_window",
-        "electron_type",
         "electron_type_into_editor",
         "electron_wait",
         "electron_wait_for_event",
-        "electron_wait_for_selector",
-        "electron_wait_for_state",
-        "electron_windows_list",
         "storage_cookies",
         "storage_kv",
         "storage_snapshot"
@@ -2726,78 +2934,104 @@
       "topTools": [
         {
           "name": "electron_screenshot",
-          "characters": 4763,
-          "utf8Bytes": 4763,
-          "bpe": 1131
+          "characters": 4810,
+          "utf8Bytes": 4810,
+          "bpe": 1139
         },
         {
           "name": "electron_launch",
-          "characters": 3636,
-          "utf8Bytes": 3636,
-          "bpe": 784
+          "characters": 4069,
+          "utf8Bytes": 4069,
+          "bpe": 884
         },
         {
           "name": "electron_snapshot",
-          "characters": 2675,
-          "utf8Bytes": 2675,
-          "bpe": 602
+          "characters": 2830,
+          "utf8Bytes": 2830,
+          "bpe": 634
         },
         {
           "name": "electron_dialog_handler",
-          "characters": 2196,
-          "utf8Bytes": 2196,
-          "bpe": 514
+          "characters": 2225,
+          "utf8Bytes": 2225,
+          "bpe": 518
         },
         {
           "name": "electron_expect_text",
-          "characters": 2168,
-          "utf8Bytes": 2168,
-          "bpe": 508
+          "characters": 2197,
+          "utf8Bytes": 2197,
+          "bpe": 512
         },
         {
           "name": "electron_key",
-          "characters": 1993,
-          "utf8Bytes": 1993,
-          "bpe": 489
+          "characters": 2022,
+          "utf8Bytes": 2022,
+          "bpe": 493
         },
         {
           "name": "electron_expect_value",
-          "characters": 1926,
-          "utf8Bytes": 1926,
-          "bpe": 450
+          "characters": 1955,
+          "utf8Bytes": 1955,
+          "bpe": 454
         },
         {
           "name": "electron_drop_file",
-          "characters": 1911,
-          "utf8Bytes": 1913,
-          "bpe": 444
+          "characters": 1940,
+          "utf8Bytes": 1942,
+          "bpe": 448
         },
         {
           "name": "electron_expect_count",
-          "characters": 1912,
-          "utf8Bytes": 1912,
-          "bpe": 438
+          "characters": 1941,
+          "utf8Bytes": 1941,
+          "bpe": 442
         },
         {
-          "name": "electron_keyboard_type",
-          "characters": 1766,
-          "utf8Bytes": 1766,
-          "bpe": 418
+          "name": "electron_navigate",
+          "characters": 1883,
+          "utf8Bytes": 1883,
+          "bpe": 423
         }
       ]
     },
     "plugin-storage-eval": {
-      "toolCount": 58,
-      "characters": 82341,
-      "utf8Bytes": 82383,
-      "bpe": 19216,
+      "toolCount": 59,
+      "characters": 86536,
+      "utf8Bytes": 86578,
+      "bpe": 20020,
       "toolNames": [
+        "electron_launch",
         "electron_attach",
-        "electron_check",
-        "electron_click",
-        "electron_console_logs",
+        "electron_stop",
         "electron_detach",
+        "electron_status",
+        "electron_windows_list",
+        "electron_switch_window",
+        "electron_snapshot",
+        "electron_find",
+        "electron_click",
+        "electron_type",
+        "electron_key",
+        "electron_scroll",
+        "electron_navigate",
+        "electron_reload",
+        "electron_wait_for_selector",
+        "electron_wait_for_state",
+        "electron_screenshot",
+        "electron_console_logs",
         "electron_dialog_handler",
+        "electron_select_option",
+        "electron_check",
+        "electron_expect_text",
+        "electron_expect_state",
+        "electron_expect_value",
+        "electron_expect_url",
+        "electron_expect_count",
+        "electron_get_text",
+        "electron_get_value",
+        "electron_get_state",
+        "electron_exists",
+        "electron_info",
         "electron_discover_running",
         "electron_doctor",
         "electron_drag",
@@ -2805,46 +3039,21 @@
         "electron_elements_list",
         "electron_eval_main",
         "electron_eval_renderer",
-        "electron_exists",
-        "electron_expect_count",
-        "electron_expect_state",
-        "electron_expect_text",
-        "electron_expect_url",
-        "electron_expect_value",
-        "electron_find",
         "electron_focused_element",
         "electron_get_attribute",
         "electron_get_bbox",
         "electron_get_computed_style",
-        "electron_get_state",
-        "electron_get_text",
-        "electron_get_value",
         "electron_hover",
-        "electron_info",
         "electron_inject",
-        "electron_key",
         "electron_keyboard_type",
-        "electron_launch",
         "electron_plugins",
-        "electron_reload",
-        "electron_screenshot",
-        "electron_scroll",
-        "electron_select_option",
         "electron_set_files",
         "electron_set_window_size",
-        "electron_snapshot",
-        "electron_status",
-        "electron_stop",
         "electron_surfaces_list",
         "electron_switch_surface",
-        "electron_switch_window",
-        "electron_type",
         "electron_type_into_editor",
         "electron_wait",
         "electron_wait_for_event",
-        "electron_wait_for_selector",
-        "electron_wait_for_state",
-        "electron_windows_list",
         "storage_cookies",
         "storage_idb_read",
         "storage_idb_write",
@@ -2854,123 +3063,124 @@
       "topTools": [
         {
           "name": "electron_screenshot",
-          "characters": 4763,
-          "utf8Bytes": 4763,
-          "bpe": 1131
+          "characters": 4810,
+          "utf8Bytes": 4810,
+          "bpe": 1139
         },
         {
           "name": "electron_launch",
-          "characters": 3636,
-          "utf8Bytes": 3636,
-          "bpe": 784
+          "characters": 4069,
+          "utf8Bytes": 4069,
+          "bpe": 884
         },
         {
           "name": "electron_snapshot",
-          "characters": 2675,
-          "utf8Bytes": 2675,
-          "bpe": 602
+          "characters": 2830,
+          "utf8Bytes": 2830,
+          "bpe": 634
         },
         {
           "name": "storage_idb_read",
-          "characters": 2177,
-          "utf8Bytes": 2177,
-          "bpe": 525
+          "characters": 2206,
+          "utf8Bytes": 2206,
+          "bpe": 529
         },
         {
           "name": "electron_dialog_handler",
-          "characters": 2196,
-          "utf8Bytes": 2196,
-          "bpe": 514
+          "characters": 2225,
+          "utf8Bytes": 2225,
+          "bpe": 518
         },
         {
           "name": "electron_expect_text",
-          "characters": 2168,
-          "utf8Bytes": 2168,
-          "bpe": 508
+          "characters": 2197,
+          "utf8Bytes": 2197,
+          "bpe": 512
         },
         {
           "name": "electron_key",
-          "characters": 1993,
-          "utf8Bytes": 1993,
-          "bpe": 489
+          "characters": 2022,
+          "utf8Bytes": 2022,
+          "bpe": 493
         },
         {
           "name": "electron_expect_value",
-          "characters": 1926,
-          "utf8Bytes": 1926,
-          "bpe": 450
+          "characters": 1955,
+          "utf8Bytes": 1955,
+          "bpe": 454
         },
         {
           "name": "electron_drop_file",
-          "characters": 1911,
-          "utf8Bytes": 1913,
-          "bpe": 444
+          "characters": 1940,
+          "utf8Bytes": 1942,
+          "bpe": 448
         },
         {
           "name": "electron_expect_count",
-          "characters": 1912,
-          "utf8Bytes": 1912,
-          "bpe": 438
+          "characters": 1941,
+          "utf8Bytes": 1941,
+          "bpe": 442
         }
       ]
     },
     "plugin-trace-safe": {
-      "toolCount": 57,
-      "characters": 86234,
-      "utf8Bytes": 86276,
-      "bpe": 20028,
+      "toolCount": 58,
+      "characters": 90428,
+      "utf8Bytes": 90470,
+      "bpe": 20883,
       "toolNames": [
+        "electron_launch",
         "electron_attach",
-        "electron_check",
-        "electron_click",
-        "electron_console_logs",
+        "electron_stop",
         "electron_detach",
+        "electron_status",
+        "electron_windows_list",
+        "electron_switch_window",
+        "electron_snapshot",
+        "electron_find",
+        "electron_click",
+        "electron_type",
+        "electron_key",
+        "electron_scroll",
+        "electron_navigate",
+        "electron_reload",
+        "electron_wait_for_selector",
+        "electron_wait_for_state",
+        "electron_screenshot",
+        "electron_console_logs",
         "electron_dialog_handler",
+        "electron_select_option",
+        "electron_check",
+        "electron_expect_text",
+        "electron_expect_state",
+        "electron_expect_value",
+        "electron_expect_url",
+        "electron_expect_count",
+        "electron_get_text",
+        "electron_get_value",
+        "electron_get_state",
+        "electron_exists",
+        "electron_info",
         "electron_discover_running",
         "electron_doctor",
         "electron_drag",
         "electron_drop_file",
         "electron_elements_list",
-        "electron_exists",
-        "electron_expect_count",
-        "electron_expect_state",
-        "electron_expect_text",
-        "electron_expect_url",
-        "electron_expect_value",
-        "electron_find",
         "electron_focused_element",
         "electron_get_attribute",
         "electron_get_bbox",
         "electron_get_computed_style",
-        "electron_get_state",
-        "electron_get_text",
-        "electron_get_value",
         "electron_hover",
-        "electron_info",
         "electron_inject",
-        "electron_key",
         "electron_keyboard_type",
-        "electron_launch",
         "electron_plugins",
-        "electron_reload",
-        "electron_screenshot",
-        "electron_scroll",
-        "electron_select_option",
         "electron_set_files",
         "electron_set_window_size",
-        "electron_snapshot",
-        "electron_status",
-        "electron_stop",
         "electron_surfaces_list",
         "electron_switch_surface",
-        "electron_switch_window",
-        "electron_type",
         "electron_type_into_editor",
         "electron_wait",
         "electron_wait_for_event",
-        "electron_wait_for_selector",
-        "electron_wait_for_state",
-        "electron_windows_list",
         "trace_promote",
         "trace_replay",
         "trace_start",
@@ -2981,78 +3191,104 @@
       "topTools": [
         {
           "name": "electron_screenshot",
-          "characters": 4763,
-          "utf8Bytes": 4763,
-          "bpe": 1131
+          "characters": 4810,
+          "utf8Bytes": 4810,
+          "bpe": 1139
         },
         {
           "name": "trace_promote",
-          "characters": 4158,
-          "utf8Bytes": 4158,
-          "bpe": 940
+          "characters": 4179,
+          "utf8Bytes": 4179,
+          "bpe": 991
         },
         {
           "name": "electron_launch",
-          "characters": 3636,
-          "utf8Bytes": 3636,
-          "bpe": 784
+          "characters": 4069,
+          "utf8Bytes": 4069,
+          "bpe": 884
         },
         {
           "name": "trace_view",
-          "characters": 2946,
-          "utf8Bytes": 2946,
-          "bpe": 703
+          "characters": 2993,
+          "utf8Bytes": 2993,
+          "bpe": 711
         },
         {
           "name": "trace_stop",
-          "characters": 2793,
-          "utf8Bytes": 2793,
-          "bpe": 662
+          "characters": 2840,
+          "utf8Bytes": 2840,
+          "bpe": 670
         },
         {
           "name": "electron_snapshot",
-          "characters": 2675,
-          "utf8Bytes": 2675,
-          "bpe": 602
+          "characters": 2830,
+          "utf8Bytes": 2830,
+          "bpe": 634
         },
         {
           "name": "electron_dialog_handler",
-          "characters": 2196,
-          "utf8Bytes": 2196,
-          "bpe": 514
+          "characters": 2225,
+          "utf8Bytes": 2225,
+          "bpe": 518
         },
         {
           "name": "electron_expect_text",
-          "characters": 2168,
-          "utf8Bytes": 2168,
-          "bpe": 508
+          "characters": 2197,
+          "utf8Bytes": 2197,
+          "bpe": 512
         },
         {
           "name": "electron_key",
-          "characters": 1993,
-          "utf8Bytes": 1993,
-          "bpe": 489
+          "characters": 2022,
+          "utf8Bytes": 2022,
+          "bpe": 493
         },
         {
           "name": "electron_expect_value",
-          "characters": 1926,
-          "utf8Bytes": 1926,
-          "bpe": 450
+          "characters": 1955,
+          "utf8Bytes": 1955,
+          "bpe": 454
         }
       ]
     },
     "plugin-trace-eval": {
-      "toolCount": 59,
-      "characters": 89191,
-      "utf8Bytes": 89233,
-      "bpe": 20721,
+      "toolCount": 60,
+      "characters": 93443,
+      "utf8Bytes": 93485,
+      "bpe": 21584,
       "toolNames": [
+        "electron_launch",
         "electron_attach",
-        "electron_check",
-        "electron_click",
-        "electron_console_logs",
+        "electron_stop",
         "electron_detach",
+        "electron_status",
+        "electron_windows_list",
+        "electron_switch_window",
+        "electron_snapshot",
+        "electron_find",
+        "electron_click",
+        "electron_type",
+        "electron_key",
+        "electron_scroll",
+        "electron_navigate",
+        "electron_reload",
+        "electron_wait_for_selector",
+        "electron_wait_for_state",
+        "electron_screenshot",
+        "electron_console_logs",
         "electron_dialog_handler",
+        "electron_select_option",
+        "electron_check",
+        "electron_expect_text",
+        "electron_expect_state",
+        "electron_expect_value",
+        "electron_expect_url",
+        "electron_expect_count",
+        "electron_get_text",
+        "electron_get_value",
+        "electron_get_state",
+        "electron_exists",
+        "electron_info",
         "electron_discover_running",
         "electron_doctor",
         "electron_drag",
@@ -3060,46 +3296,21 @@
         "electron_elements_list",
         "electron_eval_main",
         "electron_eval_renderer",
-        "electron_exists",
-        "electron_expect_count",
-        "electron_expect_state",
-        "electron_expect_text",
-        "electron_expect_url",
-        "electron_expect_value",
-        "electron_find",
         "electron_focused_element",
         "electron_get_attribute",
         "electron_get_bbox",
         "electron_get_computed_style",
-        "electron_get_state",
-        "electron_get_text",
-        "electron_get_value",
         "electron_hover",
-        "electron_info",
         "electron_inject",
-        "electron_key",
         "electron_keyboard_type",
-        "electron_launch",
         "electron_plugins",
-        "electron_reload",
-        "electron_screenshot",
-        "electron_scroll",
-        "electron_select_option",
         "electron_set_files",
         "electron_set_window_size",
-        "electron_snapshot",
-        "electron_status",
-        "electron_stop",
         "electron_surfaces_list",
         "electron_switch_surface",
-        "electron_switch_window",
-        "electron_type",
         "electron_type_into_editor",
         "electron_wait",
         "electron_wait_for_event",
-        "electron_wait_for_selector",
-        "electron_wait_for_state",
-        "electron_windows_list",
         "trace_promote",
         "trace_replay",
         "trace_start",
@@ -3110,123 +3321,124 @@
       "topTools": [
         {
           "name": "electron_screenshot",
-          "characters": 4763,
-          "utf8Bytes": 4763,
-          "bpe": 1131
+          "characters": 4810,
+          "utf8Bytes": 4810,
+          "bpe": 1139
         },
         {
           "name": "trace_promote",
-          "characters": 4158,
-          "utf8Bytes": 4158,
-          "bpe": 940
+          "characters": 4179,
+          "utf8Bytes": 4179,
+          "bpe": 991
         },
         {
           "name": "electron_launch",
-          "characters": 3636,
-          "utf8Bytes": 3636,
-          "bpe": 784
+          "characters": 4069,
+          "utf8Bytes": 4069,
+          "bpe": 884
         },
         {
           "name": "trace_view",
-          "characters": 2946,
-          "utf8Bytes": 2946,
-          "bpe": 703
+          "characters": 2993,
+          "utf8Bytes": 2993,
+          "bpe": 711
         },
         {
           "name": "trace_stop",
-          "characters": 2793,
-          "utf8Bytes": 2793,
-          "bpe": 662
+          "characters": 2840,
+          "utf8Bytes": 2840,
+          "bpe": 670
         },
         {
           "name": "electron_snapshot",
-          "characters": 2675,
-          "utf8Bytes": 2675,
-          "bpe": 602
+          "characters": 2830,
+          "utf8Bytes": 2830,
+          "bpe": 634
         },
         {
           "name": "electron_dialog_handler",
-          "characters": 2196,
-          "utf8Bytes": 2196,
-          "bpe": 514
+          "characters": 2225,
+          "utf8Bytes": 2225,
+          "bpe": 518
         },
         {
           "name": "electron_expect_text",
-          "characters": 2168,
-          "utf8Bytes": 2168,
-          "bpe": 508
+          "characters": 2197,
+          "utf8Bytes": 2197,
+          "bpe": 512
         },
         {
           "name": "electron_key",
-          "characters": 1993,
-          "utf8Bytes": 1993,
-          "bpe": 489
+          "characters": 2022,
+          "utf8Bytes": 2022,
+          "bpe": 493
         },
         {
           "name": "electron_expect_value",
-          "characters": 1926,
-          "utf8Bytes": 1926,
-          "bpe": 450
+          "characters": 1955,
+          "utf8Bytes": 1955,
+          "bpe": 454
         }
       ]
     },
     "plugin-visual-safe": {
-      "toolCount": 54,
-      "characters": 78315,
-      "utf8Bytes": 78349,
-      "bpe": 18167,
+      "toolCount": 55,
+      "characters": 82394,
+      "utf8Bytes": 82428,
+      "bpe": 18955,
       "toolNames": [
+        "electron_launch",
         "electron_attach",
-        "electron_check",
-        "electron_click",
-        "electron_console_logs",
+        "electron_stop",
         "electron_detach",
+        "electron_status",
+        "electron_windows_list",
+        "electron_switch_window",
+        "electron_snapshot",
+        "electron_find",
+        "electron_click",
+        "electron_type",
+        "electron_key",
+        "electron_scroll",
+        "electron_navigate",
+        "electron_reload",
+        "electron_wait_for_selector",
+        "electron_wait_for_state",
+        "electron_screenshot",
+        "electron_console_logs",
         "electron_dialog_handler",
+        "electron_select_option",
+        "electron_check",
+        "electron_expect_text",
+        "electron_expect_state",
+        "electron_expect_value",
+        "electron_expect_url",
+        "electron_expect_count",
+        "electron_get_text",
+        "electron_get_value",
+        "electron_get_state",
+        "electron_exists",
+        "electron_info",
         "electron_discover_running",
         "electron_doctor",
         "electron_drag",
         "electron_drop_file",
         "electron_elements_list",
-        "electron_exists",
-        "electron_expect_count",
-        "electron_expect_state",
-        "electron_expect_text",
-        "electron_expect_url",
-        "electron_expect_value",
-        "electron_find",
         "electron_focused_element",
         "electron_get_attribute",
         "electron_get_bbox",
         "electron_get_computed_style",
-        "electron_get_state",
-        "electron_get_text",
-        "electron_get_value",
         "electron_hover",
-        "electron_info",
         "electron_inject",
-        "electron_key",
         "electron_keyboard_type",
-        "electron_launch",
         "electron_plugins",
-        "electron_reload",
-        "electron_screenshot",
-        "electron_scroll",
-        "electron_select_option",
         "electron_set_files",
         "electron_set_window_size",
-        "electron_snapshot",
-        "electron_status",
-        "electron_stop",
         "electron_surfaces_list",
         "electron_switch_surface",
-        "electron_switch_window",
-        "electron_type",
         "electron_type_into_editor",
         "electron_wait",
         "electron_wait_for_event",
-        "electron_wait_for_selector",
-        "electron_wait_for_state",
-        "electron_windows_list",
         "visual_capture",
         "visual_expect",
         "visual_update_baseline"
@@ -3234,78 +3446,104 @@
       "topTools": [
         {
           "name": "electron_screenshot",
-          "characters": 4763,
-          "utf8Bytes": 4763,
-          "bpe": 1131
+          "characters": 4810,
+          "utf8Bytes": 4810,
+          "bpe": 1139
         },
         {
           "name": "electron_launch",
-          "characters": 3636,
-          "utf8Bytes": 3636,
-          "bpe": 784
+          "characters": 4069,
+          "utf8Bytes": 4069,
+          "bpe": 884
         },
         {
           "name": "electron_snapshot",
-          "characters": 2675,
-          "utf8Bytes": 2675,
-          "bpe": 602
+          "characters": 2830,
+          "utf8Bytes": 2830,
+          "bpe": 634
         },
         {
           "name": "visual_expect",
-          "characters": 2452,
-          "utf8Bytes": 2452,
-          "bpe": 558
+          "characters": 2481,
+          "utf8Bytes": 2481,
+          "bpe": 562
         },
         {
           "name": "electron_dialog_handler",
-          "characters": 2196,
-          "utf8Bytes": 2196,
-          "bpe": 514
+          "characters": 2225,
+          "utf8Bytes": 2225,
+          "bpe": 518
         },
         {
           "name": "electron_expect_text",
-          "characters": 2168,
-          "utf8Bytes": 2168,
-          "bpe": 508
+          "characters": 2197,
+          "utf8Bytes": 2197,
+          "bpe": 512
         },
         {
           "name": "electron_key",
-          "characters": 1993,
-          "utf8Bytes": 1993,
-          "bpe": 489
+          "characters": 2022,
+          "utf8Bytes": 2022,
+          "bpe": 493
         },
         {
           "name": "electron_expect_value",
-          "characters": 1926,
-          "utf8Bytes": 1926,
-          "bpe": 450
+          "characters": 1955,
+          "utf8Bytes": 1955,
+          "bpe": 454
         },
         {
           "name": "electron_drop_file",
-          "characters": 1911,
-          "utf8Bytes": 1913,
-          "bpe": 444
+          "characters": 1940,
+          "utf8Bytes": 1942,
+          "bpe": 448
         },
         {
           "name": "electron_expect_count",
-          "characters": 1912,
-          "utf8Bytes": 1912,
-          "bpe": 438
+          "characters": 1941,
+          "utf8Bytes": 1941,
+          "bpe": 442
         }
       ]
     },
     "plugin-visual-eval": {
-      "toolCount": 56,
-      "characters": 81272,
-      "utf8Bytes": 81306,
-      "bpe": 18860,
+      "toolCount": 57,
+      "characters": 85409,
+      "utf8Bytes": 85443,
+      "bpe": 19656,
       "toolNames": [
+        "electron_launch",
         "electron_attach",
-        "electron_check",
-        "electron_click",
-        "electron_console_logs",
+        "electron_stop",
         "electron_detach",
+        "electron_status",
+        "electron_windows_list",
+        "electron_switch_window",
+        "electron_snapshot",
+        "electron_find",
+        "electron_click",
+        "electron_type",
+        "electron_key",
+        "electron_scroll",
+        "electron_navigate",
+        "electron_reload",
+        "electron_wait_for_selector",
+        "electron_wait_for_state",
+        "electron_screenshot",
+        "electron_console_logs",
         "electron_dialog_handler",
+        "electron_select_option",
+        "electron_check",
+        "electron_expect_text",
+        "electron_expect_state",
+        "electron_expect_value",
+        "electron_expect_url",
+        "electron_expect_count",
+        "electron_get_text",
+        "electron_get_value",
+        "electron_get_state",
+        "electron_exists",
+        "electron_info",
         "electron_discover_running",
         "electron_doctor",
         "electron_drag",
@@ -3313,46 +3551,21 @@
         "electron_elements_list",
         "electron_eval_main",
         "electron_eval_renderer",
-        "electron_exists",
-        "electron_expect_count",
-        "electron_expect_state",
-        "electron_expect_text",
-        "electron_expect_url",
-        "electron_expect_value",
-        "electron_find",
         "electron_focused_element",
         "electron_get_attribute",
         "electron_get_bbox",
         "electron_get_computed_style",
-        "electron_get_state",
-        "electron_get_text",
-        "electron_get_value",
         "electron_hover",
-        "electron_info",
         "electron_inject",
-        "electron_key",
         "electron_keyboard_type",
-        "electron_launch",
         "electron_plugins",
-        "electron_reload",
-        "electron_screenshot",
-        "electron_scroll",
-        "electron_select_option",
         "electron_set_files",
         "electron_set_window_size",
-        "electron_snapshot",
-        "electron_status",
-        "electron_stop",
         "electron_surfaces_list",
         "electron_switch_surface",
-        "electron_switch_window",
-        "electron_type",
         "electron_type_into_editor",
         "electron_wait",
         "electron_wait_for_event",
-        "electron_wait_for_selector",
-        "electron_wait_for_state",
-        "electron_windows_list",
         "visual_capture",
         "visual_expect",
         "visual_update_baseline"
@@ -3360,128 +3573,129 @@
       "topTools": [
         {
           "name": "electron_screenshot",
-          "characters": 4763,
-          "utf8Bytes": 4763,
-          "bpe": 1131
+          "characters": 4810,
+          "utf8Bytes": 4810,
+          "bpe": 1139
         },
         {
           "name": "electron_launch",
-          "characters": 3636,
-          "utf8Bytes": 3636,
-          "bpe": 784
+          "characters": 4069,
+          "utf8Bytes": 4069,
+          "bpe": 884
         },
         {
           "name": "electron_snapshot",
-          "characters": 2675,
-          "utf8Bytes": 2675,
-          "bpe": 602
+          "characters": 2830,
+          "utf8Bytes": 2830,
+          "bpe": 634
         },
         {
           "name": "visual_expect",
-          "characters": 2452,
-          "utf8Bytes": 2452,
-          "bpe": 558
+          "characters": 2481,
+          "utf8Bytes": 2481,
+          "bpe": 562
         },
         {
           "name": "electron_dialog_handler",
-          "characters": 2196,
-          "utf8Bytes": 2196,
-          "bpe": 514
+          "characters": 2225,
+          "utf8Bytes": 2225,
+          "bpe": 518
         },
         {
           "name": "electron_expect_text",
-          "characters": 2168,
-          "utf8Bytes": 2168,
-          "bpe": 508
+          "characters": 2197,
+          "utf8Bytes": 2197,
+          "bpe": 512
         },
         {
           "name": "electron_key",
-          "characters": 1993,
-          "utf8Bytes": 1993,
-          "bpe": 489
+          "characters": 2022,
+          "utf8Bytes": 2022,
+          "bpe": 493
         },
         {
           "name": "electron_expect_value",
-          "characters": 1926,
-          "utf8Bytes": 1926,
-          "bpe": 450
+          "characters": 1955,
+          "utf8Bytes": 1955,
+          "bpe": 454
         },
         {
           "name": "electron_drop_file",
-          "characters": 1911,
-          "utf8Bytes": 1913,
-          "bpe": 444
+          "characters": 1940,
+          "utf8Bytes": 1942,
+          "bpe": 448
         },
         {
           "name": "electron_expect_count",
-          "characters": 1912,
-          "utf8Bytes": 1912,
-          "bpe": 438
+          "characters": 1941,
+          "utf8Bytes": 1941,
+          "bpe": 442
         }
       ]
     },
     "all-safe": {
-      "toolCount": 83,
-      "characters": 121877,
-      "utf8Bytes": 121943,
-      "bpe": 28222,
+      "toolCount": 84,
+      "characters": 126745,
+      "utf8Bytes": 126811,
+      "bpe": 29168,
       "toolNames": [
+        "electron_launch",
+        "electron_attach",
+        "electron_stop",
+        "electron_detach",
+        "electron_status",
+        "electron_windows_list",
+        "electron_switch_window",
+        "electron_snapshot",
+        "electron_find",
+        "electron_click",
+        "electron_type",
+        "electron_key",
+        "electron_scroll",
+        "electron_navigate",
+        "electron_reload",
+        "electron_wait_for_selector",
+        "electron_wait_for_state",
+        "electron_screenshot",
+        "electron_console_logs",
+        "electron_dialog_handler",
+        "electron_select_option",
+        "electron_check",
+        "electron_expect_text",
+        "electron_expect_state",
+        "electron_expect_value",
+        "electron_expect_url",
+        "electron_expect_count",
+        "electron_get_text",
+        "electron_get_value",
+        "electron_get_state",
+        "electron_exists",
+        "electron_info",
+        "electron_discover_running",
+        "electron_doctor",
+        "electron_drag",
+        "electron_drop_file",
+        "electron_elements_list",
+        "electron_focused_element",
+        "electron_get_attribute",
+        "electron_get_bbox",
+        "electron_get_computed_style",
+        "electron_hover",
+        "electron_inject",
+        "electron_keyboard_type",
+        "electron_plugins",
+        "electron_set_files",
+        "electron_set_window_size",
+        "electron_surfaces_list",
+        "electron_switch_surface",
+        "electron_type_into_editor",
+        "electron_wait",
+        "electron_wait_for_event",
         "a11y_audit",
         "budget_check",
         "clock_advance",
         "clock_control",
         "clock_status",
-        "electron_attach",
-        "electron_check",
-        "electron_click",
-        "electron_console_logs",
-        "electron_detach",
-        "electron_dialog_handler",
-        "electron_discover_running",
-        "electron_doctor",
-        "electron_drag",
-        "electron_drop_file",
-        "electron_elements_list",
-        "electron_exists",
-        "electron_expect_count",
-        "electron_expect_state",
-        "electron_expect_text",
-        "electron_expect_url",
-        "electron_expect_value",
-        "electron_find",
-        "electron_focused_element",
-        "electron_get_attribute",
-        "electron_get_bbox",
-        "electron_get_computed_style",
-        "electron_get_state",
-        "electron_get_text",
-        "electron_get_value",
-        "electron_hover",
-        "electron_info",
-        "electron_inject",
-        "electron_key",
-        "electron_keyboard_type",
-        "electron_launch",
-        "electron_plugins",
-        "electron_reload",
-        "electron_screenshot",
-        "electron_scroll",
-        "electron_select_option",
-        "electron_set_files",
-        "electron_set_window_size",
-        "electron_snapshot",
-        "electron_status",
-        "electron_stop",
-        "electron_surfaces_list",
-        "electron_switch_surface",
-        "electron_switch_window",
-        "electron_type",
-        "electron_type_into_editor",
-        "electron_wait",
-        "electron_wait_for_event",
-        "electron_wait_for_selector",
-        "electron_wait_for_state",
-        "electron_windows_list",
         "ipc_capture_start",
         "ipc_capture_stop",
         "ipc_captured",
@@ -3513,72 +3727,126 @@
       "topTools": [
         {
           "name": "electron_screenshot",
-          "characters": 4763,
-          "utf8Bytes": 4763,
-          "bpe": 1131
+          "characters": 4810,
+          "utf8Bytes": 4810,
+          "bpe": 1139
         },
         {
           "name": "trace_promote",
-          "characters": 4158,
-          "utf8Bytes": 4158,
-          "bpe": 940
+          "characters": 4179,
+          "utf8Bytes": 4179,
+          "bpe": 991
         },
         {
           "name": "electron_launch",
-          "characters": 3636,
-          "utf8Bytes": 3636,
-          "bpe": 784
+          "characters": 4069,
+          "utf8Bytes": 4069,
+          "bpe": 884
         },
         {
           "name": "trace_view",
-          "characters": 2946,
-          "utf8Bytes": 2946,
-          "bpe": 703
+          "characters": 2993,
+          "utf8Bytes": 2993,
+          "bpe": 711
         },
         {
           "name": "trace_stop",
-          "characters": 2793,
-          "utf8Bytes": 2793,
-          "bpe": 662
+          "characters": 2840,
+          "utf8Bytes": 2840,
+          "bpe": 670
         },
         {
           "name": "electron_snapshot",
-          "characters": 2675,
-          "utf8Bytes": 2675,
-          "bpe": 602
+          "characters": 2830,
+          "utf8Bytes": 2830,
+          "bpe": 634
         },
         {
           "name": "network_stub",
-          "characters": 2643,
-          "utf8Bytes": 2647,
-          "bpe": 602
+          "characters": 2672,
+          "utf8Bytes": 2676,
+          "bpe": 606
         },
         {
           "name": "a11y_audit",
-          "characters": 2461,
-          "utf8Bytes": 2461,
-          "bpe": 564
+          "characters": 2490,
+          "utf8Bytes": 2490,
+          "bpe": 568
         },
         {
           "name": "visual_expect",
-          "characters": 2452,
-          "utf8Bytes": 2452,
-          "bpe": 558
+          "characters": 2481,
+          "utf8Bytes": 2481,
+          "bpe": 562
         },
         {
           "name": "electron_dialog_handler",
-          "characters": 2196,
-          "utf8Bytes": 2196,
-          "bpe": 514
+          "characters": 2225,
+          "utf8Bytes": 2225,
+          "bpe": 518
         }
       ]
     },
     "all-eval": {
-      "toolCount": 89,
-      "characters": 131289,
-      "utf8Bytes": 131355,
-      "bpe": 30419,
+      "toolCount": 91,
+      "characters": 137745,
+      "utf8Bytes": 137811,
+      "bpe": 31693,
       "toolNames": [
+        "electron_launch",
+        "electron_attach",
+        "electron_stop",
+        "electron_detach",
+        "electron_status",
+        "electron_windows_list",
+        "electron_switch_window",
+        "electron_snapshot",
+        "electron_find",
+        "electron_click",
+        "electron_type",
+        "electron_key",
+        "electron_scroll",
+        "electron_navigate",
+        "electron_reload",
+        "electron_wait_for_selector",
+        "electron_wait_for_state",
+        "electron_screenshot",
+        "electron_console_logs",
+        "electron_dialog_handler",
+        "electron_select_option",
+        "electron_check",
+        "electron_expect_text",
+        "electron_expect_state",
+        "electron_expect_value",
+        "electron_expect_url",
+        "electron_expect_count",
+        "electron_get_text",
+        "electron_get_value",
+        "electron_get_state",
+        "electron_exists",
+        "electron_info",
+        "electron_discover_running",
+        "electron_doctor",
+        "electron_drag",
+        "electron_drop_file",
+        "electron_elements_list",
+        "electron_eval_main",
+        "electron_eval_renderer",
+        "electron_focused_element",
+        "electron_get_attribute",
+        "electron_get_bbox",
+        "electron_get_computed_style",
+        "electron_hover",
+        "electron_inject",
+        "electron_keyboard_type",
+        "electron_plugins",
+        "electron_set_files",
+        "electron_set_window_size",
+        "electron_surfaces_list",
+        "electron_switch_surface",
+        "electron_type_into_editor",
+        "electron_wait",
+        "electron_wait_for_event",
         "a11y_audit",
         "budget_check",
         "budget_measure",
@@ -3586,59 +3854,6 @@
         "clock_advance",
         "clock_control",
         "clock_status",
-        "electron_attach",
-        "electron_check",
-        "electron_click",
-        "electron_console_logs",
-        "electron_detach",
-        "electron_dialog_handler",
-        "electron_discover_running",
-        "electron_doctor",
-        "electron_drag",
-        "electron_drop_file",
-        "electron_elements_list",
-        "electron_eval_main",
-        "electron_eval_renderer",
-        "electron_exists",
-        "electron_expect_count",
-        "electron_expect_state",
-        "electron_expect_text",
-        "electron_expect_url",
-        "electron_expect_value",
-        "electron_find",
-        "electron_focused_element",
-        "electron_get_attribute",
-        "electron_get_bbox",
-        "electron_get_computed_style",
-        "electron_get_state",
-        "electron_get_text",
-        "electron_get_value",
-        "electron_hover",
-        "electron_info",
-        "electron_inject",
-        "electron_key",
-        "electron_keyboard_type",
-        "electron_launch",
-        "electron_plugins",
-        "electron_reload",
-        "electron_screenshot",
-        "electron_scroll",
-        "electron_select_option",
-        "electron_set_files",
-        "electron_set_window_size",
-        "electron_snapshot",
-        "electron_status",
-        "electron_stop",
-        "electron_surfaces_list",
-        "electron_switch_surface",
-        "electron_switch_window",
-        "electron_type",
-        "electron_type_into_editor",
-        "electron_wait",
-        "electron_wait_for_event",
-        "electron_wait_for_selector",
-        "electron_wait_for_state",
-        "electron_windows_list",
         "ipc_capture_start",
         "ipc_capture_stop",
         "ipc_captured",
@@ -3653,6 +3868,7 @@
         "network_captured",
         "network_stub",
         "network_unstub",
+        "production_expect_secure_webpreferences",
         "production_validate",
         "storage_cookies",
         "storage_idb_read",
@@ -3672,63 +3888,63 @@
       "topTools": [
         {
           "name": "electron_screenshot",
-          "characters": 4763,
-          "utf8Bytes": 4763,
-          "bpe": 1131
+          "characters": 4810,
+          "utf8Bytes": 4810,
+          "bpe": 1139
         },
         {
           "name": "trace_promote",
-          "characters": 4158,
-          "utf8Bytes": 4158,
-          "bpe": 940
+          "characters": 4179,
+          "utf8Bytes": 4179,
+          "bpe": 991
         },
         {
           "name": "electron_launch",
-          "characters": 3636,
-          "utf8Bytes": 3636,
-          "bpe": 784
+          "characters": 4069,
+          "utf8Bytes": 4069,
+          "bpe": 884
         },
         {
           "name": "trace_view",
-          "characters": 2946,
-          "utf8Bytes": 2946,
-          "bpe": 703
+          "characters": 2993,
+          "utf8Bytes": 2993,
+          "bpe": 711
         },
         {
           "name": "trace_stop",
-          "characters": 2793,
-          "utf8Bytes": 2793,
-          "bpe": 662
+          "characters": 2840,
+          "utf8Bytes": 2840,
+          "bpe": 670
         },
         {
           "name": "electron_snapshot",
-          "characters": 2675,
-          "utf8Bytes": 2675,
-          "bpe": 602
+          "characters": 2830,
+          "utf8Bytes": 2830,
+          "bpe": 634
         },
         {
           "name": "network_stub",
-          "characters": 2643,
-          "utf8Bytes": 2647,
-          "bpe": 602
+          "characters": 2672,
+          "utf8Bytes": 2676,
+          "bpe": 606
         },
         {
           "name": "a11y_audit",
-          "characters": 2461,
-          "utf8Bytes": 2461,
-          "bpe": 564
+          "characters": 2490,
+          "utf8Bytes": 2490,
+          "bpe": 568
         },
         {
           "name": "visual_expect",
-          "characters": 2452,
-          "utf8Bytes": 2452,
-          "bpe": 558
+          "characters": 2481,
+          "utf8Bytes": 2481,
+          "bpe": 562
         },
         {
           "name": "storage_idb_read",
-          "characters": 2177,
-          "utf8Bytes": 2177,
-          "bpe": 525
+          "characters": 2206,
+          "utf8Bytes": 2206,
+          "bpe": 529
         }
       ]
     }

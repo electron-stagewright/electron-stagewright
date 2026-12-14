@@ -2,13 +2,13 @@
 
 > Generated from the dispatcher manifest — do not edit by hand. Run `pnpm docs:tools` to regenerate.
 
-The server exposes 52 tools across 7 operation types. Tools marked with a "Requires `--allow-eval…`" label register only when the eval policy permits that target.
+The server exposes 53 tools across 7 operation types. Tools marked with a "Requires `--allow-eval…`" label register only when the eval policy permits that target.
 
 For the call sequence that checks a UI change end to end, see [Verify a desktop change](docs/guides/verify-desktop-change.md).
 
 ## Contents
 
-- [Command tools](#command-tools) (21)
+- [Command tools](#command-tools) (22)
 - [Dialog tools](#dialog-tools) (1)
 - [Eval tools](#eval-tools) (2)
 - [Logs tools](#logs-tools) (1)
@@ -188,7 +188,7 @@ Type real per-character keystrokes into ref/selector or the active element. For 
 
 **Launch Electron app**
 
-Launch an Electron app and start a session. Provide main (absolute main-process entry) or executablePath (packaged app, loopback CDP; --demo supplies a default entry). With --app-root, omitting main auto-detects the project entry and prefers the project Electron (runtime: "project" | "server"). credentialStore defaults to "testing" (mock keychain); use "system" for real safeStorage. Waits up to readyTimeoutMs (default 5000) for initial render; single-instance by default (allowMultiple: true overrides). Returns: { ok, session_id, transport, windows, renderer_ready, runtime_source, runtime_fallback?, detected_main?, detected_entry_source?, launch_mode, capabilities }. Errors: ALREADY_RUNNING, ABSOLUTE_PATH_REQUIRED, FILE_NOT_FOUND, BAD_ARGUMENT (missing entry, outside --app-root, denied launch arg/env, or instrumentNative without main), FUSES_BLOCK_LAUNCH, ELECTRON_RUNTIME_MISSING, SINGLE_INSTANCE_LOCK, LAUNCH_FAILED, LAUNCH_TIMEOUT (retryable), TRANSPORT_UNSUPPORTED.
+Launch an Electron app and start a session. Provide main (absolute main-process entry) or executablePath (packaged app, loopback CDP; --demo supplies a default entry). With --app-root, omitting main auto-detects the project entry and prefers the project Electron (runtime: "project" | "server"). credentialStore defaults to "testing" (mock keychain); use "system" for real safeStorage. Waits up to readyTimeoutMs (default 5000) for initial render and optional waitForUrl/waitForSelector; single-instance by default (allowMultiple: true overrides). Returns: { ok, session_id, transport, windows, renderer_ready, runtime_source, runtime_fallback?, detected_main?, detected_entry_source?, launch_mode, capabilities }. Errors: ALREADY_RUNNING, ABSOLUTE_PATH_REQUIRED, FILE_NOT_FOUND, BAD_ARGUMENT (missing entry, outside --app-root, denied launch arg/env, invalid selector, or instrumentNative without main), FUSES_BLOCK_LAUNCH, ELECTRON_RUNTIME_MISSING, SINGLE_INSTANCE_LOCK, LAUNCH_FAILED, LAUNCH_TIMEOUT (retryable), WAIT_TIMEOUT (retryable; session remains live), TRANSPORT_UNSUPPORTED.
 
 - Operation: `command`
 
@@ -202,9 +202,29 @@ Launch an Electron app and start a session. Provide main (absolute main-process 
 | `cwd` | string | no | Working directory for the spawned process. |
 | `timeoutMs` | integer | no | Max wait (ms) for the app to start and show its first window. Capped at 50000 so it plus readyTimeoutMs stays under the dispatch timeout backstop. |
 | `credentialStore` | string | no | Default "testing" avoids blocking credential prompts with --use-mock-keychain on macOS or --password-store=basic on Linux. Use "system" to verify genuine safeStorage behavior. |
-| `readyTimeoutMs` | integer | no | Max wait (ms) for the renderer DOM to finish its initial render before returning. Default 5000; 0 returns immediately with renderer_ready reflecting the instantaneous state. Capped at 60000 to stay under the dispatch timeout backstop. |
+| `readyTimeoutMs` | integer | no | Max wait (ms) for initial render plus optional waitForUrl/waitForSelector. Default 5000; 0 returns immediately with instantaneous renderer_ready. Capped at 60000. |
+| `waitForUrl` | string | no | After initial render, wait within readyTimeoutMs for location.href to contain this substring (e.g. post-redirect route like "/login"). |
+| `waitForSelector` | string | no | After initial render (and waitForUrl if set), wait within readyTimeoutMs for this selector to be visible. |
 | `allowMultiple` | boolean | no | Allow launching when a session already exists. Default false (single instance). |
 | `instrumentNative` | boolean | no | Wrap the app main entry with fixed hooks installed before it runs, so startup Tray state is readable/invokable (native_tray) and startup notifications can be captured with beforeArm. Off by default; runs no agent code. Requires main; executablePath-only launches cannot be instrumented. Launch transport only. |
+
+### `electron_navigate`
+
+**Navigate a window**
+
+Navigate the active window (or windowId, which also selects it) without eval: action "goto" (default) with path (resolved against current origin) or same-origin/custom-protocol url, or history "back" / "forward". Blocks untrusted schemes (javascript:, data:, blob:, vbscript:) and cross-origin transitions. Waits within readyTimeoutMs (default 5000) for readiness and optional waitForSelector. Full-document navigations clear prior refs; same-document transitions keep them. Returns: { ok, session_id, navigated, renderer_ready, previous_url, url }. Errors: BAD_ARGUMENT (missing/conflicting path|url, blocked scheme/origin, rejected navigation, invalid selector), WAIT_TIMEOUT (retryable), REF_NOT_FOUND, TRANSPORT_UNSUPPORTED, NOT_RUNNING.
+
+- Operation: `command`
+
+| Parameter | Type | Required | Description |
+| --- | --- | --- | --- |
+| `action` | string | no | Navigation action. Default "goto". |
+| `path` | string | no | Route, query, or hash resolved against the current window origin (action "goto"). |
+| `url` | string | no | Same-origin or matching custom-protocol URL to load (action "goto"). |
+| `waitForSelector` | string | no | Once the page is ready, wait for this selector to be visible. |
+| `readyTimeoutMs` | integer | no | Budget in ms for navigation, readiness, and waitForSelector. Default 5000. |
+| `windowId` | string | no | Window to navigate and select. Default: active. |
+| `sessionId` | string | no | Target session id. Omit when a single session is running. |
 
 ### `electron_reload`
 
@@ -590,7 +610,7 @@ Assert a form control .value matches a predicate, polling until timeoutMs (0 = o
 
 **Find elements by role and name**
 
-Find elements by accessibility role, name_contains/name_exact, visible, enabled, or interactive (no CSS selectors); optional limit caps results while count reports the full total. Returns: { ok, surface_id, matches: [{ ref, role, name, bbox }], count, truncated, renderer_reloaded } (plus diagnostic hints on zero matches). Errors: NOT_RUNNING, BAD_ARGUMENT.
+Find elements by accessibility role, name_contains/name_exact, visible, enabled, or interactive (no CSS selectors); optional limit caps results while count reports the full total. Returns: { ok, surface_id, matches: [{ ref, role, name, bbox }], count, truncated, renderer_reloaded, url_changed, previous_url?, url? } (plus diagnostic hints on zero matches). Errors: NOT_RUNNING, BAD_ARGUMENT.
 
 - Operation: `query`
 
@@ -719,7 +739,7 @@ Report runtime versions (electron/node/chrome/v8), app paths, packaged flag, mac
 
 **Snapshot renderer accessibility tree**
 
-Capture the active renderer accessibility tree with stable DOM refs (`data-sw-ref`). Use format: "text" for compact one-line entries (5-10x fewer tokens), since: "last" for deltas (with optional diffFormat and budgetTokens), interactiveOnly to drop landmarks, root to scope, and maxEntries to cap. Reports renderer_reloaded so stale refs are detectable. Returns: { ok, surface_id, kind: "full" | "diff", snapshot?, diff?, snapshot_text?, diff_text?, diff_format?, renderer_reloaded, truncated }. Errors: NOT_RUNNING, BAD_ARGUMENT, REF_NOT_FOUND / SELECTOR_NO_MATCH (root missing).
+Capture the active renderer accessibility tree with stable DOM refs (`data-sw-ref`). Use format: "text" for compact one-line entries (5-10x fewer tokens), since: "last" for deltas (with optional diffFormat and budgetTokens), interactiveOnly to drop landmarks, root to scope, and maxEntries to cap. renderer_reloaded marks a new document (refs reset); url_changed marks any URL change (refs stay valid on SPA routes). Returns: { ok, surface_id, kind: "full" | "diff", snapshot?, diff?, snapshot_text?, diff_text?, diff_format?, renderer_reloaded, url_changed, previous_url?, url?, truncated }. Errors: NOT_RUNNING, BAD_ARGUMENT, REF_NOT_FOUND / SELECTOR_NO_MATCH (root missing).
 
 - Operation: `query`
 
@@ -738,7 +758,7 @@ Capture the active renderer accessibility tree with stable DOM refs (`data-sw-re
 
 **Electron Stagewright status**
 
-Return compact server orientation: version, started_at, uptime_ms, last_error (server-level failure breadcrumb), active_sessions, and per-session transport/readiness/surface/last_error/dialog policy. Never returns arguments, paths, logs, stack traces, dialog entries, or prompt text. Returns: { ok, server: { version, started_at, uptime_ms, last_error? }, active_sessions, sessions }. Errors: none.
+Return compact server orientation: version, started_at, uptime_ms, tool_profile, eval_policy, registered_tools_count, last_error (server-level failure breadcrumb), active_sessions, and per-session transport/readiness/surface/last_error/dialog policy. Never returns arguments, paths, logs, stack traces, dialog entries, or prompt text. Returns: { ok, server: { version, started_at, uptime_ms, tool_profile?, eval_policy?, registered_tools_count?, last_error? }, active_sessions, sessions }. Errors: none.
 
 - Operation: `query`
 

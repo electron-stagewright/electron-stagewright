@@ -30,8 +30,14 @@ describe('host-visible manifest measurement', () => {
     expect(measurement.topTools).toHaveLength(2)
   })
 
-  it('fails loudly when a host manifest is not name-sorted', () => {
-    expect(() => measureHostManifest([...TOOLS].reverse())).toThrow(/canonical name order/)
+  it('fails loudly when a host manifest is not in canonical priority order', () => {
+    expect(() => measureHostManifest([...TOOLS].reverse())).toThrow(/canonical priority order/)
+    expect(() =>
+      measureHostManifest([{ name: 'electron_hover' }, { name: 'electron_launch' }]),
+    ).toThrow(/canonical priority order/)
+    expect(
+      measureHostManifest([{ name: 'electron_launch' }, { name: 'electron_hover' }]).toolNames,
+    ).toEqual(['electron_launch', 'electron_hover'])
   })
 
   it('requires a reason and rejects BPE growth above the 3% budget', () => {

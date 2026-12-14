@@ -389,6 +389,17 @@ export interface AnyToolDefinition {
 }
 
 /**
+ * Reject unrecognized top-level keys on a tool's object schema unless the author
+ * explicitly opted into `passthrough()` / `loose()` / `catchall(...)` or already
+ * called `.strict()`.
+ */
+export function ensureStrictObjectSchema<Shape extends z.ZodRawShape>(
+  schema: z.ZodObject<Shape>,
+): z.ZodObject<Shape> {
+  return schema.def.catchall === undefined ? schema.strict() : schema
+}
+
+/**
  * Construct a tool. The argument is checked against {@link ToolDefinition} with
  * the input shape inferred from `inputSchema`, so the handler's `args` are
  * precisely typed while you write it. The return is the erased
@@ -402,7 +413,7 @@ export function defineTool<Shape extends z.ZodRawShape>(
     name: def.name,
     ...(def.title !== undefined ? { title: def.title } : {}),
     description: def.description,
-    inputSchema: def.inputSchema,
+    inputSchema: ensureStrictObjectSchema(def.inputSchema),
     ...(def.outputSchema === undefined ? {} : { outputSchema: def.outputSchema }),
     operationType: def.operationType,
     ...(def.requiresEvalFlag !== undefined ? { requiresEvalFlag: def.requiresEvalFlag } : {}),

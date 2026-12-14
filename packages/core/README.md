@@ -22,7 +22,7 @@ app entry, fetch Electron quietly on stderr (keeping MCP stdout clean), run `doc
 client config (`claude-code`, `cursor`, `codex`, `vscode`, or `claude-desktop`):
 
 ```bash
-pnpm add --save-dev --save-exact @electron-stagewright/core@0.11.0 playwright@1.63.0
+pnpm add --save-dev --save-exact @electron-stagewright/core@0.11.0 playwright@1.66.0
 pnpm exec electron-stagewright init --client claude-code --app-root "$PWD" --write
 ```
 
@@ -31,7 +31,7 @@ identical across commands):
 
 ```bash
 npx -y --prefix ~/ --package @electron-stagewright/core@0.11.0 \
-  --package playwright@1.63.0 --package electron@45.7.0 \
+  --package playwright@1.66.0 --package electron@45.7.0 \
   electron-stagewright init --client claude-code --app-root "$PWD" --write
 ```
 
@@ -39,17 +39,17 @@ npx -y --prefix ~/ --package @electron-stagewright/core@0.11.0 \
 
 ```bash
 npx -y --prefix ~/ --package @electron-stagewright/core@0.11.0 \
-  --package playwright@1.63.0 --package electron@45.7.0 install-electron
+  --package playwright@1.66.0 --package electron@45.7.0 install-electron
 npx -y --prefix ~/ --package @electron-stagewright/core@0.11.0 \
-  --package playwright@1.63.0 --package electron@45.7.0 electron-stagewright doctor --json
+  --package playwright@1.66.0 --package electron@45.7.0 electron-stagewright doctor --json
 npx -y --prefix ~/ --package @electron-stagewright/core@0.11.0 \
-  --package playwright@1.63.0 --package electron@45.7.0 electron-stagewright
+  --package playwright@1.66.0 --package electron@45.7.0 electron-stagewright
 ```
 
 Or install globally once and run the bin directly:
 
 ```bash
-npm install -g @electron-stagewright/core@0.11.0 playwright@1.63.0 electron@45.7.0
+npm install -g @electron-stagewright/core@0.11.0 playwright@1.66.0 electron@45.7.0
 install-electron
 electron-stagewright
 ```
@@ -88,7 +88,7 @@ Useful CLI subcommands and flags:
 ```bash
 claude mcp add electron-stagewright -- \
   npx -y --prefix ~/ --package @electron-stagewright/core@0.11.0 \
-  --package playwright@1.63.0 --package electron@45.7.0 \
+  --package playwright@1.66.0 --package electron@45.7.0 \
   electron-stagewright --tool-profile essential --app-root "$PWD"
 ```
 

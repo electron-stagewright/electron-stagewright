@@ -18,9 +18,9 @@ import { stopTool } from '../src/tools/lifecycle/index.js'
 import { makeSnapshotTool } from '../src/tools/snapshot/snapshot.js'
 import { FakeSession, FakeTransport } from './helpers/fake-transport.js'
 
-/** Produce a real Snapshot from HTML via the walker, with a fixed navigation timestamp. */
-function snap(html: string, navMs = 1000): Snapshot {
-  const base = walkAccessibilityTree(new JSDOM(html).window.document, {})
+/** Produce a real Snapshot from HTML via the walker, with fixed navigation timestamp and URL. */
+function snap(html: string, navMs = 1000, url = 'http://localhost/app'): Snapshot {
+  const base = walkAccessibilityTree(new JSDOM(html, { url }).window.document, {})
   return { ...base, meta: { ...base.meta, navigation_started_at_ms: navMs } }
 }
 
@@ -74,12 +74,65 @@ describe('electron_snapshot', () => {
 
   it('falls back to a full snapshot (renderer_reloaded) when the document reloaded', async () => {
     const { dispatcher } = setup([
-      snap('<button>One</button>', 1000),
-      snap('<button>One</button>', 2000), // different navigation start → reload
+      snap('<button>One</button>', 1000, 'http://localhost/a'),
+      snap('<button>One</button>', 2000, 'http://localhost/b'), // different navigation start → reload
     ])
     await dispatcher.dispatch('electron_snapshot', {})
     const res = await dispatcher.dispatch('electron_snapshot', { since: 'last' })
-    expect(res).toMatchObject({ ok: true, kind: 'full', renderer_reloaded: true })
+    expect(res).toMatchObject({
+      ok: true,
+      kind: 'full',
+      renderer_reloaded: true,
+      url_changed: true,
+      previous_url: 'http://localhost/a',
+      url: 'http://localhost/b',
+    })
+  })
+
+  it('preserves refs and returns compact since:"last" diffs across same-document SPA URL transitions', async () => {
+    const { dispatcher, calls } = setup([
+      snap(
+        '<nav><button>Settings</button></nav><main><button>Controls Save</button></main>',
+        1000,
+        'http://localhost:3000/company?tab=controls',
+      ),
+      snap(
+        '<nav><button>New Banner</button><button>Settings</button></nav><main><button>Payments Save</button></main>',
+        1000,
+        'http://localhost:3000/company?tab=payments',
+      ),
+    ])
+    const first = (await dispatcher.dispatch('electron_snapshot', {})) as SuccessResponse & {
+      snapshot: Snapshot
+    }
+    const settingsRef = first.snapshot.entries.find((e) => e.name === 'Settings')?.ref
+    expect(settingsRef).toBe(1)
+
+    const diffRes = (await dispatcher.dispatch('electron_snapshot', {
+      since: 'last',
+      format: 'text',
+    })) as SuccessResponse & {
+      kind: string
+      renderer_reloaded: boolean
+      url_changed: boolean
+      previous_url: string
+      url: string
+      diff_text: string
+    }
+    expect(diffRes).toMatchObject({
+      ok: true,
+      kind: 'diff',
+      renderer_reloaded: false,
+      url_changed: true,
+      previous_url: 'http://localhost:3000/company?tab=controls',
+      url: 'http://localhost:3000/company?tab=payments',
+    })
+    // Persistent "Settings" nav button kept ref 1 via DOM retagging rather than resetting.
+    expect(calls.find((call) => Array.isArray(call.arg))?.arg).toEqual(
+      expect.arrayContaining([{ from: 2, to: 1 }]),
+    )
+    expect(diffRes.diff_text).toContain('Payments Save')
+    expect(diffRes.diff_text).toContain('Controls Save')
   })
 
   it('drops non-interactive entries with interactiveOnly', async () => {

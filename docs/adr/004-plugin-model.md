@@ -253,6 +253,17 @@ blocking and never prints raw plugin configuration values. This exactness delibe
 doctor runs top-level/setup code from plugins the operator explicitly named; it does not weaken the
 ADR-004 trust boundary or auto-load anything.
 
+## Status update (pre-disconnect session-ending hook, 2026-12-14)
+
+The plugin contract is now at API `1.5.0`. `PluginServerContext` additively exposes an optional
+`onSessionEnding(listener)` hook invoked by `SessionManager` before transport `detach` / `stop`
+while the session is still active and resolvable. Events carry `{ sessionId, reason, ownsProcess }`.
+Each listener runs under a bounded timeout (default 2s) and listener errors are logged and isolated
+so slow or failing cleanup never blocks disconnect. Keeping `onSessionEnding` optional on
+`PluginServerContext` preserves structural source compatibility for API 1.1–1.4 mocks; the core
+server always supplies it, and `createSessionCleanup` accepts an optional `onSessionEnding` handler
+alongside `onSessionEnd`.
+
 ## Related decisions
 
 - **ADR-006** (Error code registry) — anticipated `registerPluginCodes` and `<plugin>.CODE`;

@@ -23,6 +23,8 @@ import {
 
 export const DEFAULT_STOP_GRACE_MS = 10_000
 export const DEFAULT_RETIRE_WAIT_MS = 5_000
+/** Buffer beyond a transport's kill grace so forced termination completes before retire gives up. */
+const RETIRE_ESCALATION_BUFFER_MS = 1_000
 
 export type HostState =
   'idle' | 'starting' | 'running' | 'restarting' | 'stopping' | 'paused' | 'fatal' | 'closed'
@@ -102,6 +104,8 @@ export interface HostOptions<Ops extends Contract<Ops>, Payload = undefined, Inf
   readonly stop?: {
     /** How long `stop()` lets the host drain and close before terminating it. */
     readonly graceMs?: number
+    /** How long a transport waits after a graceful kill signal before forcing termination. */
+    readonly killGraceMs?: number
     /** How long a terminated host may take to exit before the next one starts anyway. */
     readonly retireWaitMs?: number
   }
@@ -252,11 +256,17 @@ function normalizeDecision(decision: ExitDecision): {
 
 const MAX_TIMER_MS = 2_147_483_647
 
-function checkGraceMs(value: number | undefined): number | undefined {
-  if (value === undefined || (Number.isFinite(value) && value >= 0 && value <= MAX_TIMER_MS)) {
+function validTimerMs(value: number | undefined): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= MAX_TIMER_MS
+    ? value
+    : undefined
+}
+
+function checkTimerMs(name: string, value: number | undefined): number | undefined {
+  if (value === undefined || validTimerMs(value) !== undefined) {
     return value
   }
-  throw new RangeError(`abortGraceMs must be between 0 and ${MAX_TIMER_MS} ms, not ${value}`)
+  throw new RangeError(`${name} must be between 0 and ${MAX_TIMER_MS} ms, not ${value}`)
 }
 
 export function createHost<Ops extends Contract<Ops>, Payload = undefined, Info = undefined>(
@@ -265,10 +275,11 @@ export function createHost<Ops extends Contract<Ops>, Payload = undefined, Info 
   const callOps: ReadonlySet<string> = new Set(options.operations)
   const streamOps: ReadonlySet<string> = new Set(options.streams ?? [])
   const graceMs = options.stop?.graceMs ?? DEFAULT_STOP_GRACE_MS
+  const killGraceMs = checkTimerMs('killGraceMs', options.stop?.killGraceMs)
   const retireWaitMs = options.stop?.retireWaitMs ?? DEFAULT_RETIRE_WAIT_MS
   const maxPending = options.limits?.maxPending ?? Number.POSITIVE_INFINITY
   const defaultTimeoutMs = options.limits?.callTimeoutMs
-  const defaultGraceMs = checkGraceMs(options.limits?.abortGraceMs)
+  const defaultGraceMs = checkTimerMs('abortGraceMs', options.limits?.abortGraceMs)
   const onExit = options.onExit ?? (() => 'fatal' as const)
   const now = options.now ?? Date.now
 
@@ -420,7 +431,7 @@ export function createHost<Ops extends Contract<Ops>, Payload = undefined, Info 
       id: nextId++,
       stream,
       timeoutMs: callOptions?.timeoutMs ?? defaultTimeoutMs,
-      graceMs: checkGraceMs(callOptions?.abortGraceMs ?? defaultGraceMs),
+      graceMs: checkTimerMs('abortGraceMs', callOptions?.abortGraceMs ?? defaultGraceMs),
       life: null,
       done: false,
       error: null,
@@ -778,16 +789,22 @@ export function createHost<Ops extends Contract<Ops>, Payload = undefined, Info 
   /** Terminates a host and remembers its exit, so the next launch waits for it (bounded). */
   function retire(life: Life): Promise<void> {
     if (life.exited) return Promise.resolve()
+    const effectiveKillGraceMs = killGraceMs ?? validTimerMs(life.channel.killGraceMs)
+    const waitMs =
+      effectiveKillGraceMs !== undefined
+        ? Math.min(
+            MAX_TIMER_MS,
+            Math.max(retireWaitMs, effectiveKillGraceMs + RETIRE_ESCALATION_BUFFER_MS),
+          )
+        : retireWaitMs
     try {
-      life.channel.kill()
+      life.channel.kill(effectiveKillGraceMs)
     } catch {
       // Already gone; the exit event follows.
     }
-    const waiting = Promise.all([retiring, raceTimeout(life.exitPromise, retireWaitMs)]).then(
-      () => {
-        if (retiring === waiting) retiring = null
-      },
-    )
+    const waiting = Promise.all([retiring, raceTimeout(life.exitPromise, waitMs)]).then(() => {
+      if (retiring === waiting) retiring = null
+    })
     retiring = waiting
     return waiting
   }

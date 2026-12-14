@@ -31,14 +31,17 @@ Chromium security patches, and Electron Stagewright does not accept regressions 
 
 ### Source resolution (not a qualification claim)
 
-Source-resolved Electron: `45.7.0`; Playwright: `1.63.0`.
+Source-resolved Electron: `45.7.0`; Playwright: `1.66.0`.
 
 These exact development versions come from the `packages/core` importer in the frozen lockfile.
 A unit consistency test checks only this source-resolution field. Installation or source checking
 does not promote a combination to real-runtime verified compatibility.
 
 The install commands in the README and guides pin this same pair (`electron@45.7.0`,
-`playwright@1.63.0`), so a documented install uses the versions the real-Electron CI jobs run.
+`playwright@1.66.0`), so a documented install uses the versions the real-Electron CI jobs run.
+Playwright `1.66` requires Electron 32 or newer; projects pinned to an older Electron major must
+stay on a compatible Playwright release (note that Playwright `< 1.64.1` can miss startup windows
+that have not navigated yet).
 
 ### Qualified compatibility evidence
 
@@ -59,16 +62,25 @@ The install commands in the README and guides pin this same pair (`electron@45.7
   also passed. These results certify that historical review tree, not every later edit,
   sibling-PR combination, or release. PR #86 was subsequently merged.
 
-For the Electron 45.7.0 / Playwright 1.63.0 tree (and any later tree), qualification remains pending until
+For the Electron 45.7.0 / Playwright 1.66.0 tree (and any later tree), qualification remains pending until
 its own required Ubuntu/macOS/Windows real-Electron results, Electron 43/44/45 compatibility
 matrix results, packed-CLI evidence and four-framework real-MCP result are recorded. Every reviewed
 scenario, including native-addon recovery, must execute on all three platforms; the runner rejects a
 skip on any of them. No successful unit result, fixture build or peer-range declaration replaces
 those checks.
 
-Published peer ranges remain broader to allow compatible applications, but those ranges are not a
-claim that every Electron/Playwright pair has been exercised. Run `electron-stagewright doctor --json`
-against your installation and keep Electron and Playwright aligned with your target app.
+Published peer ranges declare `electron >= 32.0.0` alongside `playwright >= 1.49.0`, but those
+ranges are not a claim that every Electron/Playwright pair has been exercised. Starting with
+Playwright 1.66.0, Playwright's Electron launcher resolves the main-process `electron` module via
+`process.getBuiltinModule('module').createRequire(process.execPath)('electron')`, which requires the
+Node runtime shipped in Electron 32 or newer. Applications still on Electron `< 32` can only use the
+Playwright launch transport by pinning Playwright to `< 1.66.0` (for example `playwright@1.65.x`).
+Because optional peer dependencies are still range-checked when `electron` is installed, those
+projects also need a peer override (`npm install --legacy-peer-deps` or
+`pnpm.peerDependencyRules.allowedVersions`). Both `electron_launch` and
+`electron-stagewright doctor --json` check for this mismatch before launching. Run
+`electron-stagewright doctor --json` against your installation and keep Electron and Playwright
+aligned with your target app.
 
 ## Transport matrix
 

@@ -55,7 +55,7 @@ runs `doctor`, and writes the config for `claude-code`, `cursor`, `codex`, `vsco
 `claude-desktop`:
 
 ```bash
-pnpm add --save-dev --save-exact @electron-stagewright/core@0.11.0 playwright@1.63.0
+pnpm add --save-dev --save-exact @electron-stagewright/core@0.11.0 playwright@1.66.0
 pnpm exec electron-stagewright init --client claude-code --app-root "$PWD" --write
 ```
 
@@ -63,12 +63,21 @@ pnpm exec electron-stagewright init --client claude-code --app-root "$PWD" --wri
 >
 > ```bash
 > npx -y --prefix ~/ --package @electron-stagewright/core@0.11.0 \
->   --package playwright@1.63.0 --package electron@45.7.0 \
+>   --package playwright@1.66.0 --package electron@45.7.0 \
 >   electron-stagewright init --client claude-code --app-root "$PWD" --write
 > ```
 
 Omit `--write` to preview the snippet without touching disk, or add `--json` for machine-readable
 output.
+
+### Plugin with bundled agent skills
+
+The repository also ships a plugin manifest ([`.claude-plugin/plugin.json`](.claude-plugin/plugin.json))
+and four Agent Skills under `skills/` (`verify-desktop-change`, `assert-ui-state`,
+`capture-diagnostics`, and `doctor`) generated from the public guides and validated against the live
+tool manifest. Load it in Claude Code with `claude --plugin-dir /abs/path/to/electron-stagewright`
+(after priming Electron once with `install-electron`), or see
+[Install as a plugin with skills](docs/guides/connect-your-mcp-client.md#install-as-a-plugin-with-skills).
 
 ### For AI agents (minimal playbook)
 
@@ -83,12 +92,12 @@ If you prefer explicit steps instead of `init`:
 
 ```bash
 npx -y --prefix ~/ --package @electron-stagewright/core@0.11.0 \
-  --package playwright@1.63.0 --package electron@45.7.0 install-electron
+  --package playwright@1.66.0 --package electron@45.7.0 install-electron
 npx -y --prefix ~/ --package @electron-stagewright/core@0.11.0 \
-  --package playwright@1.63.0 --package electron@45.7.0 electron-stagewright doctor --json
+  --package playwright@1.66.0 --package electron@45.7.0 electron-stagewright doctor --json
 claude mcp add electron-stagewright -- \
   npx -y --prefix ~/ --package @electron-stagewright/core@0.11.0 \
-  --package playwright@1.63.0 --package electron@45.7.0 \
+  --package playwright@1.66.0 --package electron@45.7.0 \
   electron-stagewright --tool-profile essential --app-root "$PWD"
 ```
 
@@ -139,7 +148,7 @@ Shared project `.mcp.json` shape:
         "--package",
         "@electron-stagewright/core@0.11.0",
         "--package",
-        "playwright@1.63.0",
+        "playwright@1.66.0",
         "--package",
         "electron@45.7.0",
         "electron-stagewright",
@@ -230,7 +239,7 @@ option; diagnostics go to stderr (stdout is reserved for the JSON-RPC protocol c
 | `--app-root <dir>`                          | Confine host paths to within `<dir>`: `electron_launch`'s `main`, `executablePath`, and `cwd`, plus the files read by `electron_set_files` / `electron_drop_file`. Default unset (no confinement). Set it to your app/project root so a tool call cannot launch a binary from elsewhere on the host, nor read a file outside the project into the app under test. It also makes `electron_launch({ main })` use the Electron installed in that operator-configured root by default (`runtime: "server"` opts out); an explicit `executablePath` remains authoritative.                                    |
 | `--screenshot-dir <dir>`                    | Default directory `electron_screenshot` writes into when the call gives no explicit path. Default: the OS temp dir.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | `--operation-timeout-ms <n>`                | Per-dispatch backstop timeout (ms); a handler that never settles resolves as a retryable `OPERATION_TIMEOUT` instead of hanging the agent on a frozen app. Default 120000; `0` disables it.                                                                                                                                                                                                                                                                                                                                                                                                               |
-| `--tool-profile <profile>`                  | Select the core tool surface: `essential` (default — launch/attach, windows, snapshot/find, interact, assert, screenshot, console logs, dialog handler), `testing` (broader test-driving tools), `debug` (inspector injection and discovery diagnostics), or `full` (complete core catalog). Eval authorization and explicitly loaded plugins compose independently.                                                                                                                                                                                                                                      |
+| `--tool-profile <profile>`                  | Select the core tool surface: `minimal` (20-tool compact loop for hosts with strict tool/context caps), `essential` (default — launch/attach, windows, snapshot/find, interact, navigate/reload, assert, screenshot, console logs, dialog handler), `testing` (broader test-driving tools), `debug` (inspector injection and discovery diagnostics), or `full` (complete core catalog). Eval authorization and explicitly loaded plugins compose independently.                                                                                                                                           |
 | `--demo`                                    | Resolve an installed `@electron-stagewright/demo` package and use its Electron entry when `electron_launch` omits `main` and `executablePath`. It is opt-in and never becomes a normal core dependency. Install the pinned demo beside core when configuring a published `npx` or global setup. Cannot be combined with `--app-root`.                                                                                                                                                                                                                                                                     |
 | `init [--client <client>] [--write]`        | Configure Claude Code, Cursor, Codex, VS Code, or Claude Desktop in one command: detects the app entry under `--app-root`, installs or locates Electron (pass `--skip-electron-install` to skip provisioning; progress goes to stderr), runs `doctor`, and prints or atomically writes the host config.                                                                                                                                                                                                                                                                                                   |
 | `call <tool> [args-json]` / `exec <script>` | Run one tool call (`call`, tearing down its session on exit) or a multi-step JSON script (`exec`, keeping one session across steps) directly from the shell through the same dispatcher, `--app-root` confinement, and exit/signal (`SIGINT`/`SIGTERM`/`SIGHUP`) teardown as MCP stdio, without loading an MCP tool manifest.                                                                                                                                                                                                                                                                             |
@@ -249,8 +258,9 @@ user-supplied regex / text / key arguments are length- and complexity-bounded so
 cannot wedge the server.
 
 `essential` is the default profile: it covers launch/attach, window switching, snapshot/find,
-interaction, wait, assertions, screenshots, console logs, and dialog handling in a compact initial
-manifest under 12K BPE tokens. Pass `--tool-profile testing` for broader interaction/read/surface
+interaction, navigation/reload, wait, assertions, screenshots, console logs, and dialog handling in
+a compact initial manifest under 12K BPE tokens. Pass `--tool-profile minimal` (20 tools) for hosts
+with strict tool or context caps, `--tool-profile testing` for broader interaction/read/surface
 tools, `--tool-profile debug` for inspector injection and port discovery, or `--tool-profile full`
 for the complete core catalog. See [ADR-021](docs/adr/021-tool-profiles-and-manifest-budgets.md) for
 the measured budget policy.

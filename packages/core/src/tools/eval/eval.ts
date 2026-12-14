@@ -21,6 +21,7 @@
 import { z } from 'zod'
 
 import { makeError, makeSuccess } from '../../errors/envelope.js'
+import { StagewrightError } from '../../errors/registry.js'
 import { fnv1a32 } from '../../hash.js'
 import { assertCapability, type TransportCapabilities } from '../../transports/index.js'
 import { sessionIdField } from '../schema.js'
@@ -143,7 +144,21 @@ function makeEvalTool(spec: EvalToolSpec): AnyToolDefinition {
             next_actions: ['electron_wait_for_selector({ selector: "body" })'],
           })
         }
-        return makeError(code, { ...meta, message: firstLine.slice(0, 200) || 'Eval failed.' })
+        const details = err instanceof StagewrightError ? err.details : undefined
+        const hint = err instanceof StagewrightError ? err.hint : undefined
+        const base = {
+          ...meta,
+          message: firstLine.slice(0, 200) || 'Eval failed.',
+          ...(hint !== undefined ? { hint } : {}),
+        }
+        if (details !== undefined) {
+          try {
+            return makeError(code, { ...base, details })
+          } catch {
+            // Fall back to a detail-less envelope if details are not JSON-serialisable.
+          }
+        }
+        return makeError(code, base)
       }
     },
   })

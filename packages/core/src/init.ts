@@ -23,7 +23,12 @@ import {
 } from './runtime/project-electron.js'
 import { CliUsageError, inspectServerConfiguration } from './server/configuration.js'
 import { isWithinRoot } from './tools/app-root.js'
-import { DEFAULT_TOOL_PROFILE, isToolProfile, type ToolProfile } from './tools/index.js'
+import {
+  DEFAULT_TOOL_PROFILE,
+  formatToolProfileList,
+  isToolProfile,
+  type ToolProfile,
+} from './tools/index.js'
 import { VERSION } from './version.js'
 
 export const INIT_CLIENTS = ['claude-code', 'cursor', 'codex', 'vscode', 'claude-desktop'] as const
@@ -89,7 +94,7 @@ export interface InitDeps {
   readonly writeStderr?: (chunk: string) => void
 }
 
-export const DEFAULT_PLAYWRIGHT_PIN = '1.63.0'
+export const DEFAULT_PLAYWRIGHT_PIN = '1.66.0'
 export const DEFAULT_ELECTRON_PIN = '45.7.0'
 const SERVER_NAME = 'electron-stagewright'
 const ELECTRON_INSTALL_TIMEOUT_MS = 5 * 60 * 1000
@@ -116,7 +121,7 @@ export function formatInitHelp(): string {
     'Options:',
     `  --client <client>         Target client: ${INIT_CLIENTS.join(', ')} (default: claude-code).`,
     '  --app-root <path>         Electron project root (default: current working directory).',
-    '  --profile <profile>       Core tool profile: essential (default), testing, debug, or full.',
+    `  --profile <profile>       Core tool profile: ${formatToolProfileList({ markDefault: true })}.`,
     '  --plugin <name|path>      Include a plugin in the generated server config (repeatable).',
     '  --write                   Atomically merge and write the client config file.',
     '  --config-path <path>      Override the target config file path.',
@@ -177,7 +182,7 @@ export function parseInitArgs(argv: readonly string[], cwd: string = process.cwd
       if (profileSeen) throw new CliUsageError(`${arg} may be specified only once`)
       const raw = requireFlagValue(argv, i, arg)
       if (!isToolProfile(raw)) {
-        throw new CliUsageError(`${arg} must be essential, testing, debug, or full, got "${raw}"`)
+        throw new CliUsageError(`${arg} must be ${formatToolProfileList()}, got "${raw}"`)
       }
       profile = raw
       profileSeen = true

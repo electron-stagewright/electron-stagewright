@@ -73,8 +73,9 @@ export * from './plugins/index.js'
 export * from './manifest/index.js'
 
 /**
- * Project auto-detection and interactive/automated client onboarding (`electron-stagewright init`).
+ * Project auto-detection, Electron fuse inspection, and client onboarding (`electron-stagewright init`).
  */
 export * from './runtime/detect-app-entry.js'
+export * from './runtime/electron-fuses.js'
 export * from './init.js'
 export * from './cli-driver.js'

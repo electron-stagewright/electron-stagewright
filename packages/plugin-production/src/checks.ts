@@ -22,6 +22,7 @@ import {
   checkProtocolSchemes,
   checkUpdaterFeed,
 } from './checks-macos-bundle.js'
+import { checkSecurityPosture, evaluateElectronFusePosture } from './checks-security.js'
 import {
   checkAppImageSignature,
   checkCodeSigning,
@@ -42,8 +43,10 @@ export {
   checkInfoPlist,
   checkNotarization,
   checkProtocolSchemes,
+  checkSecurityPosture,
   checkUpdaterFeed,
   checkWindowsAuthenticode,
+  evaluateElectronFusePosture,
   isAppImageArtifactPath,
   isWindowsArtifactPath,
 }
@@ -57,6 +60,7 @@ const RUNNERS: Readonly<
   'protocol-schemes': (appPath, run) => checkProtocolSchemes(appPath, run),
   'updater-feed': (appPath) => checkUpdaterFeed(appPath),
   'crash-reporter': (appPath) => checkCrashReporter(appPath),
+  'security-posture': (appPath) => checkSecurityPosture(appPath),
   'code-signing': (appPath, run) => checkCodeSigning(appPath, run),
   notarization: (appPath, run) => checkNotarization(appPath, run),
   gatekeeper: (appPath, run) => checkGatekeeper(appPath, run),

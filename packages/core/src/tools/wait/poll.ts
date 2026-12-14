@@ -155,12 +155,16 @@ export async function pollAcrossNavigation(
     const remaining = Math.max(0, timeoutMs - (ctx.now() - startedAt))
     const bounded = typeof arg['timeoutMs'] === 'number' ? { ...arg, timeoutMs: remaining } : arg
     try {
-      return await session.evaluate<WaitRaw>('renderer', call.body, bounded)
+      return await untilAborted(
+        session.evaluate<WaitRaw>('renderer', call.body, bounded),
+        ctx.signal,
+      )
     } catch (err) {
-      if (!isRendererNavigation(err)) throw err
+      if (ctx.signal?.aborted === true || !isRendererNavigation(err)) throw err
     }
-    if (ctx.now() - startedAt >= timeoutMs) return { satisfied: false, navigating: true }
-    await sleep(NAVIGATION_RETRY_MS, ctx.signal)
+    const left = Math.max(0, timeoutMs - (ctx.now() - startedAt))
+    if (left === 0) return { satisfied: false, navigating: true }
+    await sleep(Math.min(NAVIGATION_RETRY_MS, left), ctx.signal)
   }
 }
 

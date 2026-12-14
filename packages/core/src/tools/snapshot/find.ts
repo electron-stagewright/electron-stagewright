@@ -63,7 +63,7 @@ const inputSchema = z
 const DESCRIPTION = [
   'Find elements by accessibility role, name_contains/name_exact, visible, enabled, or interactive',
   '(no CSS selectors); optional limit caps results while count reports the full total.',
-  'Returns: { ok, surface_id, matches: [{ ref, role, name, bbox }], count, truncated, renderer_reloaded }',
+  'Returns: { ok, surface_id, matches: [{ ref, role, name, bbox }], count, truncated, renderer_reloaded, url_changed, previous_url?, url? }',
   '(plus diagnostic hints on zero matches).',
   'Errors: NOT_RUNNING, BAD_ARGUMENT.',
 ].join(' ')
@@ -177,7 +177,12 @@ export function makeFindTool(deps: FindToolDeps = {}): AnyToolDefinition {
       // Same stabilise-the-walk step as electron_snapshot: reconcile refs against
       // the stored baseline, retag the DOM, and store, so find and snapshot agree
       // on ref numbers and the DOM tags stay consistent.
-      const { curr: snapshot, reloaded } = await ctx.snapshots.withRefLock(
+      const {
+        curr: snapshot,
+        reloaded,
+        urlChanged,
+        previousUrl,
+      } = await ctx.snapshots.withRefLock(
         managed.id,
         surface.id,
         async () =>
@@ -229,6 +234,8 @@ export function makeFindTool(deps: FindToolDeps = {}): AnyToolDefinition {
           count: all.length,
           truncated: all.length - matches.length,
           renderer_reloaded: reloaded,
+          url_changed: urlChanged,
+          ...(urlChanged ? { previous_url: previousUrl, url: snapshot.meta.url } : {}),
           ...(hints !== undefined ? { hints } : {}),
         },
         meta,

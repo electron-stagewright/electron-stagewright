@@ -6,7 +6,7 @@
  * behaviour against a live app is the STAGEWRIGHT_E2E-gated cdp-attach-smoke.test.ts.
  */
 
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 
 import {
   applyResponse,
@@ -19,7 +19,7 @@ import {
   type InflightRequest,
 } from '../src/transports/cdp-network.js'
 import { CDPTransport, type FetchJson } from '../src/transports/cdp.js'
-import { FakeCdpServer, type Json } from './helpers/fake-cdp.js'
+import { FakeCdpServer, type FakeSocket, type Json } from './helpers/fake-cdp.js'
 
 const BROWSER_WS = 'ws://127.0.0.1:9222/devtools/browser/b1'
 const PAGE_T1_WS = 'ws://127.0.0.1:9222/devtools/page/T1'
@@ -344,6 +344,239 @@ describe('CdpSession network capture', () => {
     expect((await session.networkEvents()).events.map((e) => e.url)).toContain(
       'https://app.test/api/second',
     )
+  })
+
+  it('enables Network and Fetch automatically on a window announced via Target.targetCreated', async () => {
+    const { server, transport } = setup([T1])
+    const session = await transport.attach({ port: 9222 })
+    await session.startNetworkCapture({ urls: ['/api/'] })
+    await session.stubNetwork({
+      urls: ['/api/stubbed'],
+      fulfill: { status: 201, contentType: 'application/json', body: '{"ok":true}' },
+    })
+
+    // No tool touches T2 — Target.targetCreated alone must arm Network + Fetch on the new window.
+    server.emit('browser/b1', 'Target.targetCreated', {
+      targetInfo: { targetId: 'T2', type: 'page', title: 'Second', url: 'app://second.html' },
+    })
+    await flush()
+    await flush()
+
+    expect(server.sentTo('page/T2', 'Network.enable')).toHaveLength(1)
+    expect(server.sentTo('page/T2', 'Fetch.enable')).toHaveLength(1)
+
+    emitFinished2(server, 'https://app.test/api/from-popup')
+    server.emit('page/T2', 'Fetch.requestPaused', {
+      requestId: 'F1',
+      request: { url: 'https://app.test/api/stubbed', method: 'GET' },
+    })
+    await flush()
+
+    expect((await session.networkEvents()).events).toContainEqual(
+      expect.objectContaining({ url: 'https://app.test/api/from-popup', windowId: 'T2' }),
+    )
+    expect(server.sentTo('page/T2', 'Fetch.fulfillRequest')).toHaveLength(1)
+  })
+
+  it('reconciles Network and Fetch when capture/stubs are armed while a new target open is in flight', async () => {
+    const server = new FakeCdpServer()
+    let releasePageEnable: (() => void) | undefined
+    const fetchJson: FetchJson = async (url) => {
+      if (url.endsWith('/json/version')) return { webSocketDebuggerUrl: BROWSER_WS }
+      if (url.endsWith('/json/list')) return [T1]
+      throw new Error(`unexpected discovery url ${url}`)
+    }
+    const transport = new CDPTransport({
+      wsFactory: (url) => {
+        const socket = server.factory(url) as FakeSocket
+        if (!url.includes('page/T2')) return socket
+        return {
+          close: () => socket.close(),
+          addEventListener: (type, listener) => socket.addEventListener(type, listener),
+          send: (raw: string) => {
+            const frame = JSON.parse(raw) as { id: number; method: string }
+            if (frame.method === 'Page.enable') {
+              server.sent.push({ url: socket.url, method: frame.method })
+              releasePageEnable = () =>
+                socket.fire('message', { data: JSON.stringify({ id: frame.id, result: {} }) })
+              return
+            }
+            socket.send(raw)
+          },
+        }
+      },
+      fetchJson,
+      killProcess: () => {},
+      defaultMethodTimeoutMs: 500,
+    })
+
+    const session = await transport.attach({ port: 9222 })
+    // T2 begins opening BEFORE capture or stubs are armed, and pauses on Page.enable.
+    server.emit('browser/b1', 'Target.targetCreated', {
+      targetInfo: { targetId: 'T2', type: 'page', title: 'Second', url: 'app://second.html' },
+    })
+    await vi.waitFor(() => {
+      expect(releasePageEnable).toBeDefined()
+    })
+
+    // Arm capture and stub while T2 is still inside #attachCapture.
+    await session.startNetworkCapture({ urls: ['/api/'] })
+    await session.stubNetwork({
+      urls: ['/api/stubbed'],
+      fulfill: { status: 201, contentType: 'application/json', body: '{"ok":true}' },
+    })
+
+    releasePageEnable?.()
+    await vi.waitFor(() => {
+      expect(server.sentTo('page/T2', 'Network.enable')).toHaveLength(1)
+      expect(server.sentTo('page/T2', 'Fetch.enable')).toHaveLength(1)
+    })
+
+    emitFinished2(server, 'https://app.test/api/reconciled')
+    server.emit('page/T2', 'Fetch.requestPaused', {
+      requestId: 'F1',
+      request: { url: 'https://app.test/api/stubbed', method: 'GET' },
+    })
+    await flush()
+
+    expect((await session.networkEvents()).events).toContainEqual(
+      expect.objectContaining({ url: 'https://app.test/api/reconciled', windowId: 'T2' }),
+    )
+    expect(server.sentTo('page/T2', 'Fetch.fulfillRequest')).toHaveLength(1)
+  })
+
+  it('reconciles Network.disable and Fetch.disable when disarmed while a new target open is in flight', async () => {
+    const server = new FakeCdpServer()
+    let releasePageEnable: (() => void) | undefined
+    const fetchJson: FetchJson = async (url) => {
+      if (url.endsWith('/json/version')) return { webSocketDebuggerUrl: BROWSER_WS }
+      if (url.endsWith('/json/list')) return [T1]
+      throw new Error(`unexpected discovery url ${url}`)
+    }
+    const transport = new CDPTransport({
+      wsFactory: (url) => {
+        const socket = server.factory(url) as FakeSocket
+        if (!url.includes('page/T2')) return socket
+        return {
+          close: () => socket.close(),
+          addEventListener: (type, listener) => socket.addEventListener(type, listener),
+          send: (raw: string) => {
+            const frame = JSON.parse(raw) as { id: number; method: string }
+            if (frame.method === 'Page.enable') {
+              server.sent.push({ url: socket.url, method: frame.method })
+              releasePageEnable = () =>
+                socket.fire('message', { data: JSON.stringify({ id: frame.id, result: {} }) })
+              return
+            }
+            socket.send(raw)
+          },
+        }
+      },
+      fetchJson,
+      killProcess: () => {},
+      defaultMethodTimeoutMs: 500,
+    })
+
+    const session = await transport.attach({ port: 9222 })
+    await session.startNetworkCapture({ urls: ['/api/'] })
+    await session.stubNetwork({
+      urls: ['/api/stubbed'],
+      fulfill: { status: 200 },
+    })
+
+    server.emit('browser/b1', 'Target.targetCreated', {
+      targetInfo: { targetId: 'T2', type: 'page', title: 'Second', url: 'app://second.html' },
+    })
+    await vi.waitFor(() => {
+      expect(releasePageEnable).toBeDefined()
+    })
+    expect(server.sentTo('page/T2', 'Network.enable')).toHaveLength(1)
+    expect(server.sentTo('page/T2', 'Fetch.enable')).toHaveLength(1)
+
+    // Disarm both while T2 is still awaiting Page.enable.
+    await session.stopNetworkCapture()
+    await session.clearNetworkStubs()
+
+    releasePageEnable?.()
+    await vi.waitFor(() => {
+      expect(server.sentTo('page/T2', 'Network.disable')).toHaveLength(1)
+      expect(server.sentTo('page/T2', 'Fetch.disable')).toHaveLength(1)
+    })
+  })
+
+  it('closes in-flight opening socket and sweeps inflight requests when targetDestroyed arrives mid-open', async () => {
+    const server = new FakeCdpServer()
+    let releasePageEnable: (() => void) | undefined
+    const fetchJson: FetchJson = async (url) => {
+      if (url.endsWith('/json/version')) return { webSocketDebuggerUrl: BROWSER_WS }
+      if (url.endsWith('/json/list')) return [T1]
+      throw new Error(`unexpected discovery url ${url}`)
+    }
+    const transport = new CDPTransport({
+      wsFactory: (url) => {
+        const socket = server.factory(url) as FakeSocket
+        if (!url.includes('page/T2')) return socket
+        return {
+          close: () => socket.close(),
+          addEventListener: (type, listener) => socket.addEventListener(type, listener),
+          send: (raw: string) => {
+            const frame = JSON.parse(raw) as { id: number; method: string }
+            if (frame.method === 'Page.enable') {
+              server.sent.push({ url: socket.url, method: frame.method })
+              releasePageEnable = () =>
+                socket.fire('message', { data: JSON.stringify({ id: frame.id, result: {} }) })
+              return
+            }
+            socket.send(raw)
+          },
+        }
+      },
+      fetchJson,
+      killProcess: () => {},
+      defaultMethodTimeoutMs: 500,
+    })
+
+    const session = await transport.attach({ port: 9222 })
+    await session.startNetworkCapture({ urls: ['/api/'] })
+    server.emit('browser/b1', 'Target.targetCreated', {
+      targetInfo: { targetId: 'T2', type: 'page', title: 'Second', url: 'app://second.html' },
+    })
+    await vi.waitFor(() => {
+      expect(releasePageEnable).toBeDefined()
+    })
+
+    const t2Socket = server.sockets.find((s) => s.url === PAGE_T2_WS)
+    let t2Closed = false
+    t2Socket?.addEventListener('close', () => {
+      t2Closed = true
+    })
+
+    // Record an inflight request on T2 while T2's open is still in flight.
+    server.emit('page/T2', 'Network.requestWillBeSent', {
+      requestId: 'R-mid',
+      request: { url: 'https://app.test/api/mid-open', method: 'GET' },
+      timestamp: 1,
+    })
+    server.emit('browser/b1', 'Target.targetDestroyed', { targetId: 'T2' })
+    releasePageEnable?.()
+    await vi.waitFor(() => {
+      expect(t2Closed).toBe(true)
+    })
+
+    // Re-create a target with the same id and emit loadingFinished for the old requestId:
+    // the swept inflight entry must be gone so no ghost event is emitted.
+    const previousRelease = releasePageEnable
+    server.emit('browser/b1', 'Target.targetCreated', {
+      targetInfo: { targetId: 'T2', type: 'page', title: 'Second', url: 'app://second.html' },
+    })
+    await vi.waitFor(() => {
+      expect(releasePageEnable).not.toBe(previousRelease)
+    })
+    releasePageEnable?.()
+    await flush()
+    server.emit('page/T2', 'Network.loadingFinished', { requestId: 'R-mid', timestamp: 2 })
+    await flush()
+    expect((await session.networkEvents()).events).toHaveLength(0)
   })
 
   it('keeps responseReceivedExtraInfo raw headers even when they precede responseReceived', async () => {

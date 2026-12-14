@@ -19,13 +19,13 @@ that already has one of them:
 npx -y --prefix ~/ \
   --package @electron-stagewright/core@0.11.0 \
   --package @electron-stagewright/plugin-trace@0.6.0 \
-  --package playwright@1.63.0 \
+  --package playwright@1.66.0 \
   --package electron@45.7.0 \
   install-electron
 npx -y --prefix ~/ \
   --package @electron-stagewright/core@0.11.0 \
   --package @electron-stagewright/plugin-trace@0.6.0 \
-  --package playwright@1.63.0 \
+  --package playwright@1.66.0 \
   --package electron@45.7.0 \
   electron-stagewright doctor --json --plugin trace
 ```
@@ -36,7 +36,7 @@ Then use the same packages with the plugin flag:
 npx -y --prefix ~/ \
   --package @electron-stagewright/core@0.11.0 \
   --package @electron-stagewright/plugin-trace@0.6.0 \
-  --package playwright@1.63.0 \
+  --package playwright@1.66.0 \
   --package electron@45.7.0 \
   electron-stagewright --plugin trace
 ```
@@ -53,7 +53,7 @@ For an MCP client, preserve the same package and flag order in its `args`:
   "--package",
   "@electron-stagewright/plugin-trace@0.6.0",
   "--package",
-  "playwright@1.63.0",
+  "playwright@1.66.0",
   "--package",
   "electron@45.7.0",
   "electron-stagewright",
@@ -193,18 +193,18 @@ electron-stagewright --plugin @electron-stagewright/plugin-ipc --allow-eval=main
 electron-stagewright --plugin @electron-stagewright/plugin-storage --allow-eval=renderer
 ```
 
-| Plugin                                    | Primary gate or scope                                                                                                                                                                                                                               |
-| ----------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `@electron-stagewright/plugin-a11y`       | `supportsRendererEval` + `supportsSurfaceTargeting`; fixed engine, no `--allow-eval`; audit one selected surface at a time.                                                                                                                         |
-| `@electron-stagewright/plugin-visual`     | `supportsRendererEval` + `supportsSurfaceTargeting`; fixed BrowserWindow capture preparation, no `--allow-eval`; configure baseline and artifact roots before use. CDP sessions report page roots as `other`, so capture needs a Playwright launch. |
-| `@electron-stagewright/plugin-trace`      | No eval; records, promotes, and replays sessions.                                                                                                                                                                                                   |
-| `@electron-stagewright/plugin-production` | No running session; validates a packaged macOS `.app`.                                                                                                                                                                                              |
-| `@electron-stagewright/plugin-ipc`        | `--allow-eval=main` and `supportsMainEval`.                                                                                                                                                                                                         |
-| `@electron-stagewright/plugin-network`    | `canIntercept`; no eval.                                                                                                                                                                                                                            |
-| `@electron-stagewright/plugin-clock`      | `canControlClock`; no eval.                                                                                                                                                                                                                         |
-| `@electron-stagewright/plugin-storage`    | Cookies, snapshots and per-key Web Storage need `canAccessStorage`; IndexedDB additionally needs renderer eval and `supportsRendererEval`.                                                                                                          |
-| `@electron-stagewright/plugin-native-ui`  | `canAccessNativeUI`; no eval.                                                                                                                                                                                                                       |
-| `@electron-stagewright/plugin-budget`     | `--allow-eval=main` and `supportsMainEval` for memory and main-thread blocking; the IPC probe and startup timing also need renderer eval. `budget_check` gates bundle size with no session and no eval.                                             |
+| Plugin                                    | Primary gate or scope                                                                                                                                                                                                                                                                                         |
+| ----------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `@electron-stagewright/plugin-a11y`       | `supportsRendererEval` + `supportsSurfaceTargeting`; fixed engine, no `--allow-eval`; audit one selected surface at a time.                                                                                                                                                                                   |
+| `@electron-stagewright/plugin-visual`     | `supportsRendererEval` + `supportsSurfaceTargeting`; fixed BrowserWindow capture preparation, no `--allow-eval`; configure baseline and artifact roots before use. CDP sessions report page roots as `other`, so capture needs a Playwright launch.                                                           |
+| `@electron-stagewright/plugin-trace`      | No eval; records, promotes, and replays sessions.                                                                                                                                                                                                                                                             |
+| `@electron-stagewright/plugin-production` | `production_validate` needs no session and no eval (validates packaged `.app`/`.exe`/`.msi`/`.AppImage` artifacts, including static Electron V1 fuse security posture); `production_expect_secure_webpreferences` inspects live window `webPreferences` and needs `--allow-eval=main` and `supportsMainEval`. |
+| `@electron-stagewright/plugin-ipc`        | `--allow-eval=main` and `supportsMainEval`.                                                                                                                                                                                                                                                                   |
+| `@electron-stagewright/plugin-network`    | `canIntercept`; no eval.                                                                                                                                                                                                                                                                                      |
+| `@electron-stagewright/plugin-clock`      | `canControlClock`; no eval.                                                                                                                                                                                                                                                                                   |
+| `@electron-stagewright/plugin-storage`    | Cookies, snapshots and per-key Web Storage need `canAccessStorage`; IndexedDB additionally needs renderer eval and `supportsRendererEval`.                                                                                                                                                                    |
+| `@electron-stagewright/plugin-native-ui`  | `canAccessNativeUI`; no eval.                                                                                                                                                                                                                                                                                 |
+| `@electron-stagewright/plugin-budget`     | `--allow-eval=main` and `supportsMainEval` for memory and main-thread blocking; the IPC probe and startup timing also need renderer eval. `budget_check` gates bundle size with no session and no eval.                                                                                                       |
 
 Read the [security model](./security-model.md) before enabling eval or a plugin that reads sensitive
 app state. See [`TOOL-REFERENCE.md`](../../TOOL-REFERENCE.md) for full namespaced tool schemas.

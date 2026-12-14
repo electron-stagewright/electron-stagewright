@@ -253,13 +253,19 @@ importers:
         specifier: ^2.2.4
         version: 2.2.4(marked@18.0.14)
       playwright:
-        specifier: ^1.63.0
-        version: 1.63.0
+        specifier: ^1.66.0
+        version: 1.66.0
+      prettier:
+        specifier: ^3.9.5
+        version: 3.9.9
+      tsx:
+        specifier: ^4.23.0
+        version: 4.23.15
 
   packages/demo:
     dependencies:
       electron:
-        specifier: '>=12.2.0'
+        specifier: '>=32.0.0'
         version: 45.7.0
 
   packages/host-supervisor:
@@ -381,6 +387,10 @@ importers:
       zod:
         specifier: ^4.4.3
         version: 4.6.5
+    devDependencies:
+      '@electron-stagewright/testkit':
+        specifier: workspace:*
+        version: link:../testkit
 
   packages/plugin-storage:
     dependencies:
@@ -1808,8 +1818,18 @@ packages:
     engines: {node: '>=20'}
     hasBin: true
 
+  playwright-core@1.66.0:
+    resolution: {integrity: sha512-VjAtmvoI0E5oNYeas7l4sVNybr2Q0fW67YLQGdXQgYvG4YV2DivtSDRaKnVuJuRYhqE6lBs/Mbq7B0FELupSjA==}
+    engines: {node: '>=20'}
+    hasBin: true
+
   playwright@1.63.0:
     resolution: {integrity: sha512-+7ziBLidS4NaNCdt57SUDT+wYmmd5fmiQejUic/kb+YsYSCPyOOE9sebzMjNmQrsnNpDJqd4WHvV/8lfKfUDUg==}
+    engines: {node: '>=20'}
+    hasBin: true
+
+  playwright@1.66.0:
+    resolution: {integrity: sha512-GG19jftmeefQi14e+ovv4xQP+ZSZubqV7ZMcszvP27vE9Ke2SX/RlwmToHvq+IWCTZnidHuEWgdG3j8tqgwTfg==}
     engines: {node: '>=20'}
     hasBin: true
 
@@ -3493,9 +3513,15 @@ snapshots:
 
   playwright-core@1.63.0: {}
 
+  playwright-core@1.66.0: {}
+
   playwright@1.63.0:
     dependencies:
       playwright-core: 1.63.0
+
+  playwright@1.66.0:
+    dependencies:
+      playwright-core: 1.66.0
 
   pngjs@7.0.0: {}
 
