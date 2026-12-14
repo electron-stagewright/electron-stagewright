@@ -95,10 +95,25 @@ export const RENDERER_RESIZE_BODY = `
 ${SETTLE_FN}
 const { width, height, content } = arg.request;
 if (globalThis.__stagewrightWindowFrame === undefined) {
+  const layoutReady = () =>
+    outerWidth > 0 &&
+    outerHeight > 0 &&
+    innerWidth > 0 &&
+    innerHeight > 0 &&
+    outerWidth >= innerWidth &&
+    outerHeight >= innerHeight &&
+    (typeof document === 'undefined' || document.readyState === 'complete');
   const layoutStart = Date.now();
+  while (!layoutReady() && Date.now() - layoutStart < 500) {
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  // On Linux/Xvfb, GTK menu-bar chrome can report outerHeight === innerHeight briefly after boot.
+  const chromeStart = Date.now();
   while (
-    (outerWidth <= 0 || outerHeight <= 0 || innerWidth <= 0 || innerHeight <= 0) &&
-    Date.now() - layoutStart < 500
+    layoutReady() &&
+    outerWidth === innerWidth &&
+    outerHeight === innerHeight &&
+    Date.now() - chromeStart < 250
   ) {
     await new Promise((resolve) => setTimeout(resolve, 25));
   }

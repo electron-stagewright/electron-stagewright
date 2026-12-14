@@ -257,4 +257,19 @@ describe('renderer resize body', () => {
       content: { width: 640, height: 492 },
     })
   })
+
+  it('waits briefly when initial outerHeight equals innerHeight before latching chrome frame', async () => {
+    const { scope } = page(0)
+    scope.outerWidth = 480
+    scope.outerHeight = 320
+    scope.innerWidth = 480
+    scope.innerHeight = 320
+    setTimeout(() => {
+      scope.innerHeight = 292
+    }, 40)
+    await expect(runRenderer(scope, { width: 640, height: 520 })).resolves.toMatchObject({
+      outer: { width: 640, height: 520 },
+      content: { width: 640, height: 492 },
+    })
+  })
 })
