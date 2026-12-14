@@ -15,6 +15,7 @@ import path from 'node:path'
 
 import { format } from 'vite-plus/fmt'
 
+import { fmtOptions } from '../../../vite.config.js'
 import { DEFAULT_ELECTRON_PIN, DEFAULT_PLAYWRIGHT_PIN } from '../src/init.js'
 import { NOOP_LOGGER } from '../src/server/logger.js'
 import { createServer } from '../src/server/server.js'
@@ -775,19 +776,8 @@ export function validatePluginManifest(
   return { ok: errors.length === 0, errors }
 }
 
-const OXFMT_OPTIONS = {
-  semi: false,
-  singleQuote: true,
-  trailingComma: 'all',
-  printWidth: 100,
-  tabWidth: 2,
-  arrowParens: 'always',
-  bracketSpacing: true,
-  sortPackageJson: false,
-} as const
-
 async function formatGeneratedArtifact(absPath: string, content: string): Promise<string> {
-  const result = await format(absPath, content, OXFMT_OPTIONS)
+  const result = await format(absPath, content, fmtOptions)
   if (result.errors.length > 0) {
     throw new Error(
       `Failed to format ${absPath}: ${result.errors.map((error) => error.message).join('; ')}`,

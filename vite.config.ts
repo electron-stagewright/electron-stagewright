@@ -5,6 +5,18 @@ import inventory from './scripts/real-test-inventory.json' with { type: 'json' }
 const allTests = ['packages/*/tests/**/*.test.ts', 'packages/*/src/**/*.test.ts']
 const realTests = inventory.map((row) => row.path)
 
+/** Oxfmt style, shared with the generated-artifact formatter in packages/core/scripts. */
+export const fmtOptions = {
+  semi: false,
+  singleQuote: true,
+  trailingComma: 'all',
+  printWidth: 100,
+  tabWidth: 2,
+  arrowParens: 'always',
+  bracketSpacing: true,
+  sortPackageJson: false,
+} as const
+
 export default defineConfig({
   test: {
     globals: false,
@@ -82,16 +94,9 @@ export default defineConfig({
     ],
   },
   fmt: {
-    // Oxfmt does not infer a Markdown parser for `.txt` files (unlike Prettier's parser override).
-    ignorePatterns: ['**/dist/**', '**/node_modules/**', 'coverage/**', 'llms.txt'],
-    semi: false,
-    singleQuote: true,
-    trailingComma: 'all',
-    printWidth: 100,
-    tabWidth: 2,
-    arrowParens: 'always',
-    bracketSpacing: true,
-    sortPackageJson: false,
+    ignorePatterns: ['**/dist/**', '**/node_modules/**', 'coverage/**'],
+    associations: [{ files: ['llms.txt'], language: 'markdown' }],
+    ...fmtOptions,
   },
   run: {
     // Keep script caching off: TypeScript 7's native Go binary bypasses Vite Task's
