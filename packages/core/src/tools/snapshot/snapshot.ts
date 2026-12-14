@@ -60,6 +60,7 @@ const inputSchema = z.object({
     .describe('Return only interactive elements (drops landmarks) to save tokens.'),
   root: z
     .object({ ref: z.number().int().positive().optional(), selector: z.string().min(1).optional() })
+    .strict()
     .optional()
     .describe(
       'Return only this element subtree (one of ref/selector; refs exist only on interactive' +
@@ -105,9 +106,9 @@ const DESCRIPTION = [
   'Capture the active renderer accessibility tree with stable DOM refs (`data-sw-ref`).',
   'Use format: "text" for compact one-line entries (5-10x fewer tokens), since: "last" for deltas',
   '(with optional diffFormat and budgetTokens), interactiveOnly to drop landmarks, root to scope,',
-  'and maxEntries to cap. Reports renderer_reloaded so stale refs are detectable.',
+  'and maxEntries to cap. Separates renderer_reloaded (new document) from url_changed (same-document SPA route).',
   'Returns: { ok, surface_id, kind: "full" | "diff", snapshot?, diff?, snapshot_text?, diff_text?,',
-  'diff_format?, renderer_reloaded, truncated }.',
+  'diff_format?, renderer_reloaded, url_changed, previous_url?, url?, truncated }.',
   'Errors: NOT_RUNNING, BAD_ARGUMENT, REF_NOT_FOUND / SELECTOR_NO_MATCH (root missing).',
 ].join(' ')
 
@@ -139,6 +140,8 @@ type LockedWalk =
       readonly curr: Snapshot
       readonly comparable: boolean
       readonly reloaded: boolean
+      readonly urlChanged: boolean
+      readonly previousUrl?: string
       readonly scope: WalkScope | undefined
     }
   | { readonly miss: WalkScopeMiss }
@@ -224,7 +227,10 @@ export function makeSnapshotTool(deps: SnapshotToolDeps = {}): AnyToolDefinition
           message: 'root selector matched no element.',
         })
       }
-      const { prev, curr, comparable, reloaded, scope } = locked.value
+      const { prev, curr, comparable, reloaded, urlChanged, previousUrl, scope } = locked.value
+      const urlFields = urlChanged
+        ? { url_changed: true, previous_url: previousUrl, url: curr.meta.url }
+        : { url_changed: false }
 
       // since:'last' → the delta against the previous snapshot. Filters apply to
       // full snapshots, not to a diff (a diff is already only what changed). The
@@ -251,6 +257,7 @@ export function makeSnapshotTool(deps: SnapshotToolDeps = {}): AnyToolDefinition
               format: 'text',
               diff_text: renderDiffText(bounded.diff),
               renderer_reloaded: false,
+              ...urlFields,
               truncated: bounded.dropped > 0,
             },
             meta,
@@ -269,6 +276,7 @@ export function makeSnapshotTool(deps: SnapshotToolDeps = {}): AnyToolDefinition
             diff_format: format,
             diff: bounded.diff,
             renderer_reloaded: false,
+            ...urlFields,
             truncated: bounded.dropped > 0,
           },
           meta,
@@ -298,13 +306,21 @@ export function makeSnapshotTool(deps: SnapshotToolDeps = {}): AnyToolDefinition
             snapshot_text: renderSnapshotText(snapshot),
             entry_count: snapshot.entries.length,
             renderer_reloaded: reloaded,
+            ...urlFields,
             truncated,
           },
           meta,
         )
       }
       return makeSuccess(
-        { kind: 'full', surface_id: surface.id, snapshot, renderer_reloaded: reloaded, truncated },
+        {
+          kind: 'full',
+          surface_id: surface.id,
+          snapshot,
+          renderer_reloaded: reloaded,
+          ...urlFields,
+          truncated,
+        },
         meta,
       )
     },

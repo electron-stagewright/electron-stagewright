@@ -373,6 +373,10 @@ class InjectorSession implements TransportSession {
     return Promise.reject(unsupported('reload', 'supportsRendererEval'))
   }
 
+  navigate(): Promise<never> {
+    return Promise.reject(unsupported('navigate', 'supportsRendererEval'))
+  }
+
   async #windowIdFor(
     target: Exclude<WindowRef, { readonly kind: 'id' }>,
   ): Promise<string | undefined> {

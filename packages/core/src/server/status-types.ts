@@ -26,6 +26,13 @@ export interface LastServerError extends LastSessionError {
   readonly tool?: string
 }
 
+/** Zero-PII server configuration metadata exposed through `electron_status`. */
+export interface ServerStatusConfig {
+  readonly toolProfile?: string
+  readonly evalPolicy: { readonly main: boolean; readonly renderer: boolean }
+  readonly registeredToolsCount: number
+}
+
 /** Read-only status capability exposed to a tool handler. */
 export interface ServerStatusReader {
   /** Milliseconds since this server instance was constructed. */
@@ -46,4 +53,11 @@ export interface ServerStatusReader {
    * structurally compatible. Core's server-owned reader always supplies it.
    */
   lastServerError?(): LastServerError | undefined
+  /**
+   * Compact, zero-PII server configuration (active profile, eval policy, registered tool count).
+   *
+   * Optional so status readers authored against plugin API 1.3 remain
+   * structurally compatible. Core's server-owned reader always supplies it.
+   */
+  config?(): ServerStatusConfig | undefined
 }

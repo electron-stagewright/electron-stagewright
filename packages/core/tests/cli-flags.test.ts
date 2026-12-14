@@ -53,13 +53,14 @@ describe('parseCliArgs — value-bearing flags fail closed on a missing value', 
 
   it('defaults to essential and strictly parses the core tool profile', () => {
     expect(parseCliArgs([]).toolProfile).toBe('essential')
+    expect(parseCliArgs(['--tool-profile', 'minimal']).toolProfile).toBe('minimal')
     expect(parseCliArgs(['--tool-profile', 'essential']).toolProfile).toBe('essential')
     expect(parseCliArgs(['--tool-profile', 'testing']).toolProfile).toBe('testing')
     expect(parseCliArgs(['--tool-profile', 'debug']).toolProfile).toBe('debug')
     expect(parseCliArgs(['--tool-profile', 'full']).toolProfile).toBe('full')
     expect(() => parseCliArgs(['--tool-profile'])).toThrow(/expects a value/)
     expect(() => parseCliArgs(['--tool-profile', 'tiny'])).toThrow(
-      /must be essential, testing, debug, or full/,
+      /must be minimal, essential, testing, debug, or full/,
     )
     expect(() => parseCliArgs(['--tool-profile', 'essential', '--tool-profile', 'full'])).toThrow(
       /may be specified only once/,

@@ -413,7 +413,8 @@ Append flags to `args` (after the package/CLI). The common ones:
   `--allow-eval=renderer` or `--allow-eval=main`. Read the [security model](./security-model.md)
   before enabling it.
 - `--tool-profile essential` (the default) starts with the focused launch/attach, window, snapshot,
-  interact, assert, screenshot, console-log, and dialog core surface. `testing` adds broader
+  interact, navigate/reload, assert, screenshot, console-log, and dialog core surface. `minimal`
+  (20 tools) narrows it further for hosts with strict tool or context caps, `testing` adds broader
   test-driving tools, `debug` adds inspector injection and discovery diagnostics, and `full` exposes
   the complete core catalog. This flag does not enable eval or load plugins.
 - `--screenshot-dir <dir>` sets a stable location for captured screenshots.

@@ -91,6 +91,20 @@ export interface ReloadOptions {
   readonly ignoreCache?: boolean
 }
 
+/** Navigation operation issued through {@link TransportSession.navigate}. */
+export type NavigateRequest =
+  | { readonly action: 'goto'; readonly url: string }
+  | { readonly action: 'back' }
+  | { readonly action: 'forward' }
+
+/** Outcome of issuing a window navigation. */
+export interface NavigateResult {
+  /** False when back/forward had no history entry or the browser rejected the navigation. */
+  readonly navigated: boolean
+  /** Browser-reported failure (e.g. `net::ERR_ABORTED` from `will-navigate`), if any. */
+  readonly errorText?: string
+}
+
 /** A width and height in device-independent pixels. */
 export interface WindowSize {
   readonly width: number

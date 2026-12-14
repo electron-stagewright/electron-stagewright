@@ -13,6 +13,7 @@ import type { SnapshotStore } from '../../server/snapshot-store.js'
 import {
   type Snapshot,
   detectRendererReload,
+  detectUrlChange,
   reconcileRefs,
   withReloadFlag,
 } from '../../snapshot/index.js'
@@ -50,13 +51,12 @@ export function reconcileWalkedSnapshot(
 
 /**
  * The shared "stabilise a fresh walk" step used by both `electron_snapshot` and
- * `electron_find`: detect a reload, reconcile refs against the stored baseline
- * (when comparable), retag the renderer DOM to the reconciled refs, stamp the
- * reload flag, and store the result as the new baseline. Returns the stored
- * snapshot plus the flags both callers need. Keeping this in one place stops the
- * two tools from drifting on how a walk becomes the canonical session view.
- * Callers hold {@link SnapshotStore.withRefLock} from reading `prev` through
- * this call so another walk cannot renumber the tags in between.
+ * `electron_find`: detect a true document reload vs same-document URL transition,
+ * reconcile refs against the stored baseline whenever the document was not replaced
+ * (so persistent shell/nav refs survive SPA route and query changes), retag the
+ * renderer DOM to the reconciled refs, stamp the reload flag, and store the result
+ * as the new baseline. Callers hold {@link SnapshotStore.withRefLock} from reading
+ * `prev` through this call so another walk cannot renumber the tags in between.
  */
 export async function reconcileRetagAndStore(args: {
   readonly session: TransportSession
@@ -65,9 +65,16 @@ export async function reconcileRetagAndStore(args: {
   readonly surfaceId: string
   readonly prev: Snapshot | undefined
   readonly walked: Snapshot
-}): Promise<{ readonly curr: Snapshot; readonly comparable: boolean; readonly reloaded: boolean }> {
+}): Promise<{
+  readonly curr: Snapshot
+  readonly comparable: boolean
+  readonly reloaded: boolean
+  readonly urlChanged: boolean
+  readonly previousUrl?: string
+}> {
   const { session, store, sessionId, surfaceId, prev, walked } = args
   const reloaded = prev !== undefined && detectRendererReload(prev, walked)
+  const urlChanged = prev !== undefined && detectUrlChange(prev, walked)
   const comparable = prev !== undefined && !reloaded
 
   let reconciledSnapshot = walked
@@ -82,5 +89,11 @@ export async function reconcileRetagAndStore(args: {
   }
   const curr = withReloadFlag(reconciledSnapshot, reloaded)
   store.set(sessionId, curr, surfaceId)
-  return { curr, comparable, reloaded }
+  return {
+    curr,
+    comparable,
+    reloaded,
+    urlChanged,
+    ...(urlChanged && prev !== undefined ? { previousUrl: prev.meta.url } : {}),
+  }
 }

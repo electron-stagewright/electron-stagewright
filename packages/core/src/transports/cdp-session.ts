@@ -120,6 +120,8 @@ import type {
   NativeMenu,
   NativeNotification,
   NativeTray,
+  NavigateRequest,
+  NavigateResult,
   NetworkCaptureFilter,
   NetworkEvent,
   NetworkEventsOptions,
@@ -954,6 +956,31 @@ export class CdpSession implements TransportSession {
     await this.#ensureConnected()
     const conn = await this.connectionFor(await this.#resolveTarget(target))
     await conn.send('Page.reload', { ignoreCache: opts.ignoreCache === true })
+  }
+
+  async navigate(target: WindowRef, request: NavigateRequest): Promise<NavigateResult> {
+    await this.#ensureConnected()
+    const conn = await this.connectionFor(await this.#resolveTarget(target))
+    if (request.action === 'goto') {
+      const res = await conn.send<{ readonly errorText?: string }>('Page.navigate', {
+        url: request.url,
+      })
+      if (typeof res.errorText === 'string' && res.errorText !== '') {
+        return { navigated: false, errorText: res.errorText }
+      }
+      return { navigated: true }
+    }
+    const history = await conn.send<{
+      readonly currentIndex?: number
+      readonly entries?: readonly { readonly id: number }[]
+    }>('Page.getNavigationHistory')
+    const currentIndex = history.currentIndex ?? -1
+    const entries = history.entries ?? []
+    const targetIndex = currentIndex + (request.action === 'back' ? -1 : 1)
+    const entry = targetIndex >= 0 ? entries[targetIndex] : undefined
+    if (entry === undefined) return { navigated: false }
+    await conn.send('Page.navigateToHistoryEntry', { entryId: entry.id })
+    return { navigated: true }
   }
 
   /** The endpoint exposes no main process or Browser window domain; the page resizes itself. */

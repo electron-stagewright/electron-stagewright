@@ -116,7 +116,7 @@ export function formatInitHelp(): string {
     'Options:',
     `  --client <client>         Target client: ${INIT_CLIENTS.join(', ')} (default: claude-code).`,
     '  --app-root <path>         Electron project root (default: current working directory).',
-    '  --profile <profile>       Core tool profile: essential (default), testing, debug, or full.',
+    '  --profile <profile>       Core tool profile: minimal, essential (default), testing, debug, or full.',
     '  --plugin <name|path>      Include a plugin in the generated server config (repeatable).',
     '  --write                   Atomically merge and write the client config file.',
     '  --config-path <path>      Override the target config file path.',
@@ -177,7 +177,9 @@ export function parseInitArgs(argv: readonly string[], cwd: string = process.cwd
       if (profileSeen) throw new CliUsageError(`${arg} may be specified only once`)
       const raw = requireFlagValue(argv, i, arg)
       if (!isToolProfile(raw)) {
-        throw new CliUsageError(`${arg} must be essential, testing, debug, or full, got "${raw}"`)
+        throw new CliUsageError(
+          `${arg} must be minimal, essential, testing, debug, or full, got "${raw}"`,
+        )
       }
       profile = raw
       profileSeen = true

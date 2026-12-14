@@ -964,3 +964,91 @@ describe('diagnoseLaunchError', () => {
     expect(diagnoseLaunchError(new Error('something weird')).code).toBe('LAUNCH_FAILED')
   })
 })
+
+describe('electron_launch waitForUrl and waitForSelector', () => {
+  it('waits for waitForUrl and waitForSelector within readyTimeoutMs and refreshes windows', async () => {
+    let urlChecked = false
+    let selectorChecked = false
+    let currentWindows: WindowDescriptor[] = [{ ...WIN, url: 'http://localhost:3000/' }]
+    const session = new FakeSession({
+      id: 'spa-launch',
+      windows: currentWindows,
+      evaluate: async (_target, body) => {
+        if (body.includes('hasMeaningfulText')) return { ready: true }
+        if (body.includes('const actual = location.href')) {
+          urlChecked = true
+          // Simulate SPA redirect completing to /login.
+          currentWindows = [{ ...WIN, url: 'http://localhost:3000/login' }]
+          return { satisfied: true, actual: 'http://localhost:3000/login' }
+        }
+        if (body.includes('const selector = String(arg.selector)')) {
+          selectorChecked = true
+          return { satisfied: true }
+        }
+        return true
+      },
+    })
+    session.windowsList = async () => currentWindows
+    const { dispatcher } = setup({ transport: new FakeTransport({ session }) })
+    const res = (await dispatcher.dispatch('electron_launch', {
+      main: '/abs/main.js',
+      waitForUrl: '/login',
+      waitForSelector: 'form[data-testid="login"]',
+    })) as SuccessResponse & { windows: readonly WindowDescriptor[] }
+
+    expect(res.ok).toBe(true)
+    expect(urlChecked).toBe(true)
+    expect(selectorChecked).toBe(true)
+    expect(res.windows[0]?.url).toBe('http://localhost:3000/login')
+  })
+
+  it('returns WAIT_TIMEOUT with the live session_id when waitForUrl times out', async () => {
+    const session = new FakeSession({
+      id: 'spa-timeout',
+      windows: [{ ...WIN, url: 'http://localhost:3000/' }],
+      evaluate: async (_target, body) => {
+        if (body.includes('hasMeaningfulText')) return { ready: true }
+        return { satisfied: false, actual: 'http://localhost:3000/' }
+      },
+    })
+    const { dispatcher, sessions } = setup({ transport: new FakeTransport({ session }) })
+    const res = (await dispatcher.dispatch('electron_launch', {
+      main: '/abs/main.js',
+      waitForUrl: '/login',
+      readyTimeoutMs: 50,
+    })) as ErrorResponse
+
+    expect(res).toMatchObject({
+      ok: false,
+      code: 'WAIT_TIMEOUT',
+      details: {
+        session_id: 'spa-timeout',
+        renderer_ready: true,
+        expected_url: '/login',
+        actual_url: 'http://localhost:3000/',
+      },
+    })
+    expect(res._meta.session_id).toBe('spa-timeout')
+    // The launched session stays registered so the agent can inspect it instead of relaunching.
+    expect(sessions.has('spa-timeout')).toBe(true)
+  })
+
+  it('removes the session and returns BAD_ARGUMENT when waitForSelector is invalid', async () => {
+    const session = new FakeSession({
+      id: 'spa-bad-sel',
+      windows: [WIN],
+      evaluate: async (_target, body) => {
+        if (body.includes('hasMeaningfulText')) return { ready: true }
+        return { satisfied: false, invalid_selector: true, error: 'bad selector' }
+      },
+    })
+    const { dispatcher, sessions } = setup({ transport: new FakeTransport({ session }) })
+    const res = (await dispatcher.dispatch('electron_launch', {
+      main: '/abs/main.js',
+      waitForSelector: '[[',
+    })) as ErrorResponse
+
+    expect(res).toMatchObject({ ok: false, code: 'BAD_ARGUMENT' })
+    expect(sessions.has('spa-bad-sel')).toBe(false)
+  })
+})

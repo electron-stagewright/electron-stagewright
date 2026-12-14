@@ -112,6 +112,76 @@ describe('Dispatcher dispatch', () => {
     expect(Array.isArray(issues)).toBe(true)
   })
 
+  it('enforces strict input schemas by default and formats unrecognized_keys with accepted params and suggestions', async () => {
+    const d = newDispatcher()
+    d.register(
+      defineTool({
+        name: 'test_wait_like',
+        description: 'Wait-like tool.',
+        inputSchema: z.object({
+          selector: z.string(),
+          timeoutMs: z.number().optional(),
+        }),
+        operationType: 'query',
+        handler: async (_args, ctx) => makeSuccess({}, { startedAt: ctx.startedAt, now: ctx.now }),
+      }),
+    )
+    const res = (await d.dispatch('test_wait_like', {
+      selector: '#go',
+      timeout: 5000,
+    })) as ErrorResponse
+    expect(res.ok).toBe(false)
+    expect(res.code).toBe('BAD_ARGUMENT')
+    expect(res.error).toContain('"timeout"')
+    expect(res.error).toContain('timeoutMs')
+    expect(res.error).toContain('Accepted parameters: selector, timeoutMs')
+    expect(res.next_actions?.[0]).toContain('timeoutMs')
+    expect(res.details).toMatchObject({
+      issues: [
+        {
+          field: '(root)',
+          code: 'unrecognized_keys',
+          keys: ['timeout'],
+          accepted_parameters: ['selector', 'timeoutMs'],
+          suggestions: { timeout: 'timeoutMs' },
+        },
+      ],
+    })
+  })
+
+  it('reports no-parameter tools clearly when passed unrecognized arguments', async () => {
+    const d = newDispatcher()
+    d.register(
+      defineTool({
+        name: 'test_zero_args',
+        description: 'Zero-arg tool.',
+        inputSchema: z.object({}),
+        operationType: 'query',
+        handler: async (_args, ctx) => makeSuccess({}, { startedAt: ctx.startedAt, now: ctx.now }),
+      }),
+    )
+    const res = (await d.dispatch('test_zero_args', { verbose: true })) as ErrorResponse
+    expect(res.code).toBe('BAD_ARGUMENT')
+    expect(res.error).toContain('takes no parameters')
+    expect(res.next_actions).toEqual(['Retry test_zero_args({}) with no parameters.'])
+  })
+
+  it('respects schemas that explicitly opt into passthrough/catchall', async () => {
+    const d = newDispatcher()
+    d.register(
+      defineTool({
+        name: 'test_open',
+        description: 'Intentionally open schema.',
+        inputSchema: z.object({ known: z.string() }).passthrough(),
+        operationType: 'query',
+        handler: async (args, ctx) =>
+          makeSuccess({ got: args }, { startedAt: ctx.startedAt, now: ctx.now }),
+      }),
+    )
+    const res = await d.dispatch('test_open', { known: 'ok', extra: 42 })
+    expect(res).toMatchObject({ ok: true, got: { known: 'ok', extra: 42 } })
+  })
+
   it('maps a thrown StagewrightError to its code', async () => {
     const d = newDispatcher()
     d.register(

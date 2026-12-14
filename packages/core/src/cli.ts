@@ -42,7 +42,7 @@
  * - `--operation-timeout-ms <n>` — backstop timeout for a single tool dispatch (ADR-011); a
  *   handler that does not settle within it returns a retryable OPERATION_TIMEOUT instead of
  *   hanging the agent on a frozen app. Default 120000; `0` disables it.
- * - `--tool-profile <profile>` — choose an explicit core tool surface: `essential` (default),
+ * - `--tool-profile <profile>` — choose an explicit core tool surface: `minimal`, `essential` (default),
  *   `testing`, `debug`, or `full`. Eval and explicitly loaded plugins compose independently.
  * - `--demo` — resolve the separately installed `@electron-stagewright/demo` package and make its
  *   Electron main entry the default for `electron_launch {}`. The normal server never loads it.
@@ -340,7 +340,7 @@ export function parseCliArgs(argv: readonly string[]): CliOptions {
       toolProfileRaw = requireValue(argv, i, arg)
       if (!isToolProfile(toolProfileRaw)) {
         throw new CliUsageError(
-          `--tool-profile must be essential, testing, debug, or full, got "${toolProfileRaw}"`,
+          `--tool-profile must be minimal, essential, testing, debug, or full, got "${toolProfileRaw}"`,
         )
       }
       toolProfile = toolProfileRaw
@@ -410,7 +410,7 @@ export function formatCliHelp(): string {
     '  --app-root <path>                 Confine launch and file paths to this root.',
     '  --screenshot-dir <path>           Default screenshot output directory.',
     '  --operation-timeout-ms <n>        Dispatch timeout in milliseconds (0 disables).',
-    '  --tool-profile <profile>          Core tools: essential (default), testing, debug, or full.',
+    '  --tool-profile <profile>          Core tools: minimal, essential (default), testing, debug, or full.',
     '  --demo                            Default electron_launch to the packaged demo app.',
     '  --plugin <name|path>              Load a plugin (first-party short names supported).',
     '  --plugin-config <name>=<json>     Supply a plugin configuration.',

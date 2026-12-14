@@ -232,7 +232,7 @@ function tryConsumeServerFlag(
     state.toolProfileRaw = requireValue(argv, index, arg)
     if (!isToolProfile(state.toolProfileRaw)) {
       throw new CliUsageError(
-        `--tool-profile must be essential, testing, debug, or full, got "${state.toolProfileRaw}"`,
+        `--tool-profile must be minimal, essential, testing, debug, or full, got "${state.toolProfileRaw}"`,
       )
     }
     state.toolProfile = state.toolProfileRaw
@@ -429,7 +429,7 @@ export function formatCallHelp(): string {
     '  --args-file <path|->              Read tool arguments JSON from a file or stdin ("-").',
     '  --json                            Write JSON output to stdout (default).',
     '  --app-root <path>                 Confine launch and file paths to this root.',
-    '  --tool-profile <profile>          Core tools: essential (default), testing, debug, or full.',
+    '  --tool-profile <profile>          Core tools: minimal, essential (default), testing, debug, or full.',
     '  --plugin <name|path>              Load a plugin (repeatable).',
     '  --plugin-config <name>=<json>     Supply a plugin configuration.',
     '  --allow-eval[=main,renderer|all]  Enable eval tools (default: disabled).',
@@ -453,7 +453,7 @@ export function formatExecHelp(): string {
     '  --continue-on-error               Execute remaining steps even after a failed step.',
     '  --json                            Write JSON report to stdout (default).',
     '  --app-root <path>                 Confine launch and file paths to this root.',
-    '  --tool-profile <profile>          Core tools: essential (default), testing, debug, or full.',
+    '  --tool-profile <profile>          Core tools: minimal, essential (default), testing, debug, or full.',
     '  --plugin <name|path>              Load a plugin (repeatable).',
     '  --plugin-config <name>=<json>     Supply a plugin configuration.',
     '  --allow-eval[=main,renderer|all]  Enable eval tools (default: disabled).',

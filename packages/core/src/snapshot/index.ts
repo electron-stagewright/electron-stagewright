@@ -52,6 +52,7 @@ export {
   diffSnapshots,
   markRecentlyChanged,
   detectRendererReload,
+  detectUrlChange,
   truncateDiffToBudget,
   withReloadFlag,
 } from './diff.js'

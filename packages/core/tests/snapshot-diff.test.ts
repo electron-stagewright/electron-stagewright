@@ -12,6 +12,7 @@ import { describe, expect, it } from 'vitest'
 
 import {
   detectRendererReload,
+  detectUrlChange,
   diffSnapshots,
   findEntries,
   markRecentlyChanged,
@@ -174,8 +175,8 @@ describe('markRecentlyChanged', () => {
 // detectRendererReload / withReloadFlag
 // ---------------------------------------------------------------------------
 
-describe('detectRendererReload', () => {
-  it('same url → not a reload', () => {
+describe('detectRendererReload and detectUrlChange', () => {
+  it('same url and same navigation start → neither reload nor url change', () => {
     const a = snapshotOf('<main></main>', 'http://localhost/app')
     const rawB = snapshotOf('<main></main>', 'http://localhost/app')
     const b: Snapshot = {
@@ -183,15 +184,38 @@ describe('detectRendererReload', () => {
       meta: { ...rawB.meta, navigation_started_at_ms: a.meta.navigation_started_at_ms },
     }
     expect(detectRendererReload(a, b)).toBe(false)
+    expect(detectUrlChange(a, b)).toBe(false)
   })
 
-  it('different url → reload', () => {
+  it('same navigation start with different url (SPA pushState / query switch) → url_changed only, not reload', () => {
+    const a = snapshotOf('<main></main>', 'http://localhost/company?tab=controls')
+    const rawB = snapshotOf('<main></main>', 'http://localhost/company?tab=payments')
+    const b: Snapshot = {
+      ...rawB,
+      meta: {
+        ...rawB.meta,
+        navigation_started_at_ms: a.meta.navigation_started_at_ms,
+      },
+    }
+    expect(detectRendererReload(a, b)).toBe(false)
+    expect(detectUrlChange(a, b)).toBe(true)
+  })
+
+  it('different navigation start with different url (cross-document navigation) → reload and url_changed', () => {
     const a = snapshotOf('<main></main>', 'http://localhost/app')
-    const b = snapshotOf('<main></main>', 'http://localhost/app2')
+    const rawB = snapshotOf('<main></main>', 'http://localhost/app2')
+    const b: Snapshot = {
+      ...rawB,
+      meta: {
+        ...rawB.meta,
+        navigation_started_at_ms: a.meta.navigation_started_at_ms + 50,
+      },
+    }
     expect(detectRendererReload(a, b)).toBe(true)
+    expect(detectUrlChange(a, b)).toBe(true)
   })
 
-  it('same url but different navigation start → reload', () => {
+  it('same url but different navigation start (hard reload) → reload only', () => {
     const a = snapshotOf('<main></main>', 'http://localhost/app')
     const rawB = snapshotOf('<main></main>', 'http://localhost/app')
     const b: Snapshot = {
@@ -202,9 +226,19 @@ describe('detectRendererReload', () => {
       },
     }
     expect(detectRendererReload(a, b)).toBe(true)
+    expect(detectUrlChange(a, b)).toBe(false)
   })
 
-  it('empty url on one side → cannot conclude reload', () => {
+  it('falls back to url comparison when navigation_started_at_ms is absent (0)', () => {
+    const rawA = snapshotOf('<main></main>', 'http://localhost/app')
+    const rawB = snapshotOf('<main></main>', 'http://localhost/app2')
+    const a: Snapshot = { ...rawA, meta: { ...rawA.meta, navigation_started_at_ms: 0 } }
+    const b: Snapshot = { ...rawB, meta: { ...rawB.meta, navigation_started_at_ms: 0 } }
+    expect(detectRendererReload(a, b)).toBe(true)
+    expect(detectUrlChange(a, b)).toBe(true)
+  })
+
+  it('empty url on one side → cannot conclude reload or url change', () => {
     const a = snapshotOf('<main></main>', 'http://localhost/app')
     const b: Snapshot = {
       ...a,
@@ -215,6 +249,7 @@ describe('detectRendererReload', () => {
       },
     }
     expect(detectRendererReload(a, b)).toBe(false)
+    expect(detectUrlChange(a, b)).toBe(false)
   })
 })
 
