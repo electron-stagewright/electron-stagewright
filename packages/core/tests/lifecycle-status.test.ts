@@ -455,4 +455,52 @@ describe('electron_status', () => {
       ]),
     )
   })
+
+  it('exposes compact zero-PII server configuration (tool_profile, eval_policy, registered_tools_count)', async () => {
+    const server = await createServer({
+      toolProfile: 'minimal',
+      allowEval: { main: false, renderer: true },
+    })
+    try {
+      const result = (await server.dispatcher.dispatch(
+        'electron_status',
+        {},
+      )) as SuccessResponse & {
+        readonly server: {
+          readonly tool_profile: string
+          readonly eval_policy: { readonly main: boolean; readonly renderer: boolean }
+          readonly registered_tools_count: number
+        }
+      }
+      expect(result.server).toMatchObject({
+        tool_profile: 'minimal',
+        eval_policy: { main: false, renderer: true },
+        registered_tools_count: server.dispatcher.list().length,
+      })
+      expect(result._meta.estimated_tokens).toBeLessThanOrEqual(350)
+    } finally {
+      await server.close()
+    }
+
+    const custom = await createServer({ tools: [statusTool] })
+    try {
+      const result = (await custom.dispatcher.dispatch(
+        'electron_status',
+        {},
+      )) as SuccessResponse & {
+        readonly server: {
+          readonly tool_profile: string
+          readonly eval_policy: { readonly main: boolean; readonly renderer: boolean }
+          readonly registered_tools_count: number
+        }
+      }
+      expect(result.server).toMatchObject({
+        tool_profile: 'custom',
+        eval_policy: { main: false, renderer: false },
+        registered_tools_count: 1,
+      })
+    } finally {
+      await custom.close()
+    }
+  })
 })

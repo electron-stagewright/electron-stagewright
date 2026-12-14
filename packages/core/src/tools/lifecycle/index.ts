@@ -12,6 +12,7 @@ import { discoverTool } from './discover.js'
 import { doctorTool } from './doctor.js'
 import { infoTool } from './info.js'
 import { launchTool } from './launch.js'
+import { navigateTool } from './navigate.js'
 import { reloadTool } from './reload.js'
 import { detachTool, stopTool } from './session-control.js'
 import { statusTool } from './status.js'
@@ -23,6 +24,7 @@ export { infoTool, makeInfoTool, type InfoToolDeps } from './info.js'
 export { statusTool } from './status.js'
 export { doctorTool } from './doctor.js'
 export { launchTool, makeLaunchTool, type LaunchToolDeps } from './launch.js'
+export { navigateTool, resolveNavigationTarget, type ResolvedNavigationTarget } from './navigate.js'
 export { reloadTool } from './reload.js'
 export { stopTool, detachTool } from './session-control.js'
 export { attachTool, injectTool } from './attach.js'
@@ -64,6 +66,7 @@ export const LIFECYCLE_TOOLS: readonly AnyToolDefinition[] = [
   windowsListTool,
   switchWindowTool,
   setWindowSizeTool,
+  navigateTool,
   reloadTool,
   surfacesListTool,
   switchSurfaceTool,

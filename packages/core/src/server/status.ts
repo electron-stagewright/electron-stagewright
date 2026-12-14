@@ -11,9 +11,14 @@
  */
 
 import type { ToolResult } from '../tools/types.js'
-import type { LastServerError, LastSessionError, ServerStatusReader } from './status-types.js'
+import type {
+  LastServerError,
+  LastSessionError,
+  ServerStatusConfig,
+  ServerStatusReader,
+} from './status-types.js'
 
-export type { LastServerError, LastSessionError, ServerStatusReader }
+export type { LastServerError, LastSessionError, ServerStatusConfig, ServerStatusReader }
 
 /** Server-owned bounded state used by `electron_status`. */
 export class ServerStatus implements ServerStatusReader {
@@ -21,10 +26,21 @@ export class ServerStatus implements ServerStatusReader {
   readonly #now: () => number
   readonly #lastErrors = new Map<string, LastSessionError>()
   #lastServerError: LastServerError | undefined
+  #configProvider: (() => ServerStatusConfig) | undefined
 
   constructor(opts: { readonly now?: () => number } = {}) {
     this.#now = opts.now ?? Date.now
     this.#startedAt = this.#now()
+  }
+
+  /** Wire a zero-PII live configuration reader (owned by the dispatcher). */
+  setConfigProvider(provider: () => ServerStatusConfig): void {
+    this.#configProvider = provider
+  }
+
+  /** Compact, zero-PII server configuration (active profile, eval policy, registered tool count). */
+  config(): ServerStatusConfig | undefined {
+    return this.#configProvider?.()
   }
 
   /** Epoch milliseconds when this server instance was constructed. */

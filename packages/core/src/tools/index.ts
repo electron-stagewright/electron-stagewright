@@ -39,12 +39,15 @@ export { EVAL_TOOLS } from './eval/index.js'
 export { OBSERVE_TOOLS } from './observe/index.js'
 export { EXPECT_TOOLS } from './expect/index.js'
 export {
+  compareMcpToolNames,
   coveringToolProfile,
   DEBUG_CORE_TOOL_NAMES,
   DEFAULT_TOOL_PROFILE,
   ESSENTIAL_CORE_TOOL_NAMES,
   excludedCoreToolProfileHints,
+  formatToolProfileList,
   isToolProfile,
+  MINIMAL_CORE_TOOL_NAMES,
   resolveCoreToolProfile,
   TESTING_CORE_TOOL_NAMES,
   TOOL_PROFILES,

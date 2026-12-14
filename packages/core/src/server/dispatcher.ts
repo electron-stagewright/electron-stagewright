@@ -51,16 +51,18 @@ import { FIRST_PARTY_PLUGIN_PACKAGES } from '../plugins/resolve.js'
 import { runWithSessionContext } from '../errors/session-context.js'
 import type { ArtifactStore } from '../resources/artifacts.js'
 import { toolResponseJsonSchema } from '../tools/output-schema.js'
-import type {
-  AnyToolDefinition,
-  DispatchGuard,
-  DispatchObserver,
-  DispatchRecord,
-  EvalTarget,
-  ProgressReporter,
-  ToolAnnotations,
-  ToolContext,
-  ToolResult,
+import { compareMcpToolNames, type ToolProfile } from '../tools/profiles.js'
+import {
+  type AnyToolDefinition,
+  type DispatchGuard,
+  type DispatchObserver,
+  type DispatchRecord,
+  type EvalTarget,
+  type ProgressReporter,
+  type ToolAnnotations,
+  type ToolContext,
+  type ToolResult,
+  ensureStrictObjectSchema,
 } from '../tools/types.js'
 import { isRendererNavigation } from '../transports/navigation.js'
 import { anyEvalAllowed, type EvalPolicy, normalizeEvalPolicy } from './eval-policy.js'
@@ -154,6 +156,8 @@ export interface DispatcherOptions {
    * remains authoritative.
    */
   readonly excludedToolProfileHints?: ReadonlyMap<string, string>
+  /** Active core tool profile (or `'custom'` when caller supplied explicit tools), surfaced in `electron_status`. */
+  readonly toolProfile?: ToolProfile | 'custom'
 }
 
 /** Request-scoped collaborators supplied by the transport-facing dispatcher entry point. */
@@ -247,6 +251,105 @@ function toInputJsonSchema(def: AnyToolDefinition): { type: 'object' } & Record<
   } & Record<string, unknown>
 }
 
+const MAX_REPORTED_UNKNOWN_KEYS = 20
+const MAX_DISPLAY_KEY_CHARS = 64
+const MAX_MATCH_KEY_CHARS = 128
+
+interface DuckZodObject {
+  readonly shape: Record<string, unknown>
+}
+
+function isDuckZodObject(value: unknown): value is DuckZodObject {
+  if (value instanceof z.ZodObject) return true
+  if (typeof value !== 'object' || value === null || !('shape' in value)) return false
+  const shape = (value as { readonly shape?: unknown }).shape
+  if (typeof shape !== 'object' || shape === null) return false
+  const def = (value as { readonly def?: { readonly type?: unknown } }).def
+  return def?.type === 'object'
+}
+
+function unwrapZodObject(schema: unknown): DuckZodObject | undefined {
+  let current: unknown = schema
+  for (let depth = 0; depth < 8; depth += 1) {
+    if (isDuckZodObject(current)) return current
+    if (typeof current !== 'object' || current === null || !('def' in current)) return undefined
+    const def = (
+      current as {
+        readonly def?: {
+          readonly innerType?: unknown
+          readonly in?: unknown
+          readonly out?: unknown
+        }
+      }
+    ).def
+    const next = def?.innerType ?? def?.in ?? def?.out
+    if (next === undefined || next === current) return undefined
+    current = next
+  }
+  return undefined
+}
+
+function acceptedKeysAtPath(
+  rootSchema: z.ZodObject | undefined,
+  issuePath: readonly PropertyKey[],
+): readonly string[] | undefined {
+  if (rootSchema === undefined) return undefined
+  let current: DuckZodObject | undefined = rootSchema
+  for (const segment of issuePath) {
+    if (current === undefined) return undefined
+    const next = current.shape[String(segment)]
+    current = unwrapZodObject(next)
+  }
+  return current === undefined ? undefined : Object.keys(current.shape)
+}
+
+function truncateKeyLabel(key: string): string {
+  return key.length > MAX_DISPLAY_KEY_CHARS ? `${key.slice(0, MAX_DISPLAY_KEY_CHARS)}…` : key
+}
+
+function levenshtein(a: string, b: string): number {
+  const m = a.length
+  const n = b.length
+  const prev = new Array<number>(n + 1)
+  const curr = new Array<number>(n + 1)
+  for (let j = 0; j <= n; j += 1) prev[j] = j
+  for (let i = 1; i <= m; i += 1) {
+    curr[0] = i
+    for (let j = 1; j <= n; j += 1) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1
+      curr[j] = Math.min((prev[j] ?? 0) + 1, (curr[j - 1] ?? 0) + 1, (prev[j - 1] ?? 0) + cost)
+    }
+    for (let j = 0; j <= n; j += 1) prev[j] = curr[j] ?? 0
+  }
+  return prev[n] ?? 0
+}
+
+function closestKeyMatch(unknownKey: string, accepted: readonly string[]): string | undefined {
+  const u = unknownKey.toLowerCase()
+  if (u.length === 0 || u.length > MAX_MATCH_KEY_CHARS) return undefined
+  let best: { readonly key: string; readonly dist: number; readonly lenDiff: number } | undefined
+  for (const candidate of accepted) {
+    const c = candidate.toLowerCase()
+    const minLen = Math.min(u.length, c.length)
+    const maxLen = Math.max(u.length, c.length)
+    const lenDiff = Math.abs(c.length - u.length)
+    const maxEdit = minLen <= 2 ? 1 : Math.max(2, Math.floor(minLen / 2))
+    const prefixMatch = minLen >= 3 && (c.startsWith(u) || u.startsWith(c)) && lenDiff <= 6
+    if (lenDiff > maxEdit && !prefixMatch) continue
+    const dist = levenshtein(u, c)
+    if (dist >= maxLen || (dist > maxEdit && !prefixMatch)) continue
+    if (
+      best === undefined ||
+      dist < best.dist ||
+      (dist === best.dist &&
+        (lenDiff < best.lenDiff || (lenDiff === best.lenDiff && candidate < best.key)))
+    ) {
+      best = { key: candidate, dist, lenDiff }
+    }
+  }
+  return best?.key
+}
+
 const ACTION_TOOL_NAME = /^([a-z][a-z0-9_]*)\(/
 
 /** Replacement hints for consolidated core and first-party plugin tools. */
@@ -330,6 +433,8 @@ export class Dispatcher {
   readonly #gatedToolNames = new Map<string, EvalTarget | undefined>()
   /** Core tools deliberately hidden by the selected profile, with an actionable alternative. */
   readonly #excludedToolProfileHints: ReadonlyMap<string, string>
+  /** Active core tool profile (or `'custom'`), surfaced in `electron_status`. */
+  readonly #toolProfile: ToolProfile | 'custom' | undefined
 
   constructor(opts: DispatcherOptions) {
     this.#sessions = opts.sessions
@@ -352,6 +457,12 @@ export class Dispatcher {
     this.#now = opts.now ?? Date.now
     this.#resultCodec = new ToolResultCodec(this.#logger, this.#now)
     this.#status = opts.status ?? new ServerStatus({ now: this.#now })
+    this.#toolProfile = opts.toolProfile
+    this.#status.setConfigProvider(() => ({
+      ...(this.#toolProfile !== undefined ? { toolProfile: this.#toolProfile } : {}),
+      evalPolicy: { main: this.#evalPolicy.main, renderer: this.#evalPolicy.renderer },
+      registeredToolsCount: this.#tools.size,
+    }))
     this.#sessions.onSessionEnd((event) => {
       this.#status.clearSession(event.sessionId)
     })
@@ -490,7 +601,11 @@ export class Dispatcher {
     if (this.#tools.has(def.name)) {
       throw new Error(`Duplicate tool registration for "${def.name}".`)
     }
-    this.#tools.set(def.name, def)
+    const strictInputSchema = ensureStrictObjectSchema(def.inputSchema)
+    this.#tools.set(
+      def.name,
+      strictInputSchema === def.inputSchema ? def : { ...def, inputSchema: strictInputSchema },
+    )
   }
 
   /** Register many tools in order. */
@@ -528,23 +643,26 @@ export class Dispatcher {
   }
 
   /**
-   * The exact `tools` entries emitted to MCP hosts. Manifest-budget accounting must serialize the
+   * The exact `tools` entries emitted to MCP hosts, ordered by priority tier so hosts with
+   * fixed tool caps keep the core workflow intact. Manifest-budget accounting must serialize the
    * enclosing `{ tools: dispatcher.listMcpTools() }` object rather than the richer internal
    * {@link ToolManifestEntry} projection, which contains fields unavailable to the host.
    */
   listMcpTools(): readonly McpToolManifestEntry[] {
-    return this.list().map((def) => ({
-      name: def.name,
-      ...(def.title !== undefined ? { title: def.title } : {}),
-      description: def.description,
-      inputSchema: toInputJsonSchema(def),
-      ...(def.outputSchema === undefined
-        ? {}
-        : {
-            outputSchema: toolResponseJsonSchema(def.outputSchema),
-          }),
-      annotations: annotationsFor(def),
-    }))
+    return [...this.#tools.values()]
+      .sort((a, b) => compareMcpToolNames(a.name, b.name))
+      .map((def) => ({
+        name: def.name,
+        ...(def.title !== undefined ? { title: def.title } : {}),
+        description: def.description,
+        inputSchema: toInputJsonSchema(def),
+        ...(def.outputSchema === undefined
+          ? {}
+          : {
+              outputSchema: toolResponseJsonSchema(def.outputSchema),
+            }),
+        annotations: annotationsFor(def),
+      }))
   }
 
   /**
@@ -559,7 +677,9 @@ export class Dispatcher {
     const def = this.#tools.get(name)
     if (def === undefined) return this.#unknownToolError(name, startedAt)
     const parsed = def.inputSchema.safeParse(rawArgs ?? {})
-    return parsed.success ? null : this.#invalidArgsError(name, parsed.error, startedAt)
+    return parsed.success
+      ? null
+      : this.#invalidArgsError(name, parsed.error, startedAt, def.inputSchema)
   }
 
   /**
@@ -637,26 +757,143 @@ export class Dispatcher {
 
   /**
    * Re-shape a Zod failure into the agent-UX `BAD_ARGUMENT` envelope: every issue names the
-   * offending `field` and (for type errors) what was `expected`, and next_actions points the agent
-   * back at the schema. This is the BAD_ARGUMENT an agent sees when it calls a tool with a
-   * wrong/missing arg over MCP (see bindToMcpServer).
+   * offending `field` and (for type errors) what was `expected`, unrecognized keys include the
+   * accepted parameter names and closest-match suggestions, and next_actions points the agent
+   * back at a valid call.
    */
-  #invalidArgsError(name: string, error: z.ZodError, startedAt: number): ErrorResponse {
-    const issues = error.issues.map((issue) => ({
-      field: issue.path.length > 0 ? issue.path.join('.') : '(root)',
-      code: issue.code,
-      ...('expected' in issue && issue.expected !== undefined ? { expected: issue.expected } : {}),
-      message: issue.message,
-    }))
-    const primary = issues[0]
+  #invalidArgsError(
+    name: string,
+    error: z.ZodError,
+    startedAt: number,
+    schema?: z.ZodObject,
+  ): ErrorResponse {
+    const issues = error.issues.map((issue) => {
+      const field = issue.path.length > 0 ? issue.path.join('.') : '(root)'
+      const isRoot = issue.path.length === 0
+      if (issue.code === 'unrecognized_keys' && 'keys' in issue && Array.isArray(issue.keys)) {
+        const allUnknownKeys = issue.keys.map(String)
+        const reportedKeys = allUnknownKeys
+          .slice(0, MAX_REPORTED_UNKNOWN_KEYS)
+          .map(truncateKeyLabel)
+        const extraCount = allUnknownKeys.length - reportedKeys.length
+        const accepted = acceptedKeysAtPath(schema, issue.path)
+        const suggestionsMap = new Map<string, string>()
+        if (accepted !== undefined) {
+          for (const key of allUnknownKeys.slice(0, MAX_REPORTED_UNKNOWN_KEYS)) {
+            const match = closestKeyMatch(key, accepted)
+            if (match !== undefined) suggestionsMap.set(truncateKeyLabel(key), match)
+          }
+        }
+        const suggestionEntries = [...suggestionsMap.entries()]
+        const suggestions = Object.fromEntries(suggestionEntries) as Record<string, string>
+        const quotedUnknown =
+          reportedKeys.map((k) => `"${k}"`).join(', ') +
+          (extraCount > 0 ? ` (+${extraCount} more)` : '')
+        let message: string
+        if (accepted !== undefined && accepted.length === 0) {
+          message = isRoot
+            ? `Unrecognized parameter(s): ${quotedUnknown} (${name} takes no parameters)`
+            : `Unrecognized property(ies): ${quotedUnknown} ("${field}" takes no properties)`
+        } else {
+          const didYouMean =
+            suggestionEntries.length > 0
+              ? ` (did you mean ${suggestionEntries.map(([k, v]) => `"${v}" instead of "${k}"`).join(', ')}?)`
+              : ''
+          const acceptedText =
+            accepted !== undefined
+              ? isRoot
+                ? `. Accepted parameters: ${accepted.join(', ')}`
+                : `. Accepted "${field}" properties: ${accepted.join(', ')}`
+              : ''
+          message = isRoot
+            ? `Unrecognized parameter(s): ${quotedUnknown}${didYouMean}${acceptedText}`
+            : `Unrecognized property(ies): ${quotedUnknown}${didYouMean}${acceptedText}`
+        }
+        return {
+          field,
+          isRoot,
+          code: issue.code,
+          keys: reportedKeys,
+          ...(extraCount > 0 ? { truncated_keys_count: extraCount } : {}),
+          ...(accepted !== undefined ? { accepted_parameters: accepted } : {}),
+          ...(suggestionEntries.length > 0 ? { suggestions } : {}),
+          message,
+        }
+      }
+      return {
+        field,
+        isRoot,
+        code: issue.code,
+        ...('expected' in issue && issue.expected !== undefined
+          ? { expected: issue.expected }
+          : {}),
+        message: issue.message,
+      }
+    })
+    const formatUnrecognizedAction = (
+      unrecognized: Extract<(typeof issues)[number], { keys: readonly string[] }>,
+    ): string => {
+      const accepted = unrecognized.accepted_parameters
+      const suggestionEntries = Object.entries(unrecognized.suggestions ?? {})
+      const keysSummary =
+        unrecognized.keys.join(', ') +
+        (unrecognized.truncated_keys_count !== undefined
+          ? ` (+${unrecognized.truncated_keys_count} more)`
+          : '')
+      if (accepted !== undefined && accepted.length === 0) {
+        return unrecognized.isRoot
+          ? `Retry ${name}({}) with no parameters.`
+          : `Remove unrecognized property(ies) (${keysSummary}) and retry ${name} with an empty "${unrecognized.field}" object ({}).`
+      }
+      if (suggestionEntries.length > 0 && accepted !== undefined) {
+        const hint = suggestionEntries.map(([k, v]) => `use "${v}" instead of "${k}"`).join(', ')
+        return unrecognized.isRoot
+          ? `Retry ${name} with corrected parameter name(s) (${hint}); accepted: ${accepted.join(', ')}.`
+          : `Retry ${name} with corrected "${unrecognized.field}" property name(s) (${hint}); accepted "${unrecognized.field}" properties: ${accepted.join(', ')}.`
+      }
+      if (accepted !== undefined) {
+        return unrecognized.isRoot
+          ? `Remove unrecognized parameter(s) (${keysSummary}) and retry ${name} with accepted parameters: ${accepted.join(', ')}.`
+          : `Remove unrecognized "${unrecognized.field}" property(ies) (${keysSummary}) and retry ${name} with accepted "${unrecognized.field}" properties: ${accepted.join(', ')}.`
+      }
+      return unrecognized.isRoot
+        ? `Re-read the ${name} input schema in tools/list, then retry without unrecognized parameter(s): ${keysSummary}.`
+        : `Re-read the ${name} input schema in tools/list, then retry without unrecognized "${unrecognized.field}" property(ies): ${keysSummary}.`
+    }
+
+    const unrecognizedIssue = issues.find(
+      (issue): issue is Extract<(typeof issues)[number], { keys: readonly string[] }> =>
+        issue.code === 'unrecognized_keys' && 'keys' in issue,
+    )
+    const issueFields = new Set(issues.map((issue) => issue.field))
+    const suggestsMissingField =
+      unrecognizedIssue !== undefined &&
+      Object.values(unrecognizedIssue.suggestions ?? {}).some((suggested) => {
+        const qualified = unrecognizedIssue.isRoot
+          ? suggested
+          : `${unrecognizedIssue.field}.${suggested}`
+        return issueFields.has(qualified)
+      })
+    const primary =
+      suggestsMissingField && unrecognizedIssue !== undefined ? unrecognizedIssue : issues[0]
+    let nextActions: readonly string[]
+    if (primary !== undefined && primary.code === 'unrecognized_keys' && 'keys' in primary) {
+      nextActions = [formatUnrecognizedAction(primary)]
+    } else {
+      const baseAction = `Re-read the ${name} input schema in tools/list, then retry with a corrected "${primary?.field ?? 'argument'}".`
+      nextActions =
+        unrecognizedIssue !== undefined
+          ? [baseAction, formatUnrecognizedAction(unrecognizedIssue)]
+          : [baseAction]
+    }
+    const serializedIssues = issues.map(({ isRoot: _isRoot, ...rest }) => rest)
+    const primaryMsg = primary?.message.replace(/\.+$/, '')
     return makeError('BAD_ARGUMENT', {
       message: primary
-        ? `Invalid arguments for ${name}: ${primary.field} — ${primary.message}.`
+        ? `Invalid arguments for ${name}: ${primary.field} — ${primaryMsg}.`
         : `Invalid arguments for ${name}.`,
-      details: { issues },
-      next_actions: [
-        `Re-read the ${name} input schema in tools/list, then retry with a corrected "${primary?.field ?? 'argument'}".`,
-      ],
+      details: { issues: serializedIssues },
+      next_actions: nextActions,
       startedAt,
       now: this.#now,
     })
@@ -707,7 +944,7 @@ export class Dispatcher {
       return this.#complete(
         name,
         rawArgs,
-        this.#invalidArgsError(name, parsed.error, startedAt),
+        this.#invalidArgsError(name, parsed.error, startedAt, def.inputSchema),
         startedAt,
       )
     }
@@ -932,12 +1169,17 @@ export class Dispatcher {
         : 'INTERNAL_ERROR'
     const details = err instanceof StagewrightError ? err.details : undefined
     const hint = err instanceof StagewrightError ? err.hint : undefined
+    const nextActions = navigated
+      ? ['electron_snapshot()']
+      : err instanceof StagewrightError && err.nextActions !== undefined
+        ? [...err.nextActions]
+        : undefined
     const base = {
       message,
       startedAt,
       now: this.#now,
       ...(hint !== undefined ? { hint } : {}),
-      ...(navigated ? { next_actions: ['electron_snapshot()'] } : {}),
+      ...(nextActions !== undefined ? { next_actions: nextActions } : {}),
     }
     if (details !== undefined) {
       try {

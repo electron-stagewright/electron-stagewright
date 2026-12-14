@@ -43,13 +43,14 @@ Every step is an ordinary tool call; stop or change course between any two.
    `native_menu { action: "invoke", path }`, or `electron_set_window_size` (check `clamped`).
 7. `electron_snapshot { format: "text", since: "last" }` to see what changed.
 8. `electron_expect_*` on the result; `native_file_dialog { action: "events" }` for dialogs.
-9. `electron_console_logs { type: "error", since }` with the newest baseline timestamp.
+9. `electron_console_logs { type: "error", since }` with the newest baseline timestamp plus 1
+   (omit `since` when the baseline had none).
 10. `electron_expect_state { state: { visible: true } }` on the changed element, then
     `electron_screenshot { path }` with a path no other capture uses.
 11. `electron_stop`.
 
 Each step, with example calls and the traps the tools report, is under _Step by step_ in
-`docs/guides/verify-desktop-change.md`.
+[Verify a desktop change](https://electron-stagewright.github.io/electron-stagewright/guides/verify-desktop-change.html#step-by-step).
 
 <!-- stagewright-resource:end -->
 

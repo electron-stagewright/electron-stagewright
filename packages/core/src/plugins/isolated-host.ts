@@ -27,15 +27,23 @@ import {
   type ToolContext,
   type ToolResult,
 } from '../tools/types.js'
-import type {
-  PluginIntrospection,
-  PluginServerContext,
-  PluginSessionEndEvent,
-  StagewrightPlugin,
+import {
+  DEFAULT_SESSION_ENDING_TIMEOUT_MS,
+  type PluginIntrospection,
+  type PluginServerContext,
+  type PluginSessionEndEvent,
+  type PluginSessionEndingEvent,
+  type StagewrightPlugin,
 } from './types.js'
 
 /** Closed list of RPC operations exchanged between the core adapter and an isolated plugin host. */
-export const ISOLATED_PLUGIN_OPERATIONS = ['setup', 'callTool', 'onSessionEnd', 'teardown'] as const
+export const ISOLATED_PLUGIN_OPERATIONS = [
+  'setup',
+  'callTool',
+  'onSessionEnding',
+  'onSessionEnd',
+  'teardown',
+] as const
 
 /** Default timeout for one isolated plugin tool invocation. */
 export const DEFAULT_ISOLATED_CALL_TIMEOUT_MS = 30_000
@@ -98,6 +106,7 @@ export type IsolatedPluginToolOutcome =
 export interface IsolatedPluginContract {
   setup(config: unknown): Promise<void>
   callTool(request: IsolatedPluginCallRequest): Promise<IsolatedPluginToolOutcome>
+  onSessionEnding(event: PluginSessionEndingEvent): Promise<void>
   onSessionEnd(event: PluginSessionEndEvent): Promise<void>
   teardown(): Promise<void>
 }
@@ -119,6 +128,11 @@ export interface IsolatedPluginHost {
     args: [request: IsolatedPluginCallRequest],
     options?: IsolatedPluginCallOptions,
   ): Promise<IsolatedPluginToolOutcome>
+  call(
+    op: 'onSessionEnding',
+    args: [event: PluginSessionEndingEvent],
+    options?: IsolatedPluginCallOptions,
+  ): Promise<void>
   call(
     op: 'onSessionEnd',
     args: [event: PluginSessionEndEvent],
@@ -178,6 +192,10 @@ export interface IsolatedPluginImplementation {
       ) => IsolatedPluginToolOutcome | Promise<IsolatedPluginToolOutcome>
     >
   >
+  readonly onSessionEnding?: (
+    event: PluginSessionEndingEvent,
+    ctx: IsolatedHandlerContext,
+  ) => void | Promise<void>
   readonly onSessionEnd?: (
     event: PluginSessionEndEvent,
     ctx: IsolatedHandlerContext,
@@ -204,6 +222,7 @@ export interface IsolatedPluginHostHandlers {
     request: IsolatedPluginCallRequest,
     ctx: IsolatedHandlerContext,
   ): Promise<IsolatedPluginToolOutcome>
+  onSessionEnding(event: PluginSessionEndingEvent, ctx: IsolatedHandlerContext): Promise<void>
   onSessionEnd(event: PluginSessionEndEvent, ctx: IsolatedHandlerContext): Promise<void>
   teardown(ctx: IsolatedHandlerContext): Promise<void>
 }
@@ -528,6 +547,7 @@ function buildIsolatedPluginInstance(
 ): StagewrightPlugin {
   let lifecycle: AdapterLifecycle = 'idle'
   let activeHost: IsolatedPluginHost | undefined
+  let unsubscribeSessionEnding: (() => void) | undefined
   let unsubscribeSessionEnd: (() => void) | undefined
   let teardownPromise: Promise<void> | undefined
 
@@ -580,6 +600,9 @@ function buildIsolatedPluginInstance(
     if (teardownPromise !== undefined) return teardownPromise
     lifecycle = 'closing'
     teardownPromise = (async () => {
+      const unsubEnding = unsubscribeSessionEnding
+      unsubscribeSessionEnding = undefined
+      unsubEnding?.()
       const unsub = unsubscribeSessionEnd
       unsubscribeSessionEnd = undefined
       unsub?.()
@@ -657,6 +680,14 @@ function buildIsolatedPluginInstance(
       activeHost = host
       lifecycle = 'ready'
       if (context !== undefined) {
+        unsubscribeSessionEnding = context.onSessionEnding?.(async (event) => {
+          if (lifecycle !== 'ready' || activeHost === undefined || !isHostRunning(activeHost)) {
+            return
+          }
+          await activeHost.call('onSessionEnding', [event], {
+            timeoutMs: Math.min(timeouts.teardownTimeoutMs, DEFAULT_SESSION_ENDING_TIMEOUT_MS),
+          })
+        })
         unsubscribeSessionEnd = context.onSessionEnd(async (event) => {
           if (lifecycle !== 'ready' || activeHost === undefined || !isHostRunning(activeHost)) {
             return
@@ -785,6 +816,9 @@ export function createIsolatedPluginHandlers(
       }
       const args = isPlainRecord(request.args) ? request.args : {}
       return await handler(args, ctx)
+    },
+    async onSessionEnding(event, ctx) {
+      await implementation.onSessionEnding?.(event, ctx)
     },
     async onSessionEnd(event, ctx) {
       await implementation.onSessionEnd?.(event, ctx)
