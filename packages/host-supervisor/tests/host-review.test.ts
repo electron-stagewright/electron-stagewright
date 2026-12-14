@@ -1,6 +1,13 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 
-import { HostError, createHost, inProcessTransport, type Contract } from '../src/index.js'
+import {
+  HostError,
+  createHost,
+  inProcessTransport,
+  type Contract,
+  type HostChannel,
+  type HostTransport,
+} from '../src/index.js'
 import { calls, fakeTransport, rejection, settle } from './fake-transport.js'
 
 interface Ops {
@@ -147,6 +154,78 @@ describe('createHost lifecycle edges', () => {
     await settle()
     expect(host.state).toBe('fatal')
   })
+
+  it('clamps retire wait to MAX_TIMER_MS when killGraceMs is at the 32-bit timer ceiling', async () => {
+    const MAX_TIMER_MS = 2_147_483_647
+    const transport = fakeTransport()
+    const host = createHost<Ops>({
+      operations: OPERATIONS,
+      transport,
+      stop: { killGraceMs: MAX_TIMER_MS, retireWaitMs: 50 },
+    })
+    await host.start()
+
+    const delays: number[] = []
+    const origSetTimeout = globalThis.setTimeout
+    const spy = vi.spyOn(globalThis, 'setTimeout').mockImplementation(((
+      fn: (...args: unknown[]) => void,
+      ms?: number,
+      ...args: unknown[]
+    ) => {
+      if (typeof ms === 'number') delays.push(ms)
+      return origSetTimeout(fn, ms, ...args)
+    }) as typeof setTimeout)
+
+    try {
+      const killing = host.kill()
+      await settle()
+      transport.last.exit()
+      await killing
+    } finally {
+      spy.mockRestore()
+    }
+
+    expect(delays.length).toBeGreaterThan(0)
+    expect(delays.every((ms) => ms <= MAX_TIMER_MS)).toBe(true)
+    expect(delays).toContain(MAX_TIMER_MS)
+  })
+
+  it.each([Number.NaN, -1, Number.POSITIVE_INFINITY, 2_147_483_648])(
+    'ignores an invalid custom channel killGraceMs (%s) during retire()',
+    async (badGraceMs) => {
+      const killArgs: Array<number | undefined> = []
+      const transport: HostTransport = {
+        launch(): HostChannel {
+          let messageListener: ((message: unknown) => void) | undefined
+          return {
+            killGraceMs: badGraceMs,
+            send: (message) => {
+              if ((message as { type?: string }).type === 'start') {
+                queueMicrotask(() => messageListener?.({ type: 'started' }))
+              }
+            },
+            onMessage: (listener) => {
+              messageListener = listener
+            },
+            onExit: () => undefined,
+            kill: (graceMs) => {
+              killArgs.push(graceMs)
+            },
+          }
+        },
+      }
+      const host = createHost<Ops>({
+        operations: OPERATIONS,
+        transport,
+        stop: { retireWaitMs: 25 },
+      })
+      await host.start()
+      const started = Date.now()
+      await host.kill()
+      expect(Date.now() - started).toBeLessThan(1_000)
+      expect(killArgs).toEqual([undefined])
+    },
+  )
 })
 
 describe('createHost stream edges', () => {

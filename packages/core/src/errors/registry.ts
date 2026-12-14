@@ -205,6 +205,11 @@ export const ERROR_CODES = {
     retryable: true,
     hint: 'The CDP method did not respond within its timeout; the target may be busy or hung.',
   },
+  MAIN_THREAD_BUSY: {
+    http: 503,
+    retryable: true,
+    hint: 'The Electron main thread is blocked in synchronous JavaScript (see details.stack); wait for the blocking work to finish and retry, or inspect the stack to find the loop.',
+  },
   INJECT_FAILED: {
     http: 500,
     retryable: true,
