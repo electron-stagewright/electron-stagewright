@@ -119,3 +119,9 @@ exposed shadow content inside it).
   `REF_NOT_FOUND` / `SELECTOR_NO_MATCH` with `similar_refs` and leaves the DOM
   tags untouched. Landmarks and dialogs have no ref, so they are scoped by
   selector.
+
+## Status Update — 2026-12-14: walker bundled with Rolldown
+
+The renderer walker bundle (`dist/snapshot/injected-walker.js`) is now built with Rolldown from
+Vite+ instead of esbuild, still as one IIFE, and `esbuild` is no longer a devDependency. The
+decision above is unchanged; see [ADR-034](./034-vite-plus-toolchain-and-typescript-7.md).
