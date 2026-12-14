@@ -30,8 +30,8 @@ default.
   contract (`IsolatedPluginContract`) and structural host interface (`IsolatedPluginHost`) without
   adding `@electron-stagewright/host-supervisor` as a runtime dependency of core. Any
   `Host<IsolatedPluginContract>` created with `createHost` satisfies `IsolatedPluginHost` directly.
-- **Closed four-operation contract.** All communication crosses four fixed-arity operations:
-  `setup`, `callTool`, `onSessionEnd`, and `teardown`. Plugin configuration travels over the
+- **Closed five-operation contract.** All communication crosses five fixed-arity operations:
+  `setup`, `callTool`, `onSessionEnding`, `onSessionEnd`, and `teardown`. Plugin configuration travels over the
   `setup` message (or `start.payload`) after core validates `configSchema` — never via `process.env`
   or `argv`.
 - **Explicit lifecycle state machine and lazy per-server instantiation.** Each plugin instance
@@ -45,8 +45,8 @@ default.
     initial boot and automatically after supervisor crash-restarts without double-initializing.
   - Pre-created hosts are single-server only; calling `setup()` outside `idle` fails closed with
     `PLUGIN_HOST_FAILED`.
-  - `onSessionEnd` and `teardown` check `host.state === 'running'` before sending remote RPCs so
-    neither ever lazily spawns a stopped, crashed, or restarting host just to notify or tear it
+  - `onSessionEnding`, `onSessionEnd`, and `teardown` check `host.state === 'running'` before sending remote RPCs so
+    none of them ever lazily spawns a stopped, crashed, or restarting host just to notify or tear it
     down.
 - **Envelope and error-code containment.** Remote handlers never receive live `ToolContext` or
   `TransportSession` handles — only the tool name, Zod-validated arguments, and an `AbortSignal`.
@@ -67,9 +67,9 @@ default.
     `OPERATION_TIMEOUT`, `HOST_CALL_ABORTED` / `HOST_ABORT_UNSETTLED` (and pre-aborted signals) to
     `OPERATION_CANCELLED`, and crashes, OOM exits, or protocol failures to `PLUGIN_HOST_FAILED`.
 - **Idempotent bounded teardown.** `teardown()` transitions to `closing`, unsubscribes
-  `onSessionEnd`, sends a best-effort bounded `teardown` RPC only when the host is running, and
+  `onSessionEnding` and `onSessionEnd`, sends a best-effort bounded `teardown` RPC only when the host is running, and
   always closes the supervisor host in a `finally` block. If `teardown()` races an in-flight
-  `setup()`, the newly started host is closed immediately without subscribing `onSessionEnd`.
+  `setup()`, the newly started host is closed immediately without subscribing session lifecycle hooks.
 
 ## Alternatives considered
 

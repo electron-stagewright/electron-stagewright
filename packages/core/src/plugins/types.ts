@@ -18,6 +18,17 @@ import type { TransportCapabilities } from '../transports/types.js'
 /** Why a live session was released from its owning server. */
 export type PluginSessionEndReason = 'stop' | 'force_kill' | 'detach' | 'server_close'
 
+/** Pre-disconnect notification emitted before transport teardown while the session is still active. */
+export interface PluginSessionEndingEvent {
+  readonly sessionId: string
+  readonly reason: PluginSessionEndReason
+  /** True when the session launched and owns the Electron process; false for attach/inject. */
+  readonly ownsProcess: boolean
+}
+
+/** Upper bound (ms) per `onSessionEnding` listener so slow cleanup never blocks disconnect. */
+export const DEFAULT_SESSION_ENDING_TIMEOUT_MS = 2_000
+
 /**
  * A session release observed by a plugin. The event is emitted after the session is
  * removed from the server registry, so a listener can safely discard state keyed by
@@ -35,6 +46,8 @@ export interface PluginSessionEndEvent {
  * exposes only stable identities and cleanup notification, not mutable server internals.
  */
 export interface PluginServerContext {
+  /** Pre-disconnect hook run before `detach`/`stop` (timeout-bounded, errors isolated). API 1.5.0. */
+  onSessionEnding?(listener: (event: PluginSessionEndingEvent) => void | Promise<void>): () => void
   /**
    * Register cleanup for a released session. Listener failures are isolated from the
    * lifecycle operation; return an idempotent unsubscribe for plugin teardown.
@@ -50,7 +63,7 @@ export interface PluginServerContext {
  * for additive contract changes, the MAJOR for breaking ones. A plugin can log or assert against
  * it at `setup` time, and `coreVersionRange` remains the enforced compatibility gate.
  */
-export const PLUGIN_API_VERSION = '1.4.0' as const
+export const PLUGIN_API_VERSION = '1.5.0' as const
 
 /**
  * Declarative availability requirements for a plugin. These describe gates required by at
