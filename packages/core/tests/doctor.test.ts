@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { runDoctorChecks } from '../src/doctor.js'
+import { applyPlaywrightVersionCheck, isVersionAtLeast, runDoctorChecks } from '../src/doctor.js'
 import { NPX_PREFIX_REMEDY } from '../src/runtime/default-electron.js'
 
 const READY_DEPS = {
@@ -442,20 +442,107 @@ describe('runDoctorChecks', () => {
         expect(check?.message).toContain('1.64.1')
         expect(check?.hint).toContain('1.66.0')
         expect(check?.details).toEqual({ version: playwrightVersion, min_recommended: '1.64.1' })
+      } else {
+        expect(check?.details).toEqual({ version: playwrightVersion })
       }
     },
   )
 
-  it('warns when ELECTRON_RUN_AS_NODE is set in the environment and passes when unset', async () => {
-    const warned = await runDoctorChecks(
+  it('preserves base metadata and details when applying the Playwright version check', () => {
+    const base = {
+      id: 'playwright' as const,
+      status: 'pass' as const,
+      message: 'playwright is resolvable by the server process.',
+      details: { project_copy: '/work/app/node_modules/playwright' },
+    }
+
+    const warned = applyPlaywrightVersionCheck(base, '1.63.0')
+    expect(warned).toMatchObject({
+      id: 'playwright',
+      status: 'warn',
+      details: {
+        project_copy: '/work/app/node_modules/playwright',
+        version: '1.63.0',
+        min_recommended: '1.64.1',
+      },
+    })
+
+    const passed = applyPlaywrightVersionCheck(base, '1.66.0')
+    expect(passed).toEqual({
+      ...base,
+      details: {
+        project_copy: '/work/app/node_modules/playwright',
+        version: '1.66.0',
+      },
+    })
+
+    const unknownVersion = applyPlaywrightVersionCheck(base, undefined)
+    expect(unknownVersion).toBe(base)
+  })
+
+  it('tailors the ELECTRON_RUN_AS_NODE warning for Playwright >= 1.66.0, < 1.66.0, and unknown versions', async () => {
+    const withFix = await runDoctorChecks(
       { allowEvalMain: false, allowEvalRenderer: false },
       { ...READY_DEPS, env: { ELECTRON_RUN_AS_NODE: '1' } },
     )
-    expect(warned.ok).toBe(true)
-    expect(warned.checks.find((check) => check.id === 'electron_env')).toMatchObject({
+    expect(withFix.ok).toBe(true)
+    expect(withFix.checks.find((check) => check.id === 'electron_env')).toMatchObject({
       status: 'warn',
-      message: expect.stringContaining('ELECTRON_RUN_AS_NODE'),
-      hint: expect.stringContaining('Unset ELECTRON_RUN_AS_NODE'),
+      message: expect.stringContaining('Playwright 1.66.0 strips it during electron_launch'),
+      hint: expect.stringContaining('do not unset it globally'),
+      details: {
+        variable: 'ELECTRON_RUN_AS_NODE',
+        playwright: '1.66.0',
+        playwright_strips_var: true,
+      },
+    })
+
+    const olderPlaywright = await runDoctorChecks(
+      { allowEvalMain: false, allowEvalRenderer: false },
+      {
+        ...READY_DEPS,
+        env: { ELECTRON_RUN_AS_NODE: '1' },
+        serverRuntime: async () => ({
+          ...(await READY_DEPS.serverRuntime()),
+          playwright: '1.65.0',
+        }),
+      },
+    )
+    expect(olderPlaywright.ok).toBe(true)
+    expect(olderPlaywright.checks.find((check) => check.id === 'electron_env')).toMatchObject({
+      status: 'warn',
+      message: expect.stringContaining('Playwright 1.65.0 (< 1.66.0) inherits it'),
+      hint: expect.stringContaining('Upgrade to playwright >= 1.66.0'),
+      details: {
+        variable: 'ELECTRON_RUN_AS_NODE',
+        playwright: '1.65.0',
+        playwright_strips_var: false,
+      },
+    })
+
+    const unknownPlaywright = await runDoctorChecks(
+      { allowEvalMain: false, allowEvalRenderer: false },
+      {
+        ...READY_DEPS,
+        env: { ELECTRON_RUN_AS_NODE: '1' },
+        serverRuntime: async () => {
+          const runtime = await READY_DEPS.serverRuntime()
+          return {
+            core: runtime.core,
+            node: runtime.node,
+            v8: runtime.v8,
+            nodeModuleVersion: runtime.nodeModuleVersion,
+            electron: runtime.electron,
+            electronRuntime: runtime.electronRuntime,
+          }
+        },
+      },
+    )
+    expect(unknownPlaywright.ok).toBe(true)
+    expect(unknownPlaywright.checks.find((check) => check.id === 'electron_env')).toMatchObject({
+      status: 'warn',
+      message: expect.stringContaining('Playwright releases older than 1.66.0 inherit it'),
+      hint: expect.stringContaining('Upgrade to playwright >= 1.66.0'),
       details: { variable: 'ELECTRON_RUN_AS_NODE' },
     })
 
@@ -472,5 +559,45 @@ describe('runDoctorChecks', () => {
     )
     expect(empty.ok).toBe(true)
     expect(empty.checks.find((check) => check.id === 'electron_env')?.status).toBe('pass')
+  })
+
+  it('matches ELECTRON_RUN_AS_NODE case-insensitively on Windows only', async () => {
+    const winWarn = await runDoctorChecks(
+      { allowEvalMain: false, allowEvalRenderer: false },
+      { ...READY_DEPS, platform: 'win32', env: { electron_run_as_node: '1' } },
+    )
+    expect(winWarn.checks.find((check) => check.id === 'electron_env')).toMatchObject({
+      status: 'warn',
+      details: { variable: 'ELECTRON_RUN_AS_NODE' },
+    })
+
+    const winEmpty = await runDoctorChecks(
+      { allowEvalMain: false, allowEvalRenderer: false },
+      { ...READY_DEPS, platform: 'win32', env: { electron_run_as_node: '' } },
+    )
+    expect(winEmpty.checks.find((check) => check.id === 'electron_env')?.status).toBe('pass')
+
+    const posixLowercase = await runDoctorChecks(
+      { allowEvalMain: false, allowEvalRenderer: false },
+      { ...READY_DEPS, platform: 'darwin', env: { electron_run_as_node: '1' } },
+    )
+    expect(posixLowercase.checks.find((check) => check.id === 'electron_env')?.status).toBe('pass')
+  })
+})
+
+describe('isVersionAtLeast', () => {
+  it.each([
+    ['1.64.1', '1.64.1', true],
+    ['1.64.1+build.1', '1.64.1', true],
+    ['1.65.0-alpha.1', '1.64.1', true],
+    ['1.64.1-beta.1', '1.64.1', false],
+    ['1.64.0', '1.64.1', false],
+    ['1.64.1-alpha.1', '1.64.1-beta.1', undefined],
+    ['1.64.1', '1.64.1-beta.1', undefined],
+    ['1.66.0', '1.64.1-beta.1', undefined],
+    ['not-a-semver', '1.64.1', undefined],
+    ['1.66.0', 'not-a-semver', undefined],
+  ] as const)('compares %s against floor %s -> %s', (actual, floor, expected) => {
+    expect(isVersionAtLeast(actual, floor)).toBe(expected)
   })
 })
