@@ -833,6 +833,268 @@ describe('CDP console + dialog capture', () => {
   })
 })
 
+describe('CDP live target discovery', () => {
+  it('enables Target.setDiscoverTargets on attach and eagerly hooks dialogs and console on new page targets', async () => {
+    const { server, transport } = setup()
+    const handled: { readonly url: string; readonly params: Json }[] = []
+    server.respond('Page.handleJavaScriptDialog', (params, url) => {
+      handled.push({ url, params: params ?? {} })
+      return {}
+    })
+    const session = await transport.attach({ port: 9222 })
+
+    expect(server.sentTo('browser/b1', 'Target.setDiscoverTargets')).toEqual([
+      { url: BROWSER_WS, method: 'Target.setDiscoverTargets', params: { discover: true } },
+    ])
+
+    // A second window opens after attach; no tool touches it before it logs and opens a dialog.
+    server.emit('browser/b1', 'Target.targetCreated', {
+      targetInfo: {
+        targetId: 'T2',
+        type: 'page',
+        title: 'Popup',
+        url: 'app://popup.html',
+      },
+    })
+    await vi.waitFor(() => {
+      expect(server.sentTo('page/T2', 'Page.enable')).toHaveLength(1)
+      expect(server.sentTo('page/T2', 'Runtime.enable')).toHaveLength(1)
+    })
+
+    server.emit('page/T2', 'Runtime.consoleAPICalled', {
+      type: 'warn',
+      args: [{ value: 'from-popup' }],
+    })
+    server.emit('page/T2', 'Page.javascriptDialogOpening', {
+      type: 'confirm',
+      message: 'leave popup?',
+    })
+    await vi.waitFor(() => {
+      expect(handled).toHaveLength(1)
+    })
+
+    expect(handled[0]).toEqual({ url: PAGE_T2_WS, params: { accept: false } })
+    const logs = await session.consoleLogs()
+    expect(logs.entries).toContainEqual(
+      expect.objectContaining({ type: 'warn', text: 'from-popup', windowId: 'T2' }),
+    )
+    const dialogs = await session.dialogEvents()
+    expect(dialogs.entries).toContainEqual(
+      expect.objectContaining({
+        type: 'confirm',
+        message: 'leave popup?',
+        action: 'dismiss',
+        windowId: 'T2',
+      }),
+    )
+  })
+
+  it('eagerly attaches capture to newly created webview targets', async () => {
+    const { server, transport } = setup()
+    const session = await transport.attach({ port: 9222 })
+
+    server.emit('browser/b1', 'Target.targetCreated', {
+      targetInfo: {
+        targetId: 'WV1',
+        type: 'webview',
+        title: 'Guest',
+        url: 'https://guest.example/',
+      },
+    })
+    await vi.waitFor(() => {
+      expect(server.sentTo('page/WV1', 'Page.enable')).toHaveLength(1)
+      expect(server.sentTo('page/WV1', 'Runtime.enable')).toHaveLength(1)
+    })
+
+    server.emit('page/WV1', 'Runtime.consoleAPICalled', {
+      type: 'log',
+      args: [{ value: 'guest-ready' }],
+    })
+    const logs = await session.consoleLogs()
+    expect(logs.entries).toContainEqual(
+      expect.objectContaining({ type: 'log', text: 'guest-ready', windowId: 'WV1' }),
+    )
+  })
+
+  it('ignores non-window targets and malformed targetCreated payloads', async () => {
+    const { server, transport } = setup()
+    await transport.attach({ port: 9222 })
+    const initialSockets = server.sockets.length
+
+    for (const type of [
+      'worker',
+      'service_worker',
+      'shared_worker',
+      'iframe',
+      'background_page',
+      'other',
+      'browser',
+    ]) {
+      server.emit('browser/b1', 'Target.targetCreated', {
+        targetInfo: { targetId: `non-${type}`, type, title: '', url: '' },
+      })
+    }
+    server.emit('browser/b1', 'Target.targetCreated', {})
+    server.emit('browser/b1', 'Target.targetCreated', {
+      targetInfo: { targetId: '', type: 'page' },
+    })
+    await new Promise((resolve) => setTimeout(resolve, 10))
+
+    expect(server.sockets).toHaveLength(initialSockets)
+  })
+
+  it('deduplicates targets already pooled from /json/list when targetCreated replays them', async () => {
+    const { server, transport } = setup()
+    await transport.attach({ port: 9222 })
+
+    server.emit('browser/b1', 'Target.targetCreated', {
+      targetInfo: { targetId: 'T1', type: 'page', title: 'Main', url: 'app://index.html' },
+    })
+    await new Promise((resolve) => setTimeout(resolve, 10))
+
+    expect(server.sockets.filter((s) => s.url === PAGE_T1_WS)).toHaveLength(1)
+  })
+
+  it('tolerates Target.setDiscoverTargets errors during attach', async () => {
+    const { server, transport } = setup()
+    server.respond('Target.setDiscoverTargets', () => {
+      throw new Error('Target domain unavailable')
+    })
+
+    const session = await transport.attach({ port: 9222 })
+    await expect(session.windowsList()).resolves.toHaveLength(1)
+  })
+
+  it('survives a single new target failing to open without breaking the session', async () => {
+    const server = new FakeCdpServer()
+    const fetchJson: FetchJson = async (url) => {
+      if (url.endsWith('/json/version')) return { webSocketDebuggerUrl: BROWSER_WS }
+      if (url.endsWith('/json/list')) {
+        return [
+          {
+            id: 'T1',
+            type: 'page',
+            title: 'Main',
+            url: 'app://index.html',
+            webSocketDebuggerUrl: PAGE_T1_WS,
+          },
+        ]
+      }
+      throw new Error(`unexpected discovery url ${url}`)
+    }
+    const transport = new CDPTransport({
+      wsFactory: (url) => {
+        const prev = server.refuseConnections
+        if (url.includes('page/BAD')) server.refuseConnections = true
+        const socket = server.factory(url)
+        server.refuseConnections = prev
+        return socket
+      },
+      fetchJson,
+      killProcess: () => {},
+      defaultMethodTimeoutMs: 250,
+    })
+    server.respond('Runtime.evaluate', () => ({ result: { value: 'alive' } }))
+
+    const session = await transport.attach({ port: 9222 })
+    server.emit('browser/b1', 'Target.targetCreated', {
+      targetInfo: { targetId: 'BAD', type: 'page', title: 'Gone', url: 'about:blank' },
+    })
+    await new Promise((resolve) => setTimeout(resolve, 10))
+
+    // Existing target and later targets remain fully usable.
+    await expect(session.evaluate('renderer', 'return "alive";')).resolves.toBe('alive')
+    server.emit('browser/b1', 'Target.targetCreated', {
+      targetInfo: { targetId: 'T2', type: 'page', title: 'Good', url: 'app://good.html' },
+    })
+    await vi.waitFor(() => {
+      expect(server.sentTo('page/T2', 'Page.enable')).toHaveLength(1)
+    })
+  })
+
+  it('closes pooled and in-flight sockets on targetDestroyed and ignores events after detach', async () => {
+    const server = new FakeCdpServer()
+    let heldOpen: (() => void) | undefined
+    const fetchJson: FetchJson = async (url) => {
+      if (url.endsWith('/json/version')) return { webSocketDebuggerUrl: BROWSER_WS }
+      if (url.endsWith('/json/list')) {
+        return [
+          {
+            id: 'T1',
+            type: 'page',
+            title: 'Main',
+            url: 'app://index.html',
+            webSocketDebuggerUrl: PAGE_T1_WS,
+          },
+        ]
+      }
+      throw new Error(`unexpected discovery url ${url}`)
+    }
+    const transport = new CDPTransport({
+      wsFactory: (url) => {
+        const socket = server.factory(url)
+        if (!url.includes('page/T3')) return socket
+        return {
+          send: (data: string) => socket.send(data),
+          close: () => socket.close(),
+          addEventListener: (type, listener) => {
+            if (type === 'open') {
+              heldOpen = () => listener({})
+              return
+            }
+            socket.addEventListener(type, listener)
+          },
+        }
+      },
+      fetchJson,
+      killProcess: () => {},
+      defaultMethodTimeoutMs: 250,
+    })
+
+    const session = await transport.attach({ port: 9222 })
+    server.emit('browser/b1', 'Target.targetCreated', {
+      targetInfo: { targetId: 'T2', type: 'page', title: 'Popup', url: 'app://popup.html' },
+    })
+    await vi.waitFor(() => {
+      expect(server.sentTo('page/T2', 'Page.enable')).toHaveLength(1)
+    })
+    const t2Socket = server.sockets.find((s) => s.url === PAGE_T2_WS)
+    let t2Closed = false
+    t2Socket?.addEventListener('close', () => {
+      t2Closed = true
+    })
+
+    server.emit('browser/b1', 'Target.targetDestroyed', { targetId: 'T2' })
+    expect(t2Closed).toBe(true)
+
+    // A target destroyed while its WebSocket handshake is still in flight is closed once it opens.
+    server.emit('browser/b1', 'Target.targetCreated', {
+      targetInfo: { targetId: 'T3', type: 'page', title: 'Transient', url: 'about:blank' },
+    })
+    await vi.waitFor(() => {
+      expect(heldOpen).toBeDefined()
+    })
+    const t3Socket = server.sockets.find((s) => s.url.includes('page/T3'))
+    let t3Closed = false
+    t3Socket?.addEventListener('close', () => {
+      t3Closed = true
+    })
+    server.emit('browser/b1', 'Target.targetDestroyed', { targetId: 'T3' })
+    heldOpen?.()
+    await vi.waitFor(() => {
+      expect(t3Closed).toBe(true)
+    })
+
+    await session.detach()
+    const socketsAfterDetach = server.sockets.length
+    server.emit('browser/b1', 'Target.targetCreated', {
+      targetInfo: { targetId: 'T4', type: 'page', title: 'Late', url: 'about:blank' },
+    })
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    expect(server.sockets).toHaveLength(socketsAfterDetach)
+  })
+})
+
 describe('CDP screenshot', () => {
   it('captures via Page.captureScreenshot and decodes the base64 payload', async () => {
     const { server, transport } = setup()

@@ -369,8 +369,57 @@ export function pointerNotDelivered(
   )
 }
 
+export function isWindowTargetType(type: unknown): type is 'page' | 'webview' {
+  return type === 'page' || type === 'webview'
+}
+
 export function isWindowTarget(target: CdpTargetInfo): boolean {
-  return target.type === 'page' || target.type === 'webview'
+  return isWindowTargetType(target.type)
+}
+
+/** Derive the per-target CDP WebSocket URL on the same host as the browser socket. */
+export function pageWebSocketUrl(browserWsUrl: string, targetId: string): string | undefined {
+  try {
+    const parsed = new URL(browserWsUrl)
+    if (parsed.protocol !== 'ws:' && parsed.protocol !== 'wss:') return undefined
+    return `${parsed.protocol}//${parsed.host}/devtools/page/${encodeURIComponent(targetId)}`
+  } catch {
+    return undefined
+  }
+}
+
+/** Build a window target from `Target.targetCreated`; non-window targets return undefined. */
+export function asCreatedWindowTarget(
+  params: unknown,
+  browserWsUrl: string,
+): CdpTargetInfo | undefined {
+  if (typeof params !== 'object' || params === null) return undefined
+  const info = (params as { readonly targetInfo?: unknown }).targetInfo
+  if (typeof info !== 'object' || info === null) return undefined
+  const t = info as {
+    readonly targetId?: unknown
+    readonly type?: unknown
+    readonly title?: unknown
+    readonly url?: unknown
+  }
+  if (!isWindowTargetType(t.type)) return undefined
+  if (typeof t.targetId !== 'string' || t.targetId === '') return undefined
+  const webSocketDebuggerUrl = pageWebSocketUrl(browserWsUrl, t.targetId)
+  if (webSocketDebuggerUrl === undefined) return undefined
+  return {
+    id: t.targetId,
+    type: t.type,
+    title: typeof t.title === 'string' ? t.title : '',
+    url: typeof t.url === 'string' ? t.url : '',
+    webSocketDebuggerUrl,
+  }
+}
+
+/** Extract `targetId` from a `Target.targetDestroyed` event payload. */
+export function destroyedTargetId(params: unknown): string | undefined {
+  if (typeof params !== 'object' || params === null) return undefined
+  const targetId = (params as { readonly targetId?: unknown }).targetId
+  return typeof targetId === 'string' && targetId !== '' ? targetId : undefined
 }
 
 export function frameUrl(frame: CdpFrameTree['frame']): string | undefined {

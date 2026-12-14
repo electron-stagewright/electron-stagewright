@@ -74,9 +74,11 @@ import {
   STOP_GRACEFUL_BUDGET_MS,
   TRANSPORT_ID,
   applyFulfilled,
+  asCreatedWindowTarget,
   asRendererTargets,
   cdpCookieToStorage,
   delay,
+  destroyedTargetId,
   fetchHeaderEntries,
   findFrame,
   frameUrl,
@@ -158,7 +160,7 @@ export class CdpSession implements TransportSession {
   readonly #httpBase: string
   readonly #deps: CdpSessionDeps
   readonly #processControl: ProcessControl
-  /** The per-target connection pool: one WebSocket per page target, opened lazily. */
+  /** The per-target connection pool: window targets open eagerly, iframe targets lazily. */
   readonly #pool = new Map<string, CdpConnection>()
   /** In-flight opens so two concurrent calls never double-connect one target. */
   readonly #opening = new Map<string, Promise<CdpConnection>>()
@@ -215,12 +217,73 @@ export class CdpSession implements TransportSession {
   }
 
   #watchBrowser(browser: CdpConnection): void {
+    browser.on('Target.targetCreated', (params) => {
+      if (this.#disposed || this.#browser !== browser) return
+      const target = asCreatedWindowTarget(params, browser.url)
+      if (target === undefined) return
+      void this.connectionFor(target).catch(() => {
+        // Best-effort: a target that refuses or vanishes must not break the session.
+      })
+    })
+    browser.on('Target.targetDestroyed', (params) => {
+      if (this.#disposed || this.#browser !== browser) return
+      const targetId = destroyedTargetId(params)
+      if (targetId === undefined) return
+      this.#dropTarget(targetId)
+    })
     browser.onClose(() => {
       // Browser endpoint gone → every page socket opened through it is gone too.
       if (this.#browser !== browser) return
       for (const conn of this.#pool.values()) conn.close()
       this.#pool.clear()
     })
+  }
+
+  /** Ask the browser endpoint to announce created and destroyed targets. Best-effort. */
+  async enableTargetDiscovery(timeoutMs?: number): Promise<void> {
+    if (this.#disposed || this.#browser.closed) return
+    const budget = Math.min(
+      DISCOVERY_TIMEOUT_MS,
+      timeoutMs ?? DISCOVERY_TIMEOUT_MS,
+      this.#deps.defaultMethodTimeoutMs ?? DISCOVERY_TIMEOUT_MS,
+    )
+    try {
+      await this.#browser.send(
+        'Target.setDiscoverTargets',
+        { discover: true },
+        { timeoutMs: Math.max(1, budget) },
+      )
+    } catch {
+      // Best-effort: endpoints without the Target domain still work via /json/list.
+    }
+  }
+
+  /** Close any pooled or in-flight connection for a destroyed target so sockets do not leak. */
+  #dropTarget(targetId: string): void {
+    const conn = this.#pool.get(targetId)
+    if (conn !== undefined) {
+      this.#pool.delete(targetId)
+      conn.close()
+    }
+    const opening = this.#opening.get(targetId)
+    if (opening !== undefined) {
+      void opening.then(
+        (opened) => {
+          if (this.#pool.get(targetId) === opened) {
+            this.#pool.delete(targetId)
+            opened.close()
+          }
+        },
+        () => {},
+      )
+    }
+    const prefix = `${targetId} `
+    for (const key of this.#inflight.keys()) {
+      if (key.startsWith(prefix)) this.#inflight.delete(key)
+    }
+    for (const key of this.#fulfilledAhead.keys()) {
+      if (key.startsWith(prefix)) this.#fulfilledAhead.delete(key)
+    }
   }
 
   get ownsProcess(): boolean {
@@ -324,29 +387,18 @@ export class CdpSession implements TransportSession {
     conn.on('Fetch.requestPaused', (p) => {
       void this.#onFetchPaused(conn, targetId, p).catch(() => {})
     })
-    try {
-      await conn.enable('Runtime')
-      await conn.enable('Page')
-    } catch {
-      // Capture is best-effort — a target that refuses an enable still evals.
-    }
+    const enables: Promise<unknown>[] = [conn.enable('Runtime'), conn.enable('Page')]
     // A page target opened while capture/stubbing is already armed must catch up, so a window opened
     // mid-capture is covered (the multi-window contract). Direct send (not the enable cache) so a
     // later re-arm after stopNetworkCapture re-enables the domain.
     if (this.#networkFilter !== null) {
-      try {
-        await conn.send('Network.enable')
-      } catch {
-        // Non-fatal: this target simply will not contribute capture events.
-      }
+      enables.push(conn.send('Network.enable'))
     }
     if (this.#networkStubs.length > 0) {
-      try {
-        await this.#enableFetch(conn)
-      } catch {
-        // Non-fatal: this target's requests simply are not intercepted.
-      }
+      enables.push(this.#enableFetch(conn))
     }
+    // Capture is best-effort — a target that refuses an enable still evals.
+    await Promise.allSettled(enables)
   }
 
   /** Enable the Fetch domain with a catch-all request-stage pattern for stub interception. */
@@ -765,6 +817,7 @@ export class CdpSession implements TransportSession {
       }
       this.#browser = browser
       this.#watchBrowser(browser)
+      await this.enableTargetDiscovery(Math.max(1, deadline - Date.now()))
       await this.#restoreTargets()
       for (const listener of this.#reconnectListeners) {
         try {

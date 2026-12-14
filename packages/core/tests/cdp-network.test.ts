@@ -346,6 +346,38 @@ describe('CdpSession network capture', () => {
     )
   })
 
+  it('enables Network and Fetch automatically on a window announced via Target.targetCreated', async () => {
+    const { server, transport } = setup([T1])
+    const session = await transport.attach({ port: 9222 })
+    await session.startNetworkCapture({ urls: ['/api/'] })
+    await session.stubNetwork({
+      urls: ['/api/stubbed'],
+      fulfill: { status: 201, contentType: 'application/json', body: '{"ok":true}' },
+    })
+
+    // No tool touches T2 — Target.targetCreated alone must arm Network + Fetch on the new window.
+    server.emit('browser/b1', 'Target.targetCreated', {
+      targetInfo: { targetId: 'T2', type: 'page', title: 'Second', url: 'app://second.html' },
+    })
+    await flush()
+    await flush()
+
+    expect(server.sentTo('page/T2', 'Network.enable')).toHaveLength(1)
+    expect(server.sentTo('page/T2', 'Fetch.enable')).toHaveLength(1)
+
+    emitFinished2(server, 'https://app.test/api/from-popup')
+    server.emit('page/T2', 'Fetch.requestPaused', {
+      requestId: 'F1',
+      request: { url: 'https://app.test/api/stubbed', method: 'GET' },
+    })
+    await flush()
+
+    expect((await session.networkEvents()).events).toContainEqual(
+      expect.objectContaining({ url: 'https://app.test/api/from-popup', windowId: 'T2' }),
+    )
+    expect(server.sentTo('page/T2', 'Fetch.fulfillRequest')).toHaveLength(1)
+  })
+
   it('keeps responseReceivedExtraInfo raw headers even when they precede responseReceived', async () => {
     const { server, transport } = setup()
     const session = await transport.attach({ port: 9222 })

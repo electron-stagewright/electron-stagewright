@@ -78,6 +78,30 @@ describe('CDP attach reconnect', () => {
     expect(reconnects).toBe(1)
   })
 
+  it('re-enables Target.setDiscoverTargets after reconnect so post-reconnect windows get capture', async () => {
+    const { server, transport } = setup([page('T1', 'Main')])
+    const session = await transport.attach({ port: 9222 })
+    expect(server.sentTo('browser/b1', 'Target.setDiscoverTargets')).toHaveLength(1)
+
+    server.closeSockets('browser')
+    await expect(session.evaluate('renderer', 'return 1;')).resolves.toContain('page/T1')
+    expect(server.sentTo('browser/b1', 'Target.setDiscoverTargets')).toHaveLength(2)
+
+    server.emit('browser/b1', 'Target.targetCreated', {
+      targetInfo: { targetId: 'T3', type: 'page', title: 'AfterReconnect', url: 'app://new.html' },
+    })
+    await new Promise((resolve) => setTimeout(resolve, 10))
+
+    expect(server.sentTo('page/T3', 'Page.enable')).toHaveLength(1)
+    server.emit('page/T3', 'Runtime.consoleAPICalled', {
+      type: 'log',
+      args: [{ value: 'post-reconnect-window' }],
+    })
+    expect((await session.consoleLogs()).entries).toContainEqual(
+      expect.objectContaining({ text: 'post-reconnect-window', windowId: 'T3' }),
+    )
+  })
+
   it('re-arms active network capture on the reconnected page sockets', async () => {
     const { server, transport } = setup()
     const session = await transport.attach({ port: 9222 })

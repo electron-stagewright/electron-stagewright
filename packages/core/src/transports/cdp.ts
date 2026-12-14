@@ -369,6 +369,10 @@ export class CDPTransport implements ITransport {
     })
     const session = new CdpSession(browser, httpBase, this.#deps, processControl)
 
+    // Enable live target discovery before /json/list so a window opened mid-attach
+    // is never missed between the initial snapshot and the event stream.
+    await session.enableTargetDiscovery(opts.timeoutMs)
+
     // Open pooled connections for the targets that already exist so console and
     // dialog capture aggregates across every current window from attach onward.
     // Best-effort: a target that refuses must not fail the attach.
