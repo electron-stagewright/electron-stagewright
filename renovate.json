@@ -72,6 +72,13 @@
       "groupName": "non-major npm dependencies",
       "groupSlug": "npm-non-major",
       "labels": ["dependencies", "maintenance"]
+    },
+    {
+      "description": "vite-plus pins vitest exactly; update the Vitest coverage provider in the same pull request",
+      "matchPackageNames": ["vite-plus", "@vitest/coverage-v8"],
+      "groupName": "Vite+ toolchain",
+      "groupSlug": "vite-plus-toolchain",
+      "labels": ["dependencies", "toolchain"]
     }
   ]
 }
