@@ -98,6 +98,7 @@ if (op === 'install') {
   if (reinstalled) restoreState(g.__swIpc);
   const state = {
     installed: true,
+    owner: arg.owner !== undefined ? arg.owner : null,
     allow: arg.allow.slice(),
     captureSend: !!arg.captureSend,
     captureSendToRenderer: !!arg.captureSendToRenderer,
@@ -239,6 +240,9 @@ if (op === 'read') {
 }
 
 if (op === 'stop') {
+  if (arg && arg.owner !== undefined && s && s.installed && s.owner !== arg.owner) {
+    return { stopped: false, events: 0 };
+  }
   return restoreState(s);
 }
 

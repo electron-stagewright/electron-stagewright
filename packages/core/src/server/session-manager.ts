@@ -33,8 +33,11 @@
  */
 
 import { StagewrightError } from '../errors/registry.js'
+import { DEFAULT_SESSION_ENDING_TIMEOUT_MS } from '../plugins/types.js'
 import type { ITransport, SessionId, StopResult, TransportSession } from '../transports/types.js'
 import type { Logger } from './logger.js'
+
+export { DEFAULT_SESSION_ENDING_TIMEOUT_MS }
 
 /** Why a session was released from this manager. */
 export type SessionEndReason = 'stop' | 'force_kill' | 'detach' | 'server_close'
@@ -77,16 +80,28 @@ export interface ManagedSession {
 
 /** Upper bound for detaching a non-owned session during server shutdown. */
 const DETACH_SHUTDOWN_BUDGET_MS = 3_000
-/** Upper bound per `onSessionEnding` listener so slow cleanup never blocks disconnect. */
-export const DEFAULT_SESSION_ENDING_TIMEOUT_MS = 2_000
+/** Maximum signed 32-bit timer delay accepted by Node's `setTimeout`. */
+const MAX_TIMER_MS = 2_147_483_647
 
 async function runWithinBudget(work: () => Promise<void>, budgetMs: number): Promise<boolean> {
   let timer: ReturnType<typeof setTimeout> | undefined
+  let timedOut = false
+  const workPromise = work().then(
+    () => true,
+    (err: unknown) => {
+      // Swallow post-timeout rejections so an abandoned cleanup never causes an unhandledRejection.
+      if (timedOut) return false
+      throw err
+    },
+  )
   try {
     return await Promise.race([
-      work().then(() => true),
+      workPromise,
       new Promise<false>((resolve) => {
-        timer = setTimeout(() => resolve(false), budgetMs)
+        timer = setTimeout(() => {
+          timedOut = true
+          resolve(false)
+        }, budgetMs)
         timer.unref?.()
       }),
     ])
@@ -101,7 +116,7 @@ async function runWithinBudget(work: () => Promise<void>, budgetMs: number): Pro
  */
 export class SessionManager {
   readonly #sessions = new Map<SessionId, ManagedSession>()
-  readonly #ending = new Set<SessionId>()
+  readonly #ending = new Map<SessionId, Promise<void>>()
   readonly #endingListeners = new Set<SessionEndingListener>()
   readonly #endListeners = new Set<SessionEndListener>()
   readonly #reconnectListeners = new Set<(sessionId: SessionId) => void>()
@@ -111,7 +126,17 @@ export class SessionManager {
 
   constructor(opts: SessionManagerOptions = {}) {
     this.#logger = opts.logger
-    this.#sessionEndingTimeoutMs = opts.sessionEndingTimeoutMs ?? DEFAULT_SESSION_ENDING_TIMEOUT_MS
+    if (opts.sessionEndingTimeoutMs !== undefined) {
+      if (!Number.isFinite(opts.sessionEndingTimeoutMs) || opts.sessionEndingTimeoutMs <= 0) {
+        throw new StagewrightError(
+          'BAD_ARGUMENT',
+          `sessionEndingTimeoutMs must be a positive finite number, got ${String(opts.sessionEndingTimeoutMs)}.`,
+        )
+      }
+      this.#sessionEndingTimeoutMs = Math.min(opts.sessionEndingTimeoutMs, MAX_TIMER_MS)
+    } else {
+      this.#sessionEndingTimeoutMs = DEFAULT_SESSION_ENDING_TIMEOUT_MS
+    }
   }
 
   /**
@@ -251,17 +276,29 @@ export class SessionManager {
     id: SessionId,
     opts: { readonly force?: boolean; readonly timeoutMs?: number; readonly detach?: boolean } = {},
   ): Promise<StopResult> {
+    while (this.#ending.has(id)) {
+      const inflight = this.#ending.get(id)
+      if (inflight !== undefined) await inflight
+    }
     const managed = this.#sessions.get(id)
-    if (managed === undefined || this.#ending.has(id)) return { escalated: false }
+    if (managed === undefined) return { escalated: false }
     const reason: SessionEndReason =
       opts.detach === true ? 'detach' : opts.force === true ? 'force_kill' : 'stop'
-    this.#ending.add(id)
+    const endingBudgetMs =
+      opts.timeoutMs !== undefined && Number.isFinite(opts.timeoutMs) && opts.timeoutMs > 0
+        ? Math.min(this.#sessionEndingTimeoutMs, opts.timeoutMs, MAX_TIMER_MS)
+        : this.#sessionEndingTimeoutMs
+    let resolveEnding!: () => void
+    const endingPromise = new Promise<void>((resolve) => {
+      resolveEnding = resolve
+    })
+    this.#ending.set(id, endingPromise)
     try {
-      await this.#notifySessionEnding(managed, reason)
+      await this.#notifySessionEnding(managed, reason, endingBudgetMs)
       // Delete before transport teardown so a concurrent remove/disposeAll cannot double-stop.
       // The transport's stop escalates to SIGKILL on timeout, so releasing the id up front can
       // no longer orphan a process without a handle.
-      this.#sessions.delete(id)
+      if (this.#sessions.get(id) === managed) this.#sessions.delete(id)
       // Cancelled initialization must forget its unpublished handle even if disconnect fails.
       // The explicit detach tool keeps its separate restore-on-failure semantics.
       if (opts.detach === true) {
@@ -277,9 +314,13 @@ export class SessionManager {
         opts.timeoutMs !== undefined ? { timeoutMs: opts.timeoutMs } : undefined,
       )
     } finally {
-      this.#sessions.delete(id)
-      this.#ending.delete(id)
-      await this.#notifySessionEnd(id, reason)
+      if (this.#sessions.get(id) === managed) this.#sessions.delete(id)
+      if (this.#ending.get(id) === endingPromise) this.#ending.delete(id)
+      try {
+        await this.#notifySessionEnd(id, reason)
+      } finally {
+        resolveEnding()
+      }
     }
   }
 
@@ -301,11 +342,15 @@ export class SessionManager {
         },
       )
     }
-    this.#ending.add(id)
+    let resolveEnding!: () => void
+    const endingPromise = new Promise<void>((resolve) => {
+      resolveEnding = resolve
+    })
+    this.#ending.set(id, endingPromise)
     let detached = false
     try {
       await this.#notifySessionEnding(managed, 'detach')
-      this.#sessions.delete(id)
+      if (this.#sessions.get(id) === managed) this.#sessions.delete(id)
       try {
         await managed.session.detach()
         detached = true
@@ -314,10 +359,14 @@ export class SessionManager {
         throw cause
       }
     } finally {
-      this.#ending.delete(id)
-    }
-    if (detached) {
-      await this.#notifySessionEnd(id, 'detach')
+      if (this.#ending.get(id) === endingPromise) this.#ending.delete(id)
+      try {
+        if (detached) {
+          await this.#notifySessionEnd(id, 'detach')
+        }
+      } finally {
+        resolveEnding()
+      }
     }
   }
 
@@ -328,50 +377,85 @@ export class SessionManager {
    * regardless so a retry never double-stops.
    */
   async disposeAll(opts?: { readonly detachBudgetMs?: number }): Promise<void> {
-    const all = [...this.#sessions.values()].filter((m) => !this.#ending.has(m.id))
-    if (all.length === 0) return
-    for (const m of all) this.#ending.add(m.id)
-    try {
-      await Promise.all(all.map((m) => this.#notifySessionEnding(m, 'server_close')))
-      for (const m of all) this.#sessions.delete(m.id)
-      const detachBudgetMs = opts?.detachBudgetMs ?? DETACH_SHUTDOWN_BUDGET_MS
-      await Promise.allSettled(
-        all.map(async (m) => {
-          if (!m.session.ownsProcess) {
-            let detached = false
+    const detachBudgetMs = opts?.detachBudgetMs ?? DETACH_SHUTDOWN_BUDGET_MS
+    const endingBudgetMs = Math.max(
+      0,
+      Math.min(this.#sessionEndingTimeoutMs, detachBudgetMs, MAX_TIMER_MS),
+    )
+    while (true) {
+      const inflight = [...this.#ending.values()]
+      const all = [...this.#sessions.values()].filter((m) => !this.#ending.has(m.id))
+      if (all.length === 0) {
+        if (inflight.length === 0) return
+        await Promise.allSettled(inflight)
+        continue
+      }
+      const resolvers: Array<() => void> = []
+      const entries = all.map((managed) => {
+        let resolveEnding!: () => void
+        const endingPromise = new Promise<void>((resolve) => {
+          resolveEnding = resolve
+        })
+        this.#ending.set(managed.id, endingPromise)
+        resolvers.push(resolveEnding)
+        return { managed, endingPromise }
+      })
+      try {
+        await Promise.allSettled([
+          ...inflight,
+          ...entries.map(async ({ managed: m }) => {
             try {
-              detached = await runWithinBudget(
-                () => Promise.resolve(m.session.detach()),
-                detachBudgetMs,
-              )
-            } catch {
-              detached = false
+              await this.#notifySessionEnding(m, 'server_close', endingBudgetMs)
+              if (this.#sessions.get(m.id) === m) this.#sessions.delete(m.id)
+              if (!m.session.ownsProcess) {
+                let detached = false
+                try {
+                  detached = await runWithinBudget(
+                    () => Promise.resolve(m.session.detach()),
+                    detachBudgetMs,
+                  )
+                } catch {
+                  detached = false
+                }
+                if (!detached) {
+                  await runWithinBudget(
+                    () => Promise.resolve(m.session.dispose()),
+                    detachBudgetMs,
+                  ).catch(() => {})
+                }
+                return
+              }
+              await m.transport.stop(m.session)
+            } finally {
+              if (this.#sessions.get(m.id) === m) this.#sessions.delete(m.id)
             }
-            if (!detached) {
-              await runWithinBudget(
-                () => Promise.resolve(m.session.dispose()),
-                detachBudgetMs,
-              ).catch(() => {})
-            }
-            return
-          }
-          await m.transport.stop(m.session)
-        }),
-      )
-    } finally {
-      for (const m of all) {
-        this.#sessions.delete(m.id)
-        this.#ending.delete(m.id)
+          }),
+        ])
+      } finally {
+        for (const { managed, endingPromise } of entries) {
+          if (this.#sessions.get(managed.id) === managed) this.#sessions.delete(managed.id)
+          if (this.#ending.get(managed.id) === endingPromise) this.#ending.delete(managed.id)
+        }
+        try {
+          await Promise.all(
+            entries.map(({ managed }) => this.#notifySessionEnd(managed.id, 'server_close')),
+          )
+        } finally {
+          for (const resolve of resolvers) resolve()
+        }
       }
     }
-    await Promise.all(all.map((managed) => this.#notifySessionEnd(managed.id, 'server_close')))
   }
 
   #ids(): readonly string[] {
     return [...this.#sessions.keys()]
   }
 
-  async #notifySessionEnding(managed: ManagedSession, reason: SessionEndReason): Promise<void> {
+  async #notifySessionEnding(
+    managed: ManagedSession,
+    reason: SessionEndReason,
+    timeoutMs: number = this.#sessionEndingTimeoutMs,
+  ): Promise<void> {
     if (this.#endingListeners.size === 0) return
     const event: SessionEndingEvent = {
       sessionId: managed.id,
@@ -383,12 +467,12 @@ export class SessionManager {
         try {
           const completed = await runWithinBudget(async () => {
             await listener(event)
-          }, this.#sessionEndingTimeoutMs)
+          }, timeoutMs)
           if (!completed) {
             this.#logger?.warn('onSessionEnding listener timed out; proceeding with disconnect', {
               sessionId: managed.id,
               reason,
-              timeoutMs: this.#sessionEndingTimeoutMs,
+              timeoutMs,
             })
           }
         } catch (err) {

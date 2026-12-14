@@ -31,10 +31,11 @@ const lifecycle = new TestLifecycle()
 function fakeMain(): FakeEvaluate {
   const state: {
     installed: boolean
+    owner: string | null
     allow: string[]
     events: unknown[]
     stubs: Record<string, unknown>
-  } = { installed: false, allow: [], events: [], stubs: {} }
+  } = { installed: false, owner: null, allow: [], events: [], stubs: {} }
   // Pretend the app registered an ipcMain.handle('save', …) handler.
   const handlers: Record<string, (...a: unknown[]) => unknown> = {
     save: (payload) => ({ saved: payload }),
@@ -42,6 +43,7 @@ function fakeMain(): FakeEvaluate {
   return async (_target, _body, arg) => {
     const a = arg as {
       op: string
+      owner?: string
       allow?: string[]
       channel?: string
       args?: unknown[]
@@ -49,13 +51,23 @@ function fakeMain(): FakeEvaluate {
     }
     switch (a.op) {
       case 'install':
-        Object.assign(state, { installed: true, allow: a.allow ?? [], events: [], stubs: {} })
+        Object.assign(state, {
+          installed: true,
+          owner: a.owner ?? null,
+          allow: a.allow ?? [],
+          events: [],
+          stubs: {},
+        })
         return { installed: true, channels: state.allow }
       case 'read':
         return { installed: state.installed, events: state.events.slice() }
       case 'stop': {
+        if (a.owner !== undefined && state.installed && state.owner !== a.owner) {
+          return { stopped: false, events: 0 }
+        }
         const n = state.events.length
         state.installed = false
+        state.owner = null
         state.events = []
         state.stubs = {}
         return { stopped: true, events: n }
@@ -705,5 +717,144 @@ describe('ipc plugin session-ending cleanup (attached & injected sessions)', () 
       await server.dispatcher.dispatch('electron_detach', { sessionId: session.id }),
     ).toMatchObject({ ok: true, detached: true })
     expect(session.detachCount).toBe(1)
+  })
+
+  it('evaluates op: stop on force_kill for a non-owned attached session', async () => {
+    const ops: string[] = []
+    const main = fakeMain()
+    const session = new FakeSession({
+      id: 'attached-force-kill',
+      transport: 'cdp',
+      ownsProcess: false,
+      evaluate: async (target, body, arg) => {
+        ops.push(`eval:${String((arg as { op?: string } | undefined)?.op)}`)
+        return main(target, body, arg)
+      },
+    })
+    const { server } = await lifecycle.createPluginTestServer(ipcPlugin, {
+      session,
+      allowEval: true,
+    })
+    server.sessions.register(new FakeTransport({ session }), session)
+
+    await server.dispatcher.dispatch('ipc_capture_start', {
+      sessionId: session.id,
+      channels: ['save'],
+    })
+    await server.dispatcher.dispatch('ipc_stub', {
+      sessionId: session.id,
+      channel: 'save',
+      response: { stubbed: true },
+    })
+
+    expect(
+      await server.dispatcher.dispatch('electron_stop', { sessionId: session.id, force: true }),
+    ).toMatchObject({ ok: true, stopped: true })
+
+    expect(ops).toEqual(['eval:install', 'eval:stub', 'eval:stop'])
+    expect(await main('main', '', { op: 'read' })).toEqual({ installed: false, events: [] })
+  })
+
+  it('undoes an in-flight ipc_capture_start when onSessionEnding fires mid-install', async () => {
+    const ops: string[] = []
+    const main = fakeMain()
+    let releaseInstall!: () => void
+    const session = new FakeSession({
+      id: 'attached-race',
+      transport: 'cdp',
+      ownsProcess: false,
+      evaluate: async (target, body, arg) => {
+        const op = (arg as { op?: string } | undefined)?.op
+        ops.push(`eval:${String(op)}`)
+        if (op === 'install') {
+          await new Promise<void>((resolve) => {
+            releaseInstall = resolve
+          })
+        }
+        return main(target, body, arg)
+      },
+    })
+    const origDetach = session.detach.bind(session)
+    session.detach = async () => {
+      ops.push('detach')
+      return origDetach()
+    }
+    const { server } = await lifecycle.createPluginTestServer(ipcPlugin, {
+      session,
+      allowEval: true,
+    })
+    server.sessions.register(new FakeTransport({ session }), session)
+
+    const startPromise = server.dispatcher.dispatch('ipc_capture_start', {
+      sessionId: session.id,
+      channels: ['save'],
+    })
+    await vi.waitFor(() => {
+      expect(ops).toEqual(['eval:install'])
+    })
+
+    const detachPromise = server.dispatcher.dispatch('electron_detach', {
+      sessionId: session.id,
+    })
+    await Promise.resolve()
+    releaseInstall()
+
+    const [startRes, detachRes] = await Promise.all([startPromise, detachPromise])
+    expect(startRes).toMatchObject({ ok: false, code: 'NOT_RUNNING' })
+    expect(detachRes).toMatchObject({ ok: true, detached: true })
+    expect(ops).toEqual(['eval:install', 'eval:stop', 'detach'])
+    expect(await main('main', '', { op: 'read' })).toEqual({ installed: false, events: [] })
+  })
+
+  it('does not wipe another active session’s capture when an earlier session on the same app detaches', async () => {
+    const sharedMain = fakeMain()
+    const sessionA = new FakeSession({
+      id: 'shared-a',
+      transport: 'cdp',
+      ownsProcess: false,
+      evaluate: sharedMain,
+    })
+    const sessionB = new FakeSession({
+      id: 'shared-b',
+      transport: 'cdp',
+      ownsProcess: false,
+      evaluate: sharedMain,
+    })
+    const { server } = await lifecycle.createPluginTestServer(ipcPlugin, {
+      session: sessionA,
+      allowEval: true,
+    })
+    server.sessions.register(new FakeTransport({ session: sessionA }), sessionA)
+    server.sessions.register(new FakeTransport({ session: sessionB }), sessionB)
+
+    await server.dispatcher.dispatch('ipc_capture_start', {
+      sessionId: sessionA.id,
+      channels: ['save'],
+    })
+    await server.dispatcher.dispatch('ipc_capture_start', {
+      sessionId: sessionB.id,
+      channels: ['save'],
+    })
+    await server.dispatcher.dispatch('ipc_stub', {
+      sessionId: sessionB.id,
+      channel: 'save',
+      response: { fromB: true },
+    })
+
+    expect(
+      await server.dispatcher.dispatch('electron_detach', { sessionId: sessionA.id }),
+    ).toMatchObject({ ok: true, detached: true })
+
+    // Session B's capture and stub must still be live.
+    expect(
+      await server.dispatcher.dispatch('ipc_invoke', {
+        sessionId: sessionB.id,
+        channel: 'save',
+        args: ['hello'],
+      }),
+    ).toMatchObject({ ok: true, result: { fromB: true } })
+    expect(
+      await server.dispatcher.dispatch('ipc_captured', { sessionId: sessionB.id }),
+    ).toMatchObject({ ok: true, count: 1 })
   })
 })

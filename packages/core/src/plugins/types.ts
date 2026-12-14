@@ -26,6 +26,9 @@ export interface PluginSessionEndingEvent {
   readonly ownsProcess: boolean
 }
 
+/** Upper bound (ms) per `onSessionEnding` listener so slow cleanup never blocks disconnect. */
+export const DEFAULT_SESSION_ENDING_TIMEOUT_MS = 2_000
+
 /**
  * A session release observed by a plugin. The event is emitted after the session is
  * removed from the server registry, so a listener can safely discard state keyed by

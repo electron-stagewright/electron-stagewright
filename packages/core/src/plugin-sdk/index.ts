@@ -20,6 +20,7 @@ export {
   type PluginSessionCleanup,
   type PluginSessionCleanupOptions,
 } from './lifecycle.js'
+export type { PluginSessionEndingEvent } from '../plugins/types.js'
 export { requireTransportCapability, type TransportCapabilityCheck } from './capability.js'
 export { sessionIdField } from './schemas.js'
 export { artifactOutputFields } from '../tools/output-schema.js'

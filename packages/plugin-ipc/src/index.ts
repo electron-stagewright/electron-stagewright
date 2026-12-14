@@ -22,6 +22,7 @@
 
 import {
   defineTool,
+  makeError,
   makePluginError,
   makeSuccess,
   readPackageVersion,
@@ -91,6 +92,14 @@ const DEFAULT_CONFIG: IpcConfig = { redact: [], maxEvents: 1000 }
 interface SessionCapture {
   readonly channels: readonly string[]
   readonly session: TransportSession
+  readonly owner: string
+}
+
+interface PendingInstall {
+  readonly session: TransportSession
+  readonly owner: string
+  readonly promise: Promise<boolean>
+  aborted: boolean
 }
 
 // Capture state is created inside `createIpcPlugin`, keyed by the transport's globally-unique
@@ -100,21 +109,60 @@ interface SessionCapture {
 export function createIpcPlugin(): StagewrightPlugin {
   const config = createPluginConfigState(DEFAULT_CONFIG)
   const captures = new Map<string, SessionCapture>()
+  const pendingInstalls = new Map<string, PendingInstall>()
+  const endingSessions = new Set<string>()
+  let installSeq = 0
   const sessionCleanup = createSessionCleanup(
-    (sessionId) => captures.delete(sessionId),
+    (sessionId) => {
+      const pending = pendingInstalls.get(sessionId)
+      if (pending !== undefined) {
+        pending.aborted = true
+        pendingInstalls.delete(sessionId)
+      }
+      endingSessions.delete(sessionId)
+      captures.delete(sessionId)
+    },
     () => {
+      for (const pending of pendingInstalls.values()) {
+        pending.aborted = true
+      }
+      pendingInstalls.clear()
+      endingSessions.clear()
       captures.clear()
       config.reset()
     },
     {
       onSessionEnding: async (event) => {
-        if (event.ownsProcess || event.reason === 'force_kill') return
-        const capture = captures.get(event.sessionId)
-        if (capture === undefined) return
-        // Restore ipcMain/webContents wrappers and clear stubs before disconnecting a non-owned
-        // (attached/injected) app so instrumentation does not outlive the session.
-        await capture.session.evaluate('main', INSTRUMENT_BODY, { op: 'stop' })
-        captures.delete(event.sessionId)
+        endingSessions.add(event.sessionId)
+        try {
+          const pending = pendingInstalls.get(event.sessionId)
+          if (pending !== undefined) {
+            pending.aborted = true
+          }
+          if (event.ownsProcess) return
+          const capture = captures.get(event.sessionId)
+          let stopTarget: { session: TransportSession; owner: string } | undefined =
+            capture !== undefined ? { session: capture.session, owner: capture.owner } : undefined
+          if (stopTarget === undefined && pending !== undefined) {
+            // Wait for an in-flight install to settle so instrumentation is undone before disconnect.
+            const installed = await pending.promise
+            if (installed) {
+              stopTarget = { session: pending.session, owner: pending.owner }
+            }
+          }
+          if (stopTarget === undefined) return
+          // Restore ipcMain/webContents wrappers and clear stubs before disconnecting a non-owned
+          // (attached/injected) app so instrumentation does not outlive the session.
+          await stopTarget.session.evaluate('main', INSTRUMENT_BODY, {
+            op: 'stop',
+            owner: stopTarget.owner,
+          })
+          if (captures.get(event.sessionId)?.owner === stopTarget.owner) {
+            captures.delete(event.sessionId)
+          }
+        } finally {
+          endingSessions.delete(event.sessionId)
+        }
       },
     },
   )
@@ -231,21 +279,61 @@ export function createIpcPlugin(): StagewrightPlugin {
       // judged per the resolved session rather than against a single global flag.
       const guard = requireMainEval(ctx, args.sessionId, meta)
       if ('error' in guard) return guard.error
-      if (captures.has(guard.sessionId)) {
+      if (captures.has(guard.sessionId) || pendingInstalls.has(guard.sessionId)) {
         return makePluginError('ipc.ALREADY_CAPTURING', {
           ...meta,
           message: `Already capturing on session ${guard.sessionId}; call ipc_capture_stop first.`,
           details: { sessionId: guard.sessionId, capturing: capturingIds(ctx.sessions) },
         })
       }
-      await guard.session.evaluate('main', INSTRUMENT_BODY, {
-        op: 'install',
-        allow: args.channels,
-        captureSend: args.captureSend === true,
-        captureSendToRenderer: args.captureSendToRenderer === true,
-        maxEvents: config.current.maxEvents,
+      if (endingSessions.has(guard.sessionId)) {
+        return makeError('NOT_RUNNING', {
+          ...meta,
+          message: `Session "${guard.sessionId}" is ending; cannot start IPC capture.`,
+          details: { sessionId: guard.sessionId },
+        })
+      }
+      const owner = `${guard.sessionId}:${++installSeq}`
+      const installPromise = guard.session
+        .evaluate('main', INSTRUMENT_BODY, {
+          op: 'install',
+          owner,
+          allow: args.channels,
+          captureSend: args.captureSend === true,
+          captureSendToRenderer: args.captureSendToRenderer === true,
+          maxEvents: config.current.maxEvents,
+        })
+        .then(() => true)
+      const pending: PendingInstall = {
+        session: guard.session,
+        owner,
+        promise: installPromise.catch(() => false),
+        aborted: false,
+      }
+      pendingInstalls.set(guard.sessionId, pending)
+      try {
+        await installPromise
+      } finally {
+        if (pendingInstalls.get(guard.sessionId) === pending) {
+          pendingInstalls.delete(guard.sessionId)
+        }
+      }
+      if (
+        pending.aborted ||
+        endingSessions.has(guard.sessionId) ||
+        !ctx.sessions.has(guard.sessionId)
+      ) {
+        return makeError('NOT_RUNNING', {
+          ...meta,
+          message: `Session "${guard.sessionId}" ended while starting IPC capture.`,
+          details: { sessionId: guard.sessionId },
+        })
+      }
+      captures.set(guard.sessionId, {
+        channels: args.channels,
+        session: guard.session,
+        owner,
       })
-      captures.set(guard.sessionId, { channels: args.channels, session: guard.session })
       return makeSuccess({ capturing: true, channels: args.channels }, meta)
     },
   })

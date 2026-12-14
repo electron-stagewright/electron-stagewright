@@ -20,7 +20,6 @@ import {
   type ErrorCodeDefinition,
 } from '../errors/index.js'
 import type { OperationType } from '../errors/operation-type.js'
-import { DEFAULT_SESSION_ENDING_TIMEOUT_MS } from '../server/session-manager.js'
 import {
   defineTool,
   type AnyToolDefinition,
@@ -28,12 +27,13 @@ import {
   type ToolContext,
   type ToolResult,
 } from '../tools/types.js'
-import type {
-  PluginIntrospection,
-  PluginServerContext,
-  PluginSessionEndEvent,
-  PluginSessionEndingEvent,
-  StagewrightPlugin,
+import {
+  DEFAULT_SESSION_ENDING_TIMEOUT_MS,
+  type PluginIntrospection,
+  type PluginServerContext,
+  type PluginSessionEndEvent,
+  type PluginSessionEndingEvent,
+  type StagewrightPlugin,
 } from './types.js'
 
 /** Closed list of RPC operations exchanged between the core adapter and an isolated plugin host. */
@@ -684,11 +684,9 @@ function buildIsolatedPluginInstance(
           if (lifecycle !== 'ready' || activeHost === undefined || !isHostRunning(activeHost)) {
             return
           }
-          await activeHost
-            .call('onSessionEnding', [event], {
-              timeoutMs: Math.min(timeouts.teardownTimeoutMs, DEFAULT_SESSION_ENDING_TIMEOUT_MS),
-            })
-            .catch(() => {})
+          await activeHost.call('onSessionEnding', [event], {
+            timeoutMs: Math.min(timeouts.teardownTimeoutMs, DEFAULT_SESSION_ENDING_TIMEOUT_MS),
+          })
         })
         unsubscribeSessionEnd = context.onSessionEnd(async (event) => {
           if (lifecycle !== 'ready' || activeHost === undefined || !isHostRunning(activeHost)) {

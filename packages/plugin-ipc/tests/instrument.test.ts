@@ -377,4 +377,40 @@ describe('INSTRUMENT_BODY clean reinstall (real shim, mock ipcMain + webContents
     expect(seen).toEqual(['after'])
     expect(await runShim(electronApp, { op: 'read' })).toMatchObject({ events: [] })
   })
+
+  it('guards op: stop by owner so an older session cannot wipe another session’s live capture', async () => {
+    const ipcMain = makeIpcMain()
+    ipcMain.handle('save', (_e, x) => ({ real: x }))
+
+    await shim(ipcMain, { op: 'install', owner: 'sess-a:1', allow: ['save'], maxEvents: 1000 })
+    // Session B overwrites instrumentation on the same Electron process with its own owner and stub.
+    await shim(ipcMain, { op: 'install', owner: 'sess-b:2', allow: ['save'], maxEvents: 1000 })
+    await shim(ipcMain, { op: 'stub', channel: 'save', response: { fromB: true } })
+
+    // Session A's teardown stop must NOT wipe Session B's live capture or stub.
+    expect(await shim(ipcMain, { op: 'stop', owner: 'sess-a:1' })).toEqual({
+      stopped: false,
+      events: 0,
+    })
+    expect(await shim(ipcMain, { op: 'invoke', channel: 'save', args: ['x'] })).toEqual({
+      ok: true,
+      result: { fromB: true },
+    })
+
+    // Session B's matching owner stop restores cleanly.
+    expect(await shim(ipcMain, { op: 'stop', owner: 'sess-b:2' })).toEqual({
+      stopped: true,
+      events: 1,
+    })
+    expect(await shim(ipcMain, { op: 'read' })).toEqual({ installed: false, events: [] })
+    expect(await shim(ipcMain, { op: 'invoke', channel: 'save', args: ['x'] })).toEqual({
+      ok: true,
+      result: { real: 'x' },
+    })
+
+    // Omitting owner (explicit ipc_capture_stop) still restores unconditionally.
+    await shim(ipcMain, { op: 'install', owner: 'sess-c:3', allow: ['save'], maxEvents: 1000 })
+    expect(await shim(ipcMain, { op: 'stop' })).toEqual({ stopped: true, events: 0 })
+    expect(await shim(ipcMain, { op: 'read' })).toEqual({ installed: false, events: [] })
+  })
 })

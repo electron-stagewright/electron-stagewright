@@ -725,4 +725,51 @@ describe('createIsolatedPlugin (ADR-033)', () => {
     await handlers.setup({ env: 'prod' }, ctx)
     expect(seenConfigs).toEqual([{ env: 'prod' }])
   })
+
+  it('propagates onSessionEnding RPC errors to SessionManager so failures are logged without blocking disconnect', async () => {
+    const warnings: Array<{ msg: string; fields?: unknown }> = []
+    const logger = {
+      debug: () => {},
+      info: () => {},
+      warn: (msg: string, fields?: unknown) => {
+        warnings.push({ msg, fields })
+      },
+      error: () => {},
+    }
+    const host = makeInProcessHost({
+      tools: {},
+      onSessionEnding: () => {
+        throw new Error('isolated cleanup boom')
+      },
+    })
+    const plugin = createIsolatedPlugin({
+      name: 'erriso',
+      version: '1.0.0',
+      tools: [],
+      host,
+    })
+
+    const server = await createServer({
+      transports: new TransportRegistry({ transports: [new FakeTransport()] }),
+      plugins: [plugin],
+      logger,
+    })
+
+    try {
+      const fakeSession = new FakeSession({ id: 'iso-fail-ending', ownsProcess: false })
+      server.sessions.register(new FakeTransport({ session: fakeSession }), fakeSession)
+      await expect(
+        server.dispatcher.dispatch('electron_detach', { sessionId: fakeSession.id }),
+      ).resolves.toMatchObject({ ok: true, detached: true })
+      expect(fakeSession.detachCount).toBe(1)
+      expect(warnings).toHaveLength(1)
+      expect(warnings[0]?.msg).toContain('onSessionEnding listener failed')
+      expect(warnings[0]?.fields).toMatchObject({
+        sessionId: 'iso-fail-ending',
+        error: 'isolated cleanup boom',
+      })
+    } finally {
+      await server.close()
+    }
+  })
 })

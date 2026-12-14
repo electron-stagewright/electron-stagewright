@@ -10,12 +10,9 @@ import {
   PluginConfigValidationError,
   requireTransportCapability,
   sessionIdField,
+  type PluginSessionEndingEvent,
 } from '../src/plugin-sdk/index.js'
-import type {
-  PluginServerContext,
-  PluginSessionEndEvent,
-  PluginSessionEndingEvent,
-} from '../src/plugins/types.js'
+import type { PluginServerContext, PluginSessionEndEvent } from '../src/plugins/types.js'
 import type { TransportCapabilities } from '../src/transports/types.js'
 
 const CAPABILITIES: TransportCapabilities = {
