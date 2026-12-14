@@ -498,6 +498,47 @@ describe('electron_open_url tool', () => {
     }
   })
 
+  it('second-instance replays the switches the transport added to the primary, not agent ones', async () => {
+    const sessions = new SessionManager()
+    const session = new FakeSession({ launchSwitches: ['--no-sandbox', '--password-store=basic'] })
+    const transport = new FakeTransport({ session })
+    const transports = new TransportRegistry({ transports: [transport] })
+    const dispatcher = new Dispatcher({ sessions, transports, allowEval: false })
+    const calls: Array<{ args: readonly string[] }> = []
+    const spawnProcess: OpenUrlSpawnProcess = (_cmd, args) => {
+      calls.push({ args })
+      const child = makeFakeChild()
+      queueMicrotask(() => child.emit('exit', 0, null))
+      return child
+    }
+    dispatcher.register(
+      makeLaunchTool({ fileExists: () => true, inspectElectronFuses: async () => undefined }),
+    )
+    dispatcher.register(makeOpenUrlTool({ spawnProcess }))
+
+    const launched = (await dispatcher.dispatch('electron_launch', {
+      main: '/app/main.js',
+      executablePath: '/app/Electron',
+      args: ['--user-data-dir=/tmp/ud'],
+      readyTimeoutMs: 0,
+    })) as unknown as { ok: boolean; session_id: string }
+    expect(launched.ok).toBe(true)
+
+    const res = await dispatcher.dispatch('electron_open_url', {
+      url: 'myapp://x',
+      mode: 'second-instance',
+      sessionId: launched.session_id,
+    })
+    expect(res).toMatchObject({ ok: true })
+    expect(calls[0]?.args).toEqual([
+      '/app/main.js',
+      '--no-sandbox',
+      '--password-store=basic',
+      '--user-data-dir=/tmp/ud',
+      'myapp://x',
+    ])
+  })
+
   it('second-instance mode resolves default runtime without calling main-process evaluate', async () => {
     const sessions = new SessionManager()
     const evaluate = vi.fn()

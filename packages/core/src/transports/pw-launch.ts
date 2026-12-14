@@ -161,6 +161,20 @@ export function mergeEnv(
   return { ...base, ...env }
 }
 
+/**
+ * Switches added ahead of the caller's: Playwright prepends `--no-sandbox` on Linux unless
+ * `chromiumSandbox` is set, which this transport never passes.
+ */
+export function playwrightLaunchSwitches(
+  opts: LaunchOptions,
+  platform: NodeJS.Platform = process.platform,
+): readonly string[] {
+  return [
+    ...(platform === 'linux' ? ['--no-sandbox'] : []),
+    ...credentialStoreArgs(opts.args ?? [], opts.credentialStore ?? 'testing', platform),
+  ]
+}
+
 export function buildPlaywrightLaunchOptions(
   opts: LaunchOptions,
   platform: NodeJS.Platform = process.platform,

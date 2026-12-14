@@ -320,6 +320,10 @@ export class CdpSession implements TransportSession {
     this.#sweepTargetRequests(targetId)
   }
 
+  get launchSwitches(): readonly string[] | undefined {
+    return this.#processControl.launchSwitches
+  }
+
   get ownsProcess(): boolean {
     return this.#processControl.ownsProcess
   }

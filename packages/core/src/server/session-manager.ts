@@ -70,6 +70,8 @@ export interface SessionLaunchMetadata {
   readonly args?: readonly string[]
   readonly env?: Readonly<Record<string, string>>
   readonly cwd?: string
+  /** Switches the transport added to the primary launch; replayed verbatim, never agent-supplied. */
+  readonly transportArgs?: readonly string[]
 }
 
 /** Optional settings for {@link SessionManager}. */

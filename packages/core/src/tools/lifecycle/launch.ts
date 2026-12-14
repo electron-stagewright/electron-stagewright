@@ -596,6 +596,9 @@ export function makeLaunchTool(deps: LaunchToolDeps = {}): AnyToolDefinition {
             ...(args.args !== undefined ? { args: args.args } : {}),
             ...(args.env !== undefined ? { env: args.env } : {}),
             ...(args.cwd !== undefined ? { cwd: args.cwd } : {}),
+            ...(session.launchSwitches !== undefined && session.launchSwitches.length > 0
+              ? { transportArgs: session.launchSwitches }
+              : {}),
           },
         )
 

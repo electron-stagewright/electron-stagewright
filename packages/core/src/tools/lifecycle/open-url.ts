@@ -10,9 +10,10 @@
  *   `app.emit('second-instance', event, [process.execPath, url], process.cwd(), {})`
  *   on Windows and Linux.
  * - `second-instance`: does NOT require `--allow-eval=main`. Spawns the launched
- *   session's executable directly with `[...appArgs, url]` (`shell: false`) to
- *   exercise the app's real single-instance lock, and waits boundedly for the
- *   secondary process to exit.
+ *   session's executable directly (`shell: false`) with the app path, the switches
+ *   the transport added to the primary launch, the denylist-filtered agent args,
+ *   and the URL, to exercise the app's real single-instance lock, and waits
+ *   boundedly for the secondary process to exit.
  *
  * @module
  */
@@ -574,6 +575,7 @@ export function makeOpenUrlTool(deps: OpenUrlToolDeps = {}): AnyToolDefinition {
 
       const spawnArgs: string[] = [
         ...(launch.appPath !== undefined ? [launch.appPath] : []),
+        ...(launch.transportArgs ?? []),
         ...filterSafeLaunchArgs(launch.args),
         validated.url,
       ]

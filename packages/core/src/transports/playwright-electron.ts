@@ -49,6 +49,7 @@ import {
 } from './pw-helpers.js'
 import {
   buildPlaywrightLaunchOptions,
+  playwrightLaunchSwitches,
   electronRuntimeMissing,
   isLaunchTimeoutError,
   isMissingElectronRuntime,
@@ -217,7 +218,11 @@ export class PlaywrightElectronTransport implements ITransport {
       app,
       initialPage,
       this.windowRecoveryBudgetMs,
-      { instrumented: shimDir !== undefined, ...(shimDir !== undefined ? { shimDir } : {}) },
+      {
+        instrumented: shimDir !== undefined,
+        ...(shimDir !== undefined ? { shimDir } : {}),
+        launchSwitches: playwrightLaunchSwitches(opts, this.platform),
+      },
       this.killTree,
     )
   }
