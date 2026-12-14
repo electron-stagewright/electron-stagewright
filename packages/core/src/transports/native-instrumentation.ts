@@ -293,15 +293,16 @@ if (arg.disarm) {
 return result
 `
 
-/** The global WeakMap key tracking whether a Menu.buildFromTemplate item had an app-defined click. */
+/** The global WeakMap key tracking MenuItem click registration (`true` or Electron's default wrapper ref). */
 export const MENU_CLICK_REGISTRY_GLOBAL = '__stagewright_menuClickRegistry'
 
 /**
  * The menu-click hook installer body, run by the launch shim at t=0.
  * Electron 45+ constructs MenuItem natively with a fixed own-property layout, so an inert item and
  * an item with an app-supplied `click` are indistinguishable after construction. Wrapping
- * `Menu.buildFromTemplate` records each built MenuItem's true click presence in a WeakMap on
- * `host[MENU_CLICK_REGISTRY_GLOBAL]` without mutating caller templates or leaking MenuItem refs.
+ * `Menu.buildFromTemplate` (and `MenuItem` when configurable) records `true` when the app supplied
+ * `click`, or Electron's initial default `click` reference otherwise, in a WeakMap on
+ * `host[MENU_CLICK_REGISTRY_GLOBAL]` so post-creation `item.click = fn` assignments are still seen.
  */
 export const MENU_HOOK_BODY = `
 try {
@@ -309,8 +310,15 @@ try {
   if (!Menu || typeof Menu.buildFromTemplate !== 'function') return
   var KEY = ${JSON.stringify(MENU_CLICK_REGISTRY_GLOBAL)}
   if (host[KEY] !== undefined) return
+  var OrigMenuItem = electron && typeof electron.MenuItem === 'function' ? electron.MenuItem : null
   var registry = new WeakMap()
-  host[KEY] = registry
+  var recordItem = function (item, hasAppClick) {
+    if (!item || typeof item !== 'object' || registry.has(item)) return
+    registry.set(item, hasAppClick ? true : typeof item.click === 'function' ? item.click : null)
+  }
+  var isMenuItemInstance = function (tmpl, item) {
+    return tmpl === item || (OrigMenuItem !== null && tmpl instanceof OrigMenuItem)
+  }
   var origBuild = Menu.buildFromTemplate
   var recordList = function (template, items) {
     if (!Array.isArray(template) || !Array.isArray(items)) return
@@ -327,50 +335,148 @@ try {
       }
     }
     var aligned = !hasReorderOrRole && template.length === items.length
-    var used = aligned ? null : new Set()
-    for (var i = 0; i < template.length; i++) {
-      var tmpl = template[i]
-      if (!tmpl || typeof tmpl !== 'object') continue
-      var item = null
-      if (aligned) {
-        item = items[i]
-      } else {
-        if (typeof tmpl.role === 'string' && tmpl.role !== '') continue
-        for (var j = 0; j < items.length; j++) {
-          if (used.has(j)) continue
-          var cand = items[j]
-          if (!cand || typeof cand !== 'object') continue
-          if (typeof tmpl.id === 'string' && tmpl.id !== '' && cand.id === tmpl.id) {
-            item = cand
-            used.add(j)
-            break
-          }
-          if (
-            typeof tmpl.label === 'string' &&
-            cand.label === tmpl.label &&
-            (typeof tmpl.type !== 'string' || cand.type === tmpl.type)
-          ) {
-            item = cand
-            used.add(j)
+    var matched = new Array(template.length)
+    if (aligned) {
+      for (var a = 0; a < template.length; a++) matched[a] = items[a]
+    } else {
+      var used = new Set()
+      // Pass 0: pre-constructed MenuItem instances passed verbatim into the template.
+      for (var p0 = 0; p0 < template.length; p0++) {
+        var t0 = template[p0]
+        if (!t0 || typeof t0 !== 'object') continue
+        for (var j0 = 0; j0 < items.length; j0++) {
+          if (used.has(j0)) continue
+          if (items[j0] === t0) {
+            matched[p0] = items[j0]
+            used.add(j0)
             break
           }
         }
       }
-      if (!item || typeof item !== 'object') continue
-      if (!registry.has(item)) {
-        registry.set(item, typeof tmpl.click === 'function')
+      // Pass 1: exact id matches first so id-less siblings cannot steal a reordered id item,
+      // and entries with an explicit id never fall through to a wrong-id label match.
+      for (var p1 = 0; p1 < template.length; p1++) {
+        if (matched[p1] !== undefined) continue
+        var t1 = template[p1]
+        if (!t1 || typeof t1 !== 'object' || typeof t1.id !== 'string' || t1.id === '') continue
+        for (var j1 = 0; j1 < items.length; j1++) {
+          if (used.has(j1)) continue
+          var c1 = items[j1]
+          if (c1 && typeof c1 === 'object' && c1.id === t1.id) {
+            matched[p1] = c1
+            used.add(j1)
+            break
+          }
+        }
+      }
+      // Pass 2: remaining entries without id — match roles (reserving their slot & submenus),
+      // then label (+ optional type), then type-only entries (e.g. separators).
+      for (var p2 = 0; p2 < template.length; p2++) {
+        if (matched[p2] !== undefined) continue
+        var t2 = template[p2]
+        if (!t2 || typeof t2 !== 'object') continue
+        if (typeof t2.id === 'string' && t2.id !== '') continue
+        if (typeof t2.role === 'string' && t2.role !== '') {
+          var wantRole = t2.role.toLowerCase()
+          var wantLabel = typeof t2.label === 'string' && t2.label !== '' ? t2.label : null
+          var fallbackRoleIdx = -1
+          var fallbackLabelIdx = -1
+          for (var j2 = 0; j2 < items.length; j2++) {
+            if (used.has(j2)) continue
+            var c2 = items[j2]
+            if (!c2 || typeof c2 !== 'object') continue
+            if (typeof c2.role === 'string' && c2.role.toLowerCase() === wantRole) {
+              if (wantLabel !== null && c2.label === wantLabel) {
+                matched[p2] = c2
+                used.add(j2)
+                fallbackRoleIdx = -2
+                break
+              }
+              if (fallbackRoleIdx === -1) fallbackRoleIdx = j2
+            } else if (wantLabel !== null && fallbackLabelIdx === -1 && c2.label === wantLabel) {
+              fallbackLabelIdx = j2
+            }
+          }
+          if (fallbackRoleIdx >= 0) {
+            matched[p2] = items[fallbackRoleIdx]
+            used.add(fallbackRoleIdx)
+          } else if (fallbackRoleIdx === -1 && fallbackLabelIdx >= 0) {
+            matched[p2] = items[fallbackLabelIdx]
+            used.add(fallbackLabelIdx)
+          }
+          continue
+        }
+        if (typeof t2.label === 'string') {
+          for (var j3 = 0; j3 < items.length; j3++) {
+            if (used.has(j3)) continue
+            var c3 = items[j3]
+            if (!c3 || typeof c3 !== 'object') continue
+            if (c3.label === t2.label && (typeof t2.type !== 'string' || c3.type === t2.type)) {
+              matched[p2] = c3
+              used.add(j3)
+              break
+            }
+          }
+          continue
+        }
+        if (typeof t2.type === 'string' && t2.type !== '') {
+          for (var j4 = 0; j4 < items.length; j4++) {
+            if (used.has(j4)) continue
+            var c4 = items[j4]
+            if (c4 && typeof c4 === 'object' && c4.type === t2.type) {
+              matched[p2] = c4
+              used.add(j4)
+              break
+            }
+          }
+        }
+      }
+    }
+    for (var i = 0; i < template.length; i++) {
+      var tmpl = template[i]
+      var item = matched[i]
+      if (!tmpl || typeof tmpl !== 'object' || !item || typeof item !== 'object') continue
+      if (!isMenuItemInstance(tmpl, item)) {
+        recordItem(item, typeof tmpl.click === 'function')
       }
       if (Array.isArray(tmpl.submenu) && item.submenu && Array.isArray(item.submenu.items)) {
         recordList(tmpl.submenu, item.submenu.items)
       }
     }
   }
-  Menu.buildFromTemplate = function (template) {
+  var patchedBuild = function (template) {
     var menu = origBuild.apply(this, arguments)
     try {
       if (menu && Array.isArray(menu.items)) recordList(template, menu.items)
     } catch (e) {}
     return menu
+  }
+  var buildPatched = false
+  try {
+    Menu.buildFromTemplate = patchedBuild
+    buildPatched = Menu.buildFromTemplate === patchedBuild
+  } catch (e) {}
+  var menuItemPatched = false
+  if (OrigMenuItem !== null) {
+    try {
+      var MenuItemWrapper = function (options) {
+        var inst = new (Function.prototype.bind.apply(
+          OrigMenuItem,
+          [null].concat(Array.prototype.slice.call(arguments)),
+        ))()
+        try {
+          recordItem(inst, Boolean(options && typeof options === 'object' && typeof options.click === 'function'))
+        } catch (e) {}
+        return inst
+      }
+      MenuItemWrapper.prototype = OrigMenuItem.prototype
+      Object.setPrototypeOf(MenuItemWrapper, OrigMenuItem)
+      Object.defineProperty(electron, 'MenuItem', { value: MenuItemWrapper, configurable: true, writable: true })
+      menuItemPatched = electron.MenuItem === MenuItemWrapper
+    } catch (e) {}
+  }
+  if (buildPatched || menuItemPatched) {
+    host[KEY] = registry
   }
 } catch (e) {
   // Instrumentation must never break the app's own menu construction.

@@ -8,9 +8,10 @@
 # smoke launching a non-existent binary, surfacing as ~20 opaque LAUNCH_TIMEOUTs.
 #
 # Mitigations:
-# - When the binary is absent we install it deterministically from the official
-#   GitHub release (download + unzip + write path.txt) instead of trusting
-#   install.js. ~/.cache/electron caches that release zip across runs.
+# - When the binary is absent or its dist/version disagrees we install it deterministically
+#   from the official GitHub release (download + SHA-256 verification against SHASUMS256.txt
+#   + atomic cache write + unzip + write path.txt) via scripts/ensure-linux-electron-binary.mjs
+#   instead of trusting install.js. ~/.cache/electron caches the verified release zip across runs.
 # - A hard gate then re-requires electron: if path.txt is still absent the job
 #   fails loudly at this step instead of degrading into opaque LAUNCH_TIMEOUTs
 #   across every smoke.
@@ -68,38 +69,12 @@ jobs:
 
       - run: pnpm install --frozen-lockfile
 
-      # require('electron') throws when the package's path.txt is absent, so it doubles as the
-      # binary-presence probe. When absent we install the binary directly rather than via the
-      # unreliable packaged install.js (see the header comment).
+      # Verify the extracted binary and dist/version; download with SHA-256 verification and
+      # atomic cache write when absent instead of trusting Electron's postinstall script.
       - name: Ensure the Electron binary is present
-        shell: bash
         env:
           ELECTRON_VERSION: ${{ steps.electron.outputs.version }}
-        run: |
-          electron_dir="$(node -p "require('path').dirname(require.resolve('electron/package.json'))")"
-          if node -e "require('electron')" 2>/dev/null; then
-            echo "Electron binary already present."
-          else
-            # This job runs only on ubuntu, so the artifact is the linux-x64 build and the in-dist
-            # executable that path.txt must point at is named "electron".
-            zip="electron-v${ELECTRON_VERSION}-linux-x64.zip"
-            cache_zip="${HOME}/.cache/electron/${zip}"
-            echo "Electron binary missing — installing ${zip} directly from the official release."
-            if [ ! -s "${cache_zip}" ]; then
-              mkdir -p "${HOME}/.cache/electron"
-              curl -fsSL --retry 3 --retry-all-errors \
-                "https://github.com/electron/electron/releases/download/v${ELECTRON_VERSION}/${zip}" \
-                -o "${cache_zip}"
-            fi
-            rm -rf "${electron_dir}/dist" "${electron_dir}/path.txt"
-            mkdir -p "${electron_dir}/dist"
-            unzip -q "${cache_zip}" -d "${electron_dir}/dist"
-            printf 'electron' > "${electron_dir}/path.txt"
-          fi
-          # Hard gate: re-require electron (unsuppressed) so a genuine install failure fails loudly
-          # here with a clear error rather than as opaque LAUNCH_TIMEOUTs across every smoke below.
-          node -e "console.log('Electron resolved to:', require('electron'))"
-        working-directory: packages/core
+        run: node scripts/ensure-linux-electron-binary.mjs ensure --version "${ELECTRON_VERSION}"
 
       - name: Prepare native addon fixture inputs
         run: node scripts/prepare-native-addon-fixture.mjs >> "$GITHUB_ENV"
@@ -280,30 +255,9 @@ jobs:
       - run: pnpm install --frozen-lockfile
 
       - name: Ensure the Electron binary is present
-        shell: bash
         env:
           ELECTRON_VERSION: ${{ steps.electron.outputs.version }}
-        run: |
-          electron_dir="$(node -p "require('path').dirname(require.resolve('electron/package.json'))")"
-          if node -e "require('electron')" 2>/dev/null; then
-            echo "Electron binary already present."
-          else
-            zip="electron-v${ELECTRON_VERSION}-linux-x64.zip"
-            cache_zip="${HOME}/.cache/electron/${zip}"
-            echo "Electron binary missing — installing ${zip} directly from the official release."
-            if [ ! -s "${cache_zip}" ]; then
-              mkdir -p "${HOME}/.cache/electron"
-              curl -fsSL --retry 3 --retry-all-errors \
-                "https://github.com/electron/electron/releases/download/v${ELECTRON_VERSION}/${zip}" \
-                -o "${cache_zip}"
-            fi
-            rm -rf "${electron_dir}/dist" "${electron_dir}/path.txt"
-            mkdir -p "${electron_dir}/dist"
-            unzip -q "${cache_zip}" -d "${electron_dir}/dist"
-            printf 'electron' > "${electron_dir}/path.txt"
-          fi
-          node -e "console.log('Electron resolved to:', require('electron'))"
-        working-directory: packages/core
+        run: node scripts/ensure-linux-electron-binary.mjs ensure --version "${ELECTRON_VERSION}"
 
       - run: pnpm build
 
@@ -337,6 +291,7 @@ jobs:
         electron: [43, 44, 45]
     env:
       ELECTRON_DISABLE_SANDBOX: '1'
+      ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
     steps:
       - uses: actions/checkout@v6
       - uses: pnpm/action-setup@v6
@@ -351,7 +306,6 @@ jobs:
       - name: Install Electron ${{ matrix.electron }}.x across workspace packages
         env:
           ELECTRON_LINE: ${{ matrix.electron }}
-          ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
         run: |
           pnpm \
             --filter @electron-stagewright/core \
@@ -364,32 +318,7 @@ jobs:
         env:
           ELECTRON_LINE: ${{ matrix.electron }}
         run: |
-          version="$(node -e "
-            const fs = require('node:fs');
-            const path = require('node:path');
-            const { createRequire } = require('node:module');
-            const pkgs = [
-              'packages/core/package.json',
-              'packages/host-supervisor/package.json',
-              'packages/origin-migration/package.json',
-            ];
-            const resolved = pkgs.map((p) => {
-              const req = createRequire(path.resolve(p));
-              const pkgPath = fs.realpathSync(req.resolve('electron/package.json'));
-              const ver = JSON.parse(fs.readFileSync(pkgPath, 'utf8')).version;
-              return { p, dir: path.dirname(pkgPath), ver };
-            });
-            const versions = new Set(resolved.map((r) => r.ver));
-            const dirs = new Set(resolved.map((r) => r.dir));
-            if (versions.size !== 1 || dirs.size !== 1) {
-              throw new Error('Mismatched workspace Electron installs: ' + JSON.stringify(resolved));
-            }
-            const [ver] = versions;
-            if (!ver.startsWith(process.env.ELECTRON_LINE + '.')) {
-              throw new Error('Expected Electron ' + process.env.ELECTRON_LINE + '.x, got ' + ver);
-            }
-            process.stdout.write(ver);
-          ")"
+          version="$(node scripts/ensure-linux-electron-binary.mjs verify-workspace --line "${ELECTRON_LINE}")"
           echo "version=${version}" >> "$GITHUB_OUTPUT"
           echo "Resolved Electron ${ELECTRON_LINE}.x -> ${version}"
 
@@ -400,30 +329,9 @@ jobs:
           key: electron-binary-${{ runner.os }}-${{ steps.electron.outputs.version }}
 
       - name: Ensure the Electron binary is present
-        shell: bash
         env:
           ELECTRON_VERSION: ${{ steps.electron.outputs.version }}
-        run: |
-          electron_dir="$(node -p "require('path').dirname(require.resolve('electron/package.json'))")"
-          if [ -f "${electron_dir}/path.txt" ] && [ -x "${electron_dir}/dist/$(cat "${electron_dir}/path.txt")" ]; then
-            echo "Electron binary already present."
-          else
-            zip="electron-v${ELECTRON_VERSION}-linux-x64.zip"
-            cache_zip="${HOME}/.cache/electron/${zip}"
-            echo "Electron binary missing — installing ${zip} directly from the official release."
-            if [ ! -s "${cache_zip}" ]; then
-              mkdir -p "${HOME}/.cache/electron"
-              curl -fsSL --retry 3 --retry-all-errors \
-                "https://github.com/electron/electron/releases/download/v${ELECTRON_VERSION}/${zip}" \
-                -o "${cache_zip}"
-            fi
-            rm -rf "${electron_dir}/dist" "${electron_dir}/path.txt"
-            mkdir -p "${electron_dir}/dist"
-            unzip -q "${cache_zip}" -d "${electron_dir}/dist"
-            printf 'electron' > "${electron_dir}/path.txt"
-          fi
-          node -e "console.log('Electron resolved to:', require('electron'))"
-        working-directory: packages/core
+        run: node scripts/ensure-linux-electron-binary.mjs ensure --version "${ELECTRON_VERSION}"
 
       - run: pnpm build
 
@@ -441,7 +349,7 @@ jobs:
           path: output/real-electron-compat/results.json
           if-no-files-found: error
 
-  # Non-blocking early warning for the next Electron major line (currently Electron 46 beta).
+  # Non-blocking early warning for the next Electron prerelease channel (electron@beta).
   # Catches upstream changes to utilityProcess, inspector evaluation, or CDP behavior before stable release.
   e2e-electron-beta:
     name: Real-Electron beta watch (ubuntu, electron@beta)
@@ -450,6 +358,7 @@ jobs:
     continue-on-error: true
     env:
       ELECTRON_DISABLE_SANDBOX: '1'
+      ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
     steps:
       - uses: actions/checkout@v6
       - uses: pnpm/action-setup@v6
@@ -462,8 +371,6 @@ jobs:
       - run: pnpm install --frozen-lockfile
 
       - name: Install electron@beta across workspace packages
-        env:
-          ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
         run: |
           pnpm \
             --filter @electron-stagewright/core \
@@ -474,32 +381,7 @@ jobs:
       - name: Resolve and verify installed Electron beta version
         id: electron
         run: |
-          version="$(node -e "
-            const fs = require('node:fs');
-            const path = require('node:path');
-            const { createRequire } = require('node:module');
-            const pkgs = [
-              'packages/core/package.json',
-              'packages/host-supervisor/package.json',
-              'packages/origin-migration/package.json',
-            ];
-            const resolved = pkgs.map((p) => {
-              const req = createRequire(path.resolve(p));
-              const pkgPath = fs.realpathSync(req.resolve('electron/package.json'));
-              const ver = JSON.parse(fs.readFileSync(pkgPath, 'utf8')).version;
-              return { p, dir: path.dirname(pkgPath), ver };
-            });
-            const versions = new Set(resolved.map((r) => r.ver));
-            const dirs = new Set(resolved.map((r) => r.dir));
-            if (versions.size !== 1 || dirs.size !== 1) {
-              throw new Error('Mismatched workspace Electron installs: ' + JSON.stringify(resolved));
-            }
-            const [ver] = versions;
-            if (!ver) {
-              throw new Error('Empty resolved Electron beta version');
-            }
-            process.stdout.write(ver);
-          ")"
+          version="$(node scripts/ensure-linux-electron-binary.mjs verify-workspace)"
           echo "version=${version}" >> "$GITHUB_OUTPUT"
           echo "Resolved electron@beta -> ${version}"
 
@@ -510,30 +392,9 @@ jobs:
           key: electron-binary-${{ runner.os }}-${{ steps.electron.outputs.version }}
 
       - name: Ensure the Electron binary is present
-        shell: bash
         env:
           ELECTRON_VERSION: ${{ steps.electron.outputs.version }}
-        run: |
-          electron_dir="$(node -p "require('path').dirname(require.resolve('electron/package.json'))")"
-          if [ -f "${electron_dir}/path.txt" ] && [ -x "${electron_dir}/dist/$(cat "${electron_dir}/path.txt")" ]; then
-            echo "Electron binary already present."
-          else
-            zip="electron-v${ELECTRON_VERSION}-linux-x64.zip"
-            cache_zip="${HOME}/.cache/electron/${zip}"
-            echo "Electron binary missing — installing ${zip} directly from the official release."
-            if [ ! -s "${cache_zip}" ]; then
-              mkdir -p "${HOME}/.cache/electron"
-              curl -fsSL --retry 3 --retry-all-errors \
-                "https://github.com/electron/electron/releases/download/v${ELECTRON_VERSION}/${zip}" \
-                -o "${cache_zip}"
-            fi
-            rm -rf "${electron_dir}/dist" "${electron_dir}/path.txt"
-            mkdir -p "${electron_dir}/dist"
-            unzip -q "${cache_zip}" -d "${electron_dir}/dist"
-            printf 'electron' > "${electron_dir}/path.txt"
-          fi
-          node -e "console.log('Electron resolved to:', require('electron'))"
-        working-directory: packages/core
+        run: node scripts/ensure-linux-electron-binary.mjs ensure --version "${ELECTRON_VERSION}"
 
       - run: pnpm build
 

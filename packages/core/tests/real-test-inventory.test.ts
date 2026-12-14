@@ -1,11 +1,25 @@
-import { readFile, readdir } from 'node:fs/promises'
+import { createHash } from 'node:crypto'
+import { chmod, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { describe, expect, it } from 'vitest'
 
+import {
+  isExtractedBinaryValid,
+  parseSha256Sums,
+  resolveWorkspaceElectron,
+  verifyFileSha256,
+} from '../../../scripts/ensure-linux-electron-binary.mjs'
 import inventory from '../../../scripts/real-test-inventory.json' with { type: 'json' }
 import { assertRealExecution } from '../../../scripts/real-test-report.mjs'
+import {
+  assertProvisionedElectron,
+  COMPAT_SMOKE_PATHS,
+  parseRunRealTestsArgs,
+  selectRealTestInventory,
+} from '../../../scripts/run-real-tests.mjs'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..')
 
@@ -94,7 +108,183 @@ describe('reviewed real-runtime inventory', () => {
     expect(runtime).toContain('electron: [43, 44, 45]')
     expect(runtime).toContain('add -D electron@beta')
     expect(runtime).toContain('continue-on-error: true')
+    expect(runtime).toContain('ELECTRON_SKIP_BINARY_DOWNLOAD')
+    expect(runtime).toContain('scripts/ensure-linux-electron-binary.mjs')
     expect(runtime.match(/run: (?:xvfb-run --auto-servernum )?pnpm package:smoke/g)).toHaveLength(3)
     expect(runtime.match(/node scripts\/prepare-native-addon-fixture\.mjs/g)).toHaveLength(3)
+  })
+
+  it('validates run-real-tests CLI flags, compat subset set-equality, and provisioned versions', async () => {
+    expect(parseRunRealTestsArgs([])).toEqual({ compatMode: false })
+    expect(parseRunRealTestsArgs(['--compat'])).toEqual({ compatMode: true })
+    expect(() => parseRunRealTestsArgs(['--compat=false'])).toThrow('Unknown argument')
+    expect(() => parseRunRealTestsArgs(['--unknown'])).toThrow('Unknown argument')
+
+    expect(selectRealTestInventory(inventory, true)).toHaveLength(COMPAT_SMOKE_PATHS.size)
+    const [firstCompat, secondCompat, ...restCompat] = [...COMPAT_SMOKE_PATHS]
+    expect(firstCompat).toBeDefined()
+    expect(secondCompat).toBeDefined()
+    if (firstCompat === undefined || secondCompat === undefined) return
+    // Duplicate one compat row and drop another: length matches, but set equality must fail.
+    const dupAndMissing = [
+      ...[secondCompat, ...restCompat].map((p) => ({ path: p, tests: 1 })),
+      { path: secondCompat, tests: 1 },
+    ]
+    expect(() => selectRealTestInventory(dupAndMissing, true)).toThrow(
+      new RegExp(`missing: ${firstCompat}.*duplicate: ${secondCompat}`),
+    )
+
+    const dir = await mkdtemp(path.join(tmpdir(), 'sw-real-tests-'))
+    try {
+      const pkgDir = path.join(dir, 'packages', 'core')
+      const electronDir = path.join(pkgDir, 'node_modules', 'electron')
+      const distDir = path.join(electronDir, 'dist')
+      await mkdir(distDir, { recursive: true })
+      await writeFile(path.join(pkgDir, 'package.json'), JSON.stringify({ name: 'core' }))
+      await writeFile(
+        path.join(electronDir, 'package.json'),
+        JSON.stringify({ name: 'electron', version: '45.7.0' }),
+      )
+      await writeFile(path.join(electronDir, 'path.txt'), 'electron')
+      await writeFile(path.join(distDir, 'electron'), '#!/bin/sh\n')
+      await writeFile(path.join(distDir, 'version'), '45.7.0\n')
+
+      expect(
+        await assertProvisionedElectron('packages/core/package.json', {
+          rootDir: dir,
+          overrideDist: '',
+        }),
+      ).toBe('45.7.0')
+
+      // Override dist reads version from the override directory, not package.json.
+      const overrideDir = path.join(dir, 'override-dist')
+      await mkdir(overrideDir, { recursive: true })
+      await writeFile(path.join(overrideDir, 'electron'), '#!/bin/sh\n')
+      await writeFile(path.join(overrideDir, 'version'), 'v46.0.0-beta.1\n')
+      expect(
+        await assertProvisionedElectron('packages/core/package.json', {
+          rootDir: dir,
+          overrideDist: overrideDir,
+        }),
+      ).toBe('46.0.0-beta.1')
+
+      // Missing version in override dist fails closed.
+      await rm(path.join(overrideDir, 'version'))
+      await expect(
+        assertProvisionedElectron('packages/core/package.json', {
+          rootDir: dir,
+          overrideDist: overrideDir,
+        }),
+      ).rejects.toThrow('Missing version file')
+
+      // Mismatched dist/version vs package.json fails closed.
+      await writeFile(path.join(distDir, 'version'), '44.0.0\n')
+      await expect(
+        assertProvisionedElectron('packages/core/package.json', {
+          rootDir: dir,
+          overrideDist: '',
+        }),
+      ).rejects.toThrow('disagrees')
+
+      // Missing version in package.json fails closed instead of returning "unknown".
+      await writeFile(path.join(electronDir, 'package.json'), JSON.stringify({ name: 'electron' }))
+      await expect(
+        assertProvisionedElectron('packages/core/package.json', {
+          rootDir: dir,
+          overrideDist: '',
+        }),
+      ).rejects.toThrow('Invalid or missing version')
+
+      // Empty path.txt must fail closed rather than matching the dist directory.
+      await writeFile(path.join(electronDir, 'path.txt'), '')
+      await expect(
+        assertProvisionedElectron('packages/core/package.json', {
+          rootDir: dir,
+          overrideDist: '',
+        }),
+      ).rejects.toThrow('Missing provisioned Electron binary')
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('verifies Linux Electron SHA-256 sums, extracted binaries, and full-workspace alignment', async () => {
+    const payload = Buffer.from('stagewright-electron-zip-fixture')
+    const expectedHash = createHash('sha256').update(payload).digest('hex')
+    const sums = [
+      `${'0'.repeat(64)} *electron-v45.7.0-darwin-arm64.zip`,
+      `${expectedHash} *electron-v45.7.0-linux-x64.zip`,
+    ].join('\n')
+    expect(parseSha256Sums(sums, 'electron-v45.7.0-linux-x64.zip')).toBe(expectedHash)
+    expect(() => parseSha256Sums(sums, 'electron-v45.7.0-win32-x64.zip')).toThrow(
+      'did not contain a checksum',
+    )
+
+    const dir = await mkdtemp(path.join(tmpdir(), 'sw-linux-bin-'))
+    try {
+      const zipPath = path.join(dir, 'electron-v45.7.0-linux-x64.zip')
+      await writeFile(zipPath, payload)
+      expect(await verifyFileSha256(zipPath, expectedHash)).toBe(true)
+      expect(await verifyFileSha256(zipPath, 'f'.repeat(64))).toBe(false)
+
+      const electronDir = path.join(dir, 'node_modules', 'electron')
+      const distDir = path.join(electronDir, 'dist')
+      await mkdir(distDir, { recursive: true })
+      const binPath = path.join(distDir, 'electron')
+      await writeFile(binPath, '#!/bin/sh\n')
+      if (process.platform !== 'win32') await chmod(binPath, 0o755)
+      await writeFile(path.join(distDir, 'version'), '45.7.0\n')
+
+      // Empty path.txt must never match the dist directory.
+      await writeFile(path.join(electronDir, 'path.txt'), '')
+      expect(await isExtractedBinaryValid(electronDir, '45.7.0')).toBe(false)
+
+      // Path pointing to a directory must fail.
+      await writeFile(path.join(electronDir, 'path.txt'), '.')
+      expect(await isExtractedBinaryValid(electronDir, '45.7.0')).toBe(false)
+
+      // Valid binary + matching version passes; mismatched version fails.
+      await writeFile(path.join(electronDir, 'path.txt'), 'electron')
+      expect(await isExtractedBinaryValid(electronDir, '45.7.0')).toBe(true)
+      expect(await isExtractedBinaryValid(electronDir, '44.0.0')).toBe(false)
+
+      // Workspace alignment check passes on the live repo and catches stale packages in a synthetic workspace.
+      const live = await resolveWorkspaceElectron(root)
+      expect(live.version).toMatch(/^45\./)
+
+      await writeFile(path.join(dir, 'package.json'), JSON.stringify({ name: 'root' }))
+      await writeFile(
+        path.join(electronDir, 'package.json'),
+        JSON.stringify({ name: 'electron', version: '44.2.0' }),
+      )
+      for (const pkg of ['core', 'host-supervisor', 'origin-migration']) {
+        await mkdir(path.join(dir, 'packages', pkg), { recursive: true })
+        await writeFile(
+          path.join(dir, 'packages', pkg, 'package.json'),
+          JSON.stringify({ name: pkg }),
+        )
+      }
+      expect((await resolveWorkspaceElectron(dir, { expectedLine: '44' })).version).toBe('44.2.0')
+      await expect(resolveWorkspaceElectron(dir, { expectedLine: '45' })).rejects.toThrow(
+        'Expected Electron 45.x',
+      )
+
+      // Add a fourth package with a stale Electron version — must fail closed.
+      const staleElectronDir = path.join(dir, 'packages', 'demo', 'node_modules', 'electron')
+      await mkdir(staleElectronDir, { recursive: true })
+      await writeFile(
+        path.join(dir, 'packages', 'demo', 'package.json'),
+        JSON.stringify({ name: 'demo' }),
+      )
+      await writeFile(
+        path.join(staleElectronDir, 'package.json'),
+        JSON.stringify({ name: 'electron', version: '45.7.0' }),
+      )
+      await expect(resolveWorkspaceElectron(dir, { expectedLine: '44' })).rejects.toThrow(
+        'Mismatched workspace Electron installs',
+      )
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
   })
 })

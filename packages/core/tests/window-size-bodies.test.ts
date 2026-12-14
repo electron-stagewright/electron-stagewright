@@ -239,4 +239,22 @@ describe('renderer resize body', () => {
     await runRenderer(scope, { width: 480, height: 320 })
     expect(Date.now() - started).toBeLessThan(150)
   })
+
+  it('waits for non-zero initial layout before latching the window frame', async () => {
+    const { scope } = page(0)
+    scope.outerWidth = 0
+    scope.outerHeight = 0
+    scope.innerWidth = 0
+    scope.innerHeight = 0
+    setTimeout(() => {
+      scope.outerWidth = 480
+      scope.outerHeight = 320
+      scope.innerWidth = 480
+      scope.innerHeight = 292
+    }, 40)
+    await expect(runRenderer(scope, { width: 640, height: 520 })).resolves.toMatchObject({
+      outer: { width: 640, height: 520 },
+      content: { width: 640, height: 492 },
+    })
+  })
 })

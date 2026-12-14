@@ -141,13 +141,26 @@ export async function invokeApplicationMenu(
       const hasAppDefinedClick = (raw: RawItem): boolean => {
         if (typeof raw.click !== 'function') return false
         if (clickRegistry instanceof WeakMap && clickRegistry.has(raw as object)) {
-          return clickRegistry.get(raw as object) === true
+          const entry = clickRegistry.get(raw as object)
+          if (entry === true) return true
+          if (entry === false) return false
+          return raw.click !== entry
         }
         if (!isElectronMenuItem(raw)) return true
+        // Electron 45+ uses a fixed native MenuItem property layout, so key order cannot tell an
+        // inert item from a handler. Without launch-time registry data (uninstrumented session or
+        // imperatively constructed MenuItem), invoke raw.click rather than running the <= 44 check.
+        const electronVersion =
+          typeof process !== 'undefined' && process.versions !== undefined
+            ? process.versions.electron
+            : undefined
+        const electronMajor =
+          typeof electronVersion === 'string'
+            ? Number.parseInt(electronVersion.split('.')[0] ?? '', 10)
+            : Number.NaN
+        if (!Number.isNaN(electronMajor) && electronMajor >= 45) return true
         // Electron <= 44 installs a default MenuItem.click wrapper after userAccelerator; when the
         // app supplied a click option, Electron preserves that property slot before submenu.
-        // Electron 45+ uses a fixed native MenuItem property layout, so launch-time
-        // Menu.buildFromTemplate instrumentation (clickRegistry above) supplies the exact truth.
         const keys = Object.keys(raw as Record<string, unknown>)
         const clickIndex = keys.indexOf('click')
         const submenuIndex = keys.indexOf('submenu')
