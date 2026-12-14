@@ -10,7 +10,13 @@ import { Buffer } from 'node:buffer'
 
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
-import { createServer, type StagewrightPlugin, type ToolProfile } from '@electron-stagewright/core'
+import {
+  compareMcpToolNames,
+  createServer,
+  TOOL_PROFILES,
+  type StagewrightPlugin,
+  type ToolProfile,
+} from '@electron-stagewright/core'
 import a11yPlugin from '@electron-stagewright/plugin-a11y'
 import budgetPlugin from '@electron-stagewright/plugin-budget'
 import clockPlugin from '@electron-stagewright/plugin-clock'
@@ -86,13 +92,11 @@ export interface ManifestBudgetViolation {
   readonly message: string
 }
 
-const CORE_PROFILES: readonly ToolProfile[] = ['essential', 'testing', 'debug', 'full']
-
 /** All deterministic core, per-plugin, and aggregate manifest configurations. */
 export const MANIFEST_VARIANTS: readonly ManifestVariant[] = [
   { id: 'core-safe', toolProfile: 'full', allowEval: false, plugins: [] },
   { id: 'core-eval', toolProfile: 'full', allowEval: true, plugins: [] },
-  ...CORE_PROFILES.filter((profile) => profile !== 'full').flatMap((toolProfile) => [
+  ...TOOL_PROFILES.filter((profile) => profile !== 'full').flatMap((toolProfile) => [
     { id: `${toolProfile}-safe`, toolProfile, allowEval: false, plugins: [] },
     { id: `${toolProfile}-eval`, toolProfile, allowEval: true, plugins: [] },
   ]),
@@ -117,9 +121,9 @@ export const MANIFEST_VARIANTS: readonly ManifestVariant[] = [
 /** Measure a parsed MCP `tools/list` value exactly as the host receives its `tools` member. */
 export function measureHostManifest(tools: readonly HostTool[]): ManifestMeasurement {
   const toolNames = tools.map((tool) => tool.name)
-  const expectedOrder = [...toolNames].sort((a, b) => a.localeCompare(b))
+  const expectedOrder = [...toolNames].sort(compareMcpToolNames)
   if (toolNames.some((name, index) => name !== expectedOrder[index])) {
-    throw new Error('MCP tools/list is not in canonical name order.')
+    throw new Error('MCP tools/list is not in canonical priority order.')
   }
   const payload = JSON.stringify({ tools })
   const topTools = tools

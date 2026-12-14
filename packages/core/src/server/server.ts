@@ -155,7 +155,7 @@ export async function createServer(opts: CreateServerOptions = {}): Promise<Stag
   const toolProfile = opts.toolProfile ?? DEFAULT_TOOL_PROFILE
   const coreTools = [...(opts.tools ?? resolveCoreToolProfile(DEFAULT_TOOLS, toolProfile))]
   const logger = opts.logger ?? new StderrLogger({ level: opts.logLevel ?? 'info' })
-  const sessions = new SessionManager()
+  const sessions = new SessionManager({ logger })
   const artifacts = new ArtifactStore()
   const transports = opts.transports ?? new TransportRegistry()
   const snapshots = new SnapshotStore()
@@ -168,6 +168,7 @@ export async function createServer(opts: CreateServerOptions = {}): Promise<Stag
     snapshots,
     logger,
     allowEval: opts.allowEval ?? false,
+    toolProfile: opts.tools === undefined ? toolProfile : 'custom',
     ...(opts.screenshotDir !== undefined ? { screenshotDir: opts.screenshotDir } : {}),
     ...(opts.appRoot !== undefined ? { appRoot: opts.appRoot } : {}),
     ...(opts.launchDefaultMain !== undefined ? { launchDefaultMain: opts.launchDefaultMain } : {}),
@@ -187,6 +188,7 @@ export async function createServer(opts: CreateServerOptions = {}): Promise<Stag
         coreVersion: SERVER_VERSION,
         ...(opts.pluginConfigs !== undefined ? { configs: opts.pluginConfigs } : {}),
         context: {
+          onSessionEnding: (listener) => sessions.onSessionEnding(listener),
           onSessionEnd: (listener) => sessions.onSessionEnd(listener),
         },
       })
@@ -270,7 +272,13 @@ export async function createServer(opts: CreateServerOptions = {}): Promise<Stag
         'pass since: "last" for deltas) or electron_find, and assert with the expect_* family.',
         ...(opts.tools === undefined && toolProfile !== 'full'
           ? [
-              `Active core tool profile: ${toolProfile} (--tool-profile testing|debug|full widens it).`,
+              `Active core tool profile: ${toolProfile} (--tool-profile ${
+                toolProfile === 'minimal'
+                  ? 'essential|testing|debug|full'
+                  : toolProfile === 'essential'
+                    ? 'testing|debug|full'
+                    : 'full'
+              } widens it).`,
             ]
           : []),
         'The electron_eval_* tools appear only when the eval policy permits their target: --allow-eval',

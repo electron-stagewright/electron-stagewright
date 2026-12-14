@@ -90,5 +90,42 @@ describe('default tool surface contract', () => {
       }
       expect(schema.properties?.['state']?.description?.length ?? 0, toolName).toBeGreaterThan(0)
     }
+
+    // Every core tool rejects unknown top-level parameters instead of silently stripping them.
+    for (const entry of manifest) {
+      expect(entry.inputJsonSchema['additionalProperties'], entry.name).toBe(false)
+    }
+    const invalidSnapshot = dispatcher.validate('electron_snapshot', {
+      diff: true,
+      format: 'text',
+    })
+    expect(invalidSnapshot).toMatchObject({
+      ok: false,
+      code: 'BAD_ARGUMENT',
+      details: {
+        issues: [
+          expect.objectContaining({
+            code: 'unrecognized_keys',
+            keys: ['diff'],
+            accepted_parameters: expect.arrayContaining(['since', 'format', 'diffFormat']),
+          }),
+        ],
+      },
+    })
+    const invalidRoot = dispatcher.validate('electron_snapshot', { root: { id: '#app' } })
+    expect(invalidRoot).toMatchObject({
+      ok: false,
+      code: 'BAD_ARGUMENT',
+      details: {
+        issues: [
+          expect.objectContaining({
+            field: 'root',
+            code: 'unrecognized_keys',
+            keys: ['id'],
+            accepted_parameters: ['ref', 'selector'],
+          }),
+        ],
+      },
+    })
   })
 })

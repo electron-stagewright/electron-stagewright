@@ -64,7 +64,11 @@ describe('request cancellation', () => {
       const controller = new AbortController()
       const pending = dispatcher.dispatch(
         `electron_${kind}`,
-        kind === 'launch' ? { main: '/app/main.js' } : { port: 9222, pid: 42 },
+        kind === 'launch'
+          ? { main: '/app/main.js' }
+          : kind === 'attach'
+            ? { port: 9222, pid: 42 }
+            : { pid: 42 },
         { signal: controller.signal },
       )
       await entered.promise

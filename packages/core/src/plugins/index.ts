@@ -7,6 +7,7 @@
 export {
   type StagewrightPlugin,
   type PluginServerContext,
+  type PluginSessionEndingEvent,
   type PluginSessionEndEvent,
   type PluginSessionEndReason,
   type PluginRequirements,

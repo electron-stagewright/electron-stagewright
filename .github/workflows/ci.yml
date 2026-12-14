@@ -26,6 +26,8 @@ jobs:
           check-latest: true
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      # Verify generated MCP resources, plugin manifest, and skills before build can overwrite them.
+      - run: pnpm --filter @electron-stagewright/core check:resources
       # Build every workspace before resolving workspace package exports. The benchmark
       # manifest imports each first-party plugin by package name, so a core-only build
       # leaves their dist/type entrypoints absent in a clean checkout.

@@ -28,6 +28,8 @@ import type {
   FileDialogState,
   InjectOptions,
   LaunchOptions,
+  NavigateRequest,
+  NavigateResult,
   ReloadOptions,
   ScreenshotOptions,
   StopOptions,
@@ -87,6 +89,13 @@ export interface TransportSession {
 
   /** Reload the given window's page. Resolves once the reload is issued, not when it is ready. */
   reload(target: WindowRef, opts?: ReloadOptions): Promise<void>
+
+  /**
+   * Navigate the given window's page (goto/back/forward). Callers pass an absolute, validated URL
+   * for `goto`. Resolves once the browser accepts or rejects the navigation (commit or error), not
+   * after page load.
+   */
+  navigate(target: WindowRef, request: NavigateRequest): Promise<NavigateResult>
 
   /** Resize the given native window and resolve once its size settles. */
   setWindowSize(target: WindowRef, request: WindowSizeRequest): Promise<WindowSizeResult>

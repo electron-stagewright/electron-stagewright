@@ -205,6 +205,11 @@ export const ERROR_CODES = {
     retryable: true,
     hint: 'The CDP method did not respond within its timeout; the target may be busy or hung.',
   },
+  MAIN_THREAD_BUSY: {
+    http: 503,
+    retryable: true,
+    hint: 'The Electron main thread is blocked in synchronous JavaScript (see details.stack); wait for the blocking work to finish and retry, or inspect the stack to find the loop.',
+  },
   INJECT_FAILED: {
     http: 500,
     retryable: true,
@@ -431,8 +436,16 @@ export class StagewrightError extends Error {
   public readonly details?: Record<string, unknown>
   /** Overrides the registry hint for this concrete failure. */
   public readonly hint?: string
+  /** Overrides default recovery actions for this concrete failure. */
+  public readonly nextActions?: readonly string[]
 
-  constructor(code: ErrorCode, message?: string, details?: Record<string, unknown>, hint?: string) {
+  constructor(
+    code: ErrorCode,
+    message?: string,
+    details?: Record<string, unknown>,
+    hint?: string,
+    nextActions?: readonly string[],
+  ) {
     super(message ?? ERROR_CODES[code].hint)
     this.code = code
     if (details !== undefined) {
@@ -440,6 +453,9 @@ export class StagewrightError extends Error {
     }
     if (hint !== undefined) {
       this.hint = hint
+    }
+    if (nextActions !== undefined) {
+      this.nextActions = nextActions
     }
   }
 }

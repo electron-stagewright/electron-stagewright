@@ -1,0 +1,53 @@
+{
+  "name": "electron-stagewright",
+  "version": "0.11.0",
+  "description": "Agentic UX testing for real Electron apps: launch, inspect, interact, assert, and capture evidence through MCP.",
+  "author": {
+    "name": "johnny4young",
+    "email": "johnny.iv.young@gmail.com"
+  },
+  "homepage": "https://electron-stagewright.github.io/electron-stagewright/",
+  "repository": "https://github.com/electron-stagewright/electron-stagewright",
+  "license": "MIT",
+  "keywords": [
+    "electron",
+    "mcp",
+    "playwright",
+    "testing",
+    "automation",
+    "desktop-testing",
+    "stagewright"
+  ],
+  "skills": [
+    "./skills/assert-ui-state",
+    "./skills/capture-diagnostics",
+    "./skills/doctor",
+    "./skills/verify-desktop-change"
+  ],
+  "mcpServers": {
+    "electron-stagewright": {
+      "command": "npx",
+      "args": [
+        "-y",
+        "--prefix",
+        "~/",
+        "--package",
+        "@electron-stagewright/core@0.11.0",
+        "--package",
+        "playwright@1.66.0",
+        "--package",
+        "electron@42.11.10",
+        "--",
+        "electron-stagewright",
+        "--tool-profile",
+        "essential",
+        "--app-root",
+        "."
+      ],
+      "env": {
+        "npm_config_loglevel": "silent",
+        "npm_config_foreground_scripts": "false"
+      }
+    }
+  }
+}

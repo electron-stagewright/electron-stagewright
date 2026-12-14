@@ -31,9 +31,9 @@
         {
           "type": "named",
           "name": "--tool-profile",
-          "description": "Core tool surface: essential (default), testing, debug, or full.",
+          "description": "Core tool surface: minimal, essential (default), testing, debug, or full.",
           "default": "essential",
-          "choices": ["essential", "testing", "debug", "full"],
+          "choices": ["minimal", "essential", "testing", "debug", "full"],
           "isRequired": false
         }
       ]

@@ -91,6 +91,26 @@ export interface ReloadOptions {
   readonly ignoreCache?: boolean
 }
 
+/**
+ * Navigation operation issued through {@link TransportSession.navigate}.
+ * For `goto`, callers pass an absolute, already-validated URL; transports also enforce a
+ * blocked-scheme and remote-`file:` backstop before issuing `Page.navigate`.
+ */
+export type NavigateRequest =
+  | { readonly action: 'goto'; readonly url: string }
+  | { readonly action: 'back' }
+  | { readonly action: 'forward' }
+
+/** Outcome of issuing a window navigation. */
+export type NavigateResult =
+  | { readonly navigated: true }
+  | {
+      /** False when back/forward had no history entry or the browser rejected the navigation. */
+      readonly navigated: false
+      /** Browser-reported failure (e.g. `net::ERR_ABORTED` from `Page.navigate` when the app cancels navigation), if any. */
+      readonly errorText?: string
+    }
+
 /** A width and height in device-independent pixels. */
 export interface WindowSize {
   readonly width: number

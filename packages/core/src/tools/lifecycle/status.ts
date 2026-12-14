@@ -56,10 +56,11 @@ async function compactSession(
 }
 
 const DESCRIPTION = [
-  'Return compact server orientation: version, started_at, uptime_ms, last_error (server-level failure',
-  'breadcrumb), active_sessions, and per-session transport/readiness/surface/last_error/dialog policy.',
+  'Return compact server orientation: version, started_at, uptime_ms, tool_profile, eval_policy,',
+  'registered_tools_count, last_error (server-level failure breadcrumb), active_sessions, and',
+  'per-session transport/readiness/surface/last_error/dialog policy.',
   'Never returns arguments, paths, logs, stack traces, dialog entries, or prompt text.',
-  'Returns: { ok, server: { version, started_at, uptime_ms, last_error? }, active_sessions, sessions }.',
+  'Returns: { ok, server: { version, started_at, uptime_ms, tool_profile?, eval_policy?, registered_tools_count?, last_error? }, active_sessions, sessions }.',
   'Errors: none.',
 ].join(' ')
 
@@ -76,6 +77,7 @@ export const statusTool: AnyToolDefinition = defineTool({
     )
     const uptimeMs = ctx.status.uptimeMs()
     const lastServerError = ctx.status.lastServerError?.()
+    const config = ctx.status.config?.()
     // Plugin API 1.3 status-reader mocks expose only uptime. Preserve source/runtime
     // compatibility while the server-owned reader supplies the exact start timestamp.
     const startedAt = ctx.status.startedAt?.() ?? Math.max(0, ctx.now() - uptimeMs)
@@ -85,6 +87,13 @@ export const statusTool: AnyToolDefinition = defineTool({
           version: VERSION,
           started_at: startedAt,
           uptime_ms: uptimeMs,
+          ...(config?.toolProfile !== undefined ? { tool_profile: config.toolProfile } : {}),
+          ...(config !== undefined
+            ? {
+                eval_policy: config.evalPolicy,
+                registered_tools_count: config.registeredToolsCount,
+              }
+            : {}),
           ...(lastServerError !== undefined ? { last_error: lastServerError } : {}),
         },
         active_sessions: sessions.length,

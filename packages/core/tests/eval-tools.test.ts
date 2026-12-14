@@ -289,6 +289,30 @@ describe('eval-tool safety + error classification', () => {
     expect(res.code).toBe('EVAL_TIMEOUT')
   })
 
+  it('preserves MAIN_THREAD_BUSY code and summarized stack details from the transport', async () => {
+    const stack = [{ functionName: 'spinLoop', url: 'file:///app/main.js', lineNumber: 42 }]
+    const { dispatcher } = setup({
+      evaluate: async () => {
+        throw new StagewrightError(
+          'MAIN_THREAD_BUSY',
+          'Main thread is blocked in spinLoop (file:///app/main.js:42).',
+          { transport: 'injector', stack },
+        )
+      },
+    })
+    const res = (await dispatcher.dispatch('electron_eval_main', {
+      code: 'return 1',
+    })) as ErrorResponse
+    expect(res).toMatchObject({
+      ok: false,
+      code: 'MAIN_THREAD_BUSY',
+      retryable: true,
+      http: 503,
+      details: { transport: 'injector', stack },
+    })
+    expect(res.hint).toContain('details.stack')
+  })
+
   it('maps any other throw to EVAL_RUNTIME_ERROR', async () => {
     const { dispatcher } = setup({
       evaluate: async () => {
