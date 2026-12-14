@@ -80,7 +80,7 @@
     "playwright": "^1.63.0"
   },
   "peerDependencies": {
-    "electron": ">=12.2.0",
+    "electron": ">=32.0.0",
     "playwright": ">=1.49.0"
   },
   "peerDependenciesMeta": {

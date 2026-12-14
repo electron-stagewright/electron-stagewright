@@ -259,7 +259,7 @@ importers:
   packages/demo:
     dependencies:
       electron:
-        specifier: '>=12.2.0'
+        specifier: '>=32.0.0'
         version: 42.11.10
 
   packages/host-supervisor:
