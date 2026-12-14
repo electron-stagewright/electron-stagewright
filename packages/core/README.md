@@ -16,7 +16,7 @@ before pointing the server at your own app.
 
 ## Quick start (one-command `init`)
 
-Requires Node.js 26.13.1 or newer, and on Linux a display (`DISPLAY`, `WAYLAND_DISPLAY`, or
+Requires Node.js 26.15.0 or newer, and on Linux a display (`DISPLAY`, `WAYLAND_DISPLAY`, or
 `xvfb-run -a`). From your Electron project root, install locally and run `init` to auto-detect your
 app entry, fetch Electron quietly on stderr (keeping MCP stdout clean), run `doctor`, and write your
 client config (`claude-code`, `cursor`, `codex`, `vscode`, or `claude-desktop`):

@@ -6,7 +6,7 @@
 
 ## Install (one-command `init`)
 
-Requires Node.js 26.13.1 or newer. From the Electron project root, install locally (recommended) or
+Requires Node.js 26.15.0 or newer. From the Electron project root, install locally (recommended) or
 use the pinned `npx` fallback, then run `init` non-interactively (`--write --json`) to detect the
 app entry, fetch Electron on stderr (keeping MCP stdout clean), run `doctor`, and write the host
 config (`claude-code`, `cursor`, `codex`, `vscode`, or `claude-desktop`):

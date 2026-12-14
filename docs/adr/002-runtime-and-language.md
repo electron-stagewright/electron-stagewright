@@ -1,6 +1,6 @@
 # ADR-002: Runtime and Language Choice
 
-- **Status**: Accepted
+- **Status**: Accepted (test runner, linter, formatter and TypeScript version superseded by [ADR-034](./034-vite-plus-toolchain-and-typescript-7.md))
 - **Date**: 2026-05-26
 - **Deciders**: johnny4young
 
@@ -183,6 +183,17 @@ follows the current LTS line:
 - **Test matrix: Node 26 on Linux, macOS and Windows.** No later release line exists yet; the next
   one joins the matrix as the forward-compatibility line once it ships.
 - **`doctor`** fails below Node 26.
+
+## Status Update (2026-12-14) — Vite+ toolchain and Node 26.15.0 floor
+
+[ADR-034](./034-vite-plus-toolchain-and-typescript-7.md) supersedes this record's test runner,
+linter, formatter and TypeScript-version decisions: Vitest 5, Oxlint and Oxfmt now come from Vite+,
+and the compiler is TypeScript 7. The runtime, module system, package manager and CI matrix above
+are unchanged. The sections above keep their original wording as history.
+
+- **`engines.node` raised `>=26.13.1` → `>=26.15.0`** in the root and every package, the newest
+  security release of the Node 26 line. `doctor` and the drift tests follow it; `.nvmrc` stays
+  `26`.
 
 ## Related decisions
 

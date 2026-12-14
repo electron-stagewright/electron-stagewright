@@ -44,7 +44,7 @@ Microsoft's official Playwright MCP team [explicitly declined](https://github.co
 
 ## Quick start
 
-Requires **Node.js 26.13.1 or newer** (`node -v`); on Linux the server also needs a display (`DISPLAY`,
+Requires **Node.js 26.15.0 or newer** (`node -v`); on Linux the server also needs a display (`DISPLAY`,
 `WAYLAND_DISPLAY`, or `xvfb-run -a`).
 
 ### Recommended: one-command setup (`init`)
