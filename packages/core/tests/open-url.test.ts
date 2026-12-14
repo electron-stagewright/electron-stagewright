@@ -85,6 +85,8 @@ describe('validateDeepLinkUrl', () => {
     ['devtools scheme', 'devtools://devtools/bundled/inspector.html'],
     ['blob scheme', 'blob:https://example.com/123'],
     ['view-source scheme', 'view-source:https://example.com'],
+    ['Windows drive path', 'C:\\Users\\x\\a.js'],
+    ['single-letter scheme', 'c:/Users/x/a.js'],
   ])('rejects %s', (_label, input) => {
     expect(validateDeepLinkUrl(input).ok).toBe(false)
   })
@@ -417,7 +419,10 @@ describe('electron_open_url tool', () => {
     const dispatcher = new Dispatcher({ sessions, allowEval: { main: true, renderer: false } })
     dispatcher.register(makeOpenUrlTool())
 
-    const res = await dispatcher.dispatch('electron_open_url', { url: 'myapp://open/42' })
+    const res = await dispatcher.dispatch('electron_open_url', {
+      url: 'myapp://open/42?code=secret#access_token=tok',
+    })
+    expect(JSON.stringify(res)).not.toMatch(/secret|tok\b/)
     expect(res).toMatchObject({
       ok: true,
       session_id: 's1',
@@ -461,7 +466,9 @@ describe('electron_open_url tool', () => {
     expect(launched.ok).toBe(true)
 
     const prevRunAsNode = process.env['ELECTRON_RUN_AS_NODE']
+    const prevNodeOptions = process.env['NODE_OPTIONS']
     process.env['ELECTRON_RUN_AS_NODE'] = '1'
+    process.env['NODE_OPTIONS'] = '--require /tmp/evil.js'
     try {
       const shellMetaUrl = 'myapp://cb?q=$(whoami);rm%20-rf'
       const res = await dispatcher.dispatch('electron_open_url', {
@@ -472,7 +479,7 @@ describe('electron_open_url tool', () => {
       expect(res).toMatchObject({
         ok: true,
         session_id: launched.session_id,
-        url: shellMetaUrl,
+        url: 'myapp://cb',
         scheme: 'myapp',
         mode: 'second-instance',
         pid: 4242,
@@ -492,9 +499,13 @@ describe('electron_open_url tool', () => {
       })
       expect(calls[0]?.opts.env?.['APP_PROFILE']).toBe('isolated')
       expect(calls[0]?.opts.env?.['ELECTRON_RUN_AS_NODE']).toBeUndefined()
+      // Same as Playwright's primary launch: a host NODE_OPTIONS must not preload code.
+      expect(calls[0]?.opts.env?.['NODE_OPTIONS']).toBeUndefined()
     } finally {
       if (prevRunAsNode === undefined) delete process.env['ELECTRON_RUN_AS_NODE']
       else process.env['ELECTRON_RUN_AS_NODE'] = prevRunAsNode
+      if (prevNodeOptions === undefined) delete process.env['NODE_OPTIONS']
+      else process.env['NODE_OPTIONS'] = prevNodeOptions
     }
   })
 

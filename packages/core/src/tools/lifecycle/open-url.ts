@@ -106,7 +106,8 @@ export function validateDeepLinkUrl(rawUrl: string): DeepLinkValidation {
   const scheme = parsed.protocol.endsWith(':')
     ? parsed.protocol.slice(0, -1).toLowerCase()
     : parsed.protocol.toLowerCase()
-  if (!SCHEME_PATTERN.test(scheme)) {
+  // A one-letter scheme is a Windows drive path (`C:\...`), not a deep link.
+  if (!SCHEME_PATTERN.test(scheme) || scheme.length < 2) {
     return { ok: false, reason: `Invalid URL scheme: "${scheme}".`, scheme }
   }
   if (DISALLOWED_SCHEMES.has(scheme)) {
@@ -418,8 +419,10 @@ function buildSecondInstanceEnv(
   for (const [key, value] of Object.entries(process.env)) {
     if (value !== undefined) env[key] = value
   }
-  // Never inherit ELECTRON_RUN_AS_NODE from an Electron-based MCP host (VS Code, Cursor, Claude).
+  // Match Playwright's primary launch: an Electron-based MCP host's ELECTRON_RUN_AS_NODE or a
+  // host NODE_OPTIONS preload must not reach the app.
   delete env['ELECTRON_RUN_AS_NODE']
+  delete env['NODE_OPTIONS']
   if (launchEnv !== undefined) {
     for (const [key, value] of Object.entries(launchEnv)) {
       if (!isDeniedEnvKey(key)) env[key] = value
@@ -532,7 +535,7 @@ export function makeOpenUrlTool(deps: OpenUrlToolDeps = {}): AnyToolDefinition {
         return makeSuccess(
           {
             session_id: managed.id,
-            url: validated.url,
+            url: sanitizeUrlForDetails(validated.url),
             scheme: validated.scheme,
             mode: 'event',
             event: rawResult.event ?? defaultEvent,
@@ -646,7 +649,7 @@ export function makeOpenUrlTool(deps: OpenUrlToolDeps = {}): AnyToolDefinition {
       return makeSuccess(
         {
           session_id: managed.id,
-          url: validated.url,
+          url: sanitizeUrlForDetails(validated.url),
           scheme: validated.scheme,
           mode: 'second-instance',
           pid: child.pid ?? null,
