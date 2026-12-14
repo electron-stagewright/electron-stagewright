@@ -934,8 +934,8 @@ export class Dispatcher {
     const hint = err instanceof StagewrightError ? err.hint : undefined
     const nextActions = navigated
       ? ['electron_snapshot()']
-      : err instanceof StagewrightError
-        ? err.nextActions
+      : err instanceof StagewrightError && err.nextActions !== undefined
+        ? [...err.nextActions]
         : undefined
     const base = {
       message,

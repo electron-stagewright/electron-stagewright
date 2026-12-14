@@ -220,7 +220,7 @@ interface ConsoleApiCalledParams {
   readonly args?: readonly { readonly value?: unknown; readonly description?: string }[]
 }
 
-// Prefer Node 20.16+ (Electron 32+) getBuiltinModule so packaged ESM main processes resolve `electron`.
+// Prefer process.getBuiltinModule (matching Playwright 1.66+, Node 22.3+ / 20.16+ / Electron 32+), falling back to require('electron') on older runtimes.
 const RESOLVE_ELECTRON_MODULE_EXPR = `(() => {
   if (typeof process !== 'undefined' && typeof process.getBuiltinModule === 'function') {
     const mod = process.getBuiltinModule('module');

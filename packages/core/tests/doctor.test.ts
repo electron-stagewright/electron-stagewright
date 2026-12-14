@@ -551,4 +551,84 @@ describe('runDoctorChecks', () => {
       expect(report.checks.find((check) => check.id === 'project_runtime')?.status).toBe('pass')
     },
   )
+
+  it('skips the server Electron compat warning when a project Electron runtime resolves', async () => {
+    const serverWithOldElectron = async () => ({
+      core: '0.11.0',
+      node: 'v26.13.1',
+      playwright: '1.66.0',
+      electron: '31.7.7',
+      electronRuntime: {
+        electron: '31.7.7',
+        node: '20.15.1',
+        v8: '12.6.228.30-electron.0',
+        nodeModuleVersion: '125',
+      },
+    })
+
+    const compatibleProject = await runDoctorChecks(
+      { appRoot: '/app', allowEvalMain: false, allowEvalRenderer: false },
+      {
+        ...READY_DEPS,
+        serverRuntime: serverWithOldElectron,
+        resolveProjectElectron: async () => ({
+          ok: true as const,
+          electron: {
+            executablePath: '/app/node_modules/electron/dist/electron',
+            packageJsonPath: '/app/node_modules/electron/package.json',
+            version: '32.0.0',
+          },
+        }),
+        readDeclaredElectronVersion: async () => '32.0.0',
+        probeElectronRuntime: async () => ({
+          electron: '32.0.0',
+          node: '20.16.0',
+          v8: '12.8.0-electron.0',
+          nodeModuleVersion: '128',
+        }),
+        inventoryNativeAddons: async () => ({ paths: [], truncated: false }),
+      },
+    )
+    expect(compatibleProject.ok).toBe(true)
+    expect(compatibleProject.checks.find((check) => check.id === 'electron')?.status).toBe('pass')
+    expect(compatibleProject.checks.find((check) => check.id === 'project_runtime')?.status).toBe(
+      'pass',
+    )
+
+    const incompatibleProject = await runDoctorChecks(
+      { appRoot: '/app', allowEvalMain: false, allowEvalRenderer: false },
+      {
+        ...READY_DEPS,
+        serverRuntime: serverWithOldElectron,
+        resolveProjectElectron: async () => ({
+          ok: true as const,
+          electron: {
+            executablePath: '/app/node_modules/electron/dist/electron',
+            packageJsonPath: '/app/node_modules/electron/package.json',
+            version: '31.7.7',
+          },
+        }),
+        readDeclaredElectronVersion: async () => '31.7.7',
+        probeElectronRuntime: async () => ({
+          electron: '31.7.7',
+          node: '20.15.1',
+          v8: '12.6.228.30-electron.0',
+          nodeModuleVersion: '125',
+        }),
+        inventoryNativeAddons: async () => ({ paths: [], truncated: false }),
+      },
+    )
+    expect(incompatibleProject.ok).toBe(true)
+    expect(incompatibleProject.checks.find((check) => check.id === 'electron')?.status).toBe('pass')
+    expect(
+      incompatibleProject.checks.find((check) => check.id === 'project_runtime'),
+    ).toMatchObject({
+      status: 'warn',
+      details: {
+        reason: 'playwright_requires_electron_32',
+        playwright_version: '1.66.0',
+        electron_version: '31.7.7',
+      },
+    })
+  })
 })

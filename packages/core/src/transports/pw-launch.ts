@@ -100,13 +100,17 @@ export async function loadPlaywrightElectron(
     )
   }
   const inspect = deps.inspectElectron ?? (() => inspectDefaultElectron())
-  const readPlaywright = deps.readPlaywrightVersion ?? readResolvedPlaywrightVersion
+  // Only read core's resolved Playwright version when Playwright itself was not injected.
+  const readPlaywright =
+    deps.readPlaywrightVersion ??
+    (deps.importPlaywright === undefined ? readResolvedPlaywrightVersion : async () => undefined)
   const inspectExecutableVersion =
     deps.inspectExecutableElectronVersion ?? inspectExecutableElectronVersion
   return {
     async launch(opts) {
       let targetElectronVersion: string | undefined
-      if (opts.executablePath === undefined) {
+      const executablePath = opts.executablePath?.trim()
+      if (executablePath === undefined || executablePath === '') {
         const runtime = await inspect()
         if (!runtime.ok) {
           throw electronRuntimeMissing(
@@ -117,7 +121,7 @@ export async function loadPlaywrightElectron(
         }
         targetElectronVersion = runtime.version
       } else {
-        targetElectronVersion = await inspectExecutableVersion(opts.executablePath)
+        targetElectronVersion = await inspectExecutableVersion(executablePath)
       }
       if (targetElectronVersion !== undefined) {
         const playwrightVersion = await readPlaywright()

@@ -57,9 +57,12 @@ Playwright 1.66.0, Playwright's Electron launcher resolves the main-process `ele
 `process.getBuiltinModule('module').createRequire(process.execPath)('electron')`, which requires the
 Node runtime shipped in Electron 32 or newer. Applications still on Electron `< 32` can only use the
 Playwright launch transport by pinning Playwright to `< 1.66.0` (for example `playwright@1.65.x`).
-Both `electron_launch` and `electron-stagewright doctor --json` check for this mismatch before
-launching. Run `electron-stagewright doctor --json` against your installation and keep Electron and
-Playwright aligned with your target app.
+Because optional peer dependencies are still range-checked when `electron` is installed, those
+projects also need a peer override (`npm install --legacy-peer-deps` or
+`pnpm.peerDependencyRules.allowedVersions`). Both `electron_launch` and
+`electron-stagewright doctor --json` check for this mismatch before launching. Run
+`electron-stagewright doctor --json` against your installation and keep Electron and Playwright
+aligned with your target app.
 
 ## Transport matrix
 

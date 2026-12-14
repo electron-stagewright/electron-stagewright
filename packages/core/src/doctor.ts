@@ -585,10 +585,10 @@ export async function runDoctorChecks(
   const serverRuntime = await (deps.serverRuntime ?? serverRuntimeDetails)()
   const projectRuntime = await inspectProjectRuntime(opts.appRoot, serverRuntime, deps)
   const rawElectronCheck = await packageCheck('electron', resolve, projectCopyOf)
-  const electronCheck = checkServerElectronCompatibility(
-    projectRuntime.resolved === true ? optionalServerElectron(rawElectronCheck) : rawElectronCheck,
-    serverRuntime,
-  )
+  const electronCheck =
+    projectRuntime.resolved === true
+      ? optionalServerElectron(rawElectronCheck)
+      : checkServerElectronCompatibility(rawElectronCheck, serverRuntime)
   const checks = [
     nodeCheck(deps.nodeVersion ?? process.version),
     await packageCheck('playwright', resolve, projectCopyOf),

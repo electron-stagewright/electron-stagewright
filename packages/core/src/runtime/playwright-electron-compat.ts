@@ -3,13 +3,14 @@
  *
  * Playwright 1.66.0 obtains the main-process `electron` module through
  * `process.getBuiltinModule('module').createRequire(process.execPath)('electron')`,
- * an API introduced in Node 20.16 (Electron 32+). This module provides one shared
- * predicate and metadata lookup for both `pw-launch` preflight and `doctor`.
+ * an API added in Node 22.3.0 and backported to 20.16.0 (available in Electron 32+).
+ * This module provides one shared predicate and metadata lookup for both `pw-launch`
+ * preflight and `doctor`.
  *
  * @module
  */
 
-import { readFile, realpath } from 'node:fs/promises'
+import { access, readFile, realpath } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { basename, dirname, join } from 'node:path'
 
@@ -18,11 +19,12 @@ import { satisfies } from '../plugins/semver.js'
 export const PLAYWRIGHT_ELECTRON_32_FLOOR = '1.66.0'
 export const ELECTRON_MIN_FOR_PLAYWRIGHT_166 = '32.0.0'
 export const PLAYWRIGHT_REQUIRES_ELECTRON_32_REASON = 'playwright_requires_electron_32'
+export const PLAYWRIGHT_ELECTRON_COMPAT_HINT = `Upgrade Electron to >= ${ELECTRON_MIN_FOR_PLAYWRIGHT_166}, or pin Playwright to < ${PLAYWRIGHT_ELECTRON_32_FLOOR} (for example playwright@1.65.x).`
 
-export const PLAYWRIGHT_ELECTRON_COMPAT_NEXT_ACTIONS: readonly string[] = [
-  'Upgrade Electron to >= 32.0.0, or pin Playwright to < 1.66.0 (for example playwright@1.65.x).',
+export const PLAYWRIGHT_ELECTRON_COMPAT_NEXT_ACTIONS: readonly string[] = Object.freeze([
+  PLAYWRIGHT_ELECTRON_COMPAT_HINT,
   'electron_doctor()',
-]
+])
 
 export interface PlaywrightElectronIncompatibility {
   readonly reason: typeof PLAYWRIGHT_REQUIRES_ELECTRON_32_REASON
@@ -35,6 +37,7 @@ export interface PlaywrightElectronIncompatibility {
 export interface ExecutableElectronVersionDeps {
   readonly realpath?: (path: string) => Promise<string>
   readonly readFile?: (path: string, encoding: BufferEncoding) => Promise<string>
+  readonly access?: (path: string) => Promise<void>
 }
 
 const EXACT_VERSION_PATTERN = /^v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)$/
@@ -61,8 +64,8 @@ export function checkPlaywrightElectronCompatibility(
         reason: PLAYWRIGHT_REQUIRES_ELECTRON_32_REASON,
         playwrightVersion: pw,
         electronVersion: el,
-        message: `Playwright ${pw} requires Electron >= ${ELECTRON_MIN_FOR_PLAYWRIGHT_166}, but the target runtime is Electron ${el}. Playwright ${PLAYWRIGHT_ELECTRON_32_FLOOR}+ uses process.getBuiltinModule('module'), which is unavailable in Electron < 32.`,
-        hint: 'Upgrade Electron to >= 32.0.0, or pin Playwright to < 1.66.0 (for example playwright@1.65.x).',
+        message: `Playwright ${pw} requires Electron >= ${ELECTRON_MIN_FOR_PLAYWRIGHT_166}, but the target runtime is Electron ${el}. Playwright ${PLAYWRIGHT_ELECTRON_32_FLOOR}+ uses process.getBuiltinModule('module'), which is unavailable in Electron < ${ELECTRON_MIN_FOR_PLAYWRIGHT_166}.`,
+        hint: PLAYWRIGHT_ELECTRON_COMPAT_HINT,
       }
     }
   } catch {
@@ -112,6 +115,48 @@ async function readVersionFile(
   }
 }
 
+async function isUnpackagedElectronRuntimeDir(
+  dir: string,
+  appBundleDir: string | undefined,
+  exists: (path: string) => Promise<boolean>,
+): Promise<boolean> {
+  // Packaged apps may ship their own app `version` file alongside LICENSES.chromium.html.
+  const packagedMarkers = [
+    join(dir, 'resources', 'app.asar'),
+    join(dir, 'resources', 'app'),
+    ...(appBundleDir !== undefined
+      ? [
+          join(appBundleDir, 'Contents', 'Resources', 'app.asar'),
+          join(appBundleDir, 'Contents', 'Resources', 'app'),
+        ]
+      : []),
+  ]
+  for (const marker of packagedMarkers) {
+    if (await exists(marker)) return false
+  }
+  const runtimeMarkers = [
+    join(dir, 'LICENSES.chromium.html'),
+    join(dir, 'resources', 'default_app.asar'),
+    ...(appBundleDir !== undefined
+      ? [join(appBundleDir, 'Contents', 'Resources', 'default_app.asar')]
+      : []),
+  ]
+  for (const marker of runtimeMarkers) {
+    if (await exists(marker)) return true
+  }
+  return false
+}
+
+async function readVerifiedElectronVersionFile(
+  dir: string,
+  appBundleDir: string | undefined,
+  read: (path: string, encoding: BufferEncoding) => Promise<string>,
+  exists: (path: string) => Promise<boolean>,
+): Promise<string | undefined> {
+  if (!(await isUnpackagedElectronRuntimeDir(dir, appBundleDir, exists))) return undefined
+  return readVersionFile(join(dir, 'version'), read)
+}
+
 /**
  * Best-effort read-only Electron version lookup from an executable path's enclosing package
  * metadata (never executes the binary). Returns `undefined` when the path is not inside an
@@ -121,21 +166,46 @@ export async function inspectExecutableElectronVersion(
   executablePath: string,
   deps: ExecutableElectronVersionDeps = {},
 ): Promise<string | undefined> {
+  if (executablePath.trim() === '') return undefined
   const resolveRealpath = deps.realpath ?? realpath
   const read = deps.readFile ?? readFile
+  const checkAccess = deps.access ?? access
+  const exists = (target: string): Promise<boolean> =>
+    checkAccess(target).then(
+      () => true,
+      () => false,
+    )
   const canonical = await resolveRealpath(executablePath).catch(() => executablePath)
   let current = dirname(canonical)
+  let appBundleDir: string | undefined
   for (let step = 0; step < MAX_DIST_ASCENT_STEPS; step += 1) {
-    if (basename(current) === 'dist') {
-      const fromPkg = await readElectronPackageVersion(join(dirname(current), 'package.json'), read)
+    const name = basename(current)
+    const parent = dirname(current)
+    if (name.endsWith('.app') && appBundleDir === undefined) {
+      appBundleDir = current
+    }
+    if (name === 'dist') {
+      const fromPkg = await readElectronPackageVersion(join(parent, 'package.json'), read)
       if (fromPkg !== undefined) return fromPkg
-      const fromDistVersion = await readVersionFile(join(current, 'version'), read)
+      const fromDistVersion = await readVerifiedElectronVersionFile(
+        current,
+        appBundleDir,
+        read,
+        exists,
+      )
       if (fromDistVersion !== undefined) return fromDistVersion
+    } else if (name === 'Electron.app' && parent !== current && basename(parent) !== 'dist') {
+      const fromParentVersion = await readVerifiedElectronVersionFile(parent, current, read, exists)
+      if (fromParentVersion !== undefined) return fromParentVersion
     } else if (step === 0) {
-      const fromSiblingVersion = await readVersionFile(join(current, 'version'), read)
+      const fromSiblingVersion = await readVerifiedElectronVersionFile(
+        current,
+        appBundleDir,
+        read,
+        exists,
+      )
       if (fromSiblingVersion !== undefined) return fromSiblingVersion
     }
-    const parent = dirname(current)
     if (parent === current) break
     current = parent
   }
