@@ -26,6 +26,7 @@ import { TransportRegistry } from '../src/server/transport-registry.js'
 import { attachTool } from '../src/tools/lifecycle/attach.js'
 import { CDPTransport } from '../src/transports/cdp.js'
 import { killProcessTree } from '../src/transports/process-tree.js'
+import { type TransportSession } from '../src/transports/types.js'
 import { keyboardTypeTool, keyTool, typeTool } from '../src/tools/interaction/index.js'
 import { EVAL_TOOLS } from '../src/tools/eval/index.js'
 import { detachTool, infoTool, launchTool, stopTool } from '../src/tools/lifecycle/index.js'
@@ -73,6 +74,20 @@ async function spawnWithCdp(): Promise<{ readonly cdpUrl: string; readonly proc:
     })
   })
   return { cdpUrl, proc }
+}
+
+/** Electron advertises DevTools before the window navigates, so an attach can land on about:blank. */
+async function waitForFixturePage(session: Pick<TransportSession, 'evaluate'>): Promise<void> {
+  await expect
+    .poll(
+      () =>
+        session.evaluate<boolean>(
+          'renderer',
+          'return document.readyState === "complete" && document.querySelector("#name") !== null;',
+        ),
+      { timeout: 10_000 },
+    )
+    .toBe(true)
 }
 
 describe('CDP attach smoke (real Electron)', () => {
@@ -126,6 +141,7 @@ describe('CDP attach smoke (real Electron)', () => {
         expect(stopped).not.toHaveBeenCalled()
         const recovered = await new CDPTransport().attach({ cdpUrl })
         try {
+          await waitForFixturePage(recovered)
           await expect(recovered.evaluate('renderer', 'return document.title')).resolves.toBeTypeOf(
             'string',
           )
@@ -168,6 +184,7 @@ describe('CDP attach smoke (real Electron)', () => {
         const recovered = await new CDPTransport().attach({ cdpUrl })
         try {
           expect((await recovered.windowsList()).length).toBeGreaterThan(0)
+          await waitForFixturePage(recovered)
           await expect(recovered.evaluate('renderer', 'return document.title')).resolves.toBeTypeOf(
             'string',
           )
@@ -347,17 +364,18 @@ describe('CDP attach smoke (real Electron)', () => {
 
       // Renderer evaluation over the pooled page connection (awaitPromise path).
       const session = sessions.get(attached.session_id)?.session
-      expect(session).toBeDefined()
+      if (session === undefined) throw new Error('attach returned no session')
+      await waitForFixturePage(session)
       await expect(
-        session?.evaluate('renderer', 'return 40 + arg.delta;', { delta: 2 }),
+        session.evaluate('renderer', 'return 40 + arg.delta;', { delta: 2 }),
       ).resolves.toBe(42)
 
       // Console capture: log in the renderer, then read the aggregated buffer.
-      await session?.evaluate('renderer', 'console.log("cdp-smoke-marker"); return true;')
+      await session.evaluate('renderer', 'console.log("cdp-smoke-marker"); return true;')
       // The consoleAPICalled event is asynchronous; give it a short settle.
       await new Promise((resolve) => setTimeout(resolve, 500))
-      const logs = await session?.consoleLogs()
-      expect(logs?.entries.some((e) => e.text.includes('cdp-smoke-marker'))).toBe(true)
+      const logs = await session.consoleLogs()
+      expect(logs.entries.some((e) => e.text.includes('cdp-smoke-marker'))).toBe(true)
 
       // Stop must actually end the process (Browser.close), not just drop the socket.
       const stopped = await dispatcher.dispatch('electron_stop', {
@@ -406,6 +424,7 @@ describe('CDP attach smoke (real Electron)', () => {
         const sessionId = attached.session_id
         const session = sessions.get(sessionId)?.session
         if (session === undefined) throw new Error('attach returned no session')
+        await waitForFixturePage(session)
         const field = () =>
           session.evaluate(
             'renderer',
@@ -456,6 +475,7 @@ describe('CDP attach smoke (real Electron)', () => {
       }
       const session = sessions.get(attached.session_id)?.session
       if (session === undefined) throw new Error('attach returned no session')
+      await waitForFixturePage(session)
 
       // Arm capture (with bodies), stub an unresolvable URL so the renderer fetch only succeeds via the
       // Fetch domain — a captured 200 proves the stub fired AND that a stubbed request is still captured
@@ -522,6 +542,9 @@ describe('CDP attach smoke (real Electron)', () => {
         })) as SuccessResponse & { session_id: string }
         expect(attached.ok).toBe(true)
         const sessionId = attached.session_id
+        const session = sessions.get(sessionId)?.session
+        if (session === undefined) throw new Error('attach returned no session')
+        await waitForFixturePage(session)
 
         await expect(
           dispatcher.dispatch('electron_eval_main', { sessionId, code: 'return 1' }),
@@ -570,6 +593,7 @@ describe('CDP attach smoke (real Electron)', () => {
         const [initialWindow] = await session.windowsList()
         expect(initialWindow).toBeDefined()
         const initialId = initialWindow?.id
+        await waitForFixturePage(session)
 
         await session.setDialogPolicy({ action: 'accept' })
         await session.startNetworkCapture({ urls: ['/api/'] })
