@@ -38,6 +38,10 @@ const NAV_POLL_MS = 25
 const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]', '::1'])
 const HAS_SCHEME = /^[a-zA-Z][a-zA-Z0-9+.-]*:/
 const PROTOCOL_RELATIVE = /^[/\\]{2}/
+/** Percent-encoded `/`, `\`, or NUL in a `file:` pathname: never compared, always refused. */
+const ENCODED_SEPARATOR_OR_NUL = /%(?:2f|5c|00)/i
+/** A Windows drive root such as `/C:/`, which is never accepted as a `file:` navigation scope. */
+const WINDOWS_DRIVE_ROOT = /^\/[a-zA-Z]:\/$/
 
 /** Outcome of resolving and validating a `goto` destination against the current window URL. */
 export type ResolvedNavigationTarget =
@@ -57,12 +61,64 @@ function originLabel(parsed: URL): string {
   return parsed.origin !== 'null' ? parsed.origin : `${parsed.protocol}//${parsed.host}`
 }
 
+/**
+ * Decoded pathname of a local `file:` URL, or `undefined` when it cannot be compared safely
+ * (remote host, encoded separator or NUL, malformed escape, or a leftover dot segment).
+ */
+function localFilePath(parsed: URL): string | undefined {
+  if (parsed.protocol !== 'file:' || isRemoteFileUrl(parsed)) return undefined
+  if (ENCODED_SEPARATOR_OR_NUL.test(parsed.pathname)) return undefined
+  let decoded: string
+  try {
+    decoded = decodeURIComponent(parsed.pathname)
+  } catch {
+    return undefined
+  }
+  if (decoded.split('/').some((segment) => segment === '.' || segment === '..')) return undefined
+  return decoded
+}
+
+/**
+ * The directory (with a trailing `/`) that holds the current `file:` document: the only place
+ * `electron_navigate` may load other `file:` documents from. `undefined` when the document sits
+ * at a filesystem or drive root, or its path cannot be compared safely, so file navigation fails
+ * closed instead of opening the whole disk.
+ */
+function fileNavigationScope(currentUrl: string): string | undefined {
+  const current = parseUrl(currentUrl)
+  if (current === undefined) return undefined
+  const path = localFilePath(current)
+  if (path === undefined) return undefined
+  const dir = path.slice(0, path.lastIndexOf('/') + 1)
+  if (dir === '/' || WINDOWS_DRIVE_ROOT.test(dir)) return undefined
+  return dir
+}
+
+/** Whether a `file:` target stays inside the directory tree of the current `file:` document. */
+function isWithinFileScope(current: URL, target: URL): boolean {
+  const scope = fileNavigationScope(current.href)
+  const targetPath = localFilePath(target)
+  return scope !== undefined && targetPath !== undefined && targetPath.startsWith(scope)
+}
+
+function fileScopeMessage(current: URL, subject: string): string {
+  const scope = fileNavigationScope(current.href)
+  return scope === undefined
+    ? `${subject} is a local file outside any permitted directory; file: navigation is only allowed below the directory of the current document.`
+    : `${subject} resolves outside the current document's directory (file://${scope}); file: navigation is confined to that directory.`
+}
+
 function isAllowedOriginTransition(current: URL, target: URL): boolean {
   if (current.protocol === 'http:' || current.protocol === 'https:') {
     return target.protocol === current.protocol && target.origin === current.origin
   }
   if (current.protocol === 'file:') {
-    return target.protocol === 'file:' && target.host === current.host && !isRemoteFileUrl(target)
+    return (
+      target.protocol === 'file:' &&
+      target.host === current.host &&
+      !isRemoteFileUrl(target) &&
+      isWithinFileScope(current, target)
+    )
   }
   return target.protocol === current.protocol && target.host === current.host
 }
@@ -148,7 +204,10 @@ export function resolveNavigationTarget(
     if (!isAllowedOriginTransition(current, resolved)) {
       return {
         ok: false,
-        message: `Path "${trimmedPath}" resolves outside the current origin (${originLabel(current)}).`,
+        message:
+          current.protocol === 'file:' && resolved.protocol === 'file:'
+            ? fileScopeMessage(current, `Path "${trimmedPath}"`)
+            : `Path "${trimmedPath}" resolves outside the current origin (${originLabel(current)}).`,
       }
     }
     return { ok: true, url: resolved.href }
@@ -169,12 +228,22 @@ export function resolveNavigationTarget(
     if (!isAllowedOriginTransition(current, target)) {
       return {
         ok: false,
-        message: `Cross-origin navigation from ${originLabel(current)} to "${target.href}" is blocked by default.`,
+        message:
+          current.protocol === 'file:' && target.protocol === 'file:'
+            ? fileScopeMessage(current, `URL "${target.href}"`)
+            : `Cross-origin navigation from ${originLabel(current)} to "${target.href}" is blocked by default.`,
       }
     }
     return { ok: true, url: target.href }
   }
-  // From about:blank or a Chromium error page, permit loopback HTTP(S), local file:, and custom app schemes.
+  // From about:blank or a Chromium error page, permit loopback HTTP(S) and custom app schemes.
+  // Local file: is refused: with no current file: document there is no directory to confine it to.
+  if (target.protocol === 'file:') {
+    return {
+      ok: false,
+      message: `Navigation from ${current.protocol === 'chrome-error:' ? 'an error page' : 'about:blank'} to local file "${target.href}" is blocked; file: navigation is only allowed below the directory of a current file: document.`,
+    }
+  }
   if (target.protocol === 'about:' && target.href !== 'about:blank') {
     return {
       ok: false,
