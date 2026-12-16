@@ -557,10 +557,10 @@ function renderBrandMark(className = 'brand-mark'): string {
 }
 
 const INSTALL_CMD =
-  'pnpm add -D -E @electron-stagewright/core@0.11.0 playwright@1.66.0 electron@45.7.0'
+  'pnpm add -D -E @electron-stagewright/core@0.12.0 playwright@1.66.0 electron@45.7.0'
 
 const QUICKSTART_LINES = [
-  'pnpm add -D -E @electron-stagewright/core@0.11.0 \\',
+  'pnpm add -D -E @electron-stagewright/core@0.12.0 \\',
   '  playwright@1.66.0 electron@45.7.0',
   '',
   'pnpm exec electron-stagewright init \\',
@@ -652,8 +652,8 @@ function renderHomePage(): string {
 
   const policySnippet = [
     'npx -y --prefix ~/ \\',
-    '  --package @electron-stagewright/core@0.11.0 \\',
-    '  --package @electron-stagewright/plugin-trace@0.6.0 \\',
+    '  --package @electron-stagewright/core@0.12.0 \\',
+    '  --package @electron-stagewright/plugin-trace@0.6.1 \\',
     '  --package playwright@1.66.0 \\',
     '  --package electron@45.7.0 \\',
     '  electron-stagewright --plugin trace \\',
@@ -664,7 +664,7 @@ function renderHomePage(): string {
   ]
 
   return `<section class="home-hero" aria-labelledby="hero-title">
-<div class="hero-kicker"><span>Agentic UX testing for Electron</span><span class="status-dot" aria-hidden="true"></span><span>v0.11.0</span></div>
+<div class="hero-kicker"><span>Agentic UX testing for Electron</span><span class="status-dot" aria-hidden="true"></span><span>v0.12.0</span></div>
 <div class="hero-grid">
 <div class="hero-copy">
 <h1 id="hero-title">Cue the app.<span>Prove the experience.</span></h1>

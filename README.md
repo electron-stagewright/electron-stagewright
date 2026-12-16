@@ -55,14 +55,14 @@ runs `doctor`, and writes the config for `claude-code`, `cursor`, `codex`, `vsco
 `claude-desktop`:
 
 ```bash
-pnpm add --save-dev --save-exact @electron-stagewright/core@0.11.0 playwright@1.66.0
+pnpm add --save-dev --save-exact @electron-stagewright/core@0.12.0 playwright@1.66.0
 pnpm exec electron-stagewright init --client claude-code --app-root "$PWD" --write
 ```
 
 > **Zero-install `npx` fallback** (no `package.json` edits; keep `--prefix ~/` and the exact `--package` list identical across commands):
 >
 > ```bash
-> npx -y --prefix ~/ --package @electron-stagewright/core@0.11.0 \
+> npx -y --prefix ~/ --package @electron-stagewright/core@0.12.0 \
 >   --package playwright@1.66.0 --package electron@45.7.0 \
 >   electron-stagewright init --client claude-code --app-root "$PWD" --write
 > ```
@@ -91,12 +91,12 @@ tool manifest. Load it in Claude Code with `claude --plugin-dir /abs/path/to/ele
 If you prefer explicit steps instead of `init`:
 
 ```bash
-npx -y --prefix ~/ --package @electron-stagewright/core@0.11.0 \
+npx -y --prefix ~/ --package @electron-stagewright/core@0.12.0 \
   --package playwright@1.66.0 --package electron@45.7.0 install-electron
-npx -y --prefix ~/ --package @electron-stagewright/core@0.11.0 \
+npx -y --prefix ~/ --package @electron-stagewright/core@0.12.0 \
   --package playwright@1.66.0 --package electron@45.7.0 electron-stagewright doctor --json
 claude mcp add electron-stagewright -- \
-  npx -y --prefix ~/ --package @electron-stagewright/core@0.11.0 \
+  npx -y --prefix ~/ --package @electron-stagewright/core@0.12.0 \
   --package playwright@1.66.0 --package electron@45.7.0 \
   electron-stagewright --tool-profile essential --app-root "$PWD"
 ```
@@ -121,7 +121,7 @@ which writes the same `mcpServers` shape to `.mcp.json`. See the
 [Claude Code MCP scopes](https://code.claude.com/docs/en/mcp) for the host-specific behavior.
 
 To verify a host before pointing it at your app, add the pinned
-`@electron-stagewright/demo@0.1.1` package and use the [demo guide](docs/guides/demo.md). The demo
+`@electron-stagewright/demo@0.2.0` package and use the [demo guide](docs/guides/demo.md). The demo
 is opt-in, so a normal core installation neither loads nor depends on it.
 
 For local development, build the checkout and point your MCP host at the built CLI:
@@ -146,7 +146,7 @@ Shared project `.mcp.json` shape:
         "--prefix",
         "~/",
         "--package",
-        "@electron-stagewright/core@0.11.0",
+        "@electron-stagewright/core@0.12.0",
         "--package",
         "playwright@1.66.0",
         "--package",

@@ -58,7 +58,7 @@ Load the repository directly as a plugin in Claude Code:
 
 ```sh
 # Prime Electron once outside MCP stdio so first launch does not print download progress to stdout:
-npx -y --prefix ~/ --package @electron-stagewright/core@0.11.0 \
+npx -y --prefix ~/ --package @electron-stagewright/core@0.12.0 \
   --package playwright@1.66.0 --package electron@45.7.0 install-electron
 
 # Run Claude Code with the plugin manifest and all four bundled skills:
@@ -88,7 +88,7 @@ and gives `--app-root` a stable security boundary.
 
   ```sh
   cd /absolute/path/to/your-electron-app
-  pnpm add --save-dev --save-exact @electron-stagewright/core@0.11.0 playwright@1.66.0
+  pnpm add --save-dev --save-exact @electron-stagewright/core@0.12.0 playwright@1.66.0
   # Only when the project does not already pin a compatible Electron:
   pnpm add --save-dev --save-exact electron@45.7.0
   # Electron fetches its binary on first use; download it now, outside any MCP session:
@@ -132,7 +132,7 @@ and gives `--app-root` a stable security boundary.
       "--prefix",
       "~/",
       "--package",
-      "@electron-stagewright/core@0.11.0",
+      "@electron-stagewright/core@0.12.0",
       "--package",
       "playwright@1.66.0",
       "--package",
@@ -160,7 +160,7 @@ and gives `--app-root` a stable security boundary.
       "--prefix",
       "~/",
       "--package",
-      "@electron-stagewright/core@0.11.0",
+      "@electron-stagewright/core@0.12.0",
       "--package",
       "playwright@1.66.0",
       "--package",
@@ -178,9 +178,9 @@ and gives `--app-root` a stable security boundary.
   terminal:
 
   ```sh
-  npx -y --prefix ~/ --package @electron-stagewright/core@0.11.0 \
+  npx -y --prefix ~/ --package @electron-stagewright/core@0.12.0 \
     --package playwright@1.66.0 --package electron@45.7.0 install-electron
-  npx -y --prefix ~/ --package @electron-stagewright/core@0.11.0 \
+  npx -y --prefix ~/ --package @electron-stagewright/core@0.12.0 \
     --package playwright@1.66.0 --package electron@45.7.0 \
     electron-stagewright doctor --json \
     --app-root /absolute/path/to/your-electron-app
@@ -205,7 +205,7 @@ and gives `--app-root` a stable security boundary.
   reproduce and upgrade together.
 
   ```sh
-  pnpm add --global --save-exact @electron-stagewright/core@0.11.0 \
+  pnpm add --global --save-exact @electron-stagewright/core@0.12.0 \
     playwright@1.66.0 electron@45.7.0
   install-electron
   ```
@@ -252,7 +252,7 @@ picked above:
 
 ```sh
 claude mcp add electron-stagewright -- \
-  npx -y --prefix ~/ --package @electron-stagewright/core@0.11.0 \
+  npx -y --prefix ~/ --package @electron-stagewright/core@0.12.0 \
   --package playwright@1.66.0 --package electron@45.7.0 \
   electron-stagewright --tool-profile essential
 ```
@@ -268,7 +268,7 @@ Run the terminal bootstrap above first, then register the server with `codex mcp
 
 ```sh
 codex mcp add electron-stagewright -- \
-  npx -y --prefix ~/ --package @electron-stagewright/core@0.11.0 \
+  npx -y --prefix ~/ --package @electron-stagewright/core@0.12.0 \
   --package playwright@1.66.0 --package electron@45.7.0 \
   electron-stagewright --tool-profile essential
 ```
@@ -284,7 +284,7 @@ args = [
   "--prefix",
   "~/",
   "--package",
-  "@electron-stagewright/core@0.11.0",
+  "@electron-stagewright/core@0.12.0",
   "--package",
   "playwright@1.66.0",
   "--package",
@@ -366,7 +366,7 @@ VS Code reads `.vscode/mcp.json` in the workspace. Its top-level key is `servers
         "--prefix",
         "~/",
         "--package",
-        "@electron-stagewright/core@0.11.0",
+        "@electron-stagewright/core@0.12.0",
         "--package",
         "playwright@1.66.0",
         "--package",
@@ -401,7 +401,7 @@ one array:
         "--prefix",
         "~/",
         "--package",
-        "@electron-stagewright/core@0.11.0",
+        "@electron-stagewright/core@0.12.0",
         "--package",
         "playwright@1.66.0",
         "--package",
@@ -430,7 +430,7 @@ Node.js:
 ```json
 {
   "command": "/Users/you/.local/share/fnm/aliases/default/bin/npx",
-  "args": ["-y", "--prefix", "~/", "--package", "@electron-stagewright/core@0.11.0", "..."],
+  "args": ["-y", "--prefix", "~/", "--package", "@electron-stagewright/core@0.12.0", "..."],
   "env": { "PATH": "/Users/you/.local/share/fnm/aliases/default/bin:/usr/bin:/bin" }
 }
 ```
@@ -465,7 +465,7 @@ Append flags to `args` (after the package/CLI). The common ones:
   native-addon-compatible runtime; `runtime: "server"` opts out. The root is server configuration,
   never an agent argument; an explicit `executablePath` still takes precedence.
 - `--demo` supplies an installed demo Electron entry when an agent calls `electron_launch {}`. Add
-  `@electron-stagewright/demo@0.1.1` beside core, Playwright, and Electron in an `npx` setup, or
+  `@electron-stagewright/demo@0.2.0` beside core, Playwright, and Electron in an `npx` setup, or
   install it globally with them. It cannot be combined with `--app-root`. See
   [Try the demo](./demo.md) for the exact host configuration.
 - `electron-stagewright doctor --json` runs a standalone preflight for Node, Playwright, Electron,
@@ -499,7 +499,7 @@ With `npx`, server flags follow the `electron-stagewright` bin name:
     "--prefix",
     "~/",
     "--package",
-    "@electron-stagewright/core@0.11.0",
+    "@electron-stagewright/core@0.12.0",
     "--package",
     "playwright@1.66.0",
     "--package",
