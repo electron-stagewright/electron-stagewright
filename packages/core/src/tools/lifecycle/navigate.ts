@@ -38,10 +38,10 @@ const NAV_POLL_MS = 25
 const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]', '::1'])
 const HAS_SCHEME = /^[a-zA-Z][a-zA-Z0-9+.-]*:/
 const PROTOCOL_RELATIVE = /^[/\\]{2}/
-/** Percent-encoded `/`, `\`, or NUL in a `file:` pathname: never compared, always refused. */
+/** Percent-encoded `/`, `\`, or NUL in a `file:` pathname: never granted or matched as a scope. */
 const ENCODED_SEPARATOR_OR_NUL = /%(?:2f|5c|00)/i
-/** A Windows drive root such as `/C:/`, which is never accepted as a `file:` navigation scope. */
-const WINDOWS_DRIVE_ROOT = /^\/[a-zA-Z]:\/$/
+/** A filesystem or Windows drive root (`/`, `/C:/`), never accepted as a `file:` navigation scope. */
+const FILE_ROOT = /^\/+(?:[a-zA-Z]:\/+)?$/
 
 /** Outcome of resolving and validating a `goto` destination against the current window URL. */
 export type ResolvedNavigationTarget =
@@ -90,12 +90,14 @@ function fileNavigationScope(currentUrl: string): string | undefined {
   const path = localFilePath(current)
   if (path === undefined) return undefined
   const dir = path.slice(0, path.lastIndexOf('/') + 1)
-  if (dir === '/' || WINDOWS_DRIVE_ROOT.test(dir)) return undefined
+  if (FILE_ROOT.test(dir)) return undefined
   return dir
 }
 
-/** Whether a `file:` target stays inside the directory tree of the current `file:` document. */
+/** Whether a `file:` target is the current document or stays inside its directory tree. */
 function isWithinFileScope(current: URL, target: URL): boolean {
+  // Query and hash changes reach no other file, so they work even when no scope can be computed.
+  if (target.pathname === current.pathname) return true
   const scope = fileNavigationScope(current.href)
   const targetPath = localFilePath(target)
   return scope !== undefined && targetPath !== undefined && targetPath.startsWith(scope)
@@ -239,9 +241,10 @@ export function resolveNavigationTarget(
   // From about:blank or a Chromium error page, permit loopback HTTP(S) and custom app schemes.
   // Local file: is refused: with no current file: document there is no directory to confine it to.
   if (target.protocol === 'file:') {
+    const onErrorPage = current.protocol === 'chrome-error:'
     return {
       ok: false,
-      message: `Navigation from ${current.protocol === 'chrome-error:' ? 'an error page' : 'about:blank'} to local file "${target.href}" is blocked; file: navigation is only allowed below the directory of a current file: document.`,
+      message: `Navigation from ${onErrorPage ? 'an error page' : 'about:blank'} to local file "${target.href}" is blocked; file: navigation is only allowed below the directory of a current file: document.${onErrorPage ? ' Use action "back" to return to the previous document, if there is one.' : ''}`,
     }
   }
   if (target.protocol === 'about:' && target.href !== 'about:blank') {
