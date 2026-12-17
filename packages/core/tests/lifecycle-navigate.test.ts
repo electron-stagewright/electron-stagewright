@@ -337,6 +337,33 @@ describe('resolveNavigationTarget', () => {
     ).toMatchObject({ ok: false })
   })
 
+  it('keeps query and hash navigation on the current file: document when it grants no scope', () => {
+    for (const current of [
+      'file:///index.html',
+      'file:///C:/index.html',
+      'file:///opt/app%2Fv2/index.html',
+      'file:///opt/100%%20app/index.html',
+    ]) {
+      for (const suffix of ['#/settings', '?tab=1']) {
+        const expected = { ok: true, url: `${current}${suffix}` }
+        expect(resolveNavigationTarget(current, { path: suffix })).toEqual(expected)
+        expect(resolveNavigationTarget(current, { url: `${current}${suffix}` })).toEqual(expected)
+      }
+      expect(resolveNavigationTarget(current, { path: 'other.html' }), current).toMatchObject({
+        ok: false,
+      })
+    }
+  })
+
+  it('grants no file: scope to a root spelled with repeated slashes', () => {
+    for (const [current, url] of [
+      ['file:////index.html', 'file:////etc/passwd'],
+      ['file:///C://index.html', 'file:///C://Windows/win.ini'],
+    ] as const) {
+      expect(resolveNavigationTarget(current, { url }), current).toMatchObject({ ok: false })
+    }
+  })
+
   it('refuses local file: targets from about:blank and Chromium error pages', () => {
     for (const current of ['about:blank', 'chrome-error://chromewebdata/']) {
       for (const url of [
@@ -350,6 +377,9 @@ describe('resolveNavigationTarget', () => {
         })
       }
     }
+    expect(
+      resolveNavigationTarget('chrome-error://chromewebdata/', { url: 'file:///app/index.html' }),
+    ).toMatchObject({ message: expect.stringContaining('action "back"') })
   })
 
   it('enforces transport-level URL safety in assertSafeNavigationUrl', () => {
