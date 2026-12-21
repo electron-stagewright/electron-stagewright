@@ -27,18 +27,106 @@ const READY_DEPS = {
 
 describe('runDoctorChecks', () => {
   it.each([
-    ['v26.14.0', 'fail'],
     ['v26.15.0', 'pass'],
     ['v26.16.0', 'pass'],
     ['v27.0.0-alpha.0', 'pass'],
+    ['v22.24.0', 'warn'],
+    ['v24.24.0', 'warn'],
+    ['v24.24.0+build.1', 'warn'],
+    ['v22.0.0', 'fail'],
+    ['v22.18.0', 'fail'],
+    ['v22.23.0', 'fail'],
+    ['v22.24.0-alpha.0', 'fail'],
     ['v24.19.0', 'fail'],
-  ])('checks Node %s against the full engines floor', async (nodeVersion, status) => {
-    const report = await runDoctorChecks(
-      { allowEvalMain: false, allowEvalRenderer: false },
-      { ...READY_DEPS, nodeVersion },
-    )
+    ['v24.23.0', 'fail'],
+    ['v24.24.0-rc.1', 'fail'],
+    ['v26.14.0', 'fail'],
+    ['v26.15.0-rc.1', 'fail'],
+    ['v25.9.0', 'fail'],
+    ['v23.11.1', 'fail'],
+    ['v20.20.2', 'fail'],
+    ['invalid', 'fail'],
+  ])(
+    'classifies Node %s against Active and Maintenance LTS floors',
+    async (nodeVersion, status) => {
+      const report = await runDoctorChecks(
+        { allowEvalMain: false, allowEvalRenderer: false },
+        { ...READY_DEPS, nodeVersion },
+      )
 
-    expect(report.checks.find((check) => check.id === 'node')?.status).toBe(status)
+      expect(report.checks.find((check) => check.id === 'node')?.status).toBe(status)
+    },
+  )
+
+  it('reports structured warn/fail diagnostics and ok status across Maintenance LTS and EOL lines', async () => {
+    const warn24 = await runDoctorChecks(
+      { allowEvalMain: false, allowEvalRenderer: false },
+      { ...READY_DEPS, nodeVersion: 'v24.24.0' },
+    )
+    expect(warn24.ok).toBe(true)
+    expect(warn24.checks.find((check) => check.id === 'node')).toEqual({
+      id: 'node',
+      status: 'warn',
+      message:
+        'Node v24.24.0 is on a patched Maintenance LTS line below the supported >=26.15.0 Active LTS floor.',
+      hint: 'Upgrade to Node 26.15.0 or newer (Active LTS) for full CI-tested support; patched Node 22/24 may still run, though npm may report EBADENGINE.',
+      details: {
+        reason: 'maintenance_lts',
+        line: 24,
+        maintenance_floor: '24.24.0',
+        required_floor: '26.15.0',
+      },
+    })
+
+    const warn22 = await runDoctorChecks(
+      { allowEvalMain: false, allowEvalRenderer: false },
+      { ...READY_DEPS, nodeVersion: 'v22.24.0' },
+    )
+    expect(warn22.ok).toBe(true)
+    expect(warn22.checks.find((check) => check.id === 'node')).toEqual({
+      id: 'node',
+      status: 'warn',
+      message:
+        'Node v22.24.0 is on a patched Maintenance LTS line below the supported >=26.15.0 Active LTS floor.',
+      hint: 'Upgrade to Node 26.15.0 or newer (Active LTS) for full CI-tested support; patched Node 22/24 may still run, though npm may report EBADENGINE.',
+      details: {
+        reason: 'maintenance_lts',
+        line: 22,
+        maintenance_floor: '22.24.0',
+        required_floor: '26.15.0',
+      },
+    })
+
+    const unpatched24 = await runDoctorChecks(
+      { allowEvalMain: false, allowEvalRenderer: false },
+      { ...READY_DEPS, nodeVersion: 'v24.23.0' },
+    )
+    expect(unpatched24.ok).toBe(false)
+    expect(unpatched24.checks.find((check) => check.id === 'node')).toEqual({
+      id: 'node',
+      status: 'fail',
+      message:
+        'Node v24.23.0 is an unpatched Maintenance LTS release below the >=24.24.0 security floor (Active LTS floor: >=26.15.0).',
+      hint: 'Upgrade to Node 26.15.0 or newer (Active LTS), or at least Node 24.24.0 on this Maintenance LTS line, then rerun doctor.',
+      details: {
+        reason: 'unpatched_maintenance_lts',
+        line: 24,
+        maintenance_floor: '24.24.0',
+        required_floor: '26.15.0',
+      },
+    })
+
+    const eol20 = await runDoctorChecks(
+      { allowEvalMain: false, allowEvalRenderer: false },
+      { ...READY_DEPS, nodeVersion: 'v20.20.2' },
+    )
+    expect(eol20.ok).toBe(false)
+    expect(eol20.checks.find((check) => check.id === 'node')).toEqual({
+      id: 'node',
+      status: 'fail',
+      message: 'Node v20.20.2 is below the required >=26.15.0 version.',
+      hint: 'Install Node 26.15.0 or newer, then rerun doctor.',
+    })
   })
 
   it('reports a stable, passing preflight with skip statuses for unconfigured paths', async () => {
@@ -121,7 +209,7 @@ describe('runDoctorChecks', () => {
         allowEvalRenderer: false,
       },
       {
-        nodeVersion: 'v22.14.0',
+        nodeVersion: 'v20.20.2',
         platform: 'linux',
         env: {},
         resolvePackage: async (name) => {

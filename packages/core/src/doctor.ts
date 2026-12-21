@@ -124,6 +124,11 @@ export interface DoctorDeps {
 
 // Mirrors engines.node; the manifest drift test keeps them equal.
 export const NODE_FLOOR = '26.15.0'
+// Patched Maintenance LTS floors; bump together with NODE_FLOOR on each coordinated Node security release.
+export const NODE_MAINTENANCE_LTS_FLOORS: Readonly<Record<number, string>> = {
+  22: '22.24.0',
+  24: '24.24.0',
+}
 // Playwright 1.64.1 fixed missing Electron windows that have not navigated yet at connect time.
 export const PLAYWRIGHT_MIN_RECOMMENDED = '1.64.1'
 // Playwright 1.66.0 strips ELECTRON_RUN_AS_NODE before spawning the Electron child process.
@@ -251,18 +256,45 @@ export function isVersionAtLeast(actual: string, floor: string): boolean | undef
 }
 
 function nodeCheck(nodeVersion: string): DoctorCheck {
-  const actual = nodeVersion
-    .replace(/^v/, '')
-    .split('.')
-    .map((part) => Number.parseInt(part, 10))
-  const floor = NODE_FLOOR.split('.').map(Number)
-  const index = floor.findIndex((part, i) => actual[i] !== part)
-  const satisfied = index === -1 || (actual[index] ?? Number.NaN) > (floor[index] ?? 0)
-  if (satisfied) {
+  if (isVersionAtLeast(nodeVersion, NODE_FLOOR) === true) {
     return {
       id: 'node',
       status: 'pass',
       message: `Node ${nodeVersion} satisfies the >=${NODE_FLOOR} floor.`,
+    }
+  }
+  const parsed = parseSemver(nodeVersion)
+  if (parsed !== undefined) {
+    const line = parsed.core[0]
+    const maintenanceFloor = Object.hasOwn(NODE_MAINTENANCE_LTS_FLOORS, line)
+      ? NODE_MAINTENANCE_LTS_FLOORS[line]
+      : undefined
+    if (maintenanceFloor !== undefined) {
+      const details = {
+        reason:
+          isVersionAtLeast(nodeVersion, maintenanceFloor) === true
+            ? 'maintenance_lts'
+            : 'unpatched_maintenance_lts',
+        line,
+        maintenance_floor: maintenanceFloor,
+        required_floor: NODE_FLOOR,
+      }
+      if (details.reason === 'maintenance_lts') {
+        return {
+          id: 'node',
+          status: 'warn',
+          message: `Node ${nodeVersion} is on a patched Maintenance LTS line below the supported >=${NODE_FLOOR} Active LTS floor.`,
+          hint: `Upgrade to Node ${NODE_FLOOR} or newer (Active LTS) for full CI-tested support; patched Node ${Object.keys(NODE_MAINTENANCE_LTS_FLOORS).join('/')} may still run, though npm may report EBADENGINE.`,
+          details,
+        }
+      }
+      return {
+        id: 'node',
+        status: 'fail',
+        message: `Node ${nodeVersion} is an unpatched Maintenance LTS release below the >=${maintenanceFloor} security floor (Active LTS floor: >=${NODE_FLOOR}).`,
+        hint: `Upgrade to Node ${NODE_FLOOR} or newer (Active LTS), or at least Node ${maintenanceFloor} on this Maintenance LTS line, then rerun doctor.`,
+        details,
+      }
     }
   }
   return {
