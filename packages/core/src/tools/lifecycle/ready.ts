@@ -26,11 +26,8 @@ const RENDERER_READY_RETRY_INTERVAL_MS = 50
 export const MAX_READY_TIMEOUT_MS = 60_000
 
 /**
- * Renderer-evaluable, self-bounded poll: resolve once the document has finished its
- * initial parse AND its body contains meaningful rendered content (not just an empty app
- * root container) AND two frames have painted (best-effort within the budget), or
- * `{ ready: false }` once the `arg.timeoutMs` budget elapses. Runs inside the transport's `(async () => { … })()` wrapper, so `await` / `return` work and
- * Date.now/setTimeout are the renderer's.
+ * Renderer-side poll: resolves once the DOM has meaningful content and two frames have painted
+ * (best-effort within the budget), or `{ ready: false }` when `arg.timeoutMs` elapses.
  */
 const RENDERER_READY_BODY = `
 const deadline = Date.now() + (typeof arg.timeoutMs === 'number' ? arg.timeoutMs : 0);
