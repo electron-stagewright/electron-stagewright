@@ -8,6 +8,7 @@ import process from 'node:process'
 
 import {
   defineTool,
+  makeError,
   makePluginError,
   makeSuccess,
   readPackageVersion,
@@ -35,14 +36,19 @@ import {
 import {
   assertImageBounds,
   captureProfileHash,
+  compareComparators,
   comparePngs,
+  currentVisualComparator,
   decodePng,
   incompatibleMetadata,
+  MAX_PIXELS,
   sha256,
   type VisualMetadata,
+  type VisualMetadataV2,
   type VisualEnvironment,
   VisualImageError,
   VisualImageLimitError,
+  VisualUnsupportedSchemaError,
 } from './image.js'
 import {
   artifactStem,
@@ -105,6 +111,15 @@ const captureOptions = {
     .describe('Bounded layout settle delay after two animation frames. Default 100 ms.'),
 } as const
 
+const ignoreRegionSchema = z
+  .object({
+    x: z.number().int().min(0).max(MAX_PIXELS),
+    y: z.number().int().min(0).max(MAX_PIXELS),
+    width: z.number().int().positive().max(MAX_PIXELS),
+    height: z.number().int().positive().max(MAX_PIXELS),
+  })
+  .strict()
+
 const captureSchema = z.object({ ...captureOptions, ...sessionIdField })
 const expectSchema = z.object({
   ...captureOptions,
@@ -127,6 +142,13 @@ const expectSchema = z.object({
     .max(1)
     .default(0)
     .describe('Maximum differing-pixel ratio allowed before mismatch. Default 0.'),
+  ignoreRegions: z
+    .array(ignoreRegionSchema)
+    .max(50)
+    .default([])
+    .describe(
+      'Physical PNG-pixel rectangles (CSS px x devicePixelRatio) excluded via pixelmatch ignoreMask without modifying the DOM (max 50).',
+    ),
   ...sessionIdField,
 })
 const updateSchema = z.object({
@@ -174,7 +196,7 @@ interface CapturedVisual {
   readonly sessionId: string
   readonly surfaceId: string
   readonly screenshot: Buffer
-  readonly metadata: VisualMetadata
+  readonly metadata: VisualMetadataV2
   readonly masksTruncated: boolean
 }
 
@@ -328,7 +350,7 @@ export function createVisualPlugin(): StagewrightPlugin {
         screenshot,
         masksTruncated: preparation.masksTruncated,
         metadata: {
-          schemaVersion: 1,
+          schemaVersion: 2,
           name: args.name,
           capturedAt: new Date(ctx.now()).toISOString(),
           image: { sha256: sha256(screenshot), width: png.width, height: png.height },
@@ -343,6 +365,7 @@ export function createVisualPlugin(): StagewrightPlugin {
               masks: args.masks,
             }),
           },
+          comparator: currentVisualComparator(),
         },
       }
     } catch (cause) {
@@ -471,7 +494,7 @@ export function createVisualPlugin(): StagewrightPlugin {
     name: 'expect',
     title: 'Compare the selected BrowserWindow with an existing visual baseline',
     description:
-      'Compare a stable selected-BrowserWindow PNG against an existing configured-root baseline. A missing baseline is an error; this tool never writes or updates one. Metadata must match before comparison. A mismatch atomically writes unique actual and diff artifacts. Errors: visual.BASELINE_NOT_FOUND, visual.BASELINE_INVALID, visual.ENV_MISMATCH, visual.MISMATCH, visual.UNSUPPORTED, visual.SURFACE_UNSUPPORTED, visual.INVALID_SELECTOR, visual.UNSTABLE, visual.CAPTURE_FAILED, visual.IMAGE_TOO_LARGE, visual.PATH_INVALID, visual.WRITE_FAILED.',
+      'Compare a stable selected-BrowserWindow PNG against an existing configured-root baseline, optionally excluding physical-pixel ignoreRegions without modifying the DOM. A missing baseline is an error; this tool never writes or updates one. Metadata must match before comparison, while comparator changes emit a non-blocking warning. A mismatch atomically writes unique actual and diff artifacts. Errors: visual.BASELINE_NOT_FOUND, visual.BASELINE_INVALID, visual.ENV_MISMATCH, visual.MISMATCH, visual.UNSUPPORTED, visual.SURFACE_UNSUPPORTED, visual.INVALID_SELECTOR, visual.UNSTABLE, visual.CAPTURE_FAILED, visual.IMAGE_TOO_LARGE, visual.PATH_INVALID, visual.WRITE_FAILED.',
     inputSchema: expectSchema,
     operationType: 'query',
     handler: async (args, ctx) =>
@@ -516,9 +539,23 @@ export function createVisualPlugin(): StagewrightPlugin {
               const actual = decodePng(captured.screenshot)
               assertImageBounds(actual, captured.screenshot.byteLength)
               phase('Comparing visual baseline')
-              const comparison = comparePngs(expected, actual, args.threshold)
+              const comparatorCheck = compareComparators(baseline)
+              const comparison = comparePngs(expected, actual, args.threshold, {
+                ignoreRegions: args.ignoreRegions,
+              })
               const totalPixels = expected.width * expected.height
+              if (comparison.ignoredPixels === totalPixels) {
+                return makeError('BAD_ARGUMENT', {
+                  ...meta,
+                  message:
+                    'ignoreRegions cover every pixel of the visual baseline, so nothing was compared.',
+                  details: { image: { width: expected.width, height: expected.height } },
+                  next_actions: ['Narrow ignoreRegions to the dynamic areas only.'],
+                })
+              }
               const diffRatio = comparison.diffPixels / totalPixels
+              const ignoredRatio = comparison.ignoredPixels / totalPixels
+              const image = { width: expected.width, height: expected.height }
               const matches =
                 comparison.diffPixels <= args.maxDiffPixels && diffRatio <= args.maxDiffRatio
               if (matches) {
@@ -528,8 +565,15 @@ export function createVisualPlugin(): StagewrightPlugin {
                     surface_id: captured.surfaceId,
                     name: args.name,
                     matched: true,
+                    image,
                     diff_pixels: comparison.diffPixels,
                     diff_ratio: diffRatio,
+                    ignored_pixels: comparison.ignoredPixels,
+                    ignored_ratio: ignoredRatio,
+                    comparator_changed: comparatorCheck.changed,
+                    ...(comparatorCheck.changed
+                      ? { comparator_warning: comparatorCheck.warning }
+                      : {}),
                     masks_truncated: captured.masksTruncated,
                   },
                   { ...meta, session_id: captured.sessionId },
@@ -552,15 +596,23 @@ export function createVisualPlugin(): StagewrightPlugin {
                 message: `Visual baseline ${JSON.stringify(args.name)} exceeded its allowed pixel difference.`,
                 details: {
                   name: args.name,
+                  image,
                   diff_pixels: comparison.diffPixels,
                   diff_ratio: diffRatio,
+                  ignored_pixels: comparison.ignoredPixels,
+                  ignored_ratio: ignoredRatio,
                   max_diff_pixels: args.maxDiffPixels,
                   max_diff_ratio: args.maxDiffRatio,
+                  comparator_changed: comparatorCheck.changed,
+                  ...(comparatorCheck.changed
+                    ? { comparator_warning: comparatorCheck.warning }
+                    : {}),
                   actual_path: actualPath,
                   diff_path: diffPath,
                   masks_truncated: captured.masksTruncated,
                 },
                 next_actions: [
+                  ...(comparatorCheck.changed ? [comparatorCheck.warning] : []),
                   'Inspect the actual_path and diff_path artifacts, then use visual_update_baseline only after intentional review.',
                 ],
               })
@@ -622,7 +674,7 @@ export function createVisualPlugin(): StagewrightPlugin {
       BASELINE_INVALID: {
         http: 409,
         retryable: false,
-        hint: 'Restore a matching baseline PNG and metadata sidecar from version control.',
+        hint: 'Restore a matching baseline PNG and metadata sidecar from version control, or upgrade @electron-stagewright/plugin-visual if the sidecar uses a newer schemaVersion.',
       },
       ENV_MISMATCH: {
         http: 409,
@@ -667,40 +719,81 @@ export const visualPlugin: StagewrightPlugin = {
 
 export default visualPlugin
 
+const baseMetadataFields = {
+  name: nameSchema,
+  capturedAt: z.string().datetime(),
+  image: z
+    .object({
+      sha256: z.string().regex(/^[a-f0-9]{64}$/),
+      width: z.number().int().positive(),
+      height: z.number().int().positive(),
+    })
+    .strict(),
+  environment: z
+    .object({
+      platform: z.string().min(1),
+      arch: z.string().min(1),
+      electronVersion: z.string().min(1),
+      userAgent: z.string().min(1).max(1024),
+      viewport: z
+        .object({
+          width: z.number().int().positive(),
+          height: z.number().int().positive(),
+        })
+        .strict(),
+      devicePixelRatio: z.number().positive(),
+      colorScheme: z.enum(['dark', 'light', 'no-preference']),
+      locale: z.string().min(1).max(256),
+      fontFingerprint: z.string().min(1).max(512).optional(),
+    })
+    .strict(),
+  captureProfile: z
+    .object({
+      fullPage: z.boolean(),
+      hash: z.string().regex(/^[a-f0-9]{64}$/),
+    })
+    .strict(),
+} as const
+
+const metadataSchema = z.discriminatedUnion('schemaVersion', [
+  z
+    .object({
+      schemaVersion: z.literal(1),
+      ...baseMetadataFields,
+    })
+    .strict(),
+  z
+    .object({
+      schemaVersion: z.literal(2),
+      ...baseMetadataFields,
+      comparator: z
+        .object({
+          name: z.string().trim().min(1).max(64),
+          version: z.string().trim().min(1).max(64),
+          metric: z.string().trim().min(1).max(64),
+        })
+        .strict(),
+    })
+    .strict(),
+])
+
 function parseMetadata(input: Buffer): VisualMetadata {
   try {
     const parsed: unknown = JSON.parse(input.toString('utf8'))
-    const result = z
-      .object({
-        schemaVersion: z.literal(1),
-        name: nameSchema,
-        capturedAt: z.string().datetime(),
-        image: z.object({
-          sha256: z.string().regex(/^[a-f0-9]{64}$/),
-          width: z.number().int().positive(),
-          height: z.number().int().positive(),
-        }),
-        environment: z.object({
-          platform: z.string().min(1),
-          arch: z.string().min(1),
-          electronVersion: z.string().min(1),
-          userAgent: z.string().min(1).max(1024),
-          viewport: z.object({
-            width: z.number().int().positive(),
-            height: z.number().int().positive(),
-          }),
-          devicePixelRatio: z.number().positive(),
-          colorScheme: z.enum(['dark', 'light', 'no-preference']),
-          locale: z.string().min(1).max(256),
-          fontFingerprint: z.string().min(1).max(512).optional(),
-        }),
-        captureProfile: z.object({
-          fullPage: z.boolean(),
-          hash: z.string().regex(/^[a-f0-9]{64}$/),
-        }),
-      })
-      .strict()
-      .safeParse(parsed)
+    if (
+      typeof parsed === 'object' &&
+      parsed !== null &&
+      !Array.isArray(parsed) &&
+      'schemaVersion' in parsed
+    ) {
+      const version = (parsed as { readonly schemaVersion?: unknown }).schemaVersion
+      if (typeof version === 'number' && Number.isInteger(version) && version > 2) {
+        throw new VisualUnsupportedSchemaError(
+          `The visual baseline metadata sidecar uses schemaVersion ${version}, written by a newer plugin version; upgrade @electron-stagewright/plugin-visual.`,
+        )
+      }
+    }
+    const result = metadataSchema.safeParse(parsed)
     if (!result.success)
       throw new VisualImageError('The visual baseline metadata sidecar has an invalid schema.')
     const { fontFingerprint, ...environment } = result.data.environment
@@ -729,6 +822,15 @@ function filesystemError(
   }
   if (cause instanceof VisualImageLimitError) {
     return makePluginError('visual.IMAGE_TOO_LARGE', { ...meta, message: cause.message })
+  }
+  if (cause instanceof VisualUnsupportedSchemaError) {
+    return makePluginError('visual.BASELINE_INVALID', {
+      ...meta,
+      message: cause.message,
+      next_actions: [
+        'Upgrade @electron-stagewright/plugin-visual to read baselines written with a newer schemaVersion.',
+      ],
+    })
   }
   if (cause instanceof VisualImageError) {
     return makePluginError('visual.BASELINE_INVALID', { ...meta, message: cause.message })
