@@ -435,3 +435,12 @@ Deep-link delivery (`electron_open_url`) introduces two core error codes:
   `--allow-eval` (or a target-scoped flag such as `--allow-eval=main`) to permit the operation.
   Returned by core tools that stay visible in safe mode when an eval-gated mode (such as
   `electron_open_url({ mode: "event" })`) is invoked without the required eval target enabled.
+
+## Status Update (2026-12-21) — MCP SDK v2 server package
+
+`@electron-stagewright/core` migrated from `@modelcontextprotocol/sdk` v1 to
+`@modelcontextprotocol/server` v2 (`^2.6.0`). Zod remains a direct runtime dependency (`^4.x`),
+consistent with `@modelcontextprotocol/server` v2's `zod@^4.2.0` requirement. The JSON-RPC error
+envelope contract and `ERROR_CODES` registry are unchanged; missing artifact reads now throw v2's
+`ResourceNotFoundError`, which the v2 wire codec encodes as `-32602` (`InvalidParams`) with
+`data.uri`.

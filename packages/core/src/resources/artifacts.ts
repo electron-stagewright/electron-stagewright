@@ -1,6 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { ResourceTemplate, type McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
-import { McpError } from '@modelcontextprotocol/sdk/types.js'
+import { ResourceNotFoundError, ResourceTemplate, type McpServer } from '../server/mcp-sdk.js'
 
 /** Supported artifact MIME types (`text/typescript` is used for MCP Playwright spec exports). */
 export const ARTIFACT_MIME_TYPES = [
@@ -151,7 +150,10 @@ export function registerArtifactResources(mcp: McpServer, artifacts: ArtifactSto
     (uri) => {
       const entry = artifacts.read(uri.href)
       if (entry === undefined)
-        throw new McpError(-32002, 'Artifact unavailable or expired; capture it again.')
+        throw new ResourceNotFoundError(
+          uri.href,
+          'Artifact unavailable or expired; capture it again.',
+        )
       const { mimeType } = entry.descriptor
       return {
         contents: [

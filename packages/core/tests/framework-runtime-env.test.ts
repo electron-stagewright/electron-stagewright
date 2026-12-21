@@ -1,14 +1,14 @@
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test'
 
 const capture = vi.hoisted(() => ({ options: undefined as Record<string, unknown> | undefined }))
-vi.mock('@modelcontextprotocol/sdk/client/stdio.js', () => ({
+vi.mock('@modelcontextprotocol/client/stdio', () => ({
   StdioClientTransport: class {
     constructor(options: Record<string, unknown>) {
       capture.options = options
     }
   },
 }))
-vi.mock('@modelcontextprotocol/sdk/client/index.js', () => ({
+vi.mock('@modelcontextprotocol/client', () => ({
   Client: class {
     async connect(): Promise<void> {}
     async close(): Promise<void> {}

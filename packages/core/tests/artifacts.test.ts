@@ -1,9 +1,13 @@
 import { mkdtemp, readFile, rm, writeFile, symlink } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import { Client } from '@modelcontextprotocol/sdk/client/index.js'
-import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js'
-import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
+import {
+  Client,
+  InMemoryTransport,
+  ProtocolErrorCode,
+  ResourceNotFoundError,
+  type CallToolResult,
+} from '@modelcontextprotocol/client'
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test'
 import { z } from 'zod'
 
@@ -98,7 +102,7 @@ describe('generated artifact store', () => {
   })
 })
 
-async function connect(bytes: Buffer, legacy = false) {
+async function connect(bytes: Buffer, supportedProtocolVersions?: string[]) {
   const transport = new FakeTransport({ session: new FakeSession({ screenshotResult: bytes }) })
   const server = await createServer({
     tools: [screenshotTool],
@@ -106,21 +110,12 @@ async function connect(bytes: Buffer, legacy = false) {
   })
   server.sessions.register(transport, transport.session)
   servers.push(server)
-  const client = new Client({ name: 'artifact-client', version: '1.0.0' })
+  const client = new Client(
+    { name: 'artifact-client', version: '1.0.0' },
+    supportedProtocolVersions === undefined ? undefined : { supportedProtocolVersions },
+  )
   clients.push(client)
   const [c, s] = InMemoryTransport.createLinkedPair()
-  if (legacy) {
-    const send = c.send.bind(c)
-    c.send = (message, options) => {
-      if ('method' in message && message.method === 'initialize') {
-        return send(
-          { ...message, params: { ...message.params, protocolVersion: '2024-11-05' } },
-          options,
-        )
-      }
-      return send(message, options)
-    }
-  }
   await Promise.all([server.mcp.connect(s), client.connect(c)])
   return { client, server }
 }
@@ -271,19 +266,25 @@ describe('portable screenshot over MCP', () => {
       throw new Error('Expected image bytes')
     expect(Buffer.from(content.blob, 'base64')).toEqual(bytes)
     const other = await connect(bytes)
-    await expect(other.client.readResource({ uri: link.uri })).rejects.toThrow(
-      /unavailable|expired/i,
-    )
+    const missingError = await other.client
+      .readResource({ uri: link.uri })
+      .catch((err: unknown) => err)
+    expect(missingError).toBeInstanceOf(ResourceNotFoundError)
+    expect(missingError).toMatchObject({
+      code: ProtocolErrorCode.InvalidParams,
+      uri: link.uri,
+      message: 'Artifact unavailable or expired; capture it again.',
+    })
     await expect(client.readResource({ uri: `file://${file}` })).rejects.toThrow()
     await expect(
       client.readResource({ uri: 'stagewright://artifacts/..%2F..%2Fsecret' }),
     ).rejects.toThrow()
   })
 
-  it('keeps legacy protocol content text-only while exposing a readable artifact URI in JSON', async () => {
+  it('keeps legacy 2024-11-05 protocol content text-only while exposing a readable artifact URI in JSON', async () => {
     const dir = await mkdtemp(path.join(tmpdir(), 'stagewright-artifacts-'))
     dirs.push(dir)
-    const { client } = await connect(Buffer.from('legacy capture'), true)
+    const { client } = await connect(Buffer.from('legacy capture'), ['2024-11-05'])
     const result = (await client.callTool({
       name: 'electron_screenshot',
       arguments: { path: path.join(dir, 'legacy.png'), windowIndex: 0 },
@@ -293,6 +294,17 @@ describe('portable screenshot over MCP', () => {
     if (text?.type !== 'text') throw new Error('Expected text')
     const envelope = JSON.parse(text.text) as { artifact: { uri: string } }
     expect((await client.readResource({ uri: envelope.artifact.uri })).contents).toHaveLength(1)
+  })
+
+  it('emits resource_link for clients pinned to 2025-11-25 protocol revision', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'stagewright-artifacts-'))
+    dirs.push(dir)
+    const { client } = await connect(Buffer.from('modern legacy-era capture'), ['2025-11-25'])
+    const result = (await client.callTool({
+      name: 'electron_screenshot',
+      arguments: { path: path.join(dir, 'modern.png'), windowIndex: 0 },
+    })) as CallToolResult
+    expect(result.content.map((content) => content.type)).toEqual(['text', 'resource_link'])
   })
 
   it('keeps local capture usable when portable content is too large', async () => {

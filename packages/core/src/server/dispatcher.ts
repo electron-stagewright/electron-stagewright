@@ -30,14 +30,13 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import path from 'node:path'
 
-import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import {
   type CallToolResult,
-  CallToolRequestSchema,
-  ErrorCode,
-  ListToolsRequestSchema,
-  McpError,
-} from '@modelcontextprotocol/sdk/types.js'
+  type ListToolsResult,
+  type McpServer,
+  ProtocolError,
+  ProtocolErrorCode,
+} from './mcp-sdk.js'
 import { z } from 'zod'
 
 import { type ErrorResponse, makeError } from '../errors/envelope.js'
@@ -1109,52 +1108,53 @@ export class Dispatcher {
    * own parse into a structured `BAD_ARGUMENT` envelope (ADR-006 / ADR-007), while
    * `tools/list` still advertises each tool's JSON Schema for discovery.
    *
-   * The server must declare the `tools` capability at construction (see `createServer`)
-   * since this path does not go through `registerTool`, which would declare it.
+   * The server must be an `@modelcontextprotocol/server` v2 `McpServer` and declare the
+   * `tools` capability at construction (see `createServer`) since this path does not go
+   * through `registerTool`, which would declare it.
    */
   bindToMcpServer(server: McpServer, supportsResourceLinks: () => boolean = () => false): void {
     // Read the tool map LIVE on each tools/list (not a bind-time snapshot) so that
     // tools/list and tools/call — which routes through dispatch(), also live — can never
     // disagree if a tool is registered after binding.
-    server.server.setRequestHandler(ListToolsRequestSchema, (request) => {
+    server.server.setRequestHandler('tools/list', (request): ListToolsResult => {
       // This server does not paginate tools/list (the set is small and fixed once plugins load), so
       // it never emits a nextCursor. Per the spec, an unrecognised cursor is an Invalid params error
       // rather than a silent re-listing that could trap a buggy client in an endless pagination loop.
       if (request.params?.cursor !== undefined) {
-        throw new McpError(ErrorCode.InvalidParams, 'tools/list is not paginated; omit the cursor.')
+        throw new ProtocolError(
+          ProtocolErrorCode.InvalidParams,
+          'tools/list is not paginated; omit the cursor.',
+        )
       }
       return {
-        tools: this.listMcpTools(),
+        tools: [...this.listMcpTools()] as ListToolsResult['tools'],
       }
     })
 
-    server.server.setRequestHandler(
-      CallToolRequestSchema,
-      async (request, extra): Promise<CallToolResult> => {
-        const progress = createProgressReporter({
-          ...(extra._meta?.progressToken !== undefined
-            ? { progressToken: extra._meta.progressToken }
-            : {}),
-          sendNotification: (notification) => extra.sendNotification(notification),
-          signal: extra.signal,
-          logger: this.#logger,
+    server.server.setRequestHandler('tools/call', async (request, ctx): Promise<CallToolResult> => {
+      const progress = createProgressReporter({
+        ...(ctx.mcpReq._meta?.progressToken !== undefined
+          ? { progressToken: ctx.mcpReq._meta.progressToken }
+          : {}),
+        sendNotification: (notification) => ctx.mcpReq.notify(notification),
+        signal: ctx.mcpReq.signal,
+        logger: this.#logger,
+      })
+      try {
+        const result = await this.dispatch(request.params.name, request.params.arguments, {
+          progress,
+          signal: ctx.mcpReq.signal,
         })
-        try {
-          const result = await this.dispatch(request.params.name, request.params.arguments, {
-            progress,
-            signal: extra.signal,
-          })
-          return this.#resultCodec.toMcp(
-            result,
-            this.#tools.get(request.params.name)?.outputSchema !== undefined,
-            this.#artifacts,
-            supportsResourceLinks(),
-          )
-        } finally {
-          progress.close()
-        }
-      },
-    )
+        return this.#resultCodec.toMcp(
+          result,
+          this.#tools.get(request.params.name)?.outputSchema !== undefined,
+          this.#artifacts,
+          supportsResourceLinks(),
+        )
+      } finally {
+        progress.close()
+      }
+    })
   }
 
   /** Map a thrown value to an error envelope. */

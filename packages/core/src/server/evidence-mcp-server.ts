@@ -1,5 +1,4 @@
-import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
-import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js'
+import { McpServer, type Transport } from './mcp-sdk.js'
 
 /** Observe the SDK's negotiated version without replacing its initialization handler. */
 export class EvidenceMcpServer extends McpServer {
@@ -19,6 +18,8 @@ export class EvidenceMcpServer extends McpServer {
     }
     // Forward callbacks and properties to the original transport. Bind methods to preserve
     // transports with private fields; only outgoing initialize-result observation is added.
+    // Intended for stdio and InMemoryTransport; do not proxy v2 HTTP transports that attach
+    // per-instance WeakMap metadata to the transport identity.
     const observed = new Proxy(transport, {
       get(target, property) {
         if (property === 'send') return send

@@ -9,7 +9,7 @@
  * @module
  */
 
-import type { ProgressNotification, ProgressToken } from '@modelcontextprotocol/sdk/types.js'
+import type { ProgressNotification, ProgressToken } from './mcp-sdk.js'
 
 import type { ProgressReporter, ProgressUpdate } from '../tools/types.js'
 import type { Logger } from './logger.js'

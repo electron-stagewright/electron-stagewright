@@ -19,8 +19,8 @@
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-import { Client } from '@modelcontextprotocol/sdk/client/index.js'
-import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
+import { Client } from '@modelcontextprotocol/client'
+import { StdioClientTransport } from '@modelcontextprotocol/client/stdio'
 
 // Resolve the built server entry from the core package via ESM resolution (its "."
 // export only declares the `import` condition, so CJS require.resolve fails). The "."

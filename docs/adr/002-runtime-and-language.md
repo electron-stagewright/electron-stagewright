@@ -212,6 +212,15 @@ Maintenance LTS line, `doctor` now classifies Node versions into three bands:
 `manifest-drift.test.ts` ties `NODE_FLOOR` to `engines.node` and checks only the shape of
 `NODE_MAINTENANCE_LTS_FLOORS`; review its values by hand on each Node.js security release.
 
+## Status Update (2026-12-21) — MCP TypeScript SDK v2 packages
+
+`@electron-stagewright/core` migrated from the v1 monolith `@modelcontextprotocol/sdk` to
+`@modelcontextprotocol/server` v2 (`^2.6.0`), removing unused HTTP/auth runtime transitives
+(`express`, `hono`, `cors`, `jose`, `eventsource`) from the stdio server tree. Test harnesses,
+benchmarks, and examples migrated to `@modelcontextprotocol/client` v2 (`^2.6.0`). All server SDK
+imports are isolated behind `packages/core/src/server/mcp-sdk.ts`; `PLUGIN_API_VERSION` stays at
+`1.5.0`.
+
 ## Related decisions
 
 - [ADR-001](./001-naming-and-license.md) — Naming and License. ADR-002 inherits the MIT license posture: tooling choices avoid copyleft constraints that would conflict with downstream MIT users.

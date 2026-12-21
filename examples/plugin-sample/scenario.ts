@@ -18,8 +18,8 @@
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-import { Client } from '@modelcontextprotocol/sdk/client/index.js'
-import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
+import { Client } from '@modelcontextprotocol/client'
+import { StdioClientTransport } from '@modelcontextprotocol/client/stdio'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const CORE_ENTRY = fileURLToPath(import.meta.resolve('@electron-stagewright/core'))

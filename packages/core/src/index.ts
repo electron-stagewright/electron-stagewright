@@ -4,7 +4,7 @@
  * MCP server entry point.
  *
  * Architecture summary:
- * - Server registers MCP stdio transport with @modelcontextprotocol/sdk.
+ * - Server registers MCP stdio transport with @modelcontextprotocol/server.
  * - Tools dispatch through an ITransport abstraction with three implementations
  *   (Playwright `_electron`, CDP direct, Inspector inject).
  * - The core ships an in-process plugin model (manifest, loader, namespaced tools and

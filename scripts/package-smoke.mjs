@@ -68,8 +68,8 @@ function runtimeEnv(electronDistPath) {
 }
 `
 const CLIENT_SMOKE = `
-import { Client } from '@modelcontextprotocol/sdk/client/index.js'
-import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
+import { Client } from '@modelcontextprotocol/client'
+import { StdioClientTransport } from '@modelcontextprotocol/client/stdio'
 
 const [cliPath, appMain, electronDistPath, profile] = process.argv.slice(2)
 ${MCP_RUNTIME_ENV_HELPER}
@@ -132,8 +132,8 @@ try {
 }
 `
 const A11Y_CLIENT_SMOKE = `
-import { Client } from '@modelcontextprotocol/sdk/client/index.js'
-import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
+import { Client } from '@modelcontextprotocol/client'
+import { StdioClientTransport } from '@modelcontextprotocol/client/stdio'
 
 const [cliPath, appMain, electronDistPath] = process.argv.slice(2)
 ${MCP_RUNTIME_ENV_HELPER}
@@ -181,8 +181,8 @@ try {
 `
 const VISUAL_CLIENT_SMOKE = `
 import { access, mkdir } from 'node:fs/promises'
-import { Client } from '@modelcontextprotocol/sdk/client/index.js'
-import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
+import { Client } from '@modelcontextprotocol/client'
+import { StdioClientTransport } from '@modelcontextprotocol/client/stdio'
 
 const [cliPath, appMain, electronDistPath, baselineDir, artifactsDir] = process.argv.slice(2)
 ${MCP_RUNTIME_ENV_HELPER}
@@ -245,8 +245,8 @@ try {
 }
 `
 const DEMO_CLIENT_SMOKE = `
-import { Client } from '@modelcontextprotocol/sdk/client/index.js'
-import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
+import { Client } from '@modelcontextprotocol/client'
+import { StdioClientTransport } from '@modelcontextprotocol/client/stdio'
 
 const [cliPath, electronDistPath] = process.argv.slice(2)
 ${MCP_RUNTIME_ENV_HELPER}
@@ -307,7 +307,14 @@ try {
 `
 
 async function packageVersion(name) {
-  const packagePath = requireFromCore.resolve(`${name}/package.json`)
+  let packagePath
+  try {
+    packagePath = requireFromCore.resolve(`${name}/package.json`)
+  } catch {
+    // Packages whose exports map omits ./package.json (such as @modelcontextprotocol/* v2)
+    // still expose their manifest directly under core's node_modules tree.
+    packagePath = path.join(CORE_DIR, 'node_modules', ...name.split('/'), 'package.json')
+  }
   const pkg = JSON.parse(await readFile(packagePath, 'utf8'))
   if (typeof pkg.version !== 'string') throw new Error(`${packagePath} has no version`)
   return pkg.version
@@ -426,10 +433,21 @@ async function main() {
     const productionTarball = await packProductionPlugin(productionPackDir)
     const traceTarball = await packTracePlugin(tracePackDir)
     const demoTarball = await packDemo(demoPackDir)
-    const [playwrightVersion, electronVersion] = await Promise.all([
-      packageVersion('playwright'),
-      packageVersion('electron'),
-    ])
+    const [playwrightVersion, electronVersion, mcpServerVersion, mcpClientVersion] =
+      await Promise.all([
+        packageVersion('playwright'),
+        packageVersion('electron'),
+        packageVersion('@modelcontextprotocol/server'),
+        packageVersion('@modelcontextprotocol/client'),
+      ])
+    if (
+      mcpClientVersion.split('.').slice(0, 2).join('.') !==
+      mcpServerVersion.split('.').slice(0, 2).join('.')
+    ) {
+      throw new Error(
+        `MCP SDK version skew between server (${mcpServerVersion}) and client (${mcpClientVersion})`,
+      )
+    }
     const electronRuntime = await workspaceElectronRuntime()
 
     await execPackageCommand(
@@ -445,6 +463,7 @@ async function main() {
         productionTarball,
         traceTarball,
         demoTarball,
+        `@modelcontextprotocol/client@${mcpClientVersion}`,
         `playwright@${playwrightVersion}`,
         `electron@${electronVersion}`,
       ],

@@ -1,7 +1,6 @@
 /** The verify-recipe coverage note added to the server instructions and the recipe resource. */
 
-import { Client } from '@modelcontextprotocol/sdk/client/index.js'
-import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
+import { Client, InMemoryTransport } from '@modelcontextprotocol/client'
 import { afterEach, describe, expect, it } from 'vite-plus/test'
 
 import { NOOP_LOGGER } from '../src/server/logger.js'

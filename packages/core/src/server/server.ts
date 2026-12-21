@@ -15,8 +15,7 @@
 import process from 'node:process'
 import type { Readable, Writable } from 'node:stream'
 
-import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
-import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
+import { type McpServer, StdioServerTransport } from './mcp-sdk.js'
 
 import { definePluginsInfoTool, loadPlugins } from '../plugins/index.js'
 import type { LoadedPluginInfo, StagewrightPlugin } from '../plugins/index.js'
@@ -112,7 +111,10 @@ export interface ConnectStdioOptions {
 
 /** The assembled server and its collaborators. */
 export interface StagewrightServer {
-  /** The underlying MCP server (for advanced operations / notifications). */
+  /**
+   * The underlying `@modelcontextprotocol/server` v2 `McpServer` (for advanced embedders /
+   * notifications). Embedders must pass v2 transports and handlers.
+   */
   readonly mcp: McpServer
   /** The tool dispatcher. */
   readonly dispatcher: Dispatcher
