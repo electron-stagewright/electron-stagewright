@@ -47,6 +47,7 @@ describe('importPlugin', () => {
     ['storage', '@electron-stagewright/plugin-storage'],
     ['trace', '@electron-stagewright/plugin-trace'],
     ['visual', '@electron-stagewright/plugin-visual'],
+    ['webmcp', '@electron-stagewright/plugin-webmcp'],
   ])('expands the first-party short name %s', (shortName, packageName) => {
     expect(resolvePluginSpecifier(shortName)).toBe(packageName)
   })

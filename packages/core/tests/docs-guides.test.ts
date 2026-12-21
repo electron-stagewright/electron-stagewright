@@ -38,6 +38,7 @@ import productionPlugin from '../../plugin-production/src/index.js'
 import storagePlugin from '../../plugin-storage/src/index.js'
 import tracePlugin from '../../plugin-trace/src/index.js'
 import visualPlugin from '../../plugin-visual/src/index.js'
+import webmcpPlugin from '../../plugin-webmcp/src/index.js'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const REPO_ROOT = path.resolve(HERE, '..', '..', '..')
@@ -55,6 +56,7 @@ const FIRST_PARTY_PLUGINS = [
   nativeUiPlugin,
   visualPlugin,
   budgetPlugin,
+  webmcpPlugin,
 ] as const
 
 /** One markdown document loaded for scanning. */
@@ -119,7 +121,10 @@ async function loadLinkCheckedDocs(): Promise<MarkdownDoc[]> {
  * `electron_expect_*`) survives the match and is validated as a prefix.
  */
 const TOOL_MENTION =
-  /\b(?:electron|a11y|budget|visual|trace|ipc|network|production|clock|storage|native)_[a-z][a-z0-9_]*/g
+  /\b(?:electron|a11y|budget|visual|trace|ipc|network|production|clock|storage|native|webmcp)_[a-z][a-z0-9_]*/g
+
+/** Response-envelope fields that share a plugin namespace prefix but are not tool names. */
+const NON_TOOL_MENTIONS = new Set(['webmcp_available'])
 
 /** The full set of real tool names: the live core manifest plus every first-party plugin. */
 async function collectKnownToolNames(): Promise<ReadonlySet<string>> {
@@ -191,6 +196,7 @@ describe('public guides — tool-name drift', () => {
     const unknown: string[] = []
     for (const doc of docs) {
       for (const raw of doc.text.match(TOOL_MENTION) ?? []) {
+        if (NON_TOOL_MENTIONS.has(raw)) continue
         const isFamilyPrefix = raw.endsWith('_')
         const resolves = isFamilyPrefix
           ? [...known].some((name) => name.startsWith(raw))

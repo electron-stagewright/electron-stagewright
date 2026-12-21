@@ -108,7 +108,7 @@ describe('electron_snapshot root', () => {
       root: { selector: '#panel' },
     })) as FullResponse
     expect(res.ok).toBe(true)
-    expect(walkArgs.at(-1)).toEqual({ scope: '#panel' })
+    expect(walkArgs.at(-1)).toEqual({ scope: '#panel', detectWebMcp: true })
     expect(names(res.snapshot)).toEqual(['Panel', 'Save', 'Title'])
     const stored = snapshots.get('sess', (await session.activeSurface()).id)
     expect(stored?.entries.map((entry) => entry.name)).toContain('Outside')
@@ -136,7 +136,7 @@ describe('electron_snapshot root', () => {
     const scoped = (await dispatcher.dispatch('electron_snapshot', {
       root: { ref: listRef },
     })) as FullResponse
-    expect(walkArgs.at(-1)).toEqual({ scope: `[data-sw-ref="${listRef}"]` })
+    expect(walkArgs.at(-1)).toEqual({ scope: `[data-sw-ref="${listRef}"]`, detectWebMcp: true })
     expect(names(scoped.snapshot)).toEqual(['Fruit', 'Apple', 'Pear'])
   })
 

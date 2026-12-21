@@ -348,3 +348,56 @@ describe('electron_snapshot format:"text" (compact text encoding)', () => {
     expect(res.diff_text).toContain('truncated')
   })
 })
+
+describe('electron_snapshot WebMCP availability detection', () => {
+  it('passes detectWebMcp: true, surfaces webmcp_available in full and diff envelopes, and keeps SnapshotStore clean', async () => {
+    const first = { ...snap('<button>One</button>'), webmcp_available: true as const }
+    const second = {
+      ...snap('<button>One</button><button>Two</button>'),
+      webmcp_available: true as const,
+    }
+    const { dispatcher, snapshots, calls } = setup([first, second])
+
+    const fullJson = (await dispatcher.dispatch('electron_snapshot', {})) as SuccessResponse & {
+      webmcp_available?: boolean
+      snapshot: Record<string, unknown>
+    }
+    expect(fullJson.ok).toBe(true)
+    expect(fullJson.webmcp_available).toBe(true)
+    expect('webmcp_available' in fullJson.snapshot).toBe(false)
+    const walkCall = calls.find((c) => c.body.includes('__stagewrightWalk'))
+    expect(walkCall?.arg).toMatchObject({ detectWebMcp: true })
+
+    // SnapshotStore must never retain webmcp_available (SnapshotJsonSchema has additionalProperties: false).
+    const stored = snapshots.get('sess', '__default__')
+    expect(stored).toBeDefined()
+    expect('webmcp_available' in (stored as unknown as Record<string, unknown>)).toBe(false)
+
+    const diffText = (await dispatcher.dispatch('electron_snapshot', {
+      since: 'last',
+      format: 'text',
+    })) as SuccessResponse & { webmcp_available?: boolean }
+    expect(diffText.ok).toBe(true)
+    expect(diffText.webmcp_available).toBe(true)
+
+    const diffJson = (await dispatcher.dispatch('electron_snapshot', {
+      since: 'last',
+    })) as SuccessResponse & { webmcp_available?: boolean }
+    expect(diffJson.ok).toBe(true)
+    expect(diffJson.webmcp_available).toBe(true)
+
+    const fullText = (await dispatcher.dispatch('electron_snapshot', {
+      format: 'text',
+    })) as SuccessResponse & { webmcp_available?: boolean }
+    expect(fullText.ok).toBe(true)
+    expect(fullText.webmcp_available).toBe(true)
+  })
+
+  it('omits webmcp_available when the walker does not report it', async () => {
+    const { dispatcher } = setup([snap('<button>One</button>')])
+    const res = (await dispatcher.dispatch('electron_snapshot', {})) as SuccessResponse &
+      Record<string, unknown>
+    expect(res.ok).toBe(true)
+    expect('webmcp_available' in res).toBe(false)
+  })
+})

@@ -92,6 +92,13 @@ export interface ProbeArg {
 /** Argument to `__stagewrightWalk`; `scope` is a selector resolved like a probe target. */
 export interface WalkArg extends Pick<WalkerOptions, 'diffBaseline'> {
   readonly scope?: string
+  /** Opt-in probe for `document.modelContext.getTools`; omitted by default so SnapshotStore callers stay schema-clean. */
+  readonly detectWebMcp?: boolean
+}
+
+/** Snapshot walk payload with optional opt-in WebMCP availability signal. */
+export type WalkSnapshotResult = ScopedSnapshot & {
+  readonly webmcp_available?: true
 }
 
 /** Returned instead of a walk when `scope` is malformed or matches nothing; no tags change. */
@@ -103,21 +110,42 @@ export interface WalkScopeMiss {
 
 /** The globals the injected bundle installs for the snapshot / read tools to call. */
 export interface StagewrightWalkGlobal {
-  __stagewrightWalk?: (options?: WalkArg) => ScopedSnapshot | WalkScopeMiss
+  __stagewrightWalk?: (options?: WalkArg) => WalkSnapshotResult | WalkScopeMiss
   __stagewrightProbe?: (arg?: ProbeArg) => ProbeElementResult | ProbeListResult | ProbeMiss
 }
 
 const target = globalThis as typeof globalThis & StagewrightWalkGlobal
 const generations = globalThis as unknown as Record<string, number | undefined>
 
+/** Check `document.modelContext.getTools` without throwing on `file://` `SecurityError`. */
+export function detectWebMcpAvailable(doc: Document): boolean {
+  try {
+    const modelContext = (doc as Document & { modelContext?: unknown }).modelContext
+    return (
+      typeof modelContext === 'object' &&
+      modelContext !== null &&
+      typeof (modelContext as { getTools?: unknown }).getTools === 'function'
+    )
+  } catch {
+    return false
+  }
+}
+
 /** Walk `document`, tagging refs; a `scope` selector is resolved first and reported on. */
 export function walkForSnapshot(
   document: Document,
   arg: WalkArg = {},
-): ScopedSnapshot | WalkScopeMiss {
-  const { scope, ...options } = arg
+): WalkSnapshotResult | WalkScopeMiss {
+  const { scope, detectWebMcp, ...options } = arg
+  const attachWebMcp = (snapshot: ScopedSnapshot): WalkSnapshotResult =>
+    detectWebMcp === true && detectWebMcpAvailable(document)
+      ? { ...snapshot, webmcp_available: true }
+      : snapshot
+
   if (typeof scope !== 'string') {
-    return walkAccessibilityTree(document, { ...options, refAttribute: REF_ATTRIBUTE })
+    return attachWebMcp(
+      walkAccessibilityTree(document, { ...options, refAttribute: REF_ATTRIBUTE }),
+    )
   }
   // Resolve before walking: the walk clears and rewrites the ref tags a ref scope names.
   let scopeRoot: Element | null
@@ -131,10 +159,12 @@ export function walkForSnapshot(
     }
   }
   if (scopeRoot === null) return { scope_miss: true }
-  return walkAccessibilityTree(document, { ...options, refAttribute: REF_ATTRIBUTE, scopeRoot })
+  return attachWebMcp(
+    walkAccessibilityTree(document, { ...options, refAttribute: REF_ATTRIBUTE, scopeRoot }),
+  )
 }
 
-target.__stagewrightWalk = (arg?: WalkArg): ScopedSnapshot | WalkScopeMiss => {
+target.__stagewrightWalk = (arg?: WalkArg): WalkSnapshotResult | WalkScopeMiss => {
   generations[WALK_GENERATION_GLOBAL] = (generations[WALK_GENERATION_GLOBAL] ?? 0) + 1
   return walkForSnapshot(document, arg)
 }

@@ -27,6 +27,7 @@
     "@electron-stagewright/plugin-storage": "workspace:*",
     "@electron-stagewright/plugin-trace": "workspace:*",
     "@electron-stagewright/plugin-visual": "workspace:*",
+    "@electron-stagewright/plugin-webmcp": "workspace:*",
     "@modelcontextprotocol/client": "^2.6.0",
     "gpt-tokenizer": "^3.4.0"
   },
