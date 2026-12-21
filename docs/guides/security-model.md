@@ -210,7 +210,7 @@ operations retain their documented behavior.
 
 Portable screenshot and trace links are scoped to the connected server instance. The resource
 reader has no file-path input: it serves immutable copies of bytes supplied by evidence producers,
-with an 8 MiB item limit, 32 MiB/32-item total limit and 15-minute expiry. Unknown, expired and
+with a 7,766,016-byte (about 7.4 MiB) item limit, 32 MiB/32-item total limit and 15-minute expiry. Unknown, expired and
 other-instance URIs are rejected. Replacing an output file or symlink cannot redirect a resource
 read. Shutdown clears retained bytes; expiry does not delete the local artifact.
 
