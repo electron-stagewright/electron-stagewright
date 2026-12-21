@@ -16,7 +16,7 @@ import { PNG } from 'pngjs'
 import { afterEach, describe, expect, it } from 'vite-plus/test'
 
 import packageJson from '../package.json' with { type: 'json' }
-import { CURRENT_VISUAL_COMPARATOR, MAX_PIXELS } from '../src/image.js'
+import { currentVisualComparator, MAX_PIXELS } from '../src/image.js'
 import visualPlugin from '../src/index.js'
 
 const lifecycle = new TestLifecycle()
@@ -199,7 +199,7 @@ describe('visual plugin (in-process)', () => {
       artifact: { path: expect.stringContaining('.capture.png') },
       metadata: {
         schemaVersion: 2,
-        comparator: CURRENT_VISUAL_COMPARATOR,
+        comparator: currentVisualComparator(),
       },
     })
     await expect(readdir(configured.baselineDir)).rejects.toMatchObject({ code: 'ENOENT' })
@@ -219,7 +219,7 @@ describe('visual plugin (in-process)', () => {
       baseline: { replaced: true },
       metadata: {
         schemaVersion: 2,
-        comparator: CURRENT_VISUAL_COMPARATOR,
+        comparator: currentVisualComparator(),
       },
     })
 
@@ -511,7 +511,7 @@ describe('visual plugin (in-process)', () => {
     })
     if (matchResult.ok) {
       expect(matchResult['comparator_warning']).toContain(
-        `${CURRENT_VISUAL_COMPARATOR.name}@${CURRENT_VISUAL_COMPARATOR.version}`,
+        `${currentVisualComparator().name}@${currentVisualComparator().version}`,
       )
     }
 
@@ -675,6 +675,18 @@ describe('visual plugin (in-process)', () => {
         ignored_ratio: 16 / 256,
       },
     })
+
+    // Regions that cover every pixel compare nothing, so they must not report a match.
+    expect(
+      await outsideServer.dispatcher.dispatch('visual_expect', {
+        sessionId: outsideSessionId,
+        name: 'regions',
+        ignoreRegions: [
+          { x: 0, y: 0, width: 16, height: 8 },
+          { x: 0, y: 8, width: 16_000_000, height: 16_000_000 },
+        ],
+      }),
+    ).toMatchObject({ ok: false, code: 'BAD_ARGUMENT' })
 
     // Invalid ignoreRegions arguments are rejected with BAD_ARGUMENT.
     const invalidInputs = [

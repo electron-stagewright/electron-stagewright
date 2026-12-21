@@ -8,6 +8,7 @@ import process from 'node:process'
 
 import {
   defineTool,
+  makeError,
   makePluginError,
   makeSuccess,
   readPackageVersion,
@@ -37,7 +38,7 @@ import {
   captureProfileHash,
   compareComparators,
   comparePngs,
-  CURRENT_VISUAL_COMPARATOR,
+  currentVisualComparator,
   decodePng,
   incompatibleMetadata,
   MAX_PIXELS,
@@ -364,7 +365,7 @@ export function createVisualPlugin(): StagewrightPlugin {
               masks: args.masks,
             }),
           },
-          comparator: CURRENT_VISUAL_COMPARATOR,
+          comparator: currentVisualComparator(),
         },
       }
     } catch (cause) {
@@ -538,11 +539,20 @@ export function createVisualPlugin(): StagewrightPlugin {
               const actual = decodePng(captured.screenshot)
               assertImageBounds(actual, captured.screenshot.byteLength)
               phase('Comparing visual baseline')
-              const comparatorCheck = compareComparators(baseline, CURRENT_VISUAL_COMPARATOR)
+              const comparatorCheck = compareComparators(baseline)
               const comparison = comparePngs(expected, actual, args.threshold, {
                 ignoreRegions: args.ignoreRegions,
               })
               const totalPixels = expected.width * expected.height
+              if (comparison.ignoredPixels === totalPixels) {
+                return makeError('BAD_ARGUMENT', {
+                  ...meta,
+                  message:
+                    'ignoreRegions cover every pixel of the visual baseline, so nothing was compared.',
+                  details: { image: { width: expected.width, height: expected.height } },
+                  next_actions: ['Narrow ignoreRegions to the dynamic areas only.'],
+                })
+              }
               const diffRatio = comparison.diffPixels / totalPixels
               const ignoredRatio = comparison.ignoredPixels / totalPixels
               const image = { width: expected.width, height: expected.height }

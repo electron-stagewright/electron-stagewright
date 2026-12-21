@@ -95,10 +95,16 @@ function readPixelmatchVersion(): string {
   return parsed.version.trim()
 }
 
-export const CURRENT_VISUAL_COMPARATOR: VisualComparator = {
-  name: 'pixelmatch',
-  version: readPixelmatchVersion(),
-  metric: 'oklab-hyab',
+let currentComparator: VisualComparator | undefined
+
+/** Resolved on first use so an unreadable pixelmatch manifest fails a tool call, not the plugin import. */
+export function currentVisualComparator(): VisualComparator {
+  currentComparator ??= {
+    name: 'pixelmatch',
+    version: readPixelmatchVersion(),
+    metric: 'oklab-hyab',
+  }
+  return currentComparator
 }
 
 function parseSemverMajor(version: string): number | undefined {
@@ -113,7 +119,7 @@ function formatComparator(comparator: VisualComparator): string {
 /** Detect comparator or major-version changes without blocking comparison as an environment mismatch. */
 export function compareComparators(
   baseline: VisualMetadata,
-  current: VisualComparator = CURRENT_VISUAL_COMPARATOR,
+  current: VisualComparator = currentVisualComparator(),
 ): ComparatorComparison {
   if (baseline.schemaVersion === 1) {
     return {

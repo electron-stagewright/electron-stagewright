@@ -1,11 +1,13 @@
 /** Unit tests for comparator tracking and ignoreMask rasterization in image.ts. */
 
-import { describe, expect, it } from 'vite-plus/test'
+import type * as fs from 'node:fs'
+
+import { describe, expect, it, vi } from 'vite-plus/test'
 
 import {
   buildIgnoreMask,
   compareComparators,
-  CURRENT_VISUAL_COMPARATOR,
+  currentVisualComparator,
   type VisualMetadata,
 } from '../src/image.js'
 
@@ -26,11 +28,28 @@ const BASE_METADATA_FIELDS = {
   captureProfile: { fullPage: false, hash: 'b'.repeat(64) },
 }
 
-describe('CURRENT_VISUAL_COMPARATOR', () => {
+describe('currentVisualComparator', () => {
   it('resolves installed pixelmatch 8.x metadata from package.json', () => {
-    expect(CURRENT_VISUAL_COMPARATOR.name).toBe('pixelmatch')
-    expect(CURRENT_VISUAL_COMPARATOR.metric).toBe('oklab-hyab')
-    expect(CURRENT_VISUAL_COMPARATOR.version).toMatch(/^8\.\d+\.\d+/)
+    expect(currentVisualComparator().name).toBe('pixelmatch')
+    expect(currentVisualComparator().metric).toBe('oklab-hyab')
+    expect(currentVisualComparator().version).toMatch(/^8\.\d+\.\d+/)
+  })
+
+  it('keeps the module importable when the pixelmatch manifest cannot be read', async () => {
+    vi.resetModules()
+    vi.doMock('node:fs', async (importOriginal) => ({
+      ...(await importOriginal<typeof fs>()),
+      readFileSync: () => {
+        throw new Error('manifest unavailable')
+      },
+    }))
+    try {
+      const image = await import('../src/image.js')
+      expect(() => image.currentVisualComparator()).toThrow('manifest unavailable')
+    } finally {
+      vi.doUnmock('node:fs')
+      vi.resetModules()
+    }
   })
 })
 
