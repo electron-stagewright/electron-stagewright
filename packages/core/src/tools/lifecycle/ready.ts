@@ -26,10 +26,10 @@ const RENDERER_READY_RETRY_INTERVAL_MS = 50
 export const MAX_READY_TIMEOUT_MS = 60_000
 
 /**
- * Renderer-evaluable, self-bounded poll: resolve as soon as the document has finished its
+ * Renderer-evaluable, self-bounded poll: resolve once the document has finished its
  * initial parse AND its body contains meaningful rendered content (not just an empty app
- * root container), or `{ ready: false }` once the `arg.timeoutMs` budget elapses. Runs
- * inside the transport's `(async () => { … })()` wrapper, so `await` / `return` work and
+ * root container) AND two frames have painted (best-effort within the budget), or
+ * `{ ready: false }` once the `arg.timeoutMs` budget elapses. Runs inside the transport's `(async () => { … })()` wrapper, so `await` / `return` work and
  * Date.now/setTimeout are the renderer's.
  */
 const RENDERER_READY_BODY = `
@@ -56,8 +56,22 @@ function ready() {
     'button,input,textarea,select,a[href],[role],[aria-label],[aria-labelledby],img,svg,canvas,video,table,ul,ol,li,h1,h2,h3,h4,h5,h6,[data-testid],[data-test]'
   );
 }
+// Chromium paints nothing until its first frame, and click/hover actionability waits on frames, so
+// hold readiness for two frames. A hidden window never paints; skip it rather than spend the budget.
+function nextFrames() {
+  var left = deadline - Date.now();
+  if (left <= 0 || document.visibilityState === 'hidden' || typeof requestAnimationFrame !== 'function') {
+    return Promise.resolve();
+  }
+  return new Promise(function (resolve) {
+    var timer = setTimeout(resolve, left);
+    requestAnimationFrame(function () {
+      requestAnimationFrame(function () { clearTimeout(timer); resolve(); });
+    });
+  });
+}
 for (;;) {
-  if (ready()) return { ready: true };
+  if (ready()) { await nextFrames(); return { ready: true }; }
   if (Date.now() >= deadline) return { ready: ready() };
   await new Promise((r) => setTimeout(r, 50));
 }
