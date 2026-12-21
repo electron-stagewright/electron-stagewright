@@ -1,4 +1,5 @@
 import { execFile as execFileCallback } from 'node:child_process'
+import { realpathSync } from 'node:fs'
 import { access, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
@@ -320,6 +321,38 @@ async function packageVersion(name) {
   return pkg.version
 }
 
+async function installedVersion(candidates) {
+  for (const file of candidates) {
+    try {
+      const { version } = JSON.parse(await readFile(file, 'utf8'))
+      if (typeof version === 'string') return version
+    } catch (error) {
+      if (error?.code !== 'ENOENT') throw error
+    }
+  }
+  throw new Error(`No installed manifest at ${candidates.join(' or ')}`)
+}
+
+/** Fail when the packed core's installed MCP server and the smoke client differ in major.minor. */
+export async function assertInstalledMcpSdkParity(scratchDir) {
+  const modules = path.join(scratchDir, 'node_modules')
+  const sdkManifest = (root, name) => path.join(root, '@modelcontextprotocol', name, 'package.json')
+  const [server, client] = await Promise.all([
+    installedVersion([
+      sdkManifest(path.join(modules, '@electron-stagewright', 'core', 'node_modules'), 'server'),
+      sdkManifest(modules, 'server'),
+    ]),
+    installedVersion([sdkManifest(modules, 'client')]),
+  ])
+  const majorMinor = (version) => version.split('.').slice(0, 2).join('.')
+  if (majorMinor(server) !== majorMinor(client)) {
+    throw new Error(
+      `Installed MCP SDK skew: core resolved @modelcontextprotocol/server@${server} but the smoke client is @modelcontextprotocol/client@${client}`,
+    )
+  }
+  return { server, client }
+}
+
 async function packTracePlugin(packDir) {
   await execPackageCommand(
     'pnpm',
@@ -433,21 +466,11 @@ async function main() {
     const productionTarball = await packProductionPlugin(productionPackDir)
     const traceTarball = await packTracePlugin(tracePackDir)
     const demoTarball = await packDemo(demoPackDir)
-    const [playwrightVersion, electronVersion, mcpServerVersion, mcpClientVersion] =
-      await Promise.all([
-        packageVersion('playwright'),
-        packageVersion('electron'),
-        packageVersion('@modelcontextprotocol/server'),
-        packageVersion('@modelcontextprotocol/client'),
-      ])
-    if (
-      mcpClientVersion.split('.').slice(0, 2).join('.') !==
-      mcpServerVersion.split('.').slice(0, 2).join('.')
-    ) {
-      throw new Error(
-        `MCP SDK version skew between server (${mcpServerVersion}) and client (${mcpClientVersion})`,
-      )
-    }
+    const [playwrightVersion, electronVersion, mcpClientVersion] = await Promise.all([
+      packageVersion('playwright'),
+      packageVersion('electron'),
+      packageVersion('@modelcontextprotocol/client'),
+    ])
     const electronRuntime = await workspaceElectronRuntime()
 
     await execPackageCommand(
@@ -469,6 +492,7 @@ async function main() {
       ],
       { cwd: scratchDir, maxBuffer: 8 * 1024 * 1024 },
     )
+    await assertInstalledMcpSdkParity(scratchDir)
     await configureScratchElectronRuntime(scratchDir, electronRuntime.relativeExecutable)
     await Promise.all([
       writeFile(path.join(scratchDir, 'app.mjs'), APP_MAIN),
@@ -729,9 +753,14 @@ if (
   }
 }
 
-main().catch((error) => {
-  process.stderr.write(
-    `package smoke failed: ${error instanceof Error ? (error.stack ?? error.message) : String(error)}\n`,
-  )
-  process.exitCode = 1
-})
+if (
+  process.argv[1] !== undefined &&
+  realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)
+) {
+  main().catch((error) => {
+    process.stderr.write(
+      `package smoke failed: ${error instanceof Error ? (error.stack ?? error.message) : String(error)}\n`,
+    )
+    process.exitCode = 1
+  })
+}
