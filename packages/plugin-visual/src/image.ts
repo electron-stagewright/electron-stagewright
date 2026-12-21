@@ -165,14 +165,7 @@ export function buildIgnoreMask(
     }
   }
   let ignoredPixels = 0
-  const [only] = clamped
-  if (clamped.length === 1 && only !== undefined) {
-    ignoredPixels = (only.endX - only.startX) * (only.endY - only.startY)
-  } else {
-    for (let i = 0; i < mask.length; i++) {
-      if (mask[i] !== 0) ignoredPixels += 1
-    }
-  }
+  for (const value of mask) ignoredPixels += value
   return { mask, ignoredPixels }
 }
 

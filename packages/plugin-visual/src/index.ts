@@ -787,14 +787,13 @@ function parseMetadata(input: Buffer): VisualMetadata {
     if (!result.success)
       throw new VisualImageError('The visual baseline metadata sidecar has an invalid schema.')
     const { fontFingerprint, ...environment } = result.data.environment
-    const normalizedEnvironment: VisualEnvironment = {
-      ...environment,
-      ...(fontFingerprint !== undefined ? { fontFingerprint } : {}),
+    return {
+      ...result.data,
+      environment: {
+        ...environment,
+        ...(fontFingerprint !== undefined ? { fontFingerprint } : {}),
+      },
     }
-    if (result.data.schemaVersion === 1) {
-      return { ...result.data, environment: normalizedEnvironment }
-    }
-    return { ...result.data, environment: normalizedEnvironment }
   } catch (cause) {
     if (cause instanceof VisualImageError) throw cause
     throw new VisualImageError('The visual baseline metadata sidecar is not valid JSON.')
