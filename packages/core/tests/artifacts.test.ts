@@ -5,7 +5,10 @@ import {
   Client,
   InMemoryTransport,
   ProtocolErrorCode,
+  ReadBuffer,
   ResourceNotFoundError,
+  STDIO_DEFAULT_MAX_BUFFER_SIZE,
+  serializeMessage,
   type CallToolResult,
 } from '@modelcontextprotocol/client'
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test'
@@ -73,6 +76,8 @@ describe('generated artifact store', () => {
     const items = Array.from({ length: 4 }, () =>
       descriptor(a.publish(Buffer.alloc(a.maxArtifactBytes), 'image/png', 'full')),
     )
+    const remainder = 32 * 1024 * 1024 - 4 * a.maxArtifactBytes
+    items.push(descriptor(a.publish(Buffer.alloc(remainder), 'image/png', 'rest')))
     expect(a.publish(Buffer.from('extra'), 'image/png', 'extra')).toEqual({
       artifact_unavailable: 'capacity',
     })
@@ -307,10 +312,39 @@ describe('portable screenshot over MCP', () => {
     expect(result.content.map((content) => content.type)).toEqual(['text', 'resource_link'])
   })
 
+  it('serves a maximum-size screenshot within the stdio read buffer', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'stagewright-artifacts-'))
+    dirs.push(dir)
+    const bytes = Buffer.alloc(store().maxArtifactBytes, 0xff)
+    const { client } = await connect(bytes)
+    const result = (await client.callTool({
+      name: 'electron_screenshot',
+      arguments: { path: path.join(dir, 'max.png'), windowIndex: 0 },
+    })) as CallToolResult
+    const link = result.content.find((item) => item.type === 'resource_link')
+    if (link?.type !== 'resource_link') throw new Error('Expected a resource link at the cap')
+    const response = await client.readResource({ uri: link.uri })
+    const line = serializeMessage({ jsonrpc: '2.0', id: Number.MAX_SAFE_INTEGER, result: response })
+    // The stdio transports on both sides drop the connection past this default.
+    expect(() => new ReadBuffer().append(Buffer.from(line))).not.toThrow()
+    expect(Buffer.byteLength(line) + 64 * 1024).toBeLessThanOrEqual(STDIO_DEFAULT_MAX_BUFFER_SIZE)
+  })
+
+  it('rejects a text artifact whose JSON-escaped read response would not fit', () => {
+    const a = store()
+    const quotes = Buffer.from('"'.repeat(a.maxArtifactBytes))
+    expect(a.publish(quotes, 'application/json', 'quotes.json')).toEqual({
+      artifact_unavailable: 'too_large',
+    })
+    expect(a.publish(Buffer.from('{"a":1}'), 'application/json', 'ok.json')).toHaveProperty(
+      'artifact',
+    )
+  })
+
   it('keeps local capture usable when portable content is too large', async () => {
     const dir = await mkdtemp(path.join(tmpdir(), 'stagewright-artifacts-'))
     dirs.push(dir)
-    const bytes = Buffer.alloc(8 * 1024 * 1024 + 1)
+    const bytes = Buffer.alloc(store().maxArtifactBytes + 1)
     const { client } = await connect(bytes)
     const result = (await client.callTool({
       name: 'electron_screenshot',

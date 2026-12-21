@@ -14,6 +14,7 @@ export {
   ProtocolErrorCode,
   ResourceNotFoundError,
   ResourceTemplate,
+  STDIO_DEFAULT_MAX_BUFFER_SIZE,
   type CallToolResult,
   type ListToolsResult,
   type ProgressNotification,

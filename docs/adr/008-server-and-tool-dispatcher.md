@@ -223,3 +223,13 @@ its outcome however it was triggered.
 The CLI waits on `closed` and exits `0` after a clean teardown or `1` when teardown threw (it used to
 exit `0` either way). Usage errors (`CliUsageError`) now exit `2`, matching the `production`
 subcommand; other startup failures and failed `doctor` checks still exit `1`.
+
+## Status update (2026-12-21): artifact size limit follows the stdio read buffer
+
+`resources/read` returns a PNG/JPEG as one base64 JSON-RPC line, and the MCP SDK's stdio transports
+reject any buffered line over 10 MiB, which closes the connection. The 8 MiB per-artifact limit from
+the 2026-10-03 update let a screenshot be published and then break the client on read. The limit is
+now derived from that buffer size (minus 128 KiB for the envelope and one read chunk, then base64
+expansion), 7,766,016 bytes. Text artifacts (JSONL, JSON, HTML) are also checked against their
+JSON-escaped size. Larger captures keep their local file and report `artifact_unavailable: too_large`.
+All other limits (32 MiB and 32 entries total, 15-minute TTL) are unchanged.

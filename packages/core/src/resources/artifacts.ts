@@ -1,5 +1,10 @@
 import { randomUUID } from 'node:crypto'
-import { ResourceNotFoundError, ResourceTemplate, type McpServer } from '../server/mcp-sdk.js'
+import {
+  ResourceNotFoundError,
+  ResourceTemplate,
+  STDIO_DEFAULT_MAX_BUFFER_SIZE,
+  type McpServer,
+} from '../server/mcp-sdk.js'
 
 /** Supported artifact MIME types (`text/typescript` is used for MCP Playwright spec exports). */
 export const ARTIFACT_MIME_TYPES = [
@@ -37,6 +42,12 @@ const MIME_TYPES = new Set<string>(ARTIFACT_MIME_TYPES)
 const TTL_MS = 15 * 60_000
 const MAX_TOTAL_BYTES = 32 * 1024 * 1024
 const MAX_ARTIFACTS = 32
+// A resources/read response is one JSON-RPC line the peer's stdio ReadBuffer must hold whole; the
+// reserve covers the envelope, uri and one in-flight read chunk.
+const READ_RESPONSE_RESERVE_BYTES = 128 * 1024
+const MAX_READ_CONTENT_BYTES = STDIO_DEFAULT_MAX_BUFFER_SIZE - READ_RESPONSE_RESERVE_BYTES
+// Largest raw size whose base64 form (4 bytes per 3) fits MAX_READ_CONTENT_BYTES.
+const MAX_ARTIFACT_BYTES = Math.floor(MAX_READ_CONTENT_BYTES / 4) * 3
 
 interface Entry {
   readonly descriptor: ArtifactDescriptor
@@ -44,9 +55,16 @@ interface Entry {
   readonly expiresAt: number
 }
 
+const isBlobType = (mimeType: string): boolean => mimeType.startsWith('image/')
+
+/** Size of the JSON string a text artifact becomes on read; quotes and control bytes expand. */
+function escapedTextBytes(bytes: Uint8Array): number {
+  return Buffer.byteLength(JSON.stringify(Buffer.from(bytes).toString('utf8')))
+}
+
 /** Bounded byte snapshots shared only with clients connected to this server instance. */
 export class ArtifactStore implements ArtifactPublisher {
-  readonly maxArtifactBytes = 8 * 1024 * 1024
+  readonly maxArtifactBytes = MAX_ARTIFACT_BYTES
   readonly #entries = new Map<string, Entry>()
   readonly #now: () => number
   #bytes = 0
@@ -61,6 +79,9 @@ export class ArtifactStore implements ArtifactPublisher {
     if (this.#closed) return { artifact_unavailable: 'closed' }
     if (!MIME_TYPES.has(mimeType)) return { artifact_unavailable: 'unsupported_type' }
     if (bytes.byteLength > this.maxArtifactBytes) return { artifact_unavailable: 'too_large' }
+    if (!isBlobType(mimeType) && escapedTextBytes(bytes) > MAX_READ_CONTENT_BYTES) {
+      return { artifact_unavailable: 'too_large' }
+    }
     this.#expire()
     if (this.#entries.size >= MAX_ARTIFACTS || this.#bytes + bytes.byteLength > MAX_TOTAL_BYTES) {
       return { artifact_unavailable: 'capacity' }
@@ -160,7 +181,7 @@ export function registerArtifactResources(mcp: McpServer, artifacts: ArtifactSto
           {
             uri: uri.href,
             mimeType,
-            ...(mimeType.startsWith('image/')
+            ...(isBlobType(mimeType)
               ? { blob: entry.bytes.toString('base64') }
               : { text: entry.bytes.toString('utf8') }),
           },
