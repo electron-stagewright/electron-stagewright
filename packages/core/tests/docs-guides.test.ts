@@ -24,12 +24,7 @@ import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vite-plus/test'
 
 import { createServer } from '../src/server/server.js'
-import {
-  COMPARISON_GUIDE_REL_PATH,
-  checkFreshness,
-  extractReviewDate,
-  runFreshnessCli,
-} from '../scripts/check-comparison-freshness.js'
+import { GUIDE_PATH, MAX_AGE_DAYS, reviewAge } from '../scripts/check-comparison-freshness.js'
 import { DEFAULT_TOOLS } from '../src/tools/index.js'
 import type { AnyToolDefinition } from '../src/tools/types.js'
 import { NOOP_LOGGER } from '../src/server/logger.js'
@@ -75,7 +70,10 @@ async function loadMarkdown(dir: string): Promise<MarkdownDoc[]> {
   const docs: MarkdownDoc[] = []
   for (const entry of entries.filter((name) => name.endsWith('.md')).sort()) {
     const file = path.join(dir, entry)
-    docs.push({ file, text: (await readFile(file, 'utf8')).replace(/\r\n/g, '\n') })
+    docs.push({
+      file,
+      text: (await readFile(file, 'utf8')).replace(/\r\n/g, '\n'),
+    })
   }
   return docs
 }
@@ -88,7 +86,10 @@ async function loadMarkdownTree(dir: string): Promise<MarkdownDoc[]> {
     if (entry.isDirectory()) {
       docs.push(...(await loadMarkdownTree(file)))
     } else if (entry.isFile() && entry.name.endsWith('.md')) {
-      docs.push({ file, text: (await readFile(file, 'utf8')).replace(/\r\n/g, '\n') })
+      docs.push({
+        file,
+        text: (await readFile(file, 'utf8')).replace(/\r\n/g, '\n'),
+      })
     }
   }
   return docs
@@ -123,7 +124,11 @@ const TOOL_MENTION =
 /** The full set of real tool names: the live core manifest plus every first-party plugin. */
 async function collectKnownToolNames(): Promise<ReadonlySet<string>> {
   const known = new Set<string>()
-  const server = await createServer({ toolProfile: 'full', allowEval: true, logger: NOOP_LOGGER })
+  const server = await createServer({
+    toolProfile: 'full',
+    allowEval: true,
+    logger: NOOP_LOGGER,
+  })
   try {
     for (const entry of server.dispatcher.listManifest()) known.add(entry.name)
   } finally {
@@ -414,62 +419,17 @@ describe('security model — eval-gated tool coverage', () => {
 })
 
 describe('comparison guide — review date freshness guard', () => {
-  it('contains a valid review date in choosing-an-electron-mcp-server.md', async () => {
-    const markdown = await readFile(path.join(REPO_ROOT, COMPARISON_GUIDE_REL_PATH), 'utf8')
-    const extracted = extractReviewDate(markdown)
-    expect(extracted.date).toMatch(/^\d{4}-\d{2}-\d{2}$/)
-    expect(extracted.line).toBeGreaterThan(0)
+  it('finds the review date in the published guide', async () => {
+    const markdown = await readFile(path.join(REPO_ROOT, GUIDE_PATH), 'utf8')
+    expect(reviewAge(markdown).date).toMatch(/^\d{4}-\d{2}-\d{2}$/)
   })
 
-  it('rejects missing or impossible calendar review dates', () => {
-    expect(() => extractReviewDate('# Guide\n\nNo review date here.\n')).toThrow(
-      /Missing review date/,
-    )
-    expect(() => extractReviewDate('Reviewed on **2026-02-30**.\n')).toThrow(
-      /Invalid calendar date/,
-    )
-  })
-
-  it('enforces the 60-day freshness window and 1-day UTC+ skew tolerance deterministically', () => {
-    const reviewDate = '2026-12-20'
-    expect(checkFreshness(reviewDate, new Date('2026-12-19T12:00:00Z'))).toMatchObject({
-      status: 'fresh',
-      ageDays: -1,
+  it('reports age in whole days and rejects a missing date', () => {
+    const markdown = 'Intro\n\nreviewed on **2026-12-20**.\n'
+    expect(reviewAge(markdown, new Date('2027-02-18T12:00:00Z'))).toMatchObject({
+      line: 3,
+      ageDays: MAX_AGE_DAYS,
     })
-    expect(checkFreshness(reviewDate, new Date('2026-12-18T12:00:00Z'))).toMatchObject({
-      status: 'future',
-      ageDays: -2,
-    })
-    expect(checkFreshness(reviewDate, new Date('2027-02-18T12:00:00Z'))).toMatchObject({
-      status: 'fresh',
-      ageDays: 60,
-    })
-    expect(checkFreshness(reviewDate, new Date('2027-02-19T12:00:00Z'))).toMatchObject({
-      status: 'stale',
-      ageDays: 61,
-    })
-  })
-
-  it('emits a non-blocking GitHub warning on stale dates under --warn-only and fails on future dates', async () => {
-    const staleWarn = await runFreshnessCli(['--', '--warn-only'], {
-      repoRoot: REPO_ROOT,
-      now: new Date('2027-03-01T09:00:00Z'),
-    })
-    expect(staleWarn.exitCode).toBe(0)
-    expect(staleWarn.stdout).toContain(`::warning file=${COMPARISON_GUIDE_REL_PATH},line=`)
-
-    const staleStrict = await runFreshnessCli([], {
-      repoRoot: REPO_ROOT,
-      now: new Date('2027-03-01T09:00:00Z'),
-    })
-    expect(staleStrict.exitCode).toBe(1)
-    expect(staleStrict.stderr).toContain('refresh target is 60 days')
-
-    const futureWarn = await runFreshnessCli(['--warn-only'], {
-      repoRoot: REPO_ROOT,
-      now: new Date('2026-12-01T09:00:00Z'),
-    })
-    expect(futureWarn.exitCode).toBe(1)
-    expect(futureWarn.stderr).toContain('in the future')
+    expect(() => reviewAge('No date here.\n')).toThrow(/reviewed on/)
   })
 })

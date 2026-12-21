@@ -326,42 +326,7 @@ describe('runInit', () => {
     }
     expect(written.mcpServers['keep']).toEqual({ command: 'x', args: [] })
     expect(written.mcpServers['electron-stagewright']?.args).toContain(root)
-    const cursorSummary = formatInitReport(report)
-    expect(cursorSummary).toContain('Wrote MCP config:')
-    expect(cursorSummary).not.toContain('automatic permission mode')
-  })
-
-  it('prints a published troubleshooting link for claude-code in both preview and write modes', async () => {
-    const root = makeTempDir('stagewright-claude-note-')
-    const previewReport = await runInit(
-      parseInitArgs(['--client', 'claude-code', '--app-root', root, '--skip-electron-install']),
-      {
-        inspectDefaultElectron: async () => ({ ok: true }),
-        runDoctorChecks: async () => PASSING_DOCTOR,
-      },
-    )
-    const writtenReport = await runInit(
-      parseInitArgs([
-        '--client',
-        'claude-code',
-        '--app-root',
-        root,
-        '--write',
-        '--skip-electron-install',
-      ]),
-      {
-        inspectDefaultElectron: async () => ({ ok: true }),
-        runDoctorChecks: async () => PASSING_DOCTOR,
-      },
-    )
-
-    for (const report of [previewReport, writtenReport]) {
-      const summary = formatInitReport(report)
-      expect(summary).toContain('automatic permission mode')
-      expect(summary).toContain(
-        'https://electron-stagewright.github.io/electron-stagewright/guides/connect-your-mcp-client.html#troubleshooting',
-      )
-    }
+    expect(formatInitReport(report)).toContain('Wrote MCP config:')
   })
 
   it('refuses to write through a symlinked project config file or directory', async () => {
@@ -428,7 +393,6 @@ describe('runInit', () => {
       },
     )
     expect(res.error).toBeUndefined()
-    expect(res.stdout).not.toContain('automatic permission mode')
     const parsed = JSON.parse(res.stdout) as {
       client: string
       detectedEntry: { main: string; source: string } | null

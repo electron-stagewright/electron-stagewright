@@ -35,10 +35,6 @@ description: 'Run standalone and in-session Stagewright environment preflight ch
      host, or wrap startup with `xvfb-run -a`.
    - `project_runtime` warned about ABI or native addons: configure `--app-root <project>` so
      `electron_launch` uses the app-local Electron binary instead of `runtime: "server"`.
-4. **Distinguish client-side permission blocks from server errors:** if the agent reports that
-   `electron_click` or `electron_type` was blocked and the server logs no incoming call, the host's
-   automatic permission mode (for example Claude Code) blocked the action before sending it — switch
-   to a confirmation permission mode or approve the action in the client.
-5. **Regenerate host configuration when needed.** Run
+4. **Regenerate host configuration when needed.** Run
    `electron-stagewright init --client <claude-code|cursor|codex|vscode|claude-desktop> --app-root "$PWD" --write`
    to verify Electron, re-run `doctor`, and atomically update the client config.
