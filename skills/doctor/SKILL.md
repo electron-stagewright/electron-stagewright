@@ -23,8 +23,8 @@ description: 'Run standalone and in-session Stagewright environment preflight ch
      (when plugins are loaded) to confirm enabled plugin tools and gate status.
 3. **Fix each failed or warned check deterministically:**
    - `node` failed or warned: upgrade to Node.js 26.15.0 or newer (Active LTS); patched Node 22/24
-     Maintenance LTS lines (`22.24.0+` / `24.24.0+`) emit a non-blocking warning, while unpatched or
-     EOL lines fail.
+     Maintenance LTS lines (`22.24.0+` / `24.24.0+`) are unsupported and untested and only warn;
+     older or EOL lines fail.
    - `electron` binary missing: run `install-electron` outside the MCP session so download output
      never corrupts MCP stdout.
    - `playwright` or `electron` not found under `npx`: pass `--prefix ~/` right after `-y` and keep

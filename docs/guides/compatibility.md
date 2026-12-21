@@ -14,9 +14,9 @@ verified” means a required hosted job launches Electron and drives the complet
 
 The package requires Node 26.15.0 or newer (`engines.node`, Active LTS per ADR-002). CI runs the
 newest Node 26 release; newer lines may work but are not yet part of the maintained matrix. Patched
-Maintenance LTS lines (Node `22.24.0+` and `24.24.0+`) emit a non-blocking `warn` in `doctor`
-instead of failing, while unpatched Maintenance LTS releases, unpatched Node 26 (`<26.15.0`), and
-EOL lines fail `doctor`.
+Maintenance LTS lines (Node `22.24.0+` and `24.24.0+`) are unsupported and untested; they emit a
+non-blocking `warn` in `doctor` instead of failing. Older Maintenance LTS releases, unpatched Node 26
+(`<26.15.0`), and EOL lines fail `doctor`.
 
 ### Electron version support
 

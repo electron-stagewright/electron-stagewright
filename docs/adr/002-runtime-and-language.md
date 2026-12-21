@@ -203,13 +203,14 @@ Maintenance LTS line, `doctor` now classifies Node versions into three bands:
 
 - **`pass`**: `>=26.15.0` (Active LTS floor or newer).
 - **`warn`** (non-blocking): patched Maintenance LTS releases meeting
-  `NODE_MAINTENANCE_LTS_FLOORS` (`22.24.0+` for Node 22, `24.24.0+` for Node 24), with an upgrade
-  hint noting that npm may still emit `EBADENGINE` and CI tests only Node 26.
-- **`fail`**: unpatched Maintenance LTS releases, unpatched Node 26 (`<26.15.0`), odd non-LTS
-  lines, EOL lines (`<22`), and unparseable version strings.
+  `NODE_MAINTENANCE_LTS_FLOORS` (`22.24.0+` for Node 22, `24.24.0+` for Node 24). These lines are
+  unsupported and untested: CI runs only Node 26 and npm may still emit `EBADENGINE`.
+- **`fail`**: Maintenance LTS releases below their floor, unpatched Node 26 (`<26.15.0`), odd
+  non-LTS lines, EOL lines (`<22`), and unparseable version strings. Prereleases rank below their
+  release, so `26.15.0-rc.1` fails the Node 26 floor.
 
-Each coordinated Node.js security release bump must update `NODE_FLOOR` and
-`NODE_MAINTENANCE_LTS_FLOORS` together; `manifest-drift.test.ts` guards their structural invariants.
+`manifest-drift.test.ts` ties `NODE_FLOOR` to `engines.node` and checks only the shape of
+`NODE_MAINTENANCE_LTS_FLOORS`; review its values by hand on each Node.js security release.
 
 ## Related decisions
 

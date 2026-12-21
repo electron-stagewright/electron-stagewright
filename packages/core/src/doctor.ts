@@ -124,7 +124,7 @@ export interface DoctorDeps {
 
 // Mirrors engines.node; the manifest drift test keeps them equal.
 export const NODE_FLOOR = '26.15.0'
-// Patched Maintenance LTS floors; bump together with NODE_FLOOR on each coordinated Node security release.
+// Patched Maintenance LTS floors: warn-only, not tested in CI. Review with NODE_FLOOR on each Node security release.
 export const NODE_MAINTENANCE_LTS_FLOORS: Readonly<Record<number, string>> = {
   22: '22.24.0',
   24: '24.24.0',
@@ -283,15 +283,15 @@ function nodeCheck(nodeVersion: string): DoctorCheck {
         return {
           id: 'node',
           status: 'warn',
-          message: `Node ${nodeVersion} is on a patched Maintenance LTS line below the supported >=${NODE_FLOOR} Active LTS floor.`,
-          hint: `Upgrade to Node ${NODE_FLOOR} or newer (Active LTS) for full CI-tested support; patched Node ${Object.keys(NODE_MAINTENANCE_LTS_FLOORS).join('/')} may still run, though npm may report EBADENGINE.`,
+          message: `Node ${nodeVersion} is a patched Maintenance LTS release, unsupported and not tested (supported floor: >=${NODE_FLOOR}).`,
+          hint: `Upgrade to Node ${NODE_FLOOR} or newer (Active LTS). Node ${Object.keys(NODE_MAINTENANCE_LTS_FLOORS).join('/')} may run, but nothing verifies it and npm may report EBADENGINE.`,
           details,
         }
       }
       return {
         id: 'node',
         status: 'fail',
-        message: `Node ${nodeVersion} is an unpatched Maintenance LTS release below the >=${maintenanceFloor} security floor (Active LTS floor: >=${NODE_FLOOR}).`,
+        message: `Node ${nodeVersion} is below the >=${maintenanceFloor} security floor for Node ${line} (supported floor: >=${NODE_FLOOR}).`,
         hint: `Upgrade to Node ${NODE_FLOOR} or newer (Active LTS), or at least Node ${maintenanceFloor} on this Maintenance LTS line, then rerun doctor.`,
         details,
       }
