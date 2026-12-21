@@ -20,5 +20,5 @@ Experimental first-party plugin for Electron Stagewright that inspects, asserts,
 
 - Tool descriptions, schemas, and return payloads originate from untrusted application content and are tagged `trust: "untrusted_app_content"`.
 - `webmcp_invoke` is always classified as a mutating `command` regardless of page-declared `readOnlyHint`.
-- Arguments are validated server-side with fresh hardened Ajv instances (regex execution disabled, external/cyclic/explosive `$ref` rejected) before any page handler runs.
+- Arguments are validated server-side with fresh hardened Ajv instances (regex execution disabled, external/cyclic/explosive `$ref` and nested `$id` rejected) before any page handler runs.
 - Duplicate tool names across same-origin iframes fail closed with `webmcp.TOOL_AMBIGUOUS`; select the target iframe explicitly with `electron_surfaces_list` and `electron_switch_surface`.

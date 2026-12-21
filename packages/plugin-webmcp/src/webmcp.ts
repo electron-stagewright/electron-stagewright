@@ -19,6 +19,10 @@ import { Ajv2020 } from 'ajv/dist/2020.js'
 export const MAX_TOOLS = 200
 /** Maximum character length for untrusted text fields (names, titles, descriptions, errors). */
 export const MAX_TEXT_CHARS = 4_000
+/** Maximum character length for a tool's frame URL. */
+export const MAX_URL_CHARS = 1_024
+/** Maximum character length for a tool's origin. */
+export const MAX_ORIGIN_CHARS = 512
 /** Maximum UTF-8 byte size accepted for a page-provided `inputSchema`. */
 export const MAX_SCHEMA_BYTES = 64_000
 /** Maximum nesting depth accepted for a page-provided `inputSchema`. */
@@ -113,7 +117,6 @@ export type WebMcpInvokeRendererResult =
   | {
       readonly kind: 'ok'
       readonly result: unknown
-      readonly raw_text?: string
       readonly truncated: boolean
     }
 
@@ -153,6 +156,7 @@ const SUBSCHEMA_ARRAY_KEYS = new Set(['allOf', 'anyOf', 'oneOf', 'prefixItems'])
 /** Schema keywords whose values are single subschemas (or boolean schemas). */
 const SUBSCHEMA_SINGLE_KEYS = new Set([
   'additionalProperties',
+  'additionalItems',
   'items',
   'contains',
   'not',
@@ -246,24 +250,34 @@ function cloneBounded(
   }
 }
 
+/**
+ * Local pointer whose characters Ajv resolves exactly as {@link resolveJsonPointer} does:
+ * percent-escapes are excluded because Ajv decodes them and the verifier would not.
+ */
+const LOCAL_REF_RE = /^#(?:\/[A-Za-z0-9\-._~!$&'()*+,;=:@]*)+$/
+
 /** Inspect schema-positioned nodes for forbidden `$ref` forms (`external`, `root #`, `$dynamicRef`). */
-function inspectSchemaRefs(node: unknown): string | undefined {
+function inspectSchemaRefs(node: unknown, isRoot = true): string | undefined {
   if (!isPlainObject(node)) return undefined
 
   if ('$dynamicRef' in node || '$recursiveRef' in node) {
     return 'Tool inputSchema uses unsupported dynamic schema references ($dynamicRef/$recursiveRef).'
   }
+  // A nested $id re-bases `#/...` for Ajv, so the root-relative ref budget would miss it.
+  if (!isRoot && '$id' in node) {
+    return 'Tool inputSchema declares a nested $id; only the root schema may set $id.'
+  }
   if ('$ref' in node) {
     const ref = node['$ref']
-    if (typeof ref !== 'string' || !ref.startsWith('#/')) {
-      return `Tool inputSchema contains a non-local or root $ref (${JSON.stringify(ref)}); only local #/... pointers are permitted.`
+    if (typeof ref !== 'string' || !LOCAL_REF_RE.test(ref)) {
+      return `Tool inputSchema contains a non-local, root, or percent-encoded $ref (${JSON.stringify(ref)}); only local #/... pointers are permitted.`
     }
   }
 
   for (const [key, value] of Object.entries(node)) {
     if (SUBSCHEMA_MAP_KEYS.has(key) && isPlainObject(value)) {
       for (const subschema of Object.values(value)) {
-        const err = inspectSchemaRefs(subschema)
+        const err = inspectSchemaRefs(subschema, false)
         if (err !== undefined) return err
       }
       continue
@@ -271,7 +285,7 @@ function inspectSchemaRefs(node: unknown): string | undefined {
     if (key === 'dependencies' && isPlainObject(value)) {
       for (const dep of Object.values(value)) {
         if (isPlainObject(dep)) {
-          const err = inspectSchemaRefs(dep)
+          const err = inspectSchemaRefs(dep, false)
           if (err !== undefined) return err
         }
       }
@@ -279,7 +293,7 @@ function inspectSchemaRefs(node: unknown): string | undefined {
     }
     if (SUBSCHEMA_ARRAY_KEYS.has(key) && Array.isArray(value)) {
       for (const item of value) {
-        const err = inspectSchemaRefs(item)
+        const err = inspectSchemaRefs(item, false)
         if (err !== undefined) return err
       }
       continue
@@ -287,11 +301,11 @@ function inspectSchemaRefs(node: unknown): string | undefined {
     if (SUBSCHEMA_SINGLE_KEYS.has(key)) {
       if (Array.isArray(value)) {
         for (const item of value) {
-          const err = inspectSchemaRefs(item)
+          const err = inspectSchemaRefs(item, false)
           if (err !== undefined) return err
         }
       } else {
-        const err = inspectSchemaRefs(value)
+        const err = inspectSchemaRefs(value, false)
         if (err !== undefined) return err
       }
     }
@@ -503,11 +517,89 @@ export function validateToolArgs(
   }
 }
 
+const ANNOTATION_KEYS = [
+  'readOnlyHint',
+  'consequentialHint',
+  'untrustedContentHint',
+  'debugging',
+  'destructiveHint',
+  'idempotentHint',
+  'openWorldHint',
+] as const satisfies readonly (keyof WebMcpDeclaredAnnotations)[]
+
+/** Placeholder for a listed `inputSchema` larger than {@link MAX_SCHEMA_BYTES}. */
+export const SCHEMA_TOO_LARGE = '__stagewright_schema_too_large__'
+
+function boundOptionalText(value: unknown, maxChars: number): string | undefined {
+  return typeof value === 'string' && value.length > 0 ? value.slice(0, maxChars) : undefined
+}
+
+function boundSchema(schema: unknown): unknown {
+  if (schema === undefined) return undefined
+  let json: string | undefined
+  try {
+    json = JSON.stringify(schema)
+  } catch {
+    return '__stagewright_unserializable_schema__'
+  }
+  return json !== undefined && Buffer.byteLength(json, 'utf8') > MAX_SCHEMA_BYTES
+    ? SCHEMA_TOO_LARGE
+    : schema
+}
+
+/**
+ * Re-apply descriptor bounds on the server: the renderer bodies run in the page's main
+ * world, where the page can patch the builtins they truncate with.
+ */
+export function boundToolDescriptor(raw: unknown): WebMcpToolDescriptor {
+  const tool = isPlainObject(raw) ? raw : {}
+  const annotations: { -readonly [K in keyof WebMcpDeclaredAnnotations]: boolean } = {}
+  const rawAnnotations = tool['annotations']
+  if (isPlainObject(rawAnnotations)) {
+    for (const key of ANNOTATION_KEYS) {
+      const value = rawAnnotations[key]
+      if (typeof value === 'boolean') annotations[key] = value
+    }
+  }
+  const origin = boundOptionalText(tool['origin'], MAX_ORIGIN_CHARS)
+  const title = boundOptionalText(tool['title'], MAX_TEXT_CHARS)
+  const frameUrl = tool['frame_url']
+  return {
+    name: boundOptionalText(tool['name'], MAX_TEXT_CHARS) ?? '',
+    ...(origin !== undefined ? { origin } : {}),
+    frame_url: typeof frameUrl === 'string' ? frameUrl.slice(0, MAX_URL_CHARS) : null,
+    ...(title !== undefined ? { title } : {}),
+    description: boundOptionalText(tool['description'], MAX_TEXT_CHARS) ?? '',
+    inputSchema: boundSchema(tool['inputSchema']),
+    annotations,
+  }
+}
+
+/** Server-side re-check of the renderer's {@link MAX_RESULT_CHARS} result cap. */
+export function boundInvokeResult(
+  result: unknown,
+  truncated: unknown,
+): { readonly result: unknown; readonly truncated: boolean } {
+  let text: string | undefined
+  try {
+    text = typeof result === 'string' ? result : JSON.stringify(result)
+  } catch {
+    text = undefined
+  }
+  if (text !== undefined && text.length > MAX_RESULT_CHARS) {
+    return { result: text.slice(0, MAX_RESULT_CHARS), truncated: true }
+  }
+  return { result: result ?? null, truncated: truncated === true }
+}
+
 /** Shared helper block embedded into both renderer evaluation bodies. */
 const RENDERER_SHARED_HELPERS = `
 const MAX_TOOLS = ${MAX_TOOLS};
 const MAX_TEXT_CHARS = ${MAX_TEXT_CHARS};
 const MAX_RESULT_CHARS = ${MAX_RESULT_CHARS};
+const MAX_URL_CHARS = ${MAX_URL_CHARS};
+const MAX_ORIGIN_CHARS = ${MAX_ORIGIN_CHARS};
+const ANNOTATION_KEYS = ${JSON.stringify(ANNOTATION_KEYS)};
 
 function truncateText(value, maxChars) {
   if (typeof value !== 'string') return '';
@@ -566,10 +658,10 @@ function extractFrameUrl(tool) {
     const owner = getToolOwnerWindow(tool);
     if (owner) {
       const href = owner.location && owner.location.href;
-      if (typeof href === 'string') return truncateText(href, 1024);
+      if (typeof href === 'string') return truncateText(href, MAX_URL_CHARS);
     }
     if (tool && typeof tool === 'object' && typeof tool.source === 'string') {
-      return truncateText(tool.source, 1024);
+      return truncateText(tool.source, MAX_URL_CHARS);
     }
     return null;
   } catch {
@@ -580,7 +672,7 @@ function extractFrameUrl(tool) {
 function extractOrigin(tool) {
   try {
     return typeof tool?.origin === 'string' && tool.origin.length > 0
-      ? truncateText(tool.origin, 512)
+      ? truncateText(tool.origin, MAX_ORIGIN_CHARS)
       : undefined;
   } catch {
     return undefined;
@@ -679,17 +771,18 @@ ${RENDERER_SHARED_HELPERS}
   const total = filtered.length;
   const truncated = total > MAX_TOOLS;
   const slice = filtered.slice(0, MAX_TOOLS);
-  const ANNOTATION_KEYS = [
-    'readOnlyHint',
-    'consequentialHint',
-    'untrustedContentHint',
-    'debugging',
-    'destructiveHint',
-    'idempotentHint',
-    'openWorldHint',
-  ];
 
-  const tools = slice.map((tool) => {
+  // Read each inputSchema once so the validated copy and the TOCTOU fingerprint agree.
+  const rawSchemas = slice.map((tool) => {
+    try {
+      return tool?.inputSchema;
+    } catch {
+      return '__stagewright_unserializable_schema__';
+    }
+  });
+
+  const tools = slice.map((tool, index) => {
+    const rawSchema = rawSchemas[index];
     const nlp = tool && typeof tool.naturalLanguageProperties === 'object' && tool.naturalLanguageProperties !== null
       ? tool.naturalLanguageProperties
       : undefined;
@@ -706,7 +799,7 @@ ${RENDERER_SHARED_HELPERS}
     const origin = extractOrigin(tool);
     let clonedSchema = undefined;
     try {
-      clonedSchema = tool?.inputSchema === undefined ? undefined : safeCloneJson(tool.inputSchema, 0, new Set());
+      clonedSchema = rawSchema === undefined ? undefined : safeCloneJson(rawSchema, 0, new Set());
     } catch {
       clonedSchema = '__stagewright_unserializable_schema__';
     }
@@ -722,9 +815,9 @@ ${RENDERER_SHARED_HELPERS}
   });
 
   if (req.includeCanonicalSchema === true) {
-    const canonicalSchemas = slice.map((tool) => {
+    const canonicalSchemas = rawSchemas.map((rawSchema) => {
       try {
-        return canonicalSchemaJson(tool?.inputSchema);
+        return canonicalSchemaJson(rawSchema);
       } catch {
         return '__stagewright_unserializable_schema__';
       }
@@ -838,12 +931,12 @@ ${RENDERER_SHARED_HELPERS}
   if (typeof settled === 'string') {
     if (settled.length > MAX_RESULT_CHARS) {
       const clipped = settled.slice(0, MAX_RESULT_CHARS);
-      return { kind: 'ok', result: clipped, raw_text: clipped, truncated: true };
+      return { kind: 'ok', result: clipped, truncated: true };
     }
     try {
-      return { kind: 'ok', result: JSON.parse(settled), raw_text: settled, truncated: false };
+      return { kind: 'ok', result: JSON.parse(settled), truncated: false };
     } catch {
-      return { kind: 'ok', result: settled, raw_text: settled, truncated: false };
+      return { kind: 'ok', result: settled, truncated: false };
     }
   }
 
@@ -872,7 +965,7 @@ ${RENDERER_SHARED_HELPERS}
   }
   if (serialized.length > MAX_RESULT_CHARS) {
     const clipped = serialized.slice(0, MAX_RESULT_CHARS);
-    return { kind: 'ok', result: clipped, raw_text: clipped, truncated: true };
+    return { kind: 'ok', result: clipped, truncated: true };
   }
   return { kind: 'ok', result: JSON.parse(serialized), truncated: false };
 })();

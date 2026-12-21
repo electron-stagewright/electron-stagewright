@@ -27,18 +27,22 @@ import {
   DEFAULT_INVOKE_TIMEOUT_MS,
   MAX_INVOKE_TIMEOUT_MS,
   MIN_INVOKE_TIMEOUT_MS,
+  MAX_TOOLS,
   UNTRUSTED_CONTENT_WARNING,
+  boundInvokeResult,
+  boundToolDescriptor,
   buildInvokeToolBody,
   buildListToolsBody,
   validateToolArgs,
   type WebMcpInvokeRendererResult,
   type WebMcpListRendererResult,
   type WebMcpToolCandidate,
-  type WebMcpToolDescriptor,
 } from './webmcp.js'
 
 const WEBMCP_NAMESPACE = 'webmcp'
 const WEBMCP_PLUGIN_VERSION = readPackageVersion(import.meta.url)
+/** Server-side slack past `timeoutMs` before a renderer whose own timer never fired is abandoned. */
+const INVOKE_TIMEOUT_GRACE_MS = 1_000
 const WEBMCP_INTROSPECTION = {
   requirements: { transportCapabilities: ['supportsRendererEval'] },
 } as const
@@ -148,6 +152,23 @@ function unavailableError(
   })
 }
 
+function surfaceNotActiveError(requested: string, active: string, meta: CallMeta): ToolResult {
+  return makePluginError('webmcp.SURFACE_NOT_ACTIVE', {
+    ...meta,
+    message: `Surface ${JSON.stringify(requested)} is not the active surface (active: ${JSON.stringify(active)}). Switch surfaces explicitly first.`,
+    details: { requested_surface_id: requested, active_surface_id: active },
+    next_actions: ['electron_surfaces_list', 'electron_switch_surface'],
+  })
+}
+
+function invocationTimeoutError(name: string, timeoutMs: number, meta: CallMeta): ToolResult {
+  return makePluginError('webmcp.INVOCATION_TIMEOUT', {
+    ...meta,
+    message: `WebMCP tool ${JSON.stringify(name)} timed out after ${timeoutMs}ms. Side effects may already have occurred; inspect application state before retrying.`,
+    details: { tool: name, timeout_ms: timeoutMs, outcome: 'unknown' },
+  })
+}
+
 function ambiguousError(
   name: string,
   candidates: readonly WebMcpToolCandidate[],
@@ -163,12 +184,15 @@ function ambiguousError(
   })
 }
 
-function toCandidates(tools: readonly WebMcpToolDescriptor[]): readonly WebMcpToolCandidate[] {
-  return tools.slice(0, 20).map((tool) => ({
-    name: tool.name,
-    ...(tool.origin !== undefined ? { origin: tool.origin } : {}),
-    frame_url: tool.frame_url,
-  }))
+function toCandidates(tools: readonly unknown[]): readonly WebMcpToolCandidate[] {
+  return tools
+    .slice(0, 20)
+    .map(boundToolDescriptor)
+    .map((tool) => ({
+      name: tool.name,
+      ...(tool.origin !== undefined ? { origin: tool.origin } : {}),
+      frame_url: tool.frame_url,
+    }))
 }
 
 function readSchemaContract(schema: unknown): {
@@ -224,14 +248,7 @@ export function createWebMcpPlugin(): StagewrightPlugin {
       if (!surfaceCap.supported) return { error: surfaceCap.fallback }
       const active = await managed.session.activeSurface()
       if (active.id !== args.surfaceId) {
-        return {
-          error: makePluginError('webmcp.SURFACE_NOT_ACTIVE', {
-            ...sessionMeta,
-            message: `Surface ${JSON.stringify(args.surfaceId)} is not the active surface (active: ${JSON.stringify(active.id)}). Switch surfaces explicitly first.`,
-            details: { requested_surface_id: args.surfaceId, active_surface_id: active.id },
-            next_actions: ['electron_surfaces_list', 'electron_switch_surface'],
-          }),
-        }
+        return { error: surfaceNotActiveError(args.surfaceId, active.id, sessionMeta) }
       }
       return { session: managed.session, sessionId: managed.id, surfaceId: active.id }
     }
@@ -278,8 +295,8 @@ export function createWebMcpPlugin(): StagewrightPlugin {
           trust: 'untrusted_app_content',
           untrusted_content_warning: UNTRUSTED_CONTENT_WARNING,
           count: listed.total,
-          truncated: listed.truncated,
-          tools: listed.tools,
+          truncated: listed.truncated || listed.tools.length > MAX_TOOLS,
+          tools: listed.tools.slice(0, MAX_TOOLS).map(boundToolDescriptor),
         },
         meta,
       )
@@ -345,19 +362,37 @@ export function createWebMcpPlugin(): StagewrightPlugin {
 
       ctx.signal?.throwIfAborted()
 
+      // Narrow the window in which a concurrent surface switch redirects the mutating call.
+      if (resolved.surfaceId !== undefined) {
+        const current = await resolved.session.activeSurface()
+        if (current.id !== resolved.surfaceId) {
+          return surfaceNotActiveError(resolved.surfaceId, current.id, meta)
+        }
+      }
+
       // Step 3: Execute live tool in renderer with TOCTOU guard and bounded local timeout.
-      let invoked: WebMcpInvokeRendererResult
-      try {
-        invoked = await resolved.session.evaluate<WebMcpInvokeRendererResult>(
-          'renderer',
-          buildInvokeToolBody(),
-          {
-            name: args.name,
-            args: args.args,
-            expectedSchemaJson,
-            timeoutMs: args.timeoutMs,
-          },
+      // The Node-side timer backs up the renderer's, which a page or fake clock can stall.
+      const evaluation = resolved.session.evaluate<WebMcpInvokeRendererResult>(
+        'renderer',
+        buildInvokeToolBody(),
+        {
+          name: args.name,
+          args: args.args,
+          expectedSchemaJson,
+          timeoutMs: args.timeoutMs,
+        },
+      )
+      evaluation.catch(() => {})
+      let backstopTimer: ReturnType<typeof setTimeout> | undefined
+      const backstop = new Promise<{ readonly kind: 'server_timeout' }>((resolve) => {
+        backstopTimer = setTimeout(
+          () => resolve({ kind: 'server_timeout' }),
+          args.timeoutMs + INVOKE_TIMEOUT_GRACE_MS,
         )
+      })
+      let invoked: WebMcpInvokeRendererResult | { readonly kind: 'server_timeout' }
+      try {
+        invoked = await Promise.race([evaluation, backstop])
       } catch (err) {
         if (ctx.signal?.aborted) throw err
         const message = err instanceof Error ? err.message : String(err)
@@ -370,8 +405,13 @@ export function createWebMcpPlugin(): StagewrightPlugin {
             reason: 'context_destroyed',
           },
         })
+      } finally {
+        clearTimeout(backstopTimer)
       }
 
+      if (invoked.kind === 'server_timeout') {
+        return invocationTimeoutError(args.name, args.timeoutMs, meta)
+      }
       if (invoked.kind === 'unavailable') {
         return unavailableError(invoked.reason, invoked.message, meta)
       }
@@ -384,7 +424,7 @@ export function createWebMcpPlugin(): StagewrightPlugin {
         })
       }
       if (invoked.kind === 'ambiguous') {
-        return ambiguousError(args.name, invoked.candidates, meta)
+        return ambiguousError(args.name, toCandidates(invoked.candidates), meta)
       }
       if (invoked.kind === 'tool_changed') {
         return makePluginError('webmcp.TOOL_CHANGED', {
@@ -395,15 +435,7 @@ export function createWebMcpPlugin(): StagewrightPlugin {
         })
       }
       if (invoked.kind === 'timeout') {
-        return makePluginError('webmcp.INVOCATION_TIMEOUT', {
-          ...meta,
-          message: `WebMCP tool ${JSON.stringify(args.name)} timed out after ${invoked.timeoutMs}ms. Side effects may already have occurred; inspect application state before retrying.`,
-          details: {
-            tool: args.name,
-            timeout_ms: invoked.timeoutMs,
-            outcome: 'unknown',
-          },
-        })
+        return invocationTimeoutError(args.name, args.timeoutMs, meta)
       }
       if (invoked.kind === 'invocation_failed') {
         return makePluginError('webmcp.INVOCATION_FAILED', {
@@ -416,6 +448,7 @@ export function createWebMcpPlugin(): StagewrightPlugin {
         })
       }
 
+      const bounded = boundInvokeResult(invoked.result, invoked.truncated)
       return makeSuccess(
         {
           experimental: true,
@@ -423,10 +456,9 @@ export function createWebMcpPlugin(): StagewrightPlugin {
           tool: args.name,
           trust: 'untrusted_app_content',
           enforced_operation_type: 'command',
-          declared_annotations: targetTool.annotations,
-          result: invoked.result,
-          ...(invoked.raw_text !== undefined ? { raw_text: invoked.raw_text } : {}),
-          truncated: invoked.truncated,
+          declared_annotations: boundToolDescriptor(targetTool).annotations,
+          result: bounded.result,
+          truncated: bounded.truncated,
         },
         meta,
       )
@@ -482,8 +514,8 @@ export function createWebMcpPlugin(): StagewrightPlugin {
         })
       }
 
-      const tool = lookup.tools[0]
-      if (lookup.total === 0 || tool === undefined) {
+      const rawTool = lookup.tools[0]
+      if (lookup.total === 0 || rawTool === undefined) {
         return makePluginError('webmcp.EXPECTATION_FAILED', {
           ...meta,
           message: `Expected WebMCP tool ${JSON.stringify(args.name)} to be registered, but it was not found.`,
@@ -500,6 +532,7 @@ export function createWebMcpPlugin(): StagewrightPlugin {
         return ambiguousError(args.name, toCandidates(lookup.tools), meta)
       }
 
+      const tool = boundToolDescriptor(rawTool)
       const contract = readSchemaContract(tool.inputSchema)
       const actualReadOnly = tool.annotations.readOnlyHint === true
       const mismatches: string[] = []
