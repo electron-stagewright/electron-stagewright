@@ -308,14 +308,7 @@ try {
 `
 
 async function packageVersion(name) {
-  let packagePath
-  try {
-    packagePath = requireFromCore.resolve(`${name}/package.json`)
-  } catch {
-    // Packages whose exports map omits ./package.json (such as @modelcontextprotocol/* v2)
-    // still expose their manifest directly under core's node_modules tree.
-    packagePath = path.join(CORE_DIR, 'node_modules', ...name.split('/'), 'package.json')
-  }
+  const packagePath = requireFromCore.resolve(`${name}/package.json`)
   const pkg = JSON.parse(await readFile(packagePath, 'utf8'))
   if (typeof pkg.version !== 'string') throw new Error(`${packagePath} has no version`)
   return pkg.version
@@ -333,18 +326,24 @@ async function installedVersion(candidates) {
   throw new Error(`No installed manifest at ${candidates.join(' or ')}`)
 }
 
+const sdkManifest = (root, name) => path.join(root, '@modelcontextprotocol', name, 'package.json')
+const majorMinor = (version) => version.split('.').slice(0, 2).join('.')
+
+/** The MCP server version the packed core resolves in the scratch install (nested copy first). */
+function installedMcpServerVersion(scratchDir) {
+  const modules = path.join(scratchDir, 'node_modules')
+  return installedVersion([
+    sdkManifest(path.join(modules, '@electron-stagewright', 'core', 'node_modules'), 'server'),
+    sdkManifest(modules, 'server'),
+  ])
+}
+
 /** Fail when the packed core's installed MCP server and the smoke client differ in major.minor. */
 export async function assertInstalledMcpSdkParity(scratchDir) {
-  const modules = path.join(scratchDir, 'node_modules')
-  const sdkManifest = (root, name) => path.join(root, '@modelcontextprotocol', name, 'package.json')
   const [server, client] = await Promise.all([
-    installedVersion([
-      sdkManifest(path.join(modules, '@electron-stagewright', 'core', 'node_modules'), 'server'),
-      sdkManifest(modules, 'server'),
-    ]),
-    installedVersion([sdkManifest(modules, 'client')]),
+    installedMcpServerVersion(scratchDir),
+    installedVersion([sdkManifest(path.join(scratchDir, 'node_modules'), 'client')]),
   ])
-  const majorMinor = (version) => version.split('.').slice(0, 2).join('.')
   if (majorMinor(server) !== majorMinor(client)) {
     throw new Error(
       `Installed MCP SDK skew: core resolved @modelcontextprotocol/server@${server} but the smoke client is @modelcontextprotocol/client@${client}`,
@@ -466,10 +465,9 @@ async function main() {
     const productionTarball = await packProductionPlugin(productionPackDir)
     const traceTarball = await packTracePlugin(tracePackDir)
     const demoTarball = await packDemo(demoPackDir)
-    const [playwrightVersion, electronVersion, mcpClientVersion] = await Promise.all([
+    const [playwrightVersion, electronVersion] = await Promise.all([
       packageVersion('playwright'),
       packageVersion('electron'),
-      packageVersion('@modelcontextprotocol/client'),
     ])
     const electronRuntime = await workspaceElectronRuntime()
 
@@ -486,9 +484,21 @@ async function main() {
         productionTarball,
         traceTarball,
         demoTarball,
-        `@modelcontextprotocol/client@${mcpClientVersion}`,
         `playwright@${playwrightVersion}`,
         `electron@${electronVersion}`,
+      ],
+      { cwd: scratchDir, maxBuffer: 8 * 1024 * 1024 },
+    )
+    // Install the newest client on the major.minor npm picked for core's server, as a user would.
+    const mcpServerVersion = await installedMcpServerVersion(scratchDir)
+    await execPackageCommand(
+      'npm',
+      [
+        'install',
+        '--no-audit',
+        '--no-fund',
+        '--prefer-offline',
+        `@modelcontextprotocol/client@~${majorMinor(mcpServerVersion)}`,
       ],
       { cwd: scratchDir, maxBuffer: 8 * 1024 * 1024 },
     )
