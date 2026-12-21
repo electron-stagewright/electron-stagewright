@@ -342,19 +342,24 @@ export async function createServer(opts: CreateServerOptions = {}): Promise<Stag
     close,
     async connectStdio(options: ConnectStdioOptions = {}): Promise<void> {
       const stdin = options.stdin ?? process.stdin
-      // The SDK stdio transport ignores end-of-input, and a launched app keeps the event loop alive.
-      const onInputClosed = (): void => {
+      // A launched app keeps the event loop alive, so end-of-input or a transport that closes
+      // itself (stdout EPIPE, oversize input; it then pauses stdin) must tear the server down.
+      const shutdownOn = (reason: string) => (): void => {
         if (closing !== undefined) return
-        logger.info('Shutting down', { reason: 'stdin closed' })
+        logger.info('Shutting down', { reason })
         close().catch((err: unknown) => {
           logger.error('Error during shutdown', {
             error: err instanceof Error ? err.message : String(err),
           })
         })
       }
-      stdin.once('end', onInputClosed)
-      stdin.once('close', onInputClosed)
-      await mcp.connect(new StdioServerTransport(stdin, options.stdout ?? process.stdout))
+      stdin.once('end', shutdownOn('stdin closed'))
+      stdin.once('close', shutdownOn('stdin closed'))
+      const transport = new StdioServerTransport(stdin, options.stdout ?? process.stdout)
+      // Deferred so a close fired from inside teardown's own mcp.close() sees `closing` set.
+      const onTransportClosed = shutdownOn('stdio transport closed')
+      transport.onclose = () => queueMicrotask(onTransportClosed)
+      await mcp.connect(transport)
     },
   }
 }

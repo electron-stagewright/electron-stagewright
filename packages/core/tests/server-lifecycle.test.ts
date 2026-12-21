@@ -38,6 +38,17 @@ describe('StagewrightServer.connectStdio', () => {
     },
   )
 
+  it('closes the server when the stdio transport closes itself on a stdout error', async () => {
+    const { server, transport } = await serverWithSession()
+    const stdout = new PassThrough()
+    await server.connectStdio({ stdin: new PassThrough(), stdout })
+
+    stdout.emit('error', Object.assign(new Error('write EPIPE'), { code: 'EPIPE' }))
+
+    await expect(server.closed).resolves.toBeUndefined()
+    expect(transport.stopCount).toBe(1)
+  })
+
   it('shares one teardown between an explicit close and a later stdin close', async () => {
     const { server, transport } = await serverWithSession()
     const stdin = new PassThrough()
