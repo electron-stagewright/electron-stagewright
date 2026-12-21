@@ -26,8 +26,11 @@ const RENDERER_READY_RETRY_INTERVAL_MS = 50
 export const MAX_READY_TIMEOUT_MS = 60_000
 
 /**
- * Renderer-side poll: resolves once the DOM has meaningful content and two frames have painted
- * (best-effort within the budget), or `{ ready: false }` when `arg.timeoutMs` elapses.
+ * Renderer-evaluable, self-bounded poll: resolve as soon as the document has finished its
+ * initial parse AND its body contains meaningful rendered content (not just an empty app
+ * root container), or `{ ready: false }` once the `arg.timeoutMs` budget elapses. Runs
+ * inside the transport's `(async () => { … })()` wrapper, so `await` / `return` work and
+ * Date.now/setTimeout are the renderer's.
  */
 const RENDERER_READY_BODY = `
 const deadline = Date.now() + (typeof arg.timeoutMs === 'number' ? arg.timeoutMs : 0);
@@ -53,25 +56,34 @@ function ready() {
     'button,input,textarea,select,a[href],[role],[aria-label],[aria-labelledby],img,svg,canvas,video,table,ul,ol,li,h1,h2,h3,h4,h5,h6,[data-testid],[data-test]'
   );
 }
-// Chromium paints nothing until its first frame, and click/hover actionability waits on frames, so
-// hold readiness for two frames. A hidden window never paints; skip it rather than spend the budget.
-function nextFrames() {
-  var left = deadline - Date.now();
-  if (left <= 0 || document.visibilityState === 'hidden' || typeof requestAnimationFrame !== 'function') {
-    return Promise.resolve();
-  }
-  return new Promise(function (resolve) {
-    var timer = setTimeout(resolve, left);
-    requestAnimationFrame(function () {
-      requestAnimationFrame(function () { clearTimeout(timer); resolve(); });
-    });
-  });
-}
 for (;;) {
-  if (ready()) { await nextFrames(); return { ready: true }; }
+  if (ready()) return { ready: true };
   if (Date.now() >= deadline) return { ready: ready() };
   await new Promise((r) => setTimeout(r, 50));
 }
+`
+
+/** Longest single renderer-side frame wait, so cancellation and the CDP evaluate timeout stay far away. */
+const FRAME_SLICE_MS = 250
+/** Share of the remaining readiness budget the frame wait may use, leaving the rest to waitForUrl/waitForSelector. */
+const FRAME_BUDGET_SHARE = 0.5
+/** Absolute cap on the frame wait; cold CI runners take 3-5s for a first frame. */
+const MAX_FRAME_WAIT_MS = 5000
+
+/**
+ * Resolves `{ painted: true }` after two animation frames, or `{ painted: false }` after
+ * `arg.timeoutMs`. A hidden window never paints, so it counts as done.
+ */
+const RENDERER_FRAME_BODY = `
+if (document.visibilityState === 'hidden' || typeof requestAnimationFrame !== 'function') {
+  return { painted: true };
+}
+return await new Promise(function (resolve) {
+  var timer = setTimeout(function () { resolve({ painted: false }); }, arg.timeoutMs);
+  requestAnimationFrame(function () {
+    requestAnimationFrame(function () { clearTimeout(timer); resolve({ painted: true }); });
+  });
+});
 `
 
 /**
@@ -89,6 +101,7 @@ export async function awaitRendererReady(
   signal?: AbortSignal,
 ): Promise<boolean> {
   const deadline = Date.now() + timeoutMs
+  let frameDeadline: number | undefined
   for (;;) {
     signal?.throwIfAborted()
     const remainingMs = Math.max(0, deadline - Date.now())
@@ -96,7 +109,24 @@ export async function awaitRendererReady(
       const result = await session.evaluate<{ ready?: boolean }>('renderer', RENDERER_READY_BODY, {
         timeoutMs: remainingMs,
       })
-      return result?.ready === true
+      if (result?.ready !== true) return false
+      // Chromium paints nothing before its first frame and click actionability waits on frames.
+      // Poll in short slices (best-effort, bounded share of the budget) so cancel stays responsive.
+      frameDeadline ??=
+        Date.now() +
+        Math.min(MAX_FRAME_WAIT_MS, Math.max(0, deadline - Date.now()) * FRAME_BUDGET_SHARE)
+      for (;;) {
+        signal?.throwIfAborted()
+        const sliceMs = Math.min(FRAME_SLICE_MS, frameDeadline - Date.now())
+        if (sliceMs <= 0) return true
+        const frames = await session.evaluate<{ painted?: boolean }>(
+          'renderer',
+          RENDERER_FRAME_BODY,
+          { timeoutMs: sliceMs },
+        )
+        // Only an explicit `painted: false` keeps waiting; any other answer counts as painted.
+        if (frames?.painted !== false) return true
+      }
     } catch (error) {
       signal?.throwIfAborted()
       const retryable =
