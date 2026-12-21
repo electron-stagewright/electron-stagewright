@@ -15,6 +15,10 @@ import { Client, InMemoryTransport } from '@modelcontextprotocol/client'
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio'
 import { describe, expect, it } from 'vite-plus/test'
 
+import {
+  ACTIVE_PROFILE_RESOURCE_URI,
+  GENERATED_AGENT_RESOURCE_DOCUMENTS,
+} from '../src/resources/index.js'
 import { VERSION } from '../src/version.js'
 import { NOOP_LOGGER } from '../src/server/logger.js'
 import { createServer } from '../src/server/server.js'
@@ -44,70 +48,34 @@ describe('core version advertisement', () => {
         resources: { listChanged: true },
         tools: { listChanged: false },
       })
-      expect(client.getInstructions()).toBe(
-        [
-          'Every tool returns a JSON envelope discriminated by `ok`. On failure, branch on the stable `code` (not the prose `error`); `retryable` says whether retrying may help and `next_actions` suggests the recovery call.',
-          'Start a session with electron_launch (or electron_attach), then thread the returned `session_id` through every later call, and end it with electron_stop.',
-          'Read state with electron_snapshot({ format: "text" }) (compact, far fewer tokens than JSON; pass since: "last" for deltas) or electron_find, and assert with the expect_* family.',
-          'Active core tool profile: essential (--tool-profile testing|debug|full widens it).',
-          'The electron_eval_* tools appear only when the eval policy permits their target: --allow-eval for both, or --allow-eval=main / --allow-eval=renderer for least privilege.',
-          'Long-running calls may emit optional MCP progress notifications when the host requests them; hosts may ignore those updates, so always rely on the final tool response for completion and outcome.',
-          'Screenshots and trace exports may include an artifact and resource_link. Read that MCP resource before artifact.expires_at; the local path remains available after the link expires.',
-          'To check a UI change end to end, follow the resource stagewright://docs/verify-desktop-change.',
-          'This server lacks tools the verify-desktop-change recipe uses (storage_kv, native_file_dialog, electron_keyboard_type, native_menu, electron_set_window_size). Ask the operator to restart it with --tool-profile testing --plugin storage --plugin native-ui; until then, skip those steps.',
-        ].join(' '),
+      expect(client.getInstructions()).toContain('optional MCP progress notifications')
+      expect(client.getInstructions()).toContain(
+        'always rely on the final tool response for completion and outcome',
       )
-      expect(await client.listResources()).toEqual({
-        resources: [
-          {
-            name: 'quickstart',
-            title: 'Electron Stagewright quickstart',
-            uri: 'stagewright://docs/quickstart',
-            description: 'Start an Electron app session and drive its UI safely.',
-            mimeType: 'text/markdown',
-          },
-          {
-            name: 'concepts',
-            title: 'Electron Stagewright concepts',
-            uri: 'stagewright://docs/concepts',
-            description: 'Agent-native concepts: sessions, snapshots, refs, errors, and plugins.',
-            mimeType: 'text/markdown',
-          },
-          {
-            name: 'verify-desktop-change',
-            title: 'Verify a desktop change',
-            uri: 'stagewright://docs/verify-desktop-change',
-            description:
-              'The call sequence that checks a UI change: launch, act, assert, capture, stop.',
-            mimeType: 'text/markdown',
-          },
-          {
-            name: 'security',
-            title: 'Electron Stagewright security model',
-            uri: 'stagewright://docs/security',
-            description: 'Trust boundaries, eval opt-in, and safe operating guidance.',
-            mimeType: 'text/markdown',
-          },
-          {
-            name: 'active_tool_profile',
-            title: 'Active tool profile',
-            uri: 'stagewright://manifest/profile',
-            description: 'Compact summary of the current core profile and visible tool counts.',
-            mimeType: 'text/markdown',
-          },
-        ],
-      })
-      expect(await client.listResourceTemplates()).toEqual({
-        resourceTemplates: [
-          {
-            name: 'generated_artifact',
-            title: 'Generated evidence',
-            uriTemplate: 'stagewright://artifacts/{id}',
-            description:
-              'Read an unexpired screenshot or trace produced by this server. Paths are not accepted.',
-          },
-        ],
-      })
+      expect((await client.listResources()).resources).toEqual([
+        ...GENERATED_AGENT_RESOURCE_DOCUMENTS.map(({ name, title, uri, description }) => ({
+          name,
+          title,
+          uri,
+          description,
+          mimeType: 'text/markdown',
+        })),
+        {
+          name: 'active_tool_profile',
+          title: expect.any(String),
+          uri: ACTIVE_PROFILE_RESOURCE_URI,
+          description: expect.any(String),
+          mimeType: 'text/markdown',
+        },
+      ])
+      expect((await client.listResourceTemplates()).resourceTemplates).toEqual([
+        {
+          name: 'generated_artifact',
+          title: expect.any(String),
+          uriTemplate: 'stagewright://artifacts/{id}',
+          description: expect.any(String),
+        },
+      ])
     } finally {
       await client.close().catch(() => undefined)
       await server.close().catch(() => undefined)

@@ -1127,7 +1127,7 @@ export class Dispatcher {
         )
       }
       return {
-        tools: [...this.listMcpTools()] as ListToolsResult['tools'],
+        tools: [...this.listMcpTools()],
       }
     })
 
