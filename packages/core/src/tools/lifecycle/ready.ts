@@ -71,20 +71,58 @@ const FRAME_BUDGET_SHARE = 0.5
 const MAX_FRAME_WAIT_MS = 5000
 
 /**
- * Resolves `{ painted: true }` after two animation frames, or `{ painted: false }` after
- * `arg.timeoutMs`. A hidden window never paints, so it counts as done.
+ * Resolves `{ painted: true }` once one rAF chain, started on the first call and kept on `window`,
+ * has seen two frames, so progress survives across slices; `{ painted: false }` after `arg.timeoutMs`.
+ * Hidden windows and child frames (which report the top page's visibility) never wait.
  */
 const RENDERER_FRAME_BODY = `
-if (document.visibilityState === 'hidden' || typeof requestAnimationFrame !== 'function') {
+if (window !== window.top || document.visibilityState === 'hidden' || typeof requestAnimationFrame !== 'function') {
   return { painted: true };
 }
-return await new Promise(function (resolve) {
-  var timer = setTimeout(function () { resolve({ painted: false }); }, arg.timeoutMs);
-  requestAnimationFrame(function () {
-    requestAnimationFrame(function () { clearTimeout(timer); resolve({ painted: true }); });
-  });
-});
+var frames = window.__stagewrightFrames;
+if (!frames) {
+  frames = window.__stagewrightFrames = { count: 0 };
+  (function tick() {
+    requestAnimationFrame(function () { frames.count += 1; if (frames.count < 2) tick(); });
+  })();
+}
+var deadline = Date.now() + arg.timeoutMs;
+while (frames.count < 2 && Date.now() < deadline) await new Promise(function (r) { setTimeout(r, 16); });
+return { painted: frames.count >= 2 };
 `
+
+/**
+ * Best-effort wait for the first painted frames, in short slices within a bounded share of the
+ * remaining budget so cancel stays responsive. Only an abort escapes; a probe error never changes
+ * a confirmed-ready result.
+ */
+async function awaitFrames(
+  session: TransportSession,
+  deadline: number,
+  signal: AbortSignal | undefined,
+): Promise<void> {
+  const frameDeadline =
+    Date.now() +
+    Math.min(MAX_FRAME_WAIT_MS, Math.max(0, deadline - Date.now()) * FRAME_BUDGET_SHARE)
+  try {
+    for (;;) {
+      signal?.throwIfAborted()
+      const sliceMs = Math.min(FRAME_SLICE_MS, frameDeadline - Date.now())
+      if (sliceMs <= 0) return
+      const frames = await session.evaluate<{ painted?: boolean }>(
+        'renderer',
+        RENDERER_FRAME_BODY,
+        {
+          timeoutMs: sliceMs,
+        },
+      )
+      // Only an explicit `painted: false` keeps waiting.
+      if (frames?.painted !== false) return
+    }
+  } catch {
+    signal?.throwIfAborted()
+  }
+}
 
 /**
  * Wait (up to `timeoutMs`) for the session's active renderer to finish its initial render,
@@ -101,7 +139,6 @@ export async function awaitRendererReady(
   signal?: AbortSignal,
 ): Promise<boolean> {
   const deadline = Date.now() + timeoutMs
-  let frameDeadline: number | undefined
   for (;;) {
     signal?.throwIfAborted()
     const remainingMs = Math.max(0, deadline - Date.now())
@@ -110,23 +147,9 @@ export async function awaitRendererReady(
         timeoutMs: remainingMs,
       })
       if (result?.ready !== true) return false
-      // Chromium paints nothing before its first frame and click actionability waits on frames.
-      // Poll in short slices (best-effort, bounded share of the budget) so cancel stays responsive.
-      frameDeadline ??=
-        Date.now() +
-        Math.min(MAX_FRAME_WAIT_MS, Math.max(0, deadline - Date.now()) * FRAME_BUDGET_SHARE)
-      for (;;) {
-        signal?.throwIfAborted()
-        const sliceMs = Math.min(FRAME_SLICE_MS, frameDeadline - Date.now())
-        if (sliceMs <= 0) return true
-        const frames = await session.evaluate<{ painted?: boolean }>(
-          'renderer',
-          RENDERER_FRAME_BODY,
-          { timeoutMs: sliceMs },
-        )
-        // Only an explicit `painted: false` keeps waiting; any other answer counts as painted.
-        if (frames?.painted !== false) return true
-      }
+      // Chromium paints nothing before its first frame, and click actionability waits on frames.
+      await awaitFrames(session, deadline, signal)
+      return true
     } catch (error) {
       signal?.throwIfAborted()
       const retryable =

@@ -7,29 +7,37 @@ import { awaitRendererReady } from '../src/tools/lifecycle/ready.js'
 type FrameCallback = () => void
 
 /** A populated page whose requestAnimationFrame is driven by the test instead of a real compositor. */
-function pageSession(opts: { hidden?: boolean; noRaf?: boolean } = {}): {
+function pageSession(
+  opts: { hidden?: boolean; noRaf?: boolean; iframe?: boolean; failFrameProbe?: boolean } = {},
+): {
   readonly session: TransportSession
   readonly frames: FrameCallback[]
   readonly flushFrame: () => void
   readonly sliceTimeouts: number[]
 } {
-  const dom = new JSDOM('<!doctype html><body><button>Save</button></body>', {
+  const dom = new JSDOM('<!doctype html><body><button>Save</button><iframe></iframe></body>', {
     runScripts: 'outside-only',
   })
+  const frame = dom.window.document.querySelector('iframe')?.contentWindow
+  if (!frame) throw new Error('fixture iframe missing')
+  frame.document.body.innerHTML = '<button>Save</button>'
+  // The probe runs in the child frame when `iframe` is set, as for an iframe surface.
+  const target = (opts.iframe === true ? frame : dom.window) as unknown as typeof dom.window
   const frames: FrameCallback[] = []
-  const win = dom.window as unknown as Record<string, unknown>
+  const win = target as unknown as Record<string, unknown>
   if (opts.noRaf !== true) win['requestAnimationFrame'] = (cb: FrameCallback) => frames.push(cb)
   if (opts.hidden === true) {
-    Object.defineProperty(dom.window.document, 'visibilityState', { value: 'hidden' })
+    Object.defineProperty(target.document, 'visibilityState', { value: 'hidden' })
   }
   const sliceTimeouts: number[] = []
   const session = {
     evaluate: async (_target: string, body: string, arg: unknown) => {
       if (body.includes('requestAnimationFrame')) {
+        if (opts.failFrameProbe === true) throw new Error('page.evaluate: raw probe failure')
         sliceTimeouts.push((arg as { timeoutMs: number }).timeoutMs)
       }
-      await new Promise<void>((resolve) => dom.window.setTimeout(resolve, 0))
-      const probe = dom.window.eval(`(async function(arg) { ${body} })`) as (
+      await new Promise<void>((resolve) => target.setTimeout(resolve, 0))
+      const probe = target.eval(`(async function(arg) { ${body} })`) as (
         payload: unknown,
       ) => Promise<unknown>
       return probe(arg)
@@ -86,6 +94,31 @@ describe('awaitRendererReady first frame', () => {
     setTimeout(() => controller.abort(), 100)
     await expect(ready).rejects.toThrow()
     expect(Date.now() - started).toBeLessThan(1000)
+  })
+
+  it('keeps frame progress across slices on a slow compositor', async () => {
+    const { session, flushFrame } = pageSession()
+    const started = Date.now()
+    const ready = awaitRendererReady(session, 8000)
+    await new Promise((resolve) => setTimeout(resolve, 400))
+    flushFrame()
+    await new Promise((resolve) => setTimeout(resolve, 400))
+    flushFrame()
+    await expect(ready).resolves.toBe(true)
+    expect(Date.now() - started).toBeLessThan(1500)
+  })
+
+  it('keeps a confirmed-ready result when the frame probe throws', async () => {
+    const { session } = pageSession({ failFrameProbe: true })
+    await expect(awaitRendererReady(session, 5000)).resolves.toBe(true)
+  })
+
+  it('does not wait for frames in a child frame', async () => {
+    const { session, frames } = pageSession({ iframe: true })
+    const started = Date.now()
+    await expect(awaitRendererReady(session, 5000)).resolves.toBe(true)
+    expect(Date.now() - started).toBeLessThan(500)
+    expect(frames).toHaveLength(0)
   })
 
   it('does not wait for frames in a hidden window', async () => {
