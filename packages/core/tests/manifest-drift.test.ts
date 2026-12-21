@@ -18,7 +18,7 @@ import path from 'node:path'
 
 import { describe, expect, it } from 'vite-plus/test'
 
-import { NODE_FLOOR } from '../src/doctor.js'
+import { NODE_FLOOR, NODE_MAINTENANCE_LTS_FLOORS } from '../src/doctor.js'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..')
 
@@ -85,6 +85,26 @@ describe('manifest drift — packageManager vs engines vs CI matrix', () => {
   it('doctor checks the same Node floor engines.node declares', async () => {
     const root = await readJson(path.join(ROOT, 'package.json'))
     expect(parseExact(NODE_FLOOR)).toEqual(parseFloor(root.engines?.node ?? ''))
+  })
+
+  it('doctor Maintenance LTS floors are valid even lines below NODE_FLOOR', () => {
+    const activeMajor = parseExact(NODE_FLOOR)[0]
+    const entries = Object.entries(NODE_MAINTENANCE_LTS_FLOORS)
+    expect(entries.length).toBeGreaterThan(0)
+    for (const [key, floor] of entries) {
+      const major = Number(key)
+      expect(Number.isInteger(major), `Maintenance LTS key "${key}" must be an integer`).toBe(true)
+      expect(major % 2, `Maintenance LTS line ${major} must be an even LTS major`).toBe(0)
+      expect(major, `Maintenance LTS line ${major} must be below NODE_FLOOR major`).toBeLessThan(
+        activeMajor,
+      )
+      expect(floor, `Maintenance LTS floor "${floor}" must be plain X.Y.Z semver`).toMatch(
+        /^\d+\.\d+\.\d+$/,
+      )
+      expect(parseExact(floor)[0], `Maintenance LTS floor "${floor}" must match key ${major}`).toBe(
+        major,
+      )
+    }
   })
 
   it('every setup-node step takes Node from .nvmrc with check-latest', async () => {

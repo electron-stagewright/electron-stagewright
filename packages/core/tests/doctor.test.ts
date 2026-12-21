@@ -27,19 +27,92 @@ const READY_DEPS = {
 
 describe('runDoctorChecks', () => {
   it.each([
-    ['v26.14.0', 'fail'],
     ['v26.15.0', 'pass'],
     ['v26.16.0', 'pass'],
     ['v27.0.0-alpha.0', 'pass'],
+    ['v22.24.0', 'warn'],
+    ['v24.24.0', 'warn'],
+    ['v24.24.0+build.1', 'warn'],
+    ['v22.0.0', 'fail'],
+    ['v22.18.0', 'fail'],
+    ['v22.23.0', 'fail'],
+    ['v22.24.0-alpha.0', 'fail'],
     ['v24.19.0', 'fail'],
-  ])('checks Node %s against the full engines floor', async (nodeVersion, status) => {
+    ['v24.23.0', 'fail'],
+    ['v24.24.0-rc.1', 'fail'],
+    ['v26.14.0', 'fail'],
+    ['v26.15.0-rc.1', 'fail'],
+    ['v25.9.0', 'fail'],
+    ['v23.11.1', 'fail'],
+    ['v20.20.2', 'fail'],
+    ['invalid', 'fail'],
+  ])(
+    'classifies Node %s against Active and Maintenance LTS floors',
+    async (nodeVersion, status) => {
+      const report = await runDoctorChecks(
+        { allowEvalMain: false, allowEvalRenderer: false },
+        { ...READY_DEPS, nodeVersion },
+      )
+
+      expect(report.checks.find((check) => check.id === 'node')?.status).toBe(status)
+    },
+  )
+
+  it('warns without failing on a patched Maintenance LTS line and says it is untested', async () => {
     const report = await runDoctorChecks(
       { allowEvalMain: false, allowEvalRenderer: false },
-      { ...READY_DEPS, nodeVersion },
+      { ...READY_DEPS, nodeVersion: 'v24.24.0' },
     )
+    const check = report.checks.find((check) => check.id === 'node')
 
-    expect(report.checks.find((check) => check.id === 'node')?.status).toBe(status)
+    expect(report.ok).toBe(true)
+    expect(check?.status).toBe('warn')
+    expect(check?.message).toContain('unsupported and not tested')
+    expect(check?.hint).toContain('nothing verifies it')
+    expect(check?.details).toEqual({
+      reason: 'maintenance_lts',
+      line: 24,
+      maintenance_floor: '24.24.0',
+      required_floor: '26.15.0',
+    })
   })
+
+  it.each(['v24.23.0', 'v24.24.0-rc.1'])(
+    'fails %s below the Maintenance LTS floor with structured details',
+    async (nodeVersion) => {
+      const report = await runDoctorChecks(
+        { allowEvalMain: false, allowEvalRenderer: false },
+        { ...READY_DEPS, nodeVersion },
+      )
+      const check = report.checks.find((check) => check.id === 'node')
+
+      expect(report.ok).toBe(false)
+      expect(check?.message).toBe(
+        `Node ${nodeVersion} is below the >=24.24.0 security floor for Node 24 (supported floor: >=26.15.0).`,
+      )
+      expect(check?.details).toEqual({
+        reason: 'unpatched_maintenance_lts',
+        line: 24,
+        maintenance_floor: '24.24.0',
+        required_floor: '26.15.0',
+      })
+    },
+  )
+
+  it.each(['v26.14.0', 'v25.9.0', 'v23.11.1', 'v20.20.2', 'invalid'])(
+    'fails %s with the generic floor message and no details',
+    async (nodeVersion) => {
+      const report = await runDoctorChecks(
+        { allowEvalMain: false, allowEvalRenderer: false },
+        { ...READY_DEPS, nodeVersion },
+      )
+      const check = report.checks.find((check) => check.id === 'node')
+
+      expect(report.ok).toBe(false)
+      expect(check?.message).toBe(`Node ${nodeVersion} is below the required >=26.15.0 version.`)
+      expect(check?.details).toBeUndefined()
+    },
+  )
 
   it('reports a stable, passing preflight with skip statuses for unconfigured paths', async () => {
     const report = await runDoctorChecks(
@@ -121,7 +194,7 @@ describe('runDoctorChecks', () => {
         allowEvalRenderer: false,
       },
       {
-        nodeVersion: 'v22.14.0',
+        nodeVersion: 'v20.20.2',
         platform: 'linux',
         env: {},
         resolvePackage: async (name) => {

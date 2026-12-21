@@ -195,6 +195,23 @@ are unchanged. The sections above keep their original wording as history.
   security release of the Node 26 line. `doctor` and the drift tests follow it; `.nvmrc` stays
   `26`.
 
+## Status Update (2026-12-21) — `doctor` warns on patched Maintenance LTS
+
+`engines.node` (`>=26.15.0`), `.nvmrc` (`26`), `@types/node`, and the CI matrix remain pinned to
+the Node 26 Active LTS line. To avoid blocking teams whose desktop MCP hosts still run a patched
+Maintenance LTS line, `doctor` now classifies Node versions into three bands:
+
+- **`pass`**: `>=26.15.0` (Active LTS floor or newer).
+- **`warn`** (non-blocking): patched Maintenance LTS releases meeting
+  `NODE_MAINTENANCE_LTS_FLOORS` (`22.24.0+` for Node 22, `24.24.0+` for Node 24). These lines are
+  unsupported and untested: CI runs only Node 26 and npm may still emit `EBADENGINE`.
+- **`fail`**: Maintenance LTS releases below their floor, unpatched Node 26 (`<26.15.0`), odd
+  non-LTS lines, EOL lines (`<22`), and unparseable version strings. Prereleases rank below their
+  release, so `26.15.0-rc.1` fails the Node 26 floor.
+
+`manifest-drift.test.ts` ties `NODE_FLOOR` to `engines.node` and checks only the shape of
+`NODE_MAINTENANCE_LTS_FLOORS`; review its values by hand on each Node.js security release.
+
 ## Related decisions
 
 - [ADR-001](./001-naming-and-license.md) — Naming and License. ADR-002 inherits the MIT license posture: tooling choices avoid copyleft constraints that would conflict with downstream MIT users.
