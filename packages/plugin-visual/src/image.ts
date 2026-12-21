@@ -1,6 +1,8 @@
-/** PNG metadata, hashing, and bounded pixel comparison. */
+/** PNG metadata, hashing, comparator tracking, and bounded pixel comparison. */
 
 import { createHash } from 'node:crypto'
+import { readFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
 
 import pixelmatch from 'pixelmatch'
 import { PNG } from 'pngjs'
@@ -13,7 +15,13 @@ export interface VisualEnvironment extends RendererEnvironment {
   readonly fontFingerprint?: string
 }
 
-export interface VisualMetadata {
+export interface VisualComparator {
+  readonly name: string
+  readonly version: string
+  readonly metric: string
+}
+
+export interface VisualMetadataV1 {
   readonly schemaVersion: 1
   readonly name: string
   readonly capturedAt: string
@@ -28,6 +36,24 @@ export interface VisualMetadata {
     readonly hash: string
   }
 }
+
+export interface VisualMetadataV2 extends Omit<VisualMetadataV1, 'schemaVersion'> {
+  readonly schemaVersion: 2
+  readonly comparator: VisualComparator
+}
+
+export type VisualMetadata = VisualMetadataV1 | VisualMetadataV2
+
+export interface IgnoreRegion {
+  readonly x: number
+  readonly y: number
+  readonly width: number
+  readonly height: number
+}
+
+export type ComparatorComparison =
+  | { readonly changed: false }
+  | { readonly changed: true; readonly warning: string }
 
 export interface CaptureProfileInput {
   readonly fullPage: boolean
@@ -45,9 +71,110 @@ export class VisualImageLimitError extends VisualImageError {
   override readonly name = 'VisualImageLimitError'
 }
 
+export class VisualUnsupportedSchemaError extends VisualImageError {
+  override readonly name = 'VisualUnsupportedSchemaError'
+}
+
 const MAX_PNG_BYTES = 64 * 1024 * 1024
-const MAX_PIXELS = 16_000_000
+export const MAX_PIXELS = 16_000_000
 const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+
+function readPixelmatchVersion(): string {
+  const require = createRequire(import.meta.url)
+  const raw = readFileSync(require.resolve('pixelmatch/package.json'), 'utf8')
+  const parsed: unknown = JSON.parse(raw)
+  if (
+    typeof parsed !== 'object' ||
+    parsed === null ||
+    !('version' in parsed) ||
+    typeof parsed.version !== 'string' ||
+    parsed.version.trim().length === 0
+  ) {
+    throw new Error('Could not read a valid version from pixelmatch/package.json.')
+  }
+  return parsed.version.trim()
+}
+
+export const CURRENT_VISUAL_COMPARATOR: VisualComparator = {
+  name: 'pixelmatch',
+  version: readPixelmatchVersion(),
+  metric: 'oklab-hyab',
+}
+
+function parseSemverMajor(version: string): number | undefined {
+  const match = /^(\d+)\./.exec(version)
+  return match?.[1] !== undefined ? Number(match[1]) : undefined
+}
+
+function formatComparator(comparator: VisualComparator): string {
+  return `${comparator.name}@${comparator.version} (${comparator.metric})`
+}
+
+/** Detect comparator or major-version changes without blocking comparison as an environment mismatch. */
+export function compareComparators(
+  baseline: VisualMetadata,
+  current: VisualComparator = CURRENT_VISUAL_COMPARATOR,
+): ComparatorComparison {
+  if (baseline.schemaVersion === 1) {
+    return {
+      changed: true,
+      warning: `Baseline was captured with legacy schemaVersion 1 (pixelmatch/yiq), while current comparison uses ${formatComparator(current)}. Review any pixel differences and regenerate the baseline with visual_update_baseline if intended.`,
+    }
+  }
+  const baselineMajor = parseSemverMajor(baseline.comparator.version)
+  const currentMajor = parseSemverMajor(current.version)
+  if (
+    baseline.comparator.name === current.name &&
+    baseline.comparator.metric === current.metric &&
+    baselineMajor !== undefined &&
+    currentMajor !== undefined &&
+    baselineMajor === currentMajor
+  ) {
+    return { changed: false }
+  }
+  return {
+    changed: true,
+    warning: `Baseline was captured with ${formatComparator(baseline.comparator)}, while current comparison uses ${formatComparator(current)}. Review any pixel differences and regenerate the baseline with visual_update_baseline if intended.`,
+  }
+}
+
+/** Rasterize bounded image-pixel rectangles into a pixelmatch ignoreMask without allocating for empty/out-of-bounds inputs. */
+export function buildIgnoreMask(
+  imageWidth: number,
+  imageHeight: number,
+  regions: readonly IgnoreRegion[],
+): { readonly mask: Uint8Array | undefined; readonly ignoredPixels: number } {
+  const clamped: Array<{ startX: number; endX: number; startY: number; endY: number }> = []
+  for (const region of regions) {
+    const startX = Math.max(0, Math.min(imageWidth, region.x))
+    const endX = Math.max(0, Math.min(imageWidth, region.x + region.width))
+    const startY = Math.max(0, Math.min(imageHeight, region.y))
+    const endY = Math.max(0, Math.min(imageHeight, region.y + region.height))
+    if (endX > startX && endY > startY) {
+      clamped.push({ startX, endX, startY, endY })
+    }
+  }
+  if (clamped.length === 0) {
+    return { mask: undefined, ignoredPixels: 0 }
+  }
+  const mask = new Uint8Array(imageWidth * imageHeight)
+  for (const rect of clamped) {
+    for (let y = rect.startY; y < rect.endY; y++) {
+      const rowOffset = y * imageWidth
+      mask.fill(1, rowOffset + rect.startX, rowOffset + rect.endX)
+    }
+  }
+  let ignoredPixels = 0
+  const [only] = clamped
+  if (clamped.length === 1 && only !== undefined) {
+    ignoredPixels = (only.endX - only.startX) * (only.endY - only.startY)
+  } else {
+    for (let i = 0; i < mask.length; i++) {
+      if (mask[i] !== 0) ignoredPixels += 1
+    }
+  }
+  return { mask, ignoredPixels }
+}
 
 /** Return the stable SHA-256 representation stored beside each visual baseline. */
 export function sha256(input: Buffer | string): string {
@@ -115,15 +242,21 @@ export function assertImageBounds(png: PNG, encodedBytes: number): void {
   }
 }
 
-/** Compare same-sized PNGs and return an encoded diff image with the measured count. */
+/** Compare same-sized PNGs and return an encoded diff image with measured and ignored pixel counts. */
 export function comparePngs(
   expected: PNG,
   actual: PNG,
   threshold: number,
-): { readonly diffPixels: number; readonly diffPng: Buffer } {
+  opts?: { readonly ignoreRegions?: readonly IgnoreRegion[] },
+): { readonly diffPixels: number; readonly ignoredPixels: number; readonly diffPng: Buffer } {
   if (expected.width !== actual.width || expected.height !== actual.height) {
     throw new VisualImageError('PNG dimensions differ; compare metadata before pixels.')
   }
+  const { mask, ignoredPixels } = buildIgnoreMask(
+    expected.width,
+    expected.height,
+    opts?.ignoreRegions ?? [],
+  )
   const diff = new PNG({ width: expected.width, height: expected.height, fill: true })
   const diffPixels = pixelmatch(
     expected.data,
@@ -133,9 +266,10 @@ export function comparePngs(
     expected.height,
     {
       threshold,
+      ...(mask !== undefined ? { ignoreMask: mask } : {}),
     },
   )
-  return { diffPixels, diffPng: PNG.sync.write(diff) }
+  return { diffPixels, ignoredPixels, diffPng: PNG.sync.write(diff) }
 }
 
 /** Enumerate the metadata fields that must agree before a pixel comparison is meaningful. */

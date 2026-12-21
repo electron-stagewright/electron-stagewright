@@ -58,10 +58,15 @@ selected renderer surface.
 
 5. **The comparator is bounded and reviewable.**
    PNGs are decoded with `pngjs` and compared with `pixelmatch`. Calls choose a
-   bounded perceptual threshold and allowed differing-pixel count or ratio.
-   On a real mismatch the plugin atomically preserves the actual PNG and a diff
-   PNG, then returns `visual.MISMATCH` with their paths and measured counts.
-   The default allows no differing pixels.
+   bounded perceptual threshold, allowed differing-pixel count or ratio, and
+   optional bounded physical-pixel `ignoreRegions` translated to `pixelmatch`'s
+   `ignoreMask` without modifying the DOM or invalidating `captureProfile.hash`.
+   Baseline sidecars (`schemaVersion: 2`) record the comparator identity
+   (`name`, `version`, `metric`) so legacy `schemaVersion: 1` baselines and
+   major comparator/metric upgrades emit a non-blocking warning instead of
+   failing as `visual.ENV_MISMATCH`. On a real mismatch the plugin atomically
+   preserves the actual PNG and a diff PNG, then returns `visual.MISMATCH` with
+   their paths and measured counts. The default allows no differing pixels.
 
 6. **Capture fidelity follows the existing surface contract.**
    Before capture the plugin reads the explicit active renderer surface. It only

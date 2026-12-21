@@ -16,6 +16,7 @@ import { PNG } from 'pngjs'
 import { afterEach, describe, expect, it } from 'vite-plus/test'
 
 import packageJson from '../package.json' with { type: 'json' }
+import { CURRENT_VISUAL_COMPARATOR, MAX_PIXELS } from '../src/image.js'
 import visualPlugin from '../src/index.js'
 
 const lifecycle = new TestLifecycle()
@@ -46,6 +47,37 @@ function png(red: number, width = 2, height = 1): Buffer {
     image.data[index + 1] = 20
     image.data[index + 2] = 30
     image.data[index + 3] = 255
+  }
+  return PNG.sync.write(image)
+}
+
+function pngWithRects(
+  width: number,
+  height: number,
+  base: readonly [number, number, number, number],
+  rects: readonly {
+    readonly x: number
+    readonly y: number
+    readonly width: number
+    readonly height: number
+    readonly rgba: readonly [number, number, number, number]
+  }[],
+): Buffer {
+  const image = new PNG({ width, height, fill: true })
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      let color = base
+      for (const rect of rects) {
+        if (x >= rect.x && x < rect.x + rect.width && y >= rect.y && y < rect.y + rect.height) {
+          color = rect.rgba
+        }
+      }
+      const offset = (y * width + x) * 4
+      image.data[offset] = color[0]
+      image.data[offset + 1] = color[1]
+      image.data[offset + 2] = color[2]
+      image.data[offset + 3] = color[3]
+    }
   }
   return PNG.sync.write(image)
 }
@@ -165,6 +197,10 @@ describe('visual plugin (in-process)', () => {
       surface_id: '__default__',
       masks_truncated: true,
       artifact: { path: expect.stringContaining('.capture.png') },
+      metadata: {
+        schemaVersion: 2,
+        comparator: CURRENT_VISUAL_COMPARATOR,
+      },
     })
     await expect(readdir(configured.baselineDir)).rejects.toMatchObject({ code: 'ENOENT' })
 
@@ -178,7 +214,14 @@ describe('visual plugin (in-process)', () => {
       confirm: true,
       masks: ['.clock'],
     })
-    expect(updated).toMatchObject({ ok: true, baseline: { replaced: true } })
+    expect(updated).toMatchObject({
+      ok: true,
+      baseline: { replaced: true },
+      metadata: {
+        schemaVersion: 2,
+        comparator: CURRENT_VISUAL_COMPARATOR,
+      },
+    })
 
     expect(
       await server.dispatcher.dispatch('visual_expect', {
@@ -186,7 +229,16 @@ describe('visual plugin (in-process)', () => {
         name: 'checkout',
         masks: ['.clock'],
       }),
-    ).toMatchObject({ ok: true, matched: true, diff_pixels: 0, diff_ratio: 0 })
+    ).toMatchObject({
+      ok: true,
+      matched: true,
+      image: { width: 2, height: 1 },
+      diff_pixels: 0,
+      diff_ratio: 0,
+      ignored_pixels: 0,
+      ignored_ratio: 0,
+      comparator_changed: false,
+    })
     expect(current.screenshotCalls).toHaveLength(3)
     expect(current.screenshotCalls[0]).toMatchObject({ target: { kind: 'id', id: 'window-1' } })
   })
@@ -429,5 +481,216 @@ describe('visual plugin (in-process)', () => {
         name: 'checkout',
       }),
     ).toMatchObject({ ok: false, code: 'visual.UNSTABLE' })
+  })
+
+  it('reads legacy schemaVersion 1 baselines with non-blocking comparator warnings on match and mismatch', async () => {
+    const configured = await roots()
+    const baselineServer = await open(configured, session(png(10)))
+    const baselineSessionId = await launch(baselineServer)
+    await baselineServer.dispatcher.dispatch('visual_update_baseline', {
+      sessionId: baselineSessionId,
+      name: 'legacy',
+      confirm: true,
+    })
+
+    const sidecarPath = path.join(configured.baselineDir, 'legacy.meta.json')
+    const legacySidecar = JSON.parse(await readFile(sidecarPath, 'utf8')) as Record<string, unknown>
+    delete legacySidecar['comparator']
+    legacySidecar['schemaVersion'] = 1
+    await writeFile(sidecarPath, `${JSON.stringify(legacySidecar, null, 2)}\n`)
+
+    const matchResult = await baselineServer.dispatcher.dispatch('visual_expect', {
+      sessionId: baselineSessionId,
+      name: 'legacy',
+    })
+    expect(matchResult).toMatchObject({
+      ok: true,
+      matched: true,
+      comparator_changed: true,
+      comparator_warning: expect.stringContaining('schemaVersion 1'),
+    })
+    if (matchResult.ok) {
+      expect(matchResult['comparator_warning']).toContain(
+        `${CURRENT_VISUAL_COMPARATOR.name}@${CURRENT_VISUAL_COMPARATOR.version}`,
+      )
+    }
+
+    const mismatchServer = await open(configured, session(png(240)))
+    const mismatchSessionId = await launch(mismatchServer)
+    const mismatchResult = await mismatchServer.dispatcher.dispatch('visual_expect', {
+      sessionId: mismatchSessionId,
+      name: 'legacy',
+    })
+    expect(mismatchResult).toMatchObject({
+      ok: false,
+      code: 'visual.MISMATCH',
+      details: {
+        comparator_changed: true,
+        comparator_warning: expect.stringContaining('schemaVersion 1'),
+      },
+      next_actions: expect.arrayContaining([expect.stringContaining('visual_update_baseline')]),
+    })
+  })
+
+  it('warns on future or non-semver v2 comparators without rejecting them, ignores minor bumps, and flags schemaVersion > 2', async () => {
+    const configured = await roots()
+    const server = await open(configured, session(png(10)))
+    const sessionId = await launch(server)
+    await server.dispatcher.dispatch('visual_update_baseline', {
+      sessionId,
+      name: 'compat',
+      confirm: true,
+    })
+    const sidecarPath = path.join(configured.baselineDir, 'compat.meta.json')
+    const base = JSON.parse(await readFile(sidecarPath, 'utf8')) as Record<string, unknown>
+
+    // Same major + metric with higher minor => no warning.
+    await writeFile(
+      sidecarPath,
+      `${JSON.stringify({ ...base, comparator: { name: 'pixelmatch', version: '8.1.0', metric: 'oklab-hyab' } })}\n`,
+    )
+    const minorResult = await server.dispatcher.dispatch('visual_expect', {
+      sessionId,
+      name: 'compat',
+    })
+    expect(minorResult).toMatchObject({ ok: true, comparator_changed: false })
+    if (minorResult.ok) {
+      expect(minorResult).not.toHaveProperty('comparator_warning')
+    }
+
+    // Future metric or non-semver version => accepted with comparator warning.
+    for (const comparator of [
+      { name: 'pixelmatch', version: '8.0.0', metric: 'future-metric' },
+      { name: 'pixelmatch', version: 'next', metric: 'oklab-hyab' },
+    ]) {
+      await writeFile(sidecarPath, `${JSON.stringify({ ...base, comparator })}\n`)
+      expect(
+        await server.dispatcher.dispatch('visual_expect', { sessionId, name: 'compat' }),
+      ).toMatchObject({
+        ok: true,
+        matched: true,
+        comparator_changed: true,
+        comparator_warning: expect.stringContaining(
+          `${comparator.name}@${comparator.version} (${comparator.metric})`,
+        ),
+      })
+    }
+
+    // Newer schemaVersion > 2 => clear upgrade diagnostic instead of generic schema mismatch.
+    await writeFile(sidecarPath, `${JSON.stringify({ ...base, schemaVersion: 3 })}\n`)
+    expect(
+      await server.dispatcher.dispatch('visual_expect', { sessionId, name: 'compat' }),
+    ).toMatchObject({
+      ok: false,
+      code: 'visual.BASELINE_INVALID',
+      error: expect.stringContaining('schemaVersion 3'),
+      hint: expect.stringContaining('schemaVersion'),
+      next_actions: [expect.stringContaining('Upgrade @electron-stagewright/plugin-visual')],
+    })
+  })
+
+  it('masks physical-pixel ignoreRegions without mutating the DOM, detects outside changes, clamps edges, and validates bounds', async () => {
+    const configured = await roots()
+    const baseImage = pngWithRects(
+      16,
+      16,
+      [240, 240, 240, 255],
+      [{ x: 1, y: 1, width: 4, height: 4, rgba: [40, 90, 180, 255] }],
+    )
+    const baselineServer = await open(configured, session(baseImage))
+    const baselineSessionId = await launch(baselineServer)
+    await baselineServer.dispatcher.dispatch('visual_update_baseline', {
+      sessionId: baselineSessionId,
+      name: 'regions',
+      confirm: true,
+    })
+
+    // Dynamic region (1..5, 1..5) changed, fully covered by ignoreRegions => match.
+    const changedDynamicOnly = pngWithRects(
+      16,
+      16,
+      [240, 240, 240, 255],
+      [{ x: 1, y: 1, width: 4, height: 4, rgba: [220, 60, 20, 255] }],
+    )
+    const dynamicServer = await open(configured, session(changedDynamicOnly))
+    const dynamicSessionId = await launch(dynamicServer)
+    expect(
+      await dynamicServer.dispatcher.dispatch('visual_expect', {
+        sessionId: dynamicSessionId,
+        name: 'regions',
+        ignoreRegions: [{ x: 1, y: 1, width: 4, height: 4 }],
+      }),
+    ).toMatchObject({
+      ok: true,
+      matched: true,
+      image: { width: 16, height: 16 },
+      diff_pixels: 0,
+      diff_ratio: 0,
+      ignored_pixels: 16,
+      ignored_ratio: 16 / 256,
+    })
+
+    // Partially overflowing region clamps cleanly without pixelmatch throwing.
+    expect(
+      await dynamicServer.dispatcher.dispatch('visual_expect', {
+        sessionId: dynamicSessionId,
+        name: 'regions',
+        ignoreRegions: [
+          { x: 1, y: 1, width: 4, height: 4 },
+          { x: 14, y: 14, width: 10, height: 10 },
+        ],
+      }),
+    ).toMatchObject({
+      ok: true,
+      matched: true,
+      ignored_pixels: 20,
+      ignored_ratio: 20 / 256,
+    })
+
+    // Real change placed >= 2px outside ignoreRegions still triggers visual.MISMATCH.
+    const changedOutside = pngWithRects(
+      16,
+      16,
+      [240, 240, 240, 255],
+      [
+        { x: 1, y: 1, width: 4, height: 4, rgba: [220, 60, 20, 255] },
+        { x: 9, y: 9, width: 4, height: 4, rgba: [20, 160, 60, 255] },
+      ],
+    )
+    const outsideServer = await open(configured, session(changedOutside))
+    const outsideSessionId = await launch(outsideServer)
+    expect(
+      await outsideServer.dispatcher.dispatch('visual_expect', {
+        sessionId: outsideSessionId,
+        name: 'regions',
+        ignoreRegions: [{ x: 1, y: 1, width: 4, height: 4 }],
+      }),
+    ).toMatchObject({
+      ok: false,
+      code: 'visual.MISMATCH',
+      details: {
+        image: { width: 16, height: 16 },
+        diff_pixels: 16,
+        ignored_pixels: 16,
+        ignored_ratio: 16 / 256,
+      },
+    })
+
+    // Invalid ignoreRegions arguments are rejected with BAD_ARGUMENT.
+    const invalidInputs = [
+      [{ x: 0, y: 0, width: 0, height: 4 }],
+      [{ x: -1, y: 0, width: 4, height: 4 }],
+      [{ x: MAX_PIXELS + 1, y: 0, width: 4, height: 4 }],
+      Array.from({ length: 51 }, () => ({ x: 0, y: 0, width: 1, height: 1 })),
+    ]
+    for (const ignoreRegions of invalidInputs) {
+      expect(
+        await dynamicServer.dispatcher.dispatch('visual_expect', {
+          sessionId: dynamicSessionId,
+          name: 'regions',
+          ignoreRegions,
+        }),
+      ).toMatchObject({ ok: false, code: 'BAD_ARGUMENT' })
+    }
   })
 })
