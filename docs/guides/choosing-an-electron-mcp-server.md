@@ -5,7 +5,7 @@ The useful choice is therefore about the workflow you need to prove, the trust b
 accept, and the recovery information your agent needs when a run does not go as planned — not a
 single tool-count or latency score.
 
-This guide compares the public surfaces that were reviewed on **2026-11-29**. Projects change;
+This guide compares the public surfaces that were reviewed on **2026-12-20**. Projects change;
 follow the linked primary documentation before making a production decision.
 
 ## The practical choices
@@ -57,6 +57,9 @@ It is healthy to keep the surrounding ecosystem in the evaluation set.
   `exec <script>` keeps one session across steps) alongside MCP mode, and enable
   `@electron-stagewright/plugin-trace` when you want to export recorded traces as `@playwright/test`
   specs.
+- Note that [`robertn702/playwright-mcp-electron`](https://github.com/robertn702/playwright-mcp-electron)
+  was archived on 2026-10-24. Teams migrating off it can evaluate the active options in the table
+  above against the selection checklist below.
 
 Use a disposable test app and the same host configuration for every candidate. A successful
 installation is not evidence that the server can prove your real workflow.

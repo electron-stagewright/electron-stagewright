@@ -88,6 +88,15 @@ describe('GitHub Actions runtime policy', () => {
     expect(workflow).toContain('check-latest: true')
   })
 
+  it('runs the freshness warning on main and schedule but deploys Pages only from a main push', async () => {
+    const workflow = await readFile(path.join(WORKFLOWS_DIRECTORY, 'docs-site.yml'), 'utf8')
+
+    expect(workflow).toContain('run: pnpm docs:freshness')
+    expect(workflow).toContain(
+      "if: vars.DOCS_SITE_DEPLOY_ENABLED == 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main'",
+    )
+  })
+
   it('keeps published startup measurement manual, cross-platform, and artifact-backed', async () => {
     const workflow = await readFile(path.join(WORKFLOWS_DIRECTORY, 'startup-benchmark.yml'), 'utf8')
 

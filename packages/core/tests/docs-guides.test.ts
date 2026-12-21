@@ -24,6 +24,7 @@ import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vite-plus/test'
 
 import { createServer } from '../src/server/server.js'
+import { GUIDE_PATH, MAX_AGE_DAYS, reviewAge } from '../scripts/check-comparison-freshness.js'
 import { DEFAULT_TOOLS } from '../src/tools/index.js'
 import type { AnyToolDefinition } from '../src/tools/types.js'
 import { NOOP_LOGGER } from '../src/server/logger.js'
@@ -69,7 +70,10 @@ async function loadMarkdown(dir: string): Promise<MarkdownDoc[]> {
   const docs: MarkdownDoc[] = []
   for (const entry of entries.filter((name) => name.endsWith('.md')).sort()) {
     const file = path.join(dir, entry)
-    docs.push({ file, text: (await readFile(file, 'utf8')).replace(/\r\n/g, '\n') })
+    docs.push({
+      file,
+      text: (await readFile(file, 'utf8')).replace(/\r\n/g, '\n'),
+    })
   }
   return docs
 }
@@ -82,7 +86,10 @@ async function loadMarkdownTree(dir: string): Promise<MarkdownDoc[]> {
     if (entry.isDirectory()) {
       docs.push(...(await loadMarkdownTree(file)))
     } else if (entry.isFile() && entry.name.endsWith('.md')) {
-      docs.push({ file, text: (await readFile(file, 'utf8')).replace(/\r\n/g, '\n') })
+      docs.push({
+        file,
+        text: (await readFile(file, 'utf8')).replace(/\r\n/g, '\n'),
+      })
     }
   }
   return docs
@@ -117,7 +124,11 @@ const TOOL_MENTION =
 /** The full set of real tool names: the live core manifest plus every first-party plugin. */
 async function collectKnownToolNames(): Promise<ReadonlySet<string>> {
   const known = new Set<string>()
-  const server = await createServer({ toolProfile: 'full', allowEval: true, logger: NOOP_LOGGER })
+  const server = await createServer({
+    toolProfile: 'full',
+    allowEval: true,
+    logger: NOOP_LOGGER,
+  })
   try {
     for (const entry of server.dispatcher.listManifest()) known.add(entry.name)
   } finally {
@@ -404,5 +415,21 @@ describe('security model — eval-gated tool coverage', () => {
       missing,
       `security-model.md must name every --allow-eval-gated tool; missing:\n${missing.join('\n')}`,
     ).toEqual([])
+  })
+})
+
+describe('comparison guide — review date freshness guard', () => {
+  it('finds the review date in the published guide', async () => {
+    const markdown = await readFile(path.join(REPO_ROOT, GUIDE_PATH), 'utf8')
+    expect(reviewAge(markdown).date).toMatch(/^\d{4}-\d{2}-\d{2}$/)
+  })
+
+  it('reports age in whole days and rejects a missing date', () => {
+    const markdown = 'Intro\n\nreviewed on **2026-12-20**.\n'
+    expect(reviewAge(markdown, new Date('2027-02-18T12:00:00Z'))).toMatchObject({
+      line: 3,
+      ageDays: MAX_AGE_DAYS,
+    })
+    expect(() => reviewAge('No date here.\n')).toThrow(/reviewed on/)
   })
 })
