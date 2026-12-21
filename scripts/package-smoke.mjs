@@ -1,4 +1,5 @@
 import { execFile as execFileCallback } from 'node:child_process'
+import { realpathSync } from 'node:fs'
 import { access, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
@@ -68,8 +69,8 @@ function runtimeEnv(electronDistPath) {
 }
 `
 const CLIENT_SMOKE = `
-import { Client } from '@modelcontextprotocol/sdk/client/index.js'
-import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
+import { Client } from '@modelcontextprotocol/client'
+import { StdioClientTransport } from '@modelcontextprotocol/client/stdio'
 
 const [cliPath, appMain, electronDistPath, profile] = process.argv.slice(2)
 ${MCP_RUNTIME_ENV_HELPER}
@@ -132,8 +133,8 @@ try {
 }
 `
 const A11Y_CLIENT_SMOKE = `
-import { Client } from '@modelcontextprotocol/sdk/client/index.js'
-import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
+import { Client } from '@modelcontextprotocol/client'
+import { StdioClientTransport } from '@modelcontextprotocol/client/stdio'
 
 const [cliPath, appMain, electronDistPath] = process.argv.slice(2)
 ${MCP_RUNTIME_ENV_HELPER}
@@ -181,8 +182,8 @@ try {
 `
 const VISUAL_CLIENT_SMOKE = `
 import { access, mkdir } from 'node:fs/promises'
-import { Client } from '@modelcontextprotocol/sdk/client/index.js'
-import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
+import { Client } from '@modelcontextprotocol/client'
+import { StdioClientTransport } from '@modelcontextprotocol/client/stdio'
 
 const [cliPath, appMain, electronDistPath, baselineDir, artifactsDir] = process.argv.slice(2)
 ${MCP_RUNTIME_ENV_HELPER}
@@ -245,8 +246,8 @@ try {
 }
 `
 const DEMO_CLIENT_SMOKE = `
-import { Client } from '@modelcontextprotocol/sdk/client/index.js'
-import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
+import { Client } from '@modelcontextprotocol/client'
+import { StdioClientTransport } from '@modelcontextprotocol/client/stdio'
 
 const [cliPath, electronDistPath] = process.argv.slice(2)
 ${MCP_RUNTIME_ENV_HELPER}
@@ -311,6 +312,44 @@ async function packageVersion(name) {
   const pkg = JSON.parse(await readFile(packagePath, 'utf8'))
   if (typeof pkg.version !== 'string') throw new Error(`${packagePath} has no version`)
   return pkg.version
+}
+
+async function installedVersion(candidates) {
+  for (const file of candidates) {
+    try {
+      const { version } = JSON.parse(await readFile(file, 'utf8'))
+      if (typeof version === 'string') return version
+    } catch (error) {
+      if (error?.code !== 'ENOENT') throw error
+    }
+  }
+  throw new Error(`No installed manifest at ${candidates.join(' or ')}`)
+}
+
+const sdkManifest = (root, name) => path.join(root, '@modelcontextprotocol', name, 'package.json')
+const majorMinor = (version) => version.split('.').slice(0, 2).join('.')
+
+/** The MCP server version the packed core resolves in the scratch install (nested copy first). */
+function installedMcpServerVersion(scratchDir) {
+  const modules = path.join(scratchDir, 'node_modules')
+  return installedVersion([
+    sdkManifest(path.join(modules, '@electron-stagewright', 'core', 'node_modules'), 'server'),
+    sdkManifest(modules, 'server'),
+  ])
+}
+
+/** Fail when the packed core's installed MCP server and the smoke client differ in major.minor. */
+export async function assertInstalledMcpSdkParity(scratchDir) {
+  const [server, client] = await Promise.all([
+    installedMcpServerVersion(scratchDir),
+    installedVersion([sdkManifest(path.join(scratchDir, 'node_modules'), 'client')]),
+  ])
+  if (majorMinor(server) !== majorMinor(client)) {
+    throw new Error(
+      `Installed MCP SDK skew: core resolved @modelcontextprotocol/server@${server} but the smoke client is @modelcontextprotocol/client@${client}`,
+    )
+  }
+  return { server, client }
 }
 
 async function packTracePlugin(packDir) {
@@ -450,6 +489,20 @@ async function main() {
       ],
       { cwd: scratchDir, maxBuffer: 8 * 1024 * 1024 },
     )
+    // Install the newest client on the major.minor npm picked for core's server, as a user would.
+    const mcpServerVersion = await installedMcpServerVersion(scratchDir)
+    await execPackageCommand(
+      'npm',
+      [
+        'install',
+        '--no-audit',
+        '--no-fund',
+        '--prefer-offline',
+        `@modelcontextprotocol/client@~${majorMinor(mcpServerVersion)}`,
+      ],
+      { cwd: scratchDir, maxBuffer: 8 * 1024 * 1024 },
+    )
+    await assertInstalledMcpSdkParity(scratchDir)
     await configureScratchElectronRuntime(scratchDir, electronRuntime.relativeExecutable)
     await Promise.all([
       writeFile(path.join(scratchDir, 'app.mjs'), APP_MAIN),
@@ -710,9 +763,14 @@ if (
   }
 }
 
-main().catch((error) => {
-  process.stderr.write(
-    `package smoke failed: ${error instanceof Error ? (error.stack ?? error.message) : String(error)}\n`,
-  )
-  process.exitCode = 1
-})
+if (
+  process.argv[1] !== undefined &&
+  realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)
+) {
+  main().catch((error) => {
+    process.stderr.write(
+      `package smoke failed: ${error instanceof Error ? (error.stack ?? error.message) : String(error)}\n`,
+    )
+    process.exitCode = 1
+  })
+}

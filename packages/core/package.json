@@ -64,13 +64,14 @@
   },
   "dependencies": {
     "@electron/fuses": "^2.1.3",
-    "@modelcontextprotocol/sdk": "^1.29.0",
+    "@modelcontextprotocol/server": "^2.6.0",
     "acorn": "^8.17.0",
     "ajv": "^8.17.1",
     "zod": "^4.6.6"
   },
   "devDependencies": {
     "@electron-stagewright/demo": "workspace:*",
+    "@modelcontextprotocol/client": "^2.6.0",
     "electron": "^45.7.0",
     "highlight.js": "^11.11.1",
     "jsdom": "^29.1.1",

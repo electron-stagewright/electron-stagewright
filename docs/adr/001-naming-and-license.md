@@ -70,6 +70,14 @@ The project also needs an open-source license appropriate for an MCP server targ
 - The decision is revisitable. If a concrete commercial path emerges in the future that requires BSL or dual-licensing, the project may re-license going forward — existing releases remain MIT in perpetuity. Any such change requires a follow-up ADR.
 - Brand assets (name, logo if created) are not licensed under MIT — they remain trademark-style protections of the project itself. This is standard practice (see Linux, Python, Node.js).
 
+## Status Update (2026-12-21) — MCP SDK v2 Apache-2.0 dependency
+
+The official TypeScript MCP SDK split into `@modelcontextprotocol/server` and
+`@modelcontextprotocol/client` v2 under **Apache-2.0** (v1 `@modelcontextprotocol/sdk` was MIT).
+`@electron-stagewright/core` remains MIT-licensed: Apache-2.0 is compatible with MIT downstream
+adoption, and `@modelcontextprotocol/server` is installed as a standard npm dependency rather than
+vendored into the published package.
+
 ## References
 
 - [Playwright MCP PR #1291 — Microsoft declining to maintain Electron support](https://github.com/microsoft/playwright-mcp/pull/1291)

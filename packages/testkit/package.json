@@ -7,9 +7,11 @@
   "exports": {
     ".": "./src/index.ts"
   },
+  "dependencies": {
+    "@modelcontextprotocol/client": "^2.6.0"
+  },
   "devDependencies": {
-    "@electron-stagewright/core": "workspace:*",
-    "@modelcontextprotocol/sdk": "^1.29.0"
+    "@electron-stagewright/core": "workspace:*"
   },
   "engines": {
     "node": ">=26.15.0"

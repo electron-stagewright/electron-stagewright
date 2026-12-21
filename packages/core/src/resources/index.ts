@@ -9,7 +9,7 @@
  * @module
  */
 
-import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
+import type { McpServer } from '../server/mcp-sdk.js'
 
 import { GENERATED_AGENT_RESOURCE_DOCUMENTS } from './generated-documents.js'
 import { VERSION } from '../version.js'

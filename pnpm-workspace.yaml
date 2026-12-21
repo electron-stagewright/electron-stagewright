@@ -3,7 +3,8 @@ packages:
   - 'examples/*'
 
 # Force patched transitive versions while their direct parents remain on compatible ranges.
-# - @hono/node-server, body-parser, cross-spawn, hono, ip-address, qs: pulled in by @modelcontextprotocol/sdk (and express).
+# - @hono/node-server, body-parser, hono, ip-address, qs: pulled in by @modelcontextprotocol/sdk v1 via electron-driver (bench devDependency).
+# - cross-spawn: pulled in by @modelcontextprotocol/client (and electron-driver).
 # - fast-uri: pulled in by ajv.
 # - undici: optional dependency of @electron/get (Electron's downloader); jsdom uses it in tests.
 # Floors, not pins: later patches within the major stay allowed. Recheck the audit when updating.

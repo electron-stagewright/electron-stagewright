@@ -20,9 +20,7 @@ import { mkdir, stat, readFile } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-import { Client } from '@modelcontextprotocol/sdk/client/index.js'
-import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
-import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js'
+import { Client, InMemoryTransport, type CallToolResult } from '@modelcontextprotocol/client'
 import { afterAll, describe, expect, it } from 'vite-plus/test'
 
 import { type SuccessResponse } from '../src/errors/envelope.js'

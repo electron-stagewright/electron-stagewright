@@ -9,7 +9,7 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 
-import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js'
+import type { CallToolResult } from '@modelcontextprotocol/client'
 import { createServer, defineTool, makeSuccess } from '@electron-stagewright/core'
 import { connectMcpTestClient } from '@electron-stagewright/testkit'
 import { afterEach, describe, expect, it } from 'vite-plus/test'

@@ -50,8 +50,7 @@
   },
   "devDependencies": {
     "@electron-stagewright/testkit": "workspace:*",
-    "@types/pngjs": "^6.0.5",
-    "@modelcontextprotocol/sdk": "^1.29.0"
+    "@types/pngjs": "^6.0.5"
   },
   "engines": {
     "node": ">=26.15.0"

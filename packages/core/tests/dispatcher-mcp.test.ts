@@ -7,15 +7,14 @@
  * advertises each tool's JSON Schema for discovery.
  */
 
-import { Client } from '@modelcontextprotocol/sdk/client/index.js'
-import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
-import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import {
+  Client,
+  InMemoryTransport,
+  ProtocolErrorCode,
   type CallToolResult,
-  CallToolResultSchema,
-  ProgressNotificationSchema,
   type ProgressToken,
-} from '@modelcontextprotocol/sdk/types.js'
+} from '@modelcontextprotocol/client'
+import { McpServer } from '@modelcontextprotocol/server'
 import { afterEach, describe, expect, it } from 'vite-plus/test'
 import { z } from 'zod'
 
@@ -257,9 +256,10 @@ describe('dispatcher MCP binding', () => {
     })
     const client = await connectClient([blockedTool, echoTool])
     const controller = new AbortController()
-    const pending = client.callTool({ name: 'test_cancel', arguments: {} }, CallToolResultSchema, {
-      signal: controller.signal,
-    })
+    const pending = client.callTool(
+      { name: 'test_cancel', arguments: {} },
+      { signal: controller.signal },
+    )
     const rejected = expect(pending).rejects.toBeDefined()
     await entered
     controller.abort()
@@ -344,7 +344,13 @@ describe('dispatcher MCP binding', () => {
 
   it('rejects a tools/list cursor with an Invalid params protocol error (not silent re-listing)', async () => {
     const client = await connectClient([echoTool])
-    await expect(client.listTools({ cursor: 'not-a-real-cursor' })).rejects.toThrow()
+    const error = await client
+      .listTools({ cursor: 'not-a-real-cursor' })
+      .catch((err: unknown) => err)
+    expect(error).toMatchObject({
+      code: ProtocolErrorCode.InvalidParams,
+      message: 'tools/list is not paginated; omit the cursor.',
+    })
   })
 
   it('returns a BAD_ARGUMENT envelope (not a raw -32602) for invalid arguments', async () => {
@@ -376,7 +382,6 @@ describe('dispatcher MCP binding', () => {
         name: 'test_progress',
         arguments: { label: 'aware' },
       },
-      CallToolResultSchema,
       {
         onprogress: (update) => {
           updates.push(update)
@@ -419,7 +424,7 @@ describe('dispatcher MCP binding', () => {
       total?: number | undefined
       message?: string | undefined
     }> = []
-    client.setNotificationHandler(ProgressNotificationSchema, (notification) => {
+    client.setNotificationHandler('notifications/progress', (notification) => {
       received.push(notification.params)
     })
 
