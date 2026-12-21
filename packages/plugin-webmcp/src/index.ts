@@ -312,7 +312,8 @@ export function createWebMcpPlugin(): StagewrightPlugin {
       if (lookup.kind === 'unavailable') {
         return unavailableError(lookup.reason, lookup.message, meta)
       }
-      if (lookup.total === 0 || lookup.tools.length === 0) {
+      const targetTool = lookup.tools[0]
+      if (lookup.total === 0 || targetTool === undefined) {
         return makePluginError('webmcp.TOOL_NOT_FOUND', {
           ...meta,
           message: `No WebMCP tool named ${JSON.stringify(args.name)} is registered on the active surface.`,
@@ -322,16 +323,6 @@ export function createWebMcpPlugin(): StagewrightPlugin {
       }
       if (lookup.total > 1 || lookup.tools.length > 1) {
         return ambiguousError(args.name, toCandidates(lookup.tools), meta)
-      }
-
-      const targetTool = lookup.tools[0]
-      if (targetTool === undefined) {
-        return makePluginError('webmcp.TOOL_NOT_FOUND', {
-          ...meta,
-          message: `No WebMCP tool named ${JSON.stringify(args.name)} is registered on the active surface.`,
-          details: { name: args.name },
-          next_actions: ['webmcp_list'],
-        })
       }
       const expectedSchemaJson = lookup.canonicalSchemas?.[0] ?? null
 
@@ -491,7 +482,8 @@ export function createWebMcpPlugin(): StagewrightPlugin {
         })
       }
 
-      if (lookup.total === 0 || lookup.tools.length === 0) {
+      const tool = lookup.tools[0]
+      if (lookup.total === 0 || tool === undefined) {
         return makePluginError('webmcp.EXPECTATION_FAILED', {
           ...meta,
           message: `Expected WebMCP tool ${JSON.stringify(args.name)} to be registered, but it was not found.`,
@@ -506,19 +498,6 @@ export function createWebMcpPlugin(): StagewrightPlugin {
 
       if (lookup.total > 1 || lookup.tools.length > 1) {
         return ambiguousError(args.name, toCandidates(lookup.tools), meta)
-      }
-
-      const tool = lookup.tools[0]
-      if (tool === undefined) {
-        return makePluginError('webmcp.EXPECTATION_FAILED', {
-          ...meta,
-          message: `Expected WebMCP tool ${JSON.stringify(args.name)} to be registered, but it was not found.`,
-          details: {
-            expected: { name: args.name, exists: true },
-            actual: { exists: false },
-            mismatches: [`Tool ${JSON.stringify(args.name)} is not registered.`],
-          },
-        })
       }
 
       const contract = readSchemaContract(tool.inputSchema)

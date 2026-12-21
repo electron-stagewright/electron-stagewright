@@ -455,6 +455,14 @@ describe('webmcp plugin — invocation, ambiguity, TOCTOU, timeout, cancellation
         args: { a: 'bad', b: 2 },
       }),
     ).toMatchObject({ ok: false, code: 'webmcp.INVALID_ARGS' })
+    expect(
+      await server.dispatcher.dispatch('webmcp_invoke', { sessionId: sid, name: 'missing' }),
+    ).toMatchObject({
+      ok: false,
+      code: 'webmcp.TOOL_NOT_FOUND',
+      details: { name: 'missing' },
+      next_actions: ['webmcp_list'],
+    })
     expect(calls).toHaveLength(0)
 
     expect(
@@ -717,6 +725,18 @@ describe('webmcp plugin — invocation, ambiguity, TOCTOU, timeout, cancellation
         exists: false,
       }),
     ).toMatchObject({ ok: true, matched: true, name: 'missing_tool', exists: false })
+
+    expect(
+      await server.dispatcher.dispatch('webmcp_expect_tool', {
+        sessionId: sid,
+        name: 'missing_tool',
+      }),
+    ).toMatchObject({
+      ok: false,
+      code: 'webmcp.EXPECTATION_FAILED',
+      details: { actual: { exists: false } },
+      next_actions: ['webmcp_list'],
+    })
 
     expect(
       await server.dispatcher.dispatch('webmcp_expect_tool', {
