@@ -63,6 +63,67 @@ for (;;) {
 }
 `
 
+/** Longest single renderer-side frame wait, so cancellation and the CDP evaluate timeout stay far away. */
+const FRAME_SLICE_MS = 250
+/** Share of the remaining readiness budget the frame wait may use, leaving the rest to waitForUrl/waitForSelector. */
+const FRAME_BUDGET_SHARE = 0.5
+/** Absolute cap on the frame wait; cold CI runners take 3-5s for a first frame. */
+const MAX_FRAME_WAIT_MS = 5000
+
+/**
+ * Resolves `{ painted: true }` once one rAF chain, started on the first call and kept on `window`,
+ * has seen two frames, so progress survives across slices; `{ painted: false }` after `arg.timeoutMs`.
+ * Hidden windows and child frames (which report the top page's visibility) never wait.
+ */
+const RENDERER_FRAME_BODY = `
+if (window !== window.top || document.visibilityState === 'hidden' || typeof requestAnimationFrame !== 'function') {
+  return { painted: true };
+}
+var frames = window.__stagewrightFrames;
+if (!frames) {
+  frames = window.__stagewrightFrames = { count: 0 };
+  (function tick() {
+    requestAnimationFrame(function () { frames.count += 1; if (frames.count < 2) tick(); });
+  })();
+}
+var deadline = Date.now() + arg.timeoutMs;
+while (frames.count < 2 && Date.now() < deadline) await new Promise(function (r) { setTimeout(r, 16); });
+return { painted: frames.count >= 2 };
+`
+
+/**
+ * Best-effort wait for the first painted frames, in short slices within a bounded share of the
+ * remaining budget so cancel stays responsive. Only an abort escapes; a probe error never changes
+ * a confirmed-ready result.
+ */
+async function awaitFrames(
+  session: TransportSession,
+  deadline: number,
+  signal: AbortSignal | undefined,
+): Promise<void> {
+  const frameDeadline =
+    Date.now() +
+    Math.min(MAX_FRAME_WAIT_MS, Math.max(0, deadline - Date.now()) * FRAME_BUDGET_SHARE)
+  try {
+    for (;;) {
+      signal?.throwIfAborted()
+      const sliceMs = Math.min(FRAME_SLICE_MS, frameDeadline - Date.now())
+      if (sliceMs <= 0) return
+      const frames = await session.evaluate<{ painted?: boolean }>(
+        'renderer',
+        RENDERER_FRAME_BODY,
+        {
+          timeoutMs: sliceMs,
+        },
+      )
+      // Only an explicit `painted: false` keeps waiting.
+      if (frames?.painted !== false) return
+    }
+  } catch {
+    signal?.throwIfAborted()
+  }
+}
+
 /**
  * Wait (up to `timeoutMs`) for the session's active renderer to finish its initial render,
  * returning whether it became ready. Best-effort: a transport that cannot evaluate in the
@@ -85,7 +146,10 @@ export async function awaitRendererReady(
       const result = await session.evaluate<{ ready?: boolean }>('renderer', RENDERER_READY_BODY, {
         timeoutMs: remainingMs,
       })
-      return result?.ready === true
+      if (result?.ready !== true) return false
+      // Chromium paints nothing before its first frame, and click actionability waits on frames.
+      await awaitFrames(session, deadline, signal)
+      return true
     } catch (error) {
       signal?.throwIfAborted()
       const retryable =

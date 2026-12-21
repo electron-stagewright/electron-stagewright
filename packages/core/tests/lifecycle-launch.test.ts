@@ -717,7 +717,7 @@ describe('electron_launch', () => {
     })
 
     expect(res).toMatchObject({ ok: true, renderer_ready: true })
-    expect(evaluateCount).toBe(2)
+    expect(evaluateCount).toBe(3)
   })
 
   it('does not retry permanent renderer evaluation errors', async () => {

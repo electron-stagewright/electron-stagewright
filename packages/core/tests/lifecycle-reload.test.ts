@@ -76,6 +76,10 @@ function renderer(state: Renderer = {}): { evaluate: FakeEvaluate; bodies: strin
       }
       return { ready: state.ready ?? true }
     }
+    if (body.includes('requestAnimationFrame')) {
+      bodies.push('frames')
+      return { painted: true }
+    }
     if (body.includes('location.href')) {
       bodies.push('url')
       return 'app://main/index.html'
@@ -112,6 +116,7 @@ describe('electron_reload', () => {
       'same-document',
       'same-document',
       'ready',
+      'frames',
       'url',
     ])
   })
