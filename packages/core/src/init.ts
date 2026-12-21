@@ -833,5 +833,11 @@ export function formatInitReport(report: InitReport): string {
     lines.push(`Config snippet for ${report.configPath} (pass --write to write automatically):`)
     lines.push(report.snippet.trimEnd())
   }
+  if (report.client === 'claude-code') {
+    lines.push('')
+    lines.push(
+      'Note: Claude Code automatic permission mode may block UI actions (electron_click/electron_type) even when allowed by a rule; see https://electron-stagewright.github.io/electron-stagewright/guides/connect-your-mcp-client.html#troubleshooting',
+    )
+  }
   return `${lines.join('\n')}\n`
 }

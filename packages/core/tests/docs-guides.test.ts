@@ -24,6 +24,12 @@ import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vite-plus/test'
 
 import { createServer } from '../src/server/server.js'
+import {
+  COMPARISON_GUIDE_REL_PATH,
+  checkFreshness,
+  extractReviewDate,
+  runFreshnessCli,
+} from '../scripts/check-comparison-freshness.js'
 import { DEFAULT_TOOLS } from '../src/tools/index.js'
 import type { AnyToolDefinition } from '../src/tools/types.js'
 import { NOOP_LOGGER } from '../src/server/logger.js'
@@ -404,5 +410,66 @@ describe('security model — eval-gated tool coverage', () => {
       missing,
       `security-model.md must name every --allow-eval-gated tool; missing:\n${missing.join('\n')}`,
     ).toEqual([])
+  })
+})
+
+describe('comparison guide — review date freshness guard', () => {
+  it('contains a valid review date in choosing-an-electron-mcp-server.md', async () => {
+    const markdown = await readFile(path.join(REPO_ROOT, COMPARISON_GUIDE_REL_PATH), 'utf8')
+    const extracted = extractReviewDate(markdown)
+    expect(extracted.date).toMatch(/^\d{4}-\d{2}-\d{2}$/)
+    expect(extracted.line).toBeGreaterThan(0)
+  })
+
+  it('rejects missing or impossible calendar review dates', () => {
+    expect(() => extractReviewDate('# Guide\n\nNo review date here.\n')).toThrow(
+      /Missing review date/,
+    )
+    expect(() => extractReviewDate('Reviewed on **2026-02-30**.\n')).toThrow(
+      /Invalid calendar date/,
+    )
+  })
+
+  it('enforces the 60-day freshness window and 1-day UTC+ skew tolerance deterministically', () => {
+    const reviewDate = '2026-12-20'
+    expect(checkFreshness(reviewDate, new Date('2026-12-19T12:00:00Z'))).toMatchObject({
+      status: 'fresh',
+      ageDays: -1,
+    })
+    expect(checkFreshness(reviewDate, new Date('2026-12-18T12:00:00Z'))).toMatchObject({
+      status: 'future',
+      ageDays: -2,
+    })
+    expect(checkFreshness(reviewDate, new Date('2027-02-18T12:00:00Z'))).toMatchObject({
+      status: 'fresh',
+      ageDays: 60,
+    })
+    expect(checkFreshness(reviewDate, new Date('2027-02-19T12:00:00Z'))).toMatchObject({
+      status: 'stale',
+      ageDays: 61,
+    })
+  })
+
+  it('emits a non-blocking GitHub warning on stale dates under --warn-only and fails on future dates', async () => {
+    const staleWarn = await runFreshnessCli(['--', '--warn-only'], {
+      repoRoot: REPO_ROOT,
+      now: new Date('2027-03-01T09:00:00Z'),
+    })
+    expect(staleWarn.exitCode).toBe(0)
+    expect(staleWarn.stdout).toContain(`::warning file=${COMPARISON_GUIDE_REL_PATH},line=`)
+
+    const staleStrict = await runFreshnessCli([], {
+      repoRoot: REPO_ROOT,
+      now: new Date('2027-03-01T09:00:00Z'),
+    })
+    expect(staleStrict.exitCode).toBe(1)
+    expect(staleStrict.stderr).toContain('refresh target is 60 days')
+
+    const futureWarn = await runFreshnessCli(['--warn-only'], {
+      repoRoot: REPO_ROOT,
+      now: new Date('2026-12-01T09:00:00Z'),
+    })
+    expect(futureWarn.exitCode).toBe(1)
+    expect(futureWarn.stderr).toContain('in the future')
   })
 })

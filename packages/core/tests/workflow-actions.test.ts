@@ -88,6 +88,31 @@ describe('GitHub Actions runtime policy', () => {
     expect(workflow).toContain('check-latest: true')
   })
 
+  it('keeps main CI manually recoverable, isolated per commit, and fail-closed on Build', async () => {
+    const workflow = await readFile(path.join(WORKFLOWS_DIRECTORY, 'ci.yml'), 'utf8')
+
+    expect(workflow).toContain('workflow_dispatch:')
+    expect(workflow).toContain(
+      "group: ci-${{ github.workflow }}-${{ github.ref == 'refs/heads/main' && github.sha || github.ref }}",
+    )
+    expect(workflow).toContain("cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}")
+    expect(workflow).toContain('if: ${{ always() }}')
+  })
+
+  it('isolates scheduled comparison freshness checks from Pages deploys in docs-site.yml', async () => {
+    const workflow = await readFile(path.join(WORKFLOWS_DIRECTORY, 'docs-site.yml'), 'utf8')
+
+    expect(workflow).toContain('schedule:')
+    expect(workflow).toContain(
+      "group: docs-site-${{ github.event_name == 'schedule' && 'schedule' || github.ref }}",
+    )
+    expect(workflow).toContain("cancel-in-progress: ${{ github.event_name == 'pull_request' }}")
+    expect(workflow).toContain('run: pnpm docs:freshness --warn-only')
+    expect(workflow).toContain(
+      "if: vars.DOCS_SITE_DEPLOY_ENABLED == 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main'",
+    )
+  })
+
   it('keeps published startup measurement manual, cross-platform, and artifact-backed', async () => {
     const workflow = await readFile(path.join(WORKFLOWS_DIRECTORY, 'startup-benchmark.yml'), 'utf8')
 
