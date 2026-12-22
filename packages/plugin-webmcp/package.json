@@ -1,0 +1,56 @@
+{
+  "name": "@electron-stagewright/plugin-webmcp",
+  "version": "0.1.0",
+  "description": "Experimental WebMCP plugin for Electron Stagewright: list, validate, invoke, and assert page-registered WebMCP tools on the active renderer surface.",
+  "type": "module",
+  "license": "MIT",
+  "author": "johnny4young <johnny.iv.young@gmail.com>",
+  "homepage": "https://electron-stagewright.github.io/electron-stagewright/",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/electron-stagewright/electron-stagewright.git",
+    "directory": "packages/plugin-webmcp"
+  },
+  "bugs": {
+    "url": "https://github.com/electron-stagewright/electron-stagewright/issues"
+  },
+  "keywords": [
+    "electron",
+    "mcp",
+    "stagewright",
+    "webmcp",
+    "testing",
+    "ai-agent"
+  ],
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "files": [
+    "dist/",
+    "README.md",
+    "LICENSE"
+  ],
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "dependencies": {
+    "@electron-stagewright/core": "workspace:*",
+    "ajv": "^8.17.1",
+    "zod": "^4.6.6"
+  },
+  "devDependencies": {
+    "@electron-stagewright/testkit": "workspace:*"
+  },
+  "engines": {
+    "node": ">=26.15.0"
+  },
+  "publishConfig": {
+    "access": "public"
+  }
+}

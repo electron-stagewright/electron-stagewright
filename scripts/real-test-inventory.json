@@ -142,5 +142,9 @@
   {
     "path": "packages/plugin-visual/tests/visual-smoke.test.ts",
     "tests": 1
+  },
+  {
+    "path": "packages/plugin-webmcp/tests/webmcp-smoke.test.ts",
+    "tests": 3
   }
 ]

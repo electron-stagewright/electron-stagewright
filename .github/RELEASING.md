@@ -25,6 +25,7 @@ The publishable packages are every `packages/*` that is **not** `private: true`:
 - `@electron-stagewright/plugin-storage` (cookies, web storage, and IndexedDB)
 - `@electron-stagewright/plugin-trace` (session trace, token budget, and replay)
 - `@electron-stagewright/plugin-visual` (safe visual baseline capture and comparison)
+- `@electron-stagewright/plugin-webmcp` (experimental WebMCP tool listing, validation, invocation, and contract assertions)
 
 Everything under `examples/`, `packages/bench`, `packages/release-health`, and `packages/testkit` is
 `private: true` and never publishes. Each publishable package sets

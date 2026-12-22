@@ -40,6 +40,7 @@ import {
   type SnapshotEntry,
   type SnapshotRole,
 } from '../src/snapshot/index.js'
+import { detectWebMcpAvailable, walkForSnapshot } from '../src/snapshot/renderer-entry.js'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const FIXTURE_DIR = path.resolve(HERE, 'fixtures')
@@ -1009,5 +1010,61 @@ describe('framework-shape fixtures', () => {
       const red = findEntry(snap, byRoleAndName('button', 'Red'))
       expect(red?.state.shadow_closed).toBe(false)
     })
+  })
+})
+
+describe('walkForSnapshot opt-in WebMCP detection', () => {
+  it('attaches webmcp_available only when detectWebMcp is true and document.modelContext.getTools exists', () => {
+    const dom = new JSDOM('<main><button>Go</button></main>', { url: 'http://127.0.0.1/app' })
+    Object.defineProperty(dom.window.document, 'modelContext', {
+      configurable: true,
+      value: { getTools: async () => [] },
+    })
+
+    expect(detectWebMcpAvailable(dom.window.document)).toBe(true)
+
+    // Default walk (without detectWebMcp) must omit webmcp_available so SnapshotStore callers stay schema-clean.
+    const defaultWalk = walkForSnapshot(dom.window.document)
+    expect('scope_miss' in defaultWalk).toBe(false)
+    expect('webmcp_available' in defaultWalk).toBe(false)
+
+    // Opt-in walk attaches webmcp_available: true (both unscoped and scoped).
+    const optInWalk = walkForSnapshot(dom.window.document, { detectWebMcp: true })
+    expect('scope_miss' in optInWalk).toBe(false)
+    if (!('scope_miss' in optInWalk)) {
+      expect(optInWalk.webmcp_available).toBe(true)
+    }
+
+    const scopedWalk = walkForSnapshot(dom.window.document, {
+      scope: 'main',
+      detectWebMcp: true,
+    })
+    expect('scope_miss' in scopedWalk).toBe(false)
+    if (!('scope_miss' in scopedWalk)) {
+      expect(scopedWalk.webmcp_available).toBe(true)
+    }
+  })
+
+  it('swallows SecurityError when reading document.modelContext (e.g. file:// with document.domain)', () => {
+    const dom = new JSDOM('<button>Local</button>', { url: 'file:///app/index.html' })
+    Object.defineProperty(dom.window.document, 'modelContext', {
+      configurable: true,
+      get() {
+        throw new DOMException(
+          'document.modelContext cannot be used when document.domain is enabled.',
+          'SecurityError',
+        )
+      },
+    })
+
+    expect(detectWebMcpAvailable(dom.window.document)).toBe(false)
+    const walked = walkForSnapshot(dom.window.document, { detectWebMcp: true })
+    expect('scope_miss' in walked).toBe(false)
+    expect('webmcp_available' in walked).toBe(false)
+  })
+
+  it('keeps SnapshotJsonSchema additionalProperties strict without webmcp_available', () => {
+    expect(SnapshotJsonSchema.additionalProperties).toBe(false)
+    expect('webmcp_available' in SnapshotJsonSchema.properties).toBe(false)
   })
 })

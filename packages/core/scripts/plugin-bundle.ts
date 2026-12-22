@@ -30,6 +30,7 @@ import productionPlugin from '../../plugin-production/src/index.js'
 import storagePlugin from '../../plugin-storage/src/index.js'
 import tracePlugin from '../../plugin-trace/src/index.js'
 import visualPlugin from '../../plugin-visual/src/index.js'
+import webmcpPlugin from '../../plugin-webmcp/src/index.js'
 
 const FIRST_PARTY_PLUGINS = [
   a11yPlugin,
@@ -42,6 +43,7 @@ const FIRST_PARTY_PLUGINS = [
   storagePlugin,
   tracePlugin,
   visualPlugin,
+  webmcpPlugin,
 ] as const
 
 /** Canonical MCP in-band resource documents compiled into `packages/core/dist/`. */
@@ -247,13 +249,16 @@ export function extractMarkedSection(
   return `${body}\n`
 }
 
+/** Response-envelope fields that share a plugin namespace prefix but are not tool names. */
+const NON_TOOL_MENTIONS = new Set(['webmcp_available'])
+
 /** Extract every Stagewright tool mention (or `*` wildcard prefix) in order of first appearance. */
 export function extractToolMentions(markdown: string): readonly string[] {
   const stripped = normaliseNewlines(markdown).replace(HTML_COMMENT_PATTERN, '')
   const mentions = new Set<string>()
   for (const match of stripped.matchAll(TOOL_MENTION_PATTERN)) {
     const value = match.groups?.['italic'] ?? match.groups?.['plain']
-    if (value !== undefined) mentions.add(value)
+    if (value !== undefined && !NON_TOOL_MENTIONS.has(value)) mentions.add(value)
   }
   return [...mentions]
 }

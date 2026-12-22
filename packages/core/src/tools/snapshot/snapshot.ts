@@ -15,9 +15,8 @@
 import { z } from 'zod'
 
 import { makeError, makeSuccess } from '../../errors/envelope.js'
-import type { WalkScopeMiss } from '../../snapshot/renderer-entry.js'
+import type { WalkScopeMiss, WalkSnapshotResult } from '../../snapshot/renderer-entry.js'
 import {
-  type ScopedSnapshot,
   type Snapshot,
   type WalkScope,
   compactDiff,
@@ -143,6 +142,7 @@ type LockedWalk =
       readonly urlChanged: boolean
       readonly previousUrl?: string
       readonly scope: WalkScope | undefined
+      readonly webmcpAvailable: boolean
     }
   | { readonly miss: WalkScopeMiss }
 
@@ -181,13 +181,16 @@ export function makeSnapshotTool(deps: SnapshotToolDeps = {}): AnyToolDefinition
       // diff stays accurate even if this call (or the previous one) filtered.
       const walkAndStore = async (): Promise<LockedWalk> => {
         const baseline = ctx.snapshots.get(managed.id, surface.id)
-        const raw = await runWalk<ScopedSnapshot | WalkScopeMiss>(
+        const raw = await runWalk<WalkSnapshotResult | WalkScopeMiss>(
           managed.session,
           loadBundle(),
-          rootSelector === undefined ? {} : { scope: rootSelector },
+          {
+            ...(rootSelector === undefined ? {} : { scope: rootSelector }),
+            detectWebMcp: true,
+          },
         )
         if ('scope_miss' in raw) return { miss: raw }
-        const { scope, ...walked } = raw
+        const { scope, webmcp_available: webmcpAvailable, ...walked } = raw
         const stabilised = await reconcileRetagAndStore({
           session: managed.session,
           store: ctx.snapshots,
@@ -196,7 +199,12 @@ export function makeSnapshotTool(deps: SnapshotToolDeps = {}): AnyToolDefinition
           prev: baseline,
           walked,
         })
-        return { prev: baseline, ...stabilised, scope }
+        return {
+          prev: baseline,
+          ...stabilised,
+          scope,
+          webmcpAvailable: webmcpAvailable === true,
+        }
       }
       // A ref root is checked against the stored snapshot inside the same lock as the walk.
       const locked =
@@ -227,10 +235,12 @@ export function makeSnapshotTool(deps: SnapshotToolDeps = {}): AnyToolDefinition
           message: 'root selector matched no element.',
         })
       }
-      const { prev, curr, comparable, reloaded, urlChanged, previousUrl, scope } = locked.value
+      const { prev, curr, comparable, reloaded, urlChanged, previousUrl, scope, webmcpAvailable } =
+        locked.value
       const urlFields = urlChanged
         ? { url_changed: true, previous_url: previousUrl, url: curr.meta.url }
         : { url_changed: false }
+      const webmcpFields = webmcpAvailable ? { webmcp_available: true as const } : {}
 
       // since:'last' → the delta against the previous snapshot. Filters apply to
       // full snapshots, not to a diff (a diff is already only what changed). The
@@ -258,6 +268,7 @@ export function makeSnapshotTool(deps: SnapshotToolDeps = {}): AnyToolDefinition
               diff_text: renderDiffText(bounded.diff),
               renderer_reloaded: false,
               ...urlFields,
+              ...webmcpFields,
               truncated: bounded.dropped > 0,
             },
             meta,
@@ -277,6 +288,7 @@ export function makeSnapshotTool(deps: SnapshotToolDeps = {}): AnyToolDefinition
             diff: bounded.diff,
             renderer_reloaded: false,
             ...urlFields,
+            ...webmcpFields,
             truncated: bounded.dropped > 0,
           },
           meta,
@@ -307,6 +319,7 @@ export function makeSnapshotTool(deps: SnapshotToolDeps = {}): AnyToolDefinition
             entry_count: snapshot.entries.length,
             renderer_reloaded: reloaded,
             ...urlFields,
+            ...webmcpFields,
             truncated,
           },
           meta,
@@ -319,6 +332,7 @@ export function makeSnapshotTool(deps: SnapshotToolDeps = {}): AnyToolDefinition
           snapshot,
           renderer_reloaded: reloaded,
           ...urlFields,
+          ...webmcpFields,
           truncated,
         },
         meta,

@@ -39,6 +39,7 @@ export const FIRST_PARTY_PLUGIN_PACKAGES = {
   storage: '@electron-stagewright/plugin-storage',
   trace: '@electron-stagewright/plugin-trace',
   visual: '@electron-stagewright/plugin-visual',
+  webmcp: '@electron-stagewright/plugin-webmcp',
 } as const satisfies Readonly<Record<string, string>>
 
 /** True when `value` is shaped like a {@link StagewrightPlugin} (name + version present). */

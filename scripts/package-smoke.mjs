@@ -407,6 +407,19 @@ async function packProductionPlugin(packDir) {
   return path.join(packDir, filename)
 }
 
+async function packWebMcpPlugin(packDir) {
+  await execPackageCommand(
+    'pnpm',
+    ['--filter', '@electron-stagewright/plugin-webmcp', 'pack', '--pack-destination', packDir],
+    { cwd: ROOT, maxBuffer: 8 * 1024 * 1024 },
+  )
+  const filename = (await readdir(packDir)).find(
+    (entry) => entry.startsWith('electron-stagewright-plugin-webmcp-') && entry.endsWith('.tgz'),
+  )
+  if (filename === undefined) throw new Error('pnpm pack did not produce the webmcp plugin tarball')
+  return path.join(packDir, filename)
+}
+
 async function packDemo(packDir) {
   await execPackageCommand(
     'pnpm',
@@ -427,6 +440,7 @@ async function main() {
   const visualPackDir = path.join(tempRoot, 'visual-pack')
   const productionPackDir = path.join(tempRoot, 'production-pack')
   const tracePackDir = path.join(tempRoot, 'trace-pack')
+  const webmcpPackDir = path.join(tempRoot, 'webmcp-pack')
   const demoPackDir = path.join(tempRoot, 'demo-pack')
   const scratchDir = path.join(tempRoot, 'scratch')
   try {
@@ -436,6 +450,7 @@ async function main() {
       mkdir(visualPackDir),
       mkdir(productionPackDir),
       mkdir(tracePackDir),
+      mkdir(webmcpPackDir),
       mkdir(demoPackDir),
       mkdir(scratchDir),
     ])
@@ -464,6 +479,7 @@ async function main() {
     const visualTarball = await packVisualPlugin(visualPackDir)
     const productionTarball = await packProductionPlugin(productionPackDir)
     const traceTarball = await packTracePlugin(tracePackDir)
+    const webmcpTarball = await packWebMcpPlugin(webmcpPackDir)
     const demoTarball = await packDemo(demoPackDir)
     const [playwrightVersion, electronVersion] = await Promise.all([
       packageVersion('playwright'),
@@ -483,6 +499,7 @@ async function main() {
         visualTarball,
         productionTarball,
         traceTarball,
+        webmcpTarball,
         demoTarball,
         `playwright@${playwrightVersion}`,
         `electron@${electronVersion}`,
@@ -514,6 +531,7 @@ async function main() {
     const visualClientPath = path.join(scratchDir, 'visual-client-smoke.mjs')
     const pluginSdkPath = path.join(scratchDir, 'plugin-sdk-smoke.mjs')
     const productionApiPath = path.join(scratchDir, 'production-api-smoke.mjs')
+    const webmcpApiPath = path.join(scratchDir, 'webmcp-api-smoke.mjs')
     const productionAppPath = path.join(scratchDir, 'Production.app')
     const productionAppImagePath = path.join(scratchDir, 'Production.AppImage')
     await mkdir(path.join(productionAppPath, 'Contents', 'MacOS'), { recursive: true })
@@ -547,6 +565,18 @@ if (
   appImageReport.checks[0]?.id !== 'appimage-signature'
 ) {
   throw new Error('published production library API selected an invalid AppImage check')
+}
+`,
+      ),
+      writeFile(
+        webmcpApiPath,
+        `
+import webmcpPlugin from '@electron-stagewright/plugin-webmcp'
+
+// Loading the tools imports the packed ajv dependency the schema validator needs.
+const names = webmcpPlugin.tools.map((tool) => tool.name).sort().join(',')
+if (names !== 'expect_tool,invoke,list') {
+  throw new Error('published webmcp plugin exposed unexpected tools: ' + names)
 }
 `,
       ),
@@ -611,6 +641,10 @@ if (
         maxBuffer: 8 * 1024 * 1024,
       },
     )
+    await execFile(process.execPath, [webmcpApiPath], {
+      cwd: scratchDir,
+      maxBuffer: 8 * 1024 * 1024,
+    })
     const cliPath = path.join(
       scratchDir,
       'node_modules',

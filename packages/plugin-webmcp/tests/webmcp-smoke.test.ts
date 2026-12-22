@@ -1,0 +1,262 @@
+/** Real Electron 45+ (Chromium 156+) proof for `@electron-stagewright/plugin-webmcp`. */
+
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+import { createServer, NOOP_LOGGER } from '@electron-stagewright/core'
+import { waitForTestSurfaces } from '@electron-stagewright/testkit'
+import { afterEach, describe, expect, it } from 'vite-plus/test'
+
+import webmcpPlugin from '../src/index.js'
+
+const RUN_E2E = process.env['STAGEWRIGHT_E2E'] === '1'
+const FIXTURE_MAIN = path.join(
+  path.dirname(fileURLToPath(import.meta.url)),
+  'fixtures',
+  'webmcp-electron',
+  'main.js',
+)
+
+const servers = new Set<Awaited<ReturnType<typeof createServer>>>()
+afterEach(async () => {
+  await Promise.all([...servers].map((server) => server.close().catch(() => undefined)))
+  servers.clear()
+}, 30_000)
+
+async function launchFixture(args: readonly string[] = []) {
+  const server = await createServer({
+    toolProfile: 'testing',
+    plugins: [webmcpPlugin],
+    logger: NOOP_LOGGER,
+  })
+  servers.add(server)
+  const launched = (await server.dispatcher.dispatch('electron_launch', {
+    main: FIXTURE_MAIN,
+    ...(args.length > 0 ? { args: [...args] } : {}),
+  })) as {
+    readonly ok: boolean
+    readonly session_id?: string
+    readonly _meta?: { readonly session_id?: string }
+  }
+  expect(launched.ok).toBe(true)
+  const sessionId = launched.session_id ?? launched._meta?.session_id
+  if (typeof sessionId !== 'string') throw new Error('launch returned no session id')
+
+  const listed = await waitForTestSurfaces(
+    server.dispatcher,
+    sessionId,
+    (result) =>
+      result.surfaces.some(
+        (surface) => surface.kind === 'window' && surface.url?.includes('/host.html'),
+      ) &&
+      result.surfaces.some(
+        (surface) => surface.kind === 'frame' && surface.url?.includes('/child.html'),
+      ),
+  )
+  const host = listed.surfaces.find(
+    (surface) => surface.kind === 'window' && surface.url?.includes('/host.html'),
+  )
+  const child = listed.surfaces.find(
+    (surface) => surface.kind === 'frame' && surface.url?.includes('/child.html'),
+  )
+  if (host === undefined || child === undefined) {
+    throw new Error('fixture surfaces were not discovered')
+  }
+  await expect(
+    server.dispatcher.dispatch('electron_switch_surface', { sessionId, surfaceId: host.id }),
+  ).resolves.toMatchObject({ ok: true, active_surface_id: host.id })
+
+  return { server, sessionId, host, child }
+}
+
+describe('webmcp plugin (real Electron)', () => {
+  it.skipIf(!RUN_E2E)(
+    'detects webmcp_available in snapshot, lists tools, validates contracts, rejects invalid args, and invokes real DOM mutation',
+    async () => {
+      const { server, sessionId, host } = await launchFixture(['--enable-blink-features=WebMCP'])
+
+      const snap = (await server.dispatcher.dispatch('electron_snapshot', {
+        sessionId,
+        format: 'text',
+      })) as Record<string, unknown>
+      expect(snap).toMatchObject({ ok: true, surface_id: host.id, webmcp_available: true })
+
+      const listed = (await server.dispatcher.dispatch('webmcp_list', {
+        sessionId,
+      })) as unknown as Record<string, unknown> & { tools: Array<{ readonly name: string }> }
+      expect(listed).toMatchObject({
+        ok: true,
+        experimental: true,
+        webmcp_available: true,
+        api_surface: 'document.modelContext',
+        surface_id: host.id,
+        trust: 'untrusted_app_content',
+      })
+      const names = listed.tools.map((tool) => tool.name)
+      expect(names).toContain('create_invoice')
+      expect(names).toContain('get_invoice_summary')
+
+      await expect(
+        server.dispatcher.dispatch('webmcp_expect_tool', {
+          sessionId,
+          name: 'create_invoice',
+          requiredArgs: ['customer', 'amount'],
+          expectedProperties: ['customer', 'amount'],
+          readOnlyHint: false,
+        }),
+      ).resolves.toMatchObject({ ok: true, matched: true, surface_id: host.id })
+
+      await expect(
+        server.dispatcher.dispatch('webmcp_expect_tool', {
+          sessionId,
+          name: 'get_invoice_summary',
+          readOnlyHint: true,
+        }),
+      ).resolves.toMatchObject({ ok: true, matched: true, surface_id: host.id })
+
+      // Server-side Ajv must reject invalid args before Blink's unvalidated executeTool runs.
+      await expect(
+        server.dispatcher.dispatch('webmcp_invoke', {
+          sessionId,
+          name: 'create_invoice',
+          args: { customer: 'Acme', amount: 'invalid-amount' },
+        }),
+      ).resolves.toMatchObject({ ok: false, code: 'webmcp.INVALID_ARGS' })
+
+      await expect(
+        server.dispatcher.dispatch('electron_expect_text', {
+          sessionId,
+          selector: '#invoice-status',
+          equals: 'No invoices yet',
+        }),
+      ).resolves.toMatchObject({ ok: true })
+
+      const invoked = await server.dispatcher.dispatch('webmcp_invoke', {
+        sessionId,
+        name: 'create_invoice',
+        args: { customer: 'Acme', amount: 42 },
+      })
+      expect(invoked).toMatchObject({
+        ok: true,
+        experimental: true,
+        surface_id: host.id,
+        tool: 'create_invoice',
+        trust: 'untrusted_app_content',
+        enforced_operation_type: 'command',
+        result: { id: 'inv-1', customer: 'Acme', amount: 42 },
+        truncated: false,
+      })
+
+      await expect(
+        server.dispatcher.dispatch('electron_expect_text', {
+          sessionId,
+          selector: '#invoice-status',
+          equals: 'Invoice created for Acme: $42',
+        }),
+      ).resolves.toMatchObject({ ok: true })
+    },
+    60_000,
+  )
+
+  it.skipIf(!RUN_E2E)(
+    'fails closed on same-origin iframe tool name collisions and executes cleanly after electron_switch_surface',
+    async () => {
+      const { server, sessionId, host, child } = await launchFixture([
+        '--enable-blink-features=WebMCP',
+      ])
+
+      await expect(
+        server.dispatcher.dispatch('webmcp_invoke', {
+          sessionId,
+          name: 'shared_action',
+          args: { tag: 'frame-test' },
+        }),
+      ).resolves.toMatchObject({
+        ok: false,
+        code: 'webmcp.TOOL_AMBIGUOUS',
+        next_actions: ['electron_surfaces_list', 'electron_switch_surface'],
+      })
+
+      await expect(
+        server.dispatcher.dispatch('electron_expect_text', {
+          sessionId,
+          selector: '#shared-status',
+          equals: 'Host shared idle',
+        }),
+      ).resolves.toMatchObject({ ok: true })
+
+      await expect(
+        server.dispatcher.dispatch('electron_switch_surface', { sessionId, surfaceId: child.id }),
+      ).resolves.toMatchObject({ ok: true, active_surface_id: child.id })
+
+      await expect(
+        server.dispatcher.dispatch('webmcp_invoke', {
+          sessionId,
+          name: 'shared_action',
+          args: { tag: 'frame-test' },
+        }),
+      ).resolves.toMatchObject({
+        ok: true,
+        surface_id: child.id,
+        tool: 'shared_action',
+        result: { owner: 'child', tag: 'frame-test' },
+      })
+
+      await expect(
+        server.dispatcher.dispatch('electron_expect_text', {
+          sessionId,
+          selector: '#child-shared-status',
+          equals: 'Child handled frame-test',
+        }),
+      ).resolves.toMatchObject({ ok: true })
+
+      // Confirm host surface remained untouched.
+      await expect(
+        server.dispatcher.dispatch('electron_switch_surface', { sessionId, surfaceId: host.id }),
+      ).resolves.toMatchObject({ ok: true, active_surface_id: host.id })
+      await expect(
+        server.dispatcher.dispatch('electron_expect_text', {
+          sessionId,
+          selector: '#shared-status',
+          equals: 'Host shared idle',
+        }),
+      ).resolves.toMatchObject({ ok: true })
+    },
+    60_000,
+  )
+
+  it.skipIf(!RUN_E2E)(
+    'returns webmcp.UNAVAILABLE and omits webmcp_available when launched without --enable-blink-features=WebMCP',
+    async () => {
+      const { server, sessionId } = await launchFixture()
+
+      const snap = (await server.dispatcher.dispatch('electron_snapshot', {
+        sessionId,
+        format: 'text',
+      })) as Record<string, unknown>
+      expect(snap['ok']).toBe(true)
+      expect('webmcp_available' in snap).toBe(false)
+
+      await expect(server.dispatcher.dispatch('webmcp_list', { sessionId })).resolves.toMatchObject(
+        {
+          ok: false,
+          code: 'webmcp.UNAVAILABLE',
+          details: { reason: 'not_exposed' },
+        },
+      )
+
+      await expect(
+        server.dispatcher.dispatch('webmcp_invoke', {
+          sessionId,
+          name: 'create_invoice',
+          args: { customer: 'Acme', amount: 1 },
+        }),
+      ).resolves.toMatchObject({
+        ok: false,
+        code: 'webmcp.UNAVAILABLE',
+        details: { reason: 'not_exposed' },
+      })
+    },
+    60_000,
+  )
+})
