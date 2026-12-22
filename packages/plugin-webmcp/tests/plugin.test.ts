@@ -7,6 +7,7 @@
  * runtime behavior is covered in `webmcp-smoke.test.ts`.
  */
 
+import { readFileSync } from 'node:fs'
 import { createContext, runInContext } from 'node:vm'
 
 import { type StagewrightServer, type TransportCapabilities } from '@electron-stagewright/core'
@@ -21,6 +22,7 @@ import {
   MAX_SCHEMA_BYTES,
   MAX_SCHEMA_DEPTH,
   MAX_TEXT_CHARS,
+  MAX_LIST_RESPONSE_BYTES,
   MAX_TOOLS,
   SCHEMA_TOO_LARGE,
   validateToolArgs,
@@ -892,7 +894,10 @@ describe('webmcp plugin — review hardening', () => {
             api_surface: 'document.modelContext',
             total: count,
             truncated: false,
-            tools: Array.from({ length: count }, () => unbounded),
+            // Small entries after the first keep this on the tool-count cap, not the size cap.
+            tools: Array.from({ length: count }, (_, index) =>
+              index === 0 ? unbounded : { name: 'quiet', frame_url: null, description: '' },
+            ),
             canonicalSchemas: [null],
           }
         },
@@ -948,28 +953,42 @@ describe('webmcp plugin — review hardening', () => {
     expect((res['result'] as string).length).toBe(MAX_RESULT_CHARS)
   })
 
-  it('fails closed when the active surface changes before the invoke evaluate', async () => {
+  it('pins the invoke evaluate to the resolved surface when another is selected mid-call', async () => {
     const execute = vi.fn(async () => 'ran')
-    const session = new FakeSession({
-      evaluate: makeRendererEvaluator({ tools: () => [{ name: 'act', execute }] }),
+    const surface = (id: string, active: boolean) => ({
+      id,
+      kind: 'window' as const,
+      active,
+      capabilities: { snapshot: true, interaction: true, rendererEval: true },
+    })
+    const renderer = makeRendererEvaluator({ tools: () => [{ name: 'act', execute }] })
+    const bodies: unknown[] = []
+    const session: FakeSession = new FakeSession({
+      surfaces: [surface('host', true), surface('child', false)],
+      evaluate: async (target, body, arg) => {
+        bodies.push(arg)
+        const result = await renderer(target, body, arg)
+        // Another call selects a different surface right after the lookup.
+        if ((arg as Record<string, unknown>)['includeCanonicalSchema'] === true) {
+          await session.activateSurface('child')
+        }
+        return result
+      },
     })
     const server = await open(session)
     const sid = await launch(server)
-    const realActive = session.activeSurface.bind(session)
-    let surfaceReads = 0
-    vi.spyOn(session, 'activeSurface').mockImplementation(async () => {
-      surfaceReads += 1
-      const surface = await realActive()
-      return surfaceReads === 1 ? surface : { ...surface, id: 'surf-switched' }
-    })
     expect(
       await server.dispatcher.dispatch('webmcp_invoke', { sessionId: sid, name: 'act' }),
     ).toMatchObject({
       ok: false,
       code: 'webmcp.SURFACE_NOT_ACTIVE',
-      details: { requested_surface_id: '__default__', active_surface_id: 'surf-switched' },
+      details: { requested_surface_id: 'host', active_surface_id: 'child' },
     })
     expect(execute).not.toHaveBeenCalled()
+    const invokeBodies = bodies.filter(
+      (arg) => typeof arg === 'object' && arg !== null && 'expectedSchemaJson' in arg,
+    )
+    expect(invokeBodies).toHaveLength(0)
   })
 })
 
@@ -1200,5 +1219,57 @@ describe('webmcp plugin — frame ownership', () => {
         exists: false,
       }),
     ).toMatchObject({ ok: true, matched: true, exists: false, unowned_excluded: 2 })
+  })
+})
+
+describe('webmcp plugin — list response cap', () => {
+  // Each schema serializes to ~60 KB, so a dozen tools overrun the response cap.
+  const bulky = (index: number): MockRegisteredTool => ({
+    name: `bulk_${index}`,
+    inputSchema: { type: 'object', description: 'b'.repeat(60_000) },
+  })
+
+  it('returns the tools that fit, the omitted count, and a query hint', async () => {
+    const server = await open(
+      new FakeSession({
+        evaluate: makeRendererEvaluator({
+          tools: () => [...Array.from({ length: 12 }, (_, i) => bulky(i)), { name: 'needle' }],
+        }),
+      }),
+    )
+    const sid = await launch(server)
+    const listed = (await server.dispatcher.dispatch('webmcp_list', {
+      sessionId: sid,
+    })) as unknown as {
+      readonly count: number
+      readonly truncated: boolean
+      readonly omitted: number
+      readonly next_actions: readonly string[]
+      readonly tools: readonly Record<string, unknown>[]
+    }
+    expect(listed).toMatchObject({ ok: true, count: 13, truncated: true })
+    expect(listed.tools.length).toBeGreaterThan(0)
+    expect(listed.omitted).toBe(13 - listed.tools.length)
+    expect(Buffer.byteLength(JSON.stringify(listed.tools), 'utf8')).toBeLessThanOrEqual(
+      MAX_LIST_RESPONSE_BYTES,
+    )
+    expect(listed.next_actions).toEqual([expect.stringContaining('webmcp_list({ query')])
+
+    const narrowed = (await server.dispatcher.dispatch('webmcp_list', {
+      sessionId: sid,
+      query: 'NEED',
+    })) as Record<string, unknown>
+    expect(narrowed).toMatchObject({
+      ok: true,
+      count: 1,
+      truncated: false,
+      tools: [{ name: 'needle' }],
+    })
+    expect('omitted' in narrowed).toBe(false)
+  })
+
+  it('documents the cap the code enforces', () => {
+    const readme = readFileSync(new URL('../README.md', import.meta.url), 'utf8')
+    expect(readme).toContain(`${MAX_LIST_RESPONSE_BYTES / 1024} KiB`)
   })
 })
