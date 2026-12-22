@@ -187,9 +187,12 @@ function ambiguousError(
 type ListedTools = Extract<WebMcpListRendererResult, { readonly kind: 'ok' }>
 
 /** Count of tools hidden on a child-frame surface because their owner could not be read. */
-function unownedExcluded(listed: ListedTools): number {
-  const count = listed.unowned_excluded
+function positiveCount(count: unknown): number {
   return typeof count === 'number' && Number.isInteger(count) && count > 0 ? count : 0
+}
+
+function unownedExcluded(listed: ListedTools): number {
+  return positiveCount(listed.unowned_excluded)
 }
 
 function notFoundScope(listed: ListedTools): {
@@ -524,6 +527,22 @@ export function createWebMcpPlugin(): StagewrightPlugin {
       }
 
       if (!args.exists) {
+        // An excluded registration with this name means absence cannot be confirmed here.
+        const hiddenMatches = positiveCount(lookup.unowned_name_matches)
+        if (lookup.total === 0 && hiddenMatches > 0) {
+          return makePluginError('webmcp.EXPECTATION_FAILED', {
+            ...meta,
+            message: `Cannot confirm WebMCP tool ${JSON.stringify(args.name)} is absent: ${hiddenMatches} registration(s) with that name were excluded because their owning frame could not be read. Check from the top-level surface.`,
+            details: {
+              expected: { name: args.name, exists: false },
+              actual: { exists: 'unknown', unowned_name_matches: hiddenMatches },
+              mismatches: [
+                `Tool ${JSON.stringify(args.name)} may be registered by an unreadable frame.`,
+              ],
+            },
+            next_actions: ['electron_surfaces_list', 'electron_switch_surface'],
+          })
+        }
         if (lookup.total === 0) {
           return makeSuccess(
             {

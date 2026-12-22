@@ -1139,4 +1139,66 @@ describe('webmcp plugin — frame ownership', () => {
       }),
     ).toMatchObject({ ok: true, result: 'parent' })
   })
+
+  it('keeps unreadable owners out of precedence so they never win silently', async () => {
+    const { hostWin, childWin } = frameTree()
+    const exec = vi.fn(async () => 'ran')
+    const throwingOwner = (): MockRegisteredTool =>
+      Object.defineProperty({ name: 'save', execute: exec }, 'window', {
+        get() {
+          throw new Error('blocked')
+        },
+      }) as MockRegisteredTool
+    let tools: MockRegisteredTool[] = [
+      { name: 'save', window: childWin, execute: exec },
+      throwingOwner(),
+    ]
+    const server = await open(
+      new FakeSession({ evaluate: makeRendererEvaluator({ window: hostWin, tools: () => tools }) }),
+    )
+    const sid = await launch(server)
+    expect(
+      await server.dispatcher.dispatch('webmcp_invoke', { sessionId: sid, name: 'save' }),
+    ).toMatchObject({ ok: false, code: 'webmcp.TOOL_AMBIGUOUS' })
+
+    tools = [
+      { name: 'save', window: hostWin, execute: exec },
+      { name: 'save', execute: exec },
+    ]
+    expect(
+      await server.dispatcher.dispatch('webmcp_invoke', { sessionId: sid, name: 'save' }),
+    ).toMatchObject({ ok: false, code: 'webmcp.TOOL_AMBIGUOUS' })
+    expect(exec).not.toHaveBeenCalled()
+  })
+
+  it('does not confirm absence on a child-frame surface when a same-named tool was excluded', async () => {
+    const { childWin } = frameTree()
+    const server = await open(
+      new FakeSession({
+        evaluate: makeRendererEvaluator({
+          window: childWin,
+          tools: () => [{ name: 'delete_all' }, { name: 'other_unowned' }],
+        }),
+      }),
+    )
+    const sid = await launch(server)
+    expect(
+      await server.dispatcher.dispatch('webmcp_expect_tool', {
+        sessionId: sid,
+        name: 'delete_all',
+        exists: false,
+      }),
+    ).toMatchObject({
+      ok: false,
+      code: 'webmcp.EXPECTATION_FAILED',
+      details: { actual: { exists: 'unknown', unowned_name_matches: 1 } },
+    })
+    expect(
+      await server.dispatcher.dispatch('webmcp_expect_tool', {
+        sessionId: sid,
+        name: 'never_registered',
+        exists: false,
+      }),
+    ).toMatchObject({ ok: true, matched: true, exists: false, unowned_excluded: 2 })
+  })
 })

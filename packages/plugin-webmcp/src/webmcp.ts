@@ -94,6 +94,8 @@ export type WebMcpListRendererResult =
       readonly canonicalSchemas?: readonly (string | null)[]
       /** Tools skipped on a non-top-level surface because their owning frame was unreadable. */
       readonly unowned_excluded?: number
+      /** With `nameFilter`: how many excluded tools carry that name. */
+      readonly unowned_name_matches?: number
       /** Set with `nameFilter` when one tool was chosen; `primary` = owned by the active document. */
       readonly selection?: {
         readonly primary: boolean
@@ -678,31 +680,39 @@ function isTopLevelWindow() {
 function scopeTools(rawList) {
   const topLevel = isTopLevelWindow();
   const scoped = [];
-  let unownedExcluded = 0;
+  const excluded = [];
   for (const tool of Array.isArray(rawList) ? rawList : Array.from(rawList ?? [])) {
     const ownership = classifyOwnership(tool);
     if (ownership === 'outside') continue;
     if (ownership === 'unknown' && !topLevel) {
-      unownedExcluded += 1;
+      excluded.push(tool);
       continue;
     }
-    scoped.push({ tool, primary: ownership !== 'descendant' });
+    scoped.push({ tool, ownership });
   }
-  return { scoped, unownedExcluded };
+  return { scoped, excluded, unownedExcluded: excluded.length };
+}
+
+function hasName(tool, name) {
+  return Boolean(tool) && typeof tool.name === 'string' && tool.name === name;
 }
 
 // The active document's own registration wins over same-named descendant ones.
+// Precedence needs known owners: an unreadable one could sit on either side.
 function selectByName(scoped, name) {
-  const matches = scoped.filter((entry) => entry.tool && typeof entry.tool.name === 'string' && entry.tool.name === name);
-  const primary = matches.filter((entry) => entry.primary);
-  const pool = primary.length > 0 ? primary : matches;
-  if (pool.length === 0) return { kind: 'none' };
+  const matches = scoped.filter((entry) => hasName(entry.tool, name));
+  if (matches.length === 0) return { kind: 'none' };
+  if (matches.length > 1 && matches.some((entry) => entry.ownership === 'unknown')) {
+    return { kind: 'ambiguous', matches };
+  }
+  const own = matches.filter((entry) => entry.ownership === 'self');
+  const pool = own.length > 0 ? own : matches;
   if (pool.length > 1) return { kind: 'ambiguous', matches: pool };
   const chosen = pool[0];
   return {
     kind: 'unique',
     tool: chosen.tool,
-    primary: chosen.primary,
+    primary: chosen.ownership !== 'descendant',
     shadowed: matches.filter((entry) => entry !== chosen).slice(0, 20).map((entry) => extractCandidate(entry.tool)),
   };
 }
@@ -817,7 +827,7 @@ ${RENDERER_SHARED_HELPERS}
       ...(probe.message ? { message: probe.message } : {}),
     };
   }
-  const { scoped, unownedExcluded } = scopeTools(await probe.mc.getTools());
+  const { scoped, excluded, unownedExcluded } = scopeTools(await probe.mc.getTools());
   let filtered = scoped.map((entry) => entry.tool);
   let selection;
   if (typeof req.nameFilter === 'string') {
@@ -829,8 +839,12 @@ ${RENDERER_SHARED_HELPERS}
       filtered = selected.kind === 'ambiguous' ? selected.matches.map((entry) => entry.tool) : [];
     }
   }
+  const unownedNameMatches = typeof req.nameFilter === 'string'
+    ? excluded.filter((tool) => hasName(tool, req.nameFilter)).length
+    : 0;
   const scopeFields = {
     ...(unownedExcluded > 0 ? { unowned_excluded: unownedExcluded } : {}),
+    ...(unownedNameMatches > 0 ? { unowned_name_matches: unownedNameMatches } : {}),
     ...(selection !== undefined ? { selection } : {}),
   };
   const total = filtered.length;
