@@ -972,3 +972,171 @@ describe('webmcp plugin — review hardening', () => {
     expect(execute).not.toHaveBeenCalled()
   })
 })
+
+describe('webmcp plugin — frame ownership', () => {
+  function frameTree() {
+    const hostWin: Record<string, unknown> = {
+      location: { href: 'http://127.0.0.1:4000/host.html' },
+    }
+    hostWin['parent'] = hostWin
+    const childWin: Record<string, unknown> = {
+      location: { href: 'http://127.0.0.1:4000/child.html' },
+      parent: hostWin,
+    }
+    const siblingWin: Record<string, unknown> = {
+      location: { href: 'http://127.0.0.1:4000/sibling.html' },
+      parent: hostWin,
+    }
+    return { hostWin, childWin, siblingWin }
+  }
+
+  it("prefers the active document's own tool and reports child-frame duplicates as shadowed", async () => {
+    const { hostWin, childWin } = frameTree()
+    const hostExec = vi.fn(async () => ({ owner: 'host' }))
+    const childExec = vi.fn(async () => ({ owner: 'child' }))
+    const server = await open(
+      new FakeSession({
+        evaluate: makeRendererEvaluator({
+          window: hostWin,
+          tools: () => [
+            { name: 'shared', window: childWin, execute: childExec },
+            { name: 'shared', window: hostWin, execute: hostExec },
+          ],
+        }),
+      }),
+    )
+    const sid = await launch(server)
+    const shadowed = [{ name: 'shared', frame_url: 'http://127.0.0.1:4000/child.html' }]
+
+    expect(
+      await server.dispatcher.dispatch('webmcp_invoke', { sessionId: sid, name: 'shared' }),
+    ).toMatchObject({ ok: true, result: { owner: 'host' }, shadowed_tools: shadowed })
+    expect(hostExec).toHaveBeenCalledTimes(1)
+    expect(childExec).not.toHaveBeenCalled()
+    expect(
+      await server.dispatcher.dispatch('webmcp_expect_tool', { sessionId: sid, name: 'shared' }),
+    ).toMatchObject({
+      ok: true,
+      tool: { frame_url: 'http://127.0.0.1:4000/host.html' },
+      shadowed_tools: shadowed,
+    })
+  })
+
+  it('stays ambiguous for same-owner duplicates or several child-frame owners, and runs a lone child tool', async () => {
+    const { hostWin, childWin, siblingWin } = frameTree()
+    const exec = vi.fn(async () => 'ran')
+    let tools: MockRegisteredTool[] = [
+      { name: 'twice', window: hostWin, execute: exec },
+      { name: 'twice', window: hostWin, execute: exec },
+      { name: 'framed', window: childWin, execute: exec },
+      { name: 'framed', window: siblingWin, execute: exec },
+    ]
+    const server = await open(
+      new FakeSession({
+        evaluate: makeRendererEvaluator({ window: hostWin, tools: () => tools }),
+      }),
+    )
+    const sid = await launch(server)
+    for (const name of ['twice', 'framed']) {
+      expect(
+        await server.dispatcher.dispatch('webmcp_invoke', { sessionId: sid, name }),
+      ).toMatchObject({ ok: false, code: 'webmcp.TOOL_AMBIGUOUS' })
+    }
+    expect(exec).not.toHaveBeenCalled()
+
+    tools = [{ name: 'framed', window: childWin, execute: exec }]
+    const lone = (await server.dispatcher.dispatch('webmcp_invoke', {
+      sessionId: sid,
+      name: 'framed',
+    })) as Record<string, unknown>
+    expect(lone).toMatchObject({ ok: true, result: 'ran' })
+    expect('shadowed_tools' in lone).toBe(false)
+  })
+
+  it("trips TOOL_CHANGED instead of running a child's tool when the host's disappears before invoke", async () => {
+    const { hostWin, childWin } = frameTree()
+    const childExec = vi.fn(async () => 'child')
+    let reads = 0
+    const server = await open(
+      new FakeSession({
+        evaluate: makeRendererEvaluator({
+          window: hostWin,
+          tools: () => {
+            reads += 1
+            const child = { name: 'shared', window: childWin, execute: childExec }
+            return reads === 1 ? [{ name: 'shared', window: hostWin }, child] : [child]
+          },
+        }),
+      }),
+    )
+    const sid = await launch(server)
+    expect(
+      await server.dispatcher.dispatch('webmcp_invoke', { sessionId: sid, name: 'shared' }),
+    ).toMatchObject({ ok: false, code: 'webmcp.TOOL_CHANGED' })
+    expect(childExec).not.toHaveBeenCalled()
+  })
+
+  it('excludes tools with unreadable ownership on a child-frame surface but keeps them at top level', async () => {
+    const { hostWin, childWin } = frameTree()
+    const parentExec = vi.fn(async () => 'parent')
+    const unowned = (): MockRegisteredTool[] => [
+      { name: 'no_owner', execute: parentExec },
+      { name: 'string_source', source: 'http://127.0.0.1:4000/host.html', execute: parentExec },
+      { name: 'no_parent', window: { location: { href: 'about:blank' } }, execute: parentExec },
+      Object.defineProperty({ name: 'throws', execute: parentExec }, 'window', {
+        get() {
+          throw new Error('blocked')
+        },
+      }) as MockRegisteredTool,
+      { name: 'mine', window: childWin, execute: async () => 'child' },
+    ]
+
+    const childServer = await open(
+      new FakeSession({
+        evaluate: makeRendererEvaluator({ window: childWin, tools: unowned }),
+      }),
+    )
+    const childSid = await launch(childServer)
+    expect(
+      await childServer.dispatcher.dispatch('webmcp_list', { sessionId: childSid }),
+    ).toMatchObject({ ok: true, count: 1, tools: [{ name: 'mine' }], unowned_excluded: 4 })
+    expect(
+      await childServer.dispatcher.dispatch('webmcp_invoke', {
+        sessionId: childSid,
+        name: 'no_owner',
+      }),
+    ).toMatchObject({
+      ok: false,
+      code: 'webmcp.TOOL_NOT_FOUND',
+      error: expect.stringContaining('switch to the top-level surface'),
+      details: { name: 'no_owner', unowned_excluded: 4 },
+    })
+    expect(
+      await childServer.dispatcher.dispatch('webmcp_expect_tool', {
+        sessionId: childSid,
+        name: 'no_owner',
+      }),
+    ).toMatchObject({
+      ok: false,
+      code: 'webmcp.EXPECTATION_FAILED',
+      details: { actual: { exists: false, unowned_excluded: 4 } },
+    })
+    expect(parentExec).not.toHaveBeenCalled()
+
+    const hostServer = await open(
+      new FakeSession({ evaluate: makeRendererEvaluator({ window: hostWin, tools: unowned }) }),
+    )
+    const hostSid = await launch(hostServer)
+    const hostList = (await hostServer.dispatcher.dispatch('webmcp_list', {
+      sessionId: hostSid,
+    })) as Record<string, unknown>
+    expect(hostList).toMatchObject({ ok: true, count: 5 })
+    expect('unowned_excluded' in hostList).toBe(false)
+    expect(
+      await hostServer.dispatcher.dispatch('webmcp_invoke', {
+        sessionId: hostSid,
+        name: 'no_owner',
+      }),
+    ).toMatchObject({ ok: true, result: 'parent' })
+  })
+})

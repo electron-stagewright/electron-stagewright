@@ -92,6 +92,13 @@ export type WebMcpListRendererResult =
       readonly tools: readonly WebMcpToolDescriptor[]
       /** Parallel to `tools`; populated only when `includeCanonicalSchema: true` for TOCTOU checks. */
       readonly canonicalSchemas?: readonly (string | null)[]
+      /** Tools skipped on a non-top-level surface because their owning frame was unreadable. */
+      readonly unowned_excluded?: number
+      /** Set with `nameFilter` when one tool was chosen; `primary` = owned by the active document. */
+      readonly selection?: {
+        readonly primary: boolean
+        readonly shadowed: readonly WebMcpToolCandidate[]
+      }
     }
 
 /** Arguments passed as data into {@link buildInvokeToolBody}. */
@@ -99,6 +106,7 @@ export interface WebMcpInvokeRequest {
   readonly name: string
   readonly args: Record<string, unknown>
   readonly expectedSchemaJson: string | null
+  readonly expectedPrimary: boolean
   readonly timeoutMs: number
 }
 
@@ -634,23 +642,69 @@ function getToolOwnerWindow(tool) {
   }
 }
 
-function isToolInActiveSubtree(tool) {
-  if (typeof window === 'undefined' || !window) return true;
+// 'self' = registered by this document, 'descendant' = by a frame below it,
+// 'outside' = elsewhere in the frame tree, 'unknown' = ownership unreadable.
+function classifyOwnership(tool) {
+  if (typeof window === 'undefined' || !window) return 'unknown';
   const owner = getToolOwnerWindow(tool);
-  if (!owner) return true;
+  if (!owner) return 'unknown';
   try {
+    if (owner === window) return 'self';
+    if (!('parent' in owner)) return 'unknown';
     let cur = owner;
     for (let depth = 0; depth < 32 && cur; depth += 1) {
-      if (cur === window) return true;
       const parent = cur.parent;
-      if (!parent || parent === cur) break;
+      if (!parent || parent === cur) return 'outside';
+      if (parent === window) return 'descendant';
       cur = parent;
     }
-    if (!('parent' in owner)) return true;
-    return false;
+    return 'outside';
   } catch {
-    return true;
+    return 'unknown';
   }
+}
+
+function isTopLevelWindow() {
+  if (typeof window === 'undefined' || !window) return true;
+  try {
+    return !window.parent || window.parent === window;
+  } catch {
+    return false;
+  }
+}
+
+// Unreadable ownership counts as this document's only on a top-level surface;
+// below it, such a tool could belong to an ancestor, so it is excluded.
+function scopeTools(rawList) {
+  const topLevel = isTopLevelWindow();
+  const scoped = [];
+  let unownedExcluded = 0;
+  for (const tool of Array.isArray(rawList) ? rawList : Array.from(rawList ?? [])) {
+    const ownership = classifyOwnership(tool);
+    if (ownership === 'outside') continue;
+    if (ownership === 'unknown' && !topLevel) {
+      unownedExcluded += 1;
+      continue;
+    }
+    scoped.push({ tool, primary: ownership !== 'descendant' });
+  }
+  return { scoped, unownedExcluded };
+}
+
+// The active document's own registration wins over same-named descendant ones.
+function selectByName(scoped, name) {
+  const matches = scoped.filter((entry) => entry.tool && typeof entry.tool.name === 'string' && entry.tool.name === name);
+  const primary = matches.filter((entry) => entry.primary);
+  const pool = primary.length > 0 ? primary : matches;
+  if (pool.length === 0) return { kind: 'none' };
+  if (pool.length > 1) return { kind: 'ambiguous', matches: pool };
+  const chosen = pool[0];
+  return {
+    kind: 'unique',
+    tool: chosen.tool,
+    primary: chosen.primary,
+    shadowed: matches.filter((entry) => entry !== chosen).slice(0, 20).map((entry) => extractCandidate(entry.tool)),
+  };
 }
 
 function extractFrameUrl(tool) {
@@ -763,11 +817,22 @@ ${RENDERER_SHARED_HELPERS}
       ...(probe.message ? { message: probe.message } : {}),
     };
   }
-  const rawList = await probe.mc.getTools();
-  const allTools = (Array.isArray(rawList) ? rawList : Array.from(rawList ?? [])).filter(isToolInActiveSubtree);
-  const filtered = typeof req.nameFilter === 'string'
-    ? allTools.filter((tool) => tool && typeof tool.name === 'string' && tool.name === req.nameFilter)
-    : allTools;
+  const { scoped, unownedExcluded } = scopeTools(await probe.mc.getTools());
+  let filtered = scoped.map((entry) => entry.tool);
+  let selection;
+  if (typeof req.nameFilter === 'string') {
+    const selected = selectByName(scoped, req.nameFilter);
+    if (selected.kind === 'unique') {
+      filtered = [selected.tool];
+      selection = { primary: selected.primary, shadowed: selected.shadowed };
+    } else {
+      filtered = selected.kind === 'ambiguous' ? selected.matches.map((entry) => entry.tool) : [];
+    }
+  }
+  const scopeFields = {
+    ...(unownedExcluded > 0 ? { unowned_excluded: unownedExcluded } : {}),
+    ...(selection !== undefined ? { selection } : {}),
+  };
   const total = filtered.length;
   const truncated = total > MAX_TOOLS;
   const slice = filtered.slice(0, MAX_TOOLS);
@@ -829,6 +894,7 @@ ${RENDERER_SHARED_HELPERS}
       truncated,
       tools,
       canonicalSchemas,
+      ...scopeFields,
     };
   }
 
@@ -838,6 +904,7 @@ ${RENDERER_SHARED_HELPERS}
     total,
     truncated,
     tools,
+    ...scopeFields,
   };
 })();
 `
@@ -861,17 +928,17 @@ ${RENDERER_SHARED_HELPERS}
       ...(probe.message ? { message: probe.message } : {}),
     };
   }
-  const rawList = await probe.mc.getTools();
-  const allTools = (Array.isArray(rawList) ? rawList : Array.from(rawList ?? [])).filter(isToolInActiveSubtree);
-  const matches = allTools.filter((tool) => tool && typeof tool.name === 'string' && tool.name === req.name);
-  if (matches.length === 0) return { kind: 'not_found' };
-  if (matches.length > 1) {
+  const selected = selectByName(scopeTools(await probe.mc.getTools()).scoped, req.name);
+  if (selected.kind === 'none') return { kind: 'not_found' };
+  if (selected.kind === 'ambiguous') {
     return {
       kind: 'ambiguous',
-      candidates: matches.slice(0, 20).map(extractCandidate),
+      candidates: selected.matches.slice(0, 20).map((entry) => extractCandidate(entry.tool)),
     };
   }
-  const target = matches[0];
+  // A switch between this document's tool and a descendant's is a different tool.
+  if (selected.primary !== req.expectedPrimary) return { kind: 'tool_changed' };
+  const target = selected.tool;
   let liveCanonical = null;
   try {
     liveCanonical = canonicalSchemaJson(target?.inputSchema);

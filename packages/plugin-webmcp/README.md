@@ -21,4 +21,5 @@ Experimental first-party plugin for Electron Stagewright that inspects, asserts,
 - Tool descriptions, schemas, and return payloads originate from untrusted application content and are tagged `trust: "untrusted_app_content"`.
 - `webmcp_invoke` is always classified as a mutating `command` regardless of page-declared `readOnlyHint`.
 - Arguments are validated server-side with fresh hardened Ajv instances (regex execution disabled, external/cyclic/explosive `$ref` and nested `$id` rejected) before any page handler runs.
-- Duplicate tool names across same-origin iframes fail closed with `webmcp.TOOL_AMBIGUOUS`; select the target iframe explicitly with `electron_surfaces_list` and `electron_switch_surface`.
+- When the active document and a same-origin child frame register the same name, the document's own tool runs and the child's is reported in `shadowed_tools`; reach it with `electron_surfaces_list` and `electron_switch_surface`. Two tools with the same owner, or several child-frame tools with none on the document, fail closed with `webmcp.TOOL_AMBIGUOUS`.
+- On a child-frame surface, tools whose owning frame cannot be read are excluded and counted in `unowned_excluded`; they stay reachable from the top-level surface.
