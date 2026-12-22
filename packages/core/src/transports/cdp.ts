@@ -32,6 +32,7 @@
  *   Playwright transport).
  * - `supportsSurfaceTargeting: true` — page, webview and iframe targets plus in-process frames are
  *   listed and selectable (ADR-029).
+ * - `supportsPinnedEvaluate: true` — renderer `evaluate` honours `expectedSurfaceId`.
  *
  * @module
  */
@@ -127,6 +128,7 @@ export class CDPTransport implements ITransport {
     supportsRendererEval: true,
     supportsInteraction: true,
     supportsSurfaceTargeting: true,
+    supportsPinnedEvaluate: true,
   }
 
   readonly #deps: CdpSessionDeps

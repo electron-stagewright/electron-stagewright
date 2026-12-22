@@ -10,7 +10,11 @@
 import { readFileSync } from 'node:fs'
 import { createContext, runInContext } from 'node:vm'
 
-import { type StagewrightServer, type TransportCapabilities } from '@electron-stagewright/core'
+import {
+  StagewrightError,
+  type StagewrightServer,
+  type TransportCapabilities,
+} from '@electron-stagewright/core'
 import { FakeSession, fullCapabilities, TestLifecycle } from '@electron-stagewright/testkit'
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test'
 
@@ -965,10 +969,12 @@ describe('webmcp plugin — review hardening', () => {
     })
     const renderer = makeRendererEvaluator({ tools: () => [{ name: 'act', execute }] })
     const bodies: unknown[] = []
+    const pins: unknown[] = []
     const session: FakeSession = new FakeSession({
       surfaces: [surface('host', true), surface('child', false)],
-      evaluate: async (target, body, arg) => {
+      evaluate: async (target, body, arg, opts) => {
         bodies.push(arg)
+        pins.push(opts)
         const result = await renderer(target, body, arg)
         // Another call selects a different surface right after the lookup.
         if ((arg as Record<string, unknown>)['includeCanonicalSchema'] === true) {
@@ -991,7 +997,70 @@ describe('webmcp plugin — review hardening', () => {
       (arg) => typeof arg === 'object' && arg !== null && 'expectedSchemaJson' in arg,
     )
     expect(invokeBodies).toHaveLength(0)
+    expect(pins.at(-1)).toEqual({ expectedSurfaceId: 'host' })
   })
+
+  it('re-checks the surface itself when the transport does not honour a pin', async () => {
+    const execute = vi.fn(async () => 'ran')
+    const surface = (id: string, active: boolean) => ({
+      id,
+      kind: 'window' as const,
+      active,
+      capabilities: { snapshot: true, interaction: true, rendererEval: true },
+    })
+    const renderer = makeRendererEvaluator({ tools: () => [{ name: 'act', execute }] })
+    const pins: unknown[] = []
+    const session: FakeSession = new FakeSession({
+      surfaces: [surface('host', true), surface('child', false)],
+      evaluate: async (target, body, arg, opts) => {
+        pins.push(opts)
+        const result = await renderer(target, body, arg)
+        if ((arg as Record<string, unknown>)['includeCanonicalSchema'] === true) {
+          await session.activateSurface('child')
+        }
+        return result
+      },
+    })
+    const server = await open(session, fullCapabilities({ supportsPinnedEvaluate: false }))
+    const sid = await launch(server)
+    expect(
+      await server.dispatcher.dispatch('webmcp_invoke', { sessionId: sid, name: 'act' }),
+    ).toMatchObject({
+      ok: false,
+      code: 'webmcp.SURFACE_NOT_ACTIVE',
+      details: { requested_surface_id: 'host', active_surface_id: 'child' },
+    })
+    expect(execute).not.toHaveBeenCalled()
+    // No call carries a pin the transport would silently ignore.
+    expect(pins.length).toBeGreaterThan(0)
+    expect(pins.every((opts) => opts === undefined)).toBe(true)
+  })
+
+  it.each(['SURFACE_CLOSED', 'SURFACE_NOT_FOUND', 'SURFACE_UNSUPPORTED'] as const)(
+    'reports a %s refusal of the invoke as that error, not an unknown outcome',
+    async (code) => {
+      const renderer = makeRendererEvaluator({ tools: () => [{ name: 'act' }] })
+      const server = await open(
+        new FakeSession({
+          evaluate: async (target, body, arg) => {
+            if (typeof arg === 'object' && arg !== null && 'expectedSchemaJson' in arg) {
+              throw new StagewrightError(code, 'Surface "host" is no longer live.', {
+                surfaceId: 'host',
+              })
+            }
+            return renderer(target, body, arg)
+          },
+        }),
+      )
+      const sid = await launch(server)
+      const result = await server.dispatcher.dispatch('webmcp_invoke', {
+        sessionId: sid,
+        name: 'act',
+      })
+      expect(result).toMatchObject({ ok: false, code })
+      expect(JSON.stringify(result)).not.toContain('context_destroyed')
+    },
+  )
 })
 
 describe('webmcp plugin — frame ownership', () => {

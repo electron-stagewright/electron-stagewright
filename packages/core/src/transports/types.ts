@@ -75,6 +75,7 @@ export interface EvaluateOptions {
   /**
    * Renderer only: run on the active surface only while it is this one, else reject with
    * `SURFACE_NOT_ACTIVE` (or the surface's closed/not-found error). Never changes the selection.
+   * Honoured only where `capabilities.supportsPinnedEvaluate` is `true`.
    */
   readonly expectedSurfaceId?: string
 }

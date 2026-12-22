@@ -861,6 +861,7 @@ export class InjectorTransport implements ITransport {
     supportsRendererEval: false,
     supportsInteraction: false,
     supportsSurfaceTargeting: false,
+    supportsPinnedEvaluate: false,
   }
 
   readonly #wsFactory: WebSocketFactory | undefined

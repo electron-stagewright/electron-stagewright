@@ -131,6 +131,8 @@ interface ActiveWebMcpContext {
   readonly session: TransportSession
   readonly sessionId: string
   readonly surfaceId?: string
+  /** The transport enforces `surfaceId` itself (`supportsPinnedEvaluate`). */
+  readonly pinned?: boolean
 }
 
 interface CallMeta {
@@ -258,7 +260,28 @@ function readSchemaContract(schema: unknown): {
 
 /** Run renderer bodies only on the surface the call resolved, never one switched to meanwhile. */
 function pinnedTo(resolved: ActiveWebMcpContext): EvaluateOptions | undefined {
-  return resolved.surfaceId === undefined ? undefined : { expectedSurfaceId: resolved.surfaceId }
+  return resolved.surfaceId === undefined || resolved.pinned !== true
+    ? undefined
+    : { expectedSurfaceId: resolved.surfaceId }
+}
+
+/** Without a transport-enforced pin, re-read the selection right before evaluating. */
+async function surfaceDrift(
+  resolved: ActiveWebMcpContext,
+  meta: CallMeta,
+): Promise<ToolResult | undefined> {
+  if (resolved.surfaceId === undefined || resolved.pinned === true) return undefined
+  const current = await resolved.session.activeSurface()
+  return current.id === resolved.surfaceId
+    ? undefined
+    : surfaceNotActiveError(resolved.surfaceId, current.id, meta)
+}
+
+/** Transport refusals raised while resolving the target, before any page code runs. */
+const SURFACE_REFUSALS = new Set(['SURFACE_CLOSED', 'SURFACE_NOT_FOUND', 'SURFACE_UNSUPPORTED'])
+
+function isSurfaceRefusal(err: unknown): boolean {
+  return err instanceof Error && SURFACE_REFUSALS.has(String((err as { code?: unknown }).code))
 }
 
 /** Map the transport's pinned-surface refusal to the plugin's own error; other errors pass. */
@@ -278,12 +301,14 @@ function surfaceMovedError(
   )
 }
 
-async function evaluatePinned<T>(
+async function evaluateOnSurface<T>(
   resolved: ActiveWebMcpContext,
   body: string,
   arg: unknown,
   meta: CallMeta,
 ): Promise<{ readonly value: T } | { readonly error: ToolResult }> {
+  const drift = await surfaceDrift(resolved, meta)
+  if (drift !== undefined) return { error: drift }
   try {
     return { value: await resolved.session.evaluate<T>('renderer', body, arg, pinnedTo(resolved)) }
   } catch (err) {
@@ -312,6 +337,7 @@ export function createWebMcpPlugin(): StagewrightPlugin {
         }),
     )
     if (!evalCap.supported) return { error: evalCap.fallback }
+    const pinned = managed.transport.capabilities.supportsPinnedEvaluate === true
 
     if (args.surfaceId !== undefined) {
       const surfaceCap = requireTransportCapability(
@@ -329,12 +355,12 @@ export function createWebMcpPlugin(): StagewrightPlugin {
       if (active.id !== args.surfaceId) {
         return { error: surfaceNotActiveError(args.surfaceId, active.id, sessionMeta) }
       }
-      return { session: managed.session, sessionId: managed.id, surfaceId: active.id }
+      return { session: managed.session, sessionId: managed.id, surfaceId: active.id, pinned }
     }
 
     if (managed.transport.capabilities.supportsSurfaceTargeting) {
       const active = await managed.session.activeSurface()
-      return { session: managed.session, sessionId: managed.id, surfaceId: active.id }
+      return { session: managed.session, sessionId: managed.id, surfaceId: active.id, pinned }
     }
     return { session: managed.session, sessionId: managed.id }
   }
@@ -357,7 +383,7 @@ export function createWebMcpPlugin(): StagewrightPlugin {
       const meta: CallMeta = { ...baseMeta, session_id: resolved.sessionId }
       ctx.signal?.throwIfAborted()
 
-      const evaluated = await evaluatePinned<WebMcpListRendererResult>(
+      const evaluated = await evaluateOnSurface<WebMcpListRendererResult>(
         resolved,
         buildListToolsBody(),
         args.query === undefined ? {} : { query: args.query },
@@ -410,7 +436,7 @@ export function createWebMcpPlugin(): StagewrightPlugin {
       ctx.signal?.throwIfAborted()
 
       // Step 1: Resolve exact tool by name (before any 200-tool cap) and fetch canonical schema for TOCTOU check.
-      const looked = await evaluatePinned<WebMcpListRendererResult>(
+      const looked = await evaluateOnSurface<WebMcpListRendererResult>(
         resolved,
         buildListToolsBody(),
         { nameFilter: args.name, includeCanonicalSchema: true },
@@ -457,6 +483,8 @@ export function createWebMcpPlugin(): StagewrightPlugin {
 
       // Step 3: Execute live tool in renderer with TOCTOU guard and bounded local timeout.
       // The Node-side timer backs up the renderer's, which a page or fake clock can stall.
+      const drift = await surfaceDrift(resolved, meta)
+      if (drift !== undefined) return drift
       const evaluation = resolved.session.evaluate<WebMcpInvokeRendererResult>(
         'renderer',
         buildInvokeToolBody(),
@@ -484,6 +512,8 @@ export function createWebMcpPlugin(): StagewrightPlugin {
         if (ctx.signal?.aborted) throw err
         const moved = surfaceMovedError(err, resolved, meta)
         if (moved !== undefined) return moved
+        // Nothing ran, so the registry error says more than an unknown outcome would.
+        if (isSurfaceRefusal(err)) throw err
         const message = err instanceof Error ? err.message : String(err)
         return makePluginError('webmcp.INVOCATION_FAILED', {
           ...meta,
@@ -571,7 +601,7 @@ export function createWebMcpPlugin(): StagewrightPlugin {
       const meta: CallMeta = { ...baseMeta, session_id: resolved.sessionId }
       ctx.signal?.throwIfAborted()
 
-      const looked = await evaluatePinned<WebMcpListRendererResult>(
+      const looked = await evaluateOnSurface<WebMcpListRendererResult>(
         resolved,
         buildListToolsBody(),
         { nameFilter: args.name },

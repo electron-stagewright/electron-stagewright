@@ -564,6 +564,7 @@ describe('PlaywrightElectronTransport', () => {
       supportsMainEval: true,
       supportsRendererEval: true,
       supportsInteraction: true,
+      supportsPinnedEvaluate: true,
     })
   })
 

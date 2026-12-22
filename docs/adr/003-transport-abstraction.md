@@ -688,7 +688,8 @@ selection reports `SURFACE_NOT_ACTIVE` rather than the state of the surface it m
 once the evaluation target is bound, so a concurrent `activateSurface` cannot redirect it. A pinned
 call skips the closed-window recovery that resets the selection, so it never changes the selection
 and ADR-022 §3 still holds: renderer evaluation acts on the active surface. Playwright and CDP
-implement it. The
-injector declares `supportsSurfaceTargeting: false` and has no renderer evaluation, so a pinned
-renderer call still fails with `TRANSPORT_UNSUPPORTED`. Every transport rejects the option on
+implement it and report the new optional capability `supportsPinnedEvaluate: true`; an absent flag
+means `false`, so a consumer never trusts a pin to a transport written before the option, which
+would ignore it. The injector reports `false`, declares `supportsSurfaceTargeting: false` and has
+no renderer evaluation, so a pinned renderer call still fails with `TRANSPORT_UNSUPPORTED`. Every transport rejects the option on
 main-process evaluation with `BAD_ARGUMENT`. The first consumer is the WebMCP plugin (ADR-035).

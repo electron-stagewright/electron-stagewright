@@ -389,6 +389,7 @@ describe('InjectorSession surface', () => {
   it('declares no surface targeting and refuses a surface-pinned evaluation', async () => {
     const { server, transport } = setup()
     expect(transport.capabilities.supportsSurfaceTargeting).toBe(false)
+    expect(transport.capabilities.supportsPinnedEvaluate).toBe(false)
     const session = await transport.inject({ pid: 4242 })
     const before = server.sent.filter((call) => call.method === 'Runtime.evaluate').length
     await expect(

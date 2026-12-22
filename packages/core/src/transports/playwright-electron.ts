@@ -28,6 +28,7 @@
  * - `supportsRendererEval: true` — `page.evaluate()`.
  * - `supportsSurfaceTargeting: true` — roots and nested renderer frames can be
  *   discovered and selected with opaque session-lifetime ids.
+ * - `supportsPinnedEvaluate: true` — renderer `evaluate` honours `expectedSurfaceId`.
  *
  * @module
  */
@@ -114,6 +115,7 @@ export class PlaywrightElectronTransport implements ITransport {
     supportsRendererEval: true,
     supportsInteraction: true,
     supportsSurfaceTargeting: true,
+    supportsPinnedEvaluate: true,
   }
 
   async launch(opts: LaunchOptions): Promise<TransportSession> {

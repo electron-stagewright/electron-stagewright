@@ -125,6 +125,7 @@ describe('CDP surface discovery', () => {
   it('lists targets and in-process frames parent-first with honest kinds and origins', async () => {
     const { transport } = setup()
     expect(transport.capabilities.supportsSurfaceTargeting).toBe(true)
+    expect(transport.capabilities.supportsPinnedEvaluate).toBe(true)
     const session = await transport.attach({ port: 9222 })
 
     const surfaces = await session.surfacesList()

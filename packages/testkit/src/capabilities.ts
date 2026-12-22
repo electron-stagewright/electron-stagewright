@@ -13,6 +13,7 @@ export const FULL_CAPABILITIES = Object.freeze({
   supportsRendererEval: true,
   supportsInteraction: true,
   supportsSurfaceTargeting: true,
+  supportsPinnedEvaluate: true,
 } satisfies TransportCapabilities)
 
 /** Return a mutable capability matrix without sharing test state between callers. */
