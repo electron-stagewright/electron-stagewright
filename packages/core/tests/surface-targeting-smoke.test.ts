@@ -171,6 +171,17 @@ describe('renderer surface targeting (real Electron)', () => {
       )
       if (host === undefined) throw new Error('host BrowserWindow was not discovered')
       await dispatcher.dispatch('electron_switch_surface', { sessionId, surfaceId: host.id })
+      const hostSession = sessions.resolve(sessionId).session
+      await expect(
+        hostSession.evaluate('renderer', 'return location.pathname;', undefined, {
+          expectedSurfaceId: host.id,
+        }),
+      ).resolves.toContain('host.html')
+      await expect(
+        hostSession.evaluate('renderer', 'return true;', undefined, {
+          expectedSurfaceId: crossFrame.id,
+        }),
+      ).rejects.toMatchObject({ code: 'SURFACE_NOT_ACTIVE' })
       await sessions
         .resolve(sessionId)
         .session.evaluate(

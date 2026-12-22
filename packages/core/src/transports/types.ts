@@ -70,6 +70,15 @@ import type {
   WebStorageResponse,
 } from './types-interaction.js'
 
+/** Options for {@link TransportSession.evaluate}. */
+export interface EvaluateOptions {
+  /**
+   * Renderer only: run on the active surface only while it is this one, else reject with
+   * `SURFACE_NOT_ACTIVE` (or the surface's closed/not-found error). Never changes the selection.
+   */
+  readonly expectedSurfaceId?: string
+}
+
 /**
  * A live session against an Electron app, returned by `launch`, `attach`, or
  * `inject`. Disposal is idempotent: calling `dispose()` twice MUST NOT throw,
@@ -87,7 +96,12 @@ export interface TransportSession {
   readonly launchSwitches?: readonly string[] | undefined
 
   /** Evaluate a JavaScript body in the main process or a renderer. */
-  evaluate<T = unknown>(target: 'main' | 'renderer', body: string, arg?: unknown): Promise<T>
+  evaluate<T = unknown>(
+    target: 'main' | 'renderer',
+    body: string,
+    arg?: unknown,
+    opts?: EvaluateOptions,
+  ): Promise<T>
 
   /** Capture a screenshot of the given window. */
   screenshot(target: WindowRef, opts?: ScreenshotOptions): Promise<Buffer>

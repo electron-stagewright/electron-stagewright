@@ -676,3 +676,16 @@ access prompt, and the main process blocks before its first window, so the launc
 adds `--use-mock-keychain` on macOS or `--password-store=basic` on Linux unless the caller already
 passed that switch, and `credentialStore: "system"` still adds neither. The `LAUNCH_TIMEOUT` hint
 names a main process blocked on an OS prompt or startup dialog as the usual cause.
+
+## Status Update — 2026-12-21: surface-pinned renderer evaluation
+
+`TransportSession.evaluate` gains an optional fourth argument, `EvaluateOptions`. Its only field,
+`expectedSurfaceId`, makes a renderer evaluation run on the active surface only while that surface
+is the expected one; otherwise the transport rejects with the new registry code
+`SURFACE_NOT_ACTIVE` (or the existing `SURFACE_CLOSED` / `SURFACE_NOT_FOUND`) and evaluates
+nothing. The check happens after the transport has bound the evaluation target, so a concurrent
+`activateSurface` cannot redirect it, and it never changes the selection, so ADR-022 §3 still
+holds: renderer evaluation acts on the active surface. Playwright and CDP implement it. The
+injector declares `supportsSurfaceTargeting: false` and has no renderer evaluation, so a pinned
+renderer call still fails with `TRANSPORT_UNSUPPORTED`. Every transport rejects the option on
+main-process evaluation with `BAD_ARGUMENT`. The first consumer is the WebMCP plugin (ADR-035).

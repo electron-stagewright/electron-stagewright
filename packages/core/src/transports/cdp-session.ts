@@ -61,6 +61,7 @@ import {
   type BodyCapturePlan,
 } from './network-filter.js'
 import { buildScrollIntoViewBody } from './playwright-electron-bodies.js'
+import { assertExpectedSurface } from './surface-guard.js'
 import { originRelation } from './surface-origin.js'
 import { RENDERER_RESIZE_BODY } from './window-size.js'
 import {
@@ -138,6 +139,7 @@ import type {
   NetworkStub,
   NetworkStubResponse,
   NotificationCaptureFilter,
+  EvaluateOptions,
   PressOptions,
   ReloadOptions,
   ScreenshotOptions,
@@ -1144,10 +1146,14 @@ export class CdpSession implements TransportSession {
     target: 'main' | 'renderer',
     body: string,
     arg?: unknown,
+    opts: EvaluateOptions = {},
   ): Promise<T> {
     if (target === 'main') throw unsupported('evaluate(main)', 'supportsMainEval')
     await this.#ensureConnected()
-    return this.#evalIn<T>(await this.#activeRenderer(), body, arg)
+    const renderer = await this.#activeRenderer()
+    // The socket and context are bound here, so a later switch cannot redirect this evaluation.
+    assertExpectedSurface(TRANSPORT_ID, opts.expectedSurfaceId, renderer.record.id)
+    return this.#evalIn<T>(renderer, body, arg)
   }
 
   /** The pooled connection for the selected window target. */

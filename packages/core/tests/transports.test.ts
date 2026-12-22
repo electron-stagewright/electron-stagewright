@@ -925,6 +925,32 @@ describe('PlaywrightElectronTransport', () => {
     )
   })
 
+  it('evaluates with expectedSurfaceId only on that active surface and refuses it for main', async () => {
+    const app = createFakeElectronApp([createFakePage('A')])
+    const transport = new PlaywrightElectronTransport({
+      loadElectron: async () => ({ launch: async () => app }),
+    })
+    const session = await transport.launch({ appPath: '/abs/main.js' })
+    const active = await session.activeSurface()
+    const hits: number[] = []
+    const body = 'arg.hits.push(1); return arg.hits.length;'
+
+    await expect(
+      session.evaluate('renderer', body, { hits }, { expectedSurfaceId: active.id }),
+    ).resolves.toBe(1)
+    await expect(
+      session.evaluate('renderer', body, { hits }, { expectedSurfaceId: 'surface-elsewhere' }),
+    ).rejects.toMatchObject({
+      code: 'SURFACE_NOT_ACTIVE',
+      details: { surfaceId: 'surface-elsewhere', activeSurfaceId: active.id },
+    })
+    await expect(
+      session.evaluate('main', body, { hits }, { expectedSurfaceId: active.id }),
+    ).rejects.toMatchObject({ code: 'BAD_ARGUMENT' })
+    expect(hits).toEqual([1])
+    await expect(session.activeSurface()).resolves.toMatchObject({ id: active.id })
+  })
+
   it('reports a non-retryable SESSION_DISCONNECTED once the launched app exits on its own', async () => {
     const app = createFakeElectronApp([createFakePage('A')])
     const transport = new PlaywrightElectronTransport({

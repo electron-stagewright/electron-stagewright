@@ -129,6 +129,12 @@ export const ERROR_CODES = {
     hint: 'The selected renderer closed or detached; call electron_surfaces_list and select a live surface.',
     defaultNextActions: ['electron_surfaces_list()'],
   },
+  SURFACE_NOT_ACTIVE: {
+    http: 409,
+    retryable: false,
+    hint: 'The active surface changed before the operation ran; call electron_surfaces_list and select the intended surface with electron_switch_surface before retrying.',
+    defaultNextActions: ['electron_surfaces_list()'],
+  },
   SURFACE_UNSUPPORTED: {
     http: 501,
     retryable: false,

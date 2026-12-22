@@ -445,3 +445,12 @@ error envelope and `ERROR_CODES` registry are unchanged. One protocol-level code
 `resources/read` for a missing or expired artifact now throws v2's `ResourceNotFoundError`, which
 the v2 wire codec encodes as `-32602` (`InvalidParams`) with `data.uri` instead of `-32002`, as
 the 2026-07-28 MCP specification requires; clients should accept both codes.
+
+## Status Update (2026-12-21) — added `SURFACE_NOT_ACTIVE`
+
+`SURFACE_NOT_ACTIVE` (http 409, `retryable: false`, default next action `electron_surfaces_list()`)
+is returned by Playwright and CDP renderer `evaluate` when the caller passes `expectedSurfaceId`
+and a different surface is active, so nothing was evaluated. `details` carries `surfaceId` (the
+expected one) and `activeSurfaceId`. The hint tells the agent to list surfaces and reselect the
+intended one with `electron_switch_surface` before retrying. See the ADR-003 status update of the
+same date.

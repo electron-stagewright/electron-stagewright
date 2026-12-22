@@ -218,6 +218,29 @@ describe('CDP surface selection', () => {
     expect(server.sentTo('page/H', 'Runtime.evaluate').at(-1)?.params?.['contextId']).toBe(11)
   })
 
+  it('evaluates with expectedSurfaceId only while that surface is active', async () => {
+    const { server, transport } = setup()
+    const session = await transport.attach({ port: 9222 })
+    const cross = byUrl(await session.surfacesList(), 'nested-cross')
+    await session.activateSurface(cross.id)
+    await expect(
+      session.evaluate('renderer', 'return 1', undefined, { expectedSurfaceId: cross.id }),
+    ).resolves.toBe('ok')
+    const sent = server.sentTo('page/O2', 'Runtime.evaluate').length
+
+    const root = (await session.surfacesList())[0]
+    if (root === undefined) throw new Error('no root surface')
+    await session.activateSurface(root.id)
+    await expect(
+      session.evaluate('renderer', 'return 1', undefined, { expectedSurfaceId: cross.id }),
+    ).rejects.toMatchObject({
+      code: 'SURFACE_NOT_ACTIVE',
+      details: { surfaceId: cross.id, activeSurfaceId: root.id },
+    })
+    expect(server.sentTo('page/O2', 'Runtime.evaluate')).toHaveLength(sent)
+    await expect(session.activeSurface()).resolves.toMatchObject({ id: root.id })
+  })
+
   it('evaluates in an out-of-process frame on its own socket', async () => {
     const { server, transport } = setup()
     const session = await transport.attach({ port: 9222 })
