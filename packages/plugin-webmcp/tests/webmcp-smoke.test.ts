@@ -159,7 +159,7 @@ describe('webmcp plugin (real Electron)', () => {
   )
 
   it.skipIf(!RUN_E2E)(
-    'fails closed on same-origin iframe tool name collisions and executes cleanly after electron_switch_surface',
+    'runs the host tool over a same-named iframe tool, and the iframe tool after electron_switch_surface',
     async () => {
       const { server, sessionId, host, child } = await launchFixture([
         '--enable-blink-features=WebMCP',
@@ -169,19 +169,21 @@ describe('webmcp plugin (real Electron)', () => {
         server.dispatcher.dispatch('webmcp_invoke', {
           sessionId,
           name: 'shared_action',
-          args: { tag: 'frame-test' },
+          args: { tag: 'host-test' },
         }),
       ).resolves.toMatchObject({
-        ok: false,
-        code: 'webmcp.TOOL_AMBIGUOUS',
-        next_actions: ['electron_surfaces_list', 'electron_switch_surface'],
+        ok: true,
+        surface_id: host.id,
+        tool: 'shared_action',
+        result: { owner: 'host', tag: 'host-test' },
+        shadowed_tools: [{ name: 'shared_action', frame_url: expect.stringContaining('child') }],
       })
 
       await expect(
         server.dispatcher.dispatch('electron_expect_text', {
           sessionId,
           selector: '#shared-status',
-          equals: 'Host shared idle',
+          equals: 'Host handled host-test',
         }),
       ).resolves.toMatchObject({ ok: true })
 
@@ -210,7 +212,7 @@ describe('webmcp plugin (real Electron)', () => {
         }),
       ).resolves.toMatchObject({ ok: true })
 
-      // Confirm host surface remained untouched.
+      // The iframe call left the host's last result untouched.
       await expect(
         server.dispatcher.dispatch('electron_switch_surface', { sessionId, surfaceId: host.id }),
       ).resolves.toMatchObject({ ok: true, active_surface_id: host.id })
@@ -218,7 +220,7 @@ describe('webmcp plugin (real Electron)', () => {
         server.dispatcher.dispatch('electron_expect_text', {
           sessionId,
           selector: '#shared-status',
-          equals: 'Host shared idle',
+          equals: 'Host handled host-test',
         }),
       ).resolves.toMatchObject({ ok: true })
     },

@@ -177,11 +177,43 @@ function ambiguousError(
   return makePluginError('webmcp.TOOL_AMBIGUOUS', {
     ...meta,
     message:
-      `Multiple WebMCP tools named ${JSON.stringify(name)} are visible on the active surface (for example, parent document and a same-origin iframe). ` +
-      'Select the target iframe with electron_surfaces_list and electron_switch_surface, or eliminate the duplicate name on the parent document.',
+      `Multiple WebMCP tools named ${JSON.stringify(name)} are registered by the active document, or by several of its child frames while the document registers none. ` +
+      'Switch to the frame that owns the intended tool with electron_surfaces_list and electron_switch_surface, or remove the duplicate registration.',
     details: { name, candidates },
     next_actions: ['electron_surfaces_list', 'electron_switch_surface'],
   })
+}
+
+type ListedTools = Extract<WebMcpListRendererResult, { readonly kind: 'ok' }>
+
+/** Count of tools hidden on a child-frame surface because their owner could not be read. */
+function positiveCount(count: unknown): number {
+  return typeof count === 'number' && Number.isInteger(count) && count > 0 ? count : 0
+}
+
+function unownedExcluded(listed: ListedTools): number {
+  return positiveCount(listed.unowned_excluded)
+}
+
+function notFoundScope(listed: ListedTools): {
+  readonly suffix: string
+  readonly details: { readonly unowned_excluded?: number }
+} {
+  const excluded = unownedExcluded(listed)
+  if (excluded === 0) return { suffix: '', details: {} }
+  return {
+    suffix: ` ${excluded} tool(s) whose owning frame could not be read were excluded on this child-frame surface; switch to the top-level surface to reach them.`,
+    details: { unowned_excluded: excluded },
+  }
+}
+
+/** Same-named tools from child frames that the active document's own tool took precedence over. */
+function shadowedFields(listed: ListedTools): {
+  readonly shadowed_tools?: readonly WebMcpToolCandidate[]
+} {
+  const shadowed = listed.selection?.shadowed
+  if (!Array.isArray(shadowed) || shadowed.length === 0) return {}
+  return { shadowed_tools: toCandidates(shadowed) }
 }
 
 function toCandidates(tools: readonly unknown[]): readonly WebMcpToolCandidate[] {
@@ -297,6 +329,7 @@ export function createWebMcpPlugin(): StagewrightPlugin {
           count: listed.total,
           truncated: listed.truncated || listed.tools.length > MAX_TOOLS,
           tools: listed.tools.slice(0, MAX_TOOLS).map(boundToolDescriptor),
+          ...(unownedExcluded(listed) > 0 ? { unowned_excluded: unownedExcluded(listed) } : {}),
         },
         meta,
       )
@@ -331,10 +364,11 @@ export function createWebMcpPlugin(): StagewrightPlugin {
       }
       const targetTool = lookup.tools[0]
       if (lookup.total === 0 || targetTool === undefined) {
+        const scope = notFoundScope(lookup)
         return makePluginError('webmcp.TOOL_NOT_FOUND', {
           ...meta,
-          message: `No WebMCP tool named ${JSON.stringify(args.name)} is registered on the active surface.`,
-          details: { name: args.name },
+          message: `No WebMCP tool named ${JSON.stringify(args.name)} is registered on the active surface.${scope.suffix}`,
+          details: { name: args.name, ...scope.details },
           next_actions: ['webmcp_list'],
         })
       }
@@ -379,6 +413,7 @@ export function createWebMcpPlugin(): StagewrightPlugin {
           name: args.name,
           args: args.args,
           expectedSchemaJson,
+          expectedPrimary: lookup.selection?.primary ?? true,
           timeoutMs: args.timeoutMs,
         },
       )
@@ -457,6 +492,7 @@ export function createWebMcpPlugin(): StagewrightPlugin {
           trust: 'untrusted_app_content',
           enforced_operation_type: 'command',
           declared_annotations: boundToolDescriptor(targetTool).annotations,
+          ...shadowedFields(lookup),
           result: bounded.result,
           truncated: bounded.truncated,
         },
@@ -491,6 +527,22 @@ export function createWebMcpPlugin(): StagewrightPlugin {
       }
 
       if (!args.exists) {
+        // An excluded registration with this name means absence cannot be confirmed here.
+        const hiddenMatches = positiveCount(lookup.unowned_name_matches)
+        if (lookup.total === 0 && hiddenMatches > 0) {
+          return makePluginError('webmcp.EXPECTATION_FAILED', {
+            ...meta,
+            message: `Cannot confirm WebMCP tool ${JSON.stringify(args.name)} is absent: ${hiddenMatches} registration(s) with that name were excluded because their owning frame could not be read. Check from the top-level surface.`,
+            details: {
+              expected: { name: args.name, exists: false },
+              actual: { exists: 'unknown', unowned_name_matches: hiddenMatches },
+              mismatches: [
+                `Tool ${JSON.stringify(args.name)} may be registered by an unreadable frame.`,
+              ],
+            },
+            next_actions: ['electron_surfaces_list', 'electron_switch_surface'],
+          })
+        }
         if (lookup.total === 0) {
           return makeSuccess(
             {
@@ -499,6 +551,7 @@ export function createWebMcpPlugin(): StagewrightPlugin {
               ...(resolved.surfaceId !== undefined ? { surface_id: resolved.surfaceId } : {}),
               name: args.name,
               exists: false,
+              ...notFoundScope(lookup).details,
             },
             meta,
           )
@@ -516,12 +569,13 @@ export function createWebMcpPlugin(): StagewrightPlugin {
 
       const rawTool = lookup.tools[0]
       if (lookup.total === 0 || rawTool === undefined) {
+        const scope = notFoundScope(lookup)
         return makePluginError('webmcp.EXPECTATION_FAILED', {
           ...meta,
-          message: `Expected WebMCP tool ${JSON.stringify(args.name)} to be registered, but it was not found.`,
+          message: `Expected WebMCP tool ${JSON.stringify(args.name)} to be registered, but it was not found.${scope.suffix}`,
           details: {
             expected: { name: args.name, exists: true },
-            actual: { exists: false },
+            actual: { exists: false, ...scope.details },
             mismatches: [`Tool ${JSON.stringify(args.name)} is not registered.`],
           },
           next_actions: ['webmcp_list'],
@@ -589,6 +643,7 @@ export function createWebMcpPlugin(): StagewrightPlugin {
           ...(resolved.surfaceId !== undefined ? { surface_id: resolved.surfaceId } : {}),
           trust: 'untrusted_app_content',
           tool,
+          ...shadowedFields(lookup),
         },
         meta,
       )
@@ -624,7 +679,7 @@ export function createWebMcpPlugin(): StagewrightPlugin {
       TOOL_AMBIGUOUS: {
         http: 409,
         retryable: false,
-        hint: 'Multiple tools share this name (e.g. parent + same-origin iframe). Use electron_surfaces_list and electron_switch_surface to target the iframe, or remove the duplicate registration.',
+        hint: 'Two tools share this name and owner, or several child frames register it while the active document does not. Use electron_surfaces_list and electron_switch_surface to target the owning frame, or remove the duplicate registration.',
       },
       TOOL_CHANGED: {
         http: 409,
