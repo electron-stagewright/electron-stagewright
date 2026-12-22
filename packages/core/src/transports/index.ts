@@ -69,6 +69,7 @@ export type {
   TrayEventName,
   TrayInvokeResult,
   TransportSession,
+  EvaluateOptions,
   ITransport,
 } from './types.js'
 

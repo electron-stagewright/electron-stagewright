@@ -84,6 +84,7 @@ import type {
   StorageSnapshot,
   WebStorageRequest,
   WebStorageResponse,
+  EvaluateOptions,
   SurfaceDescriptor,
   TransportCapabilities,
   TransportId,
@@ -97,6 +98,7 @@ import type {
   WindowSizeRequest,
   WindowSizeResult,
 } from './types.js'
+import { assertRendererPin } from './surface-guard.js'
 
 const TRANSPORT_ID: TransportId = 'injector'
 
@@ -530,11 +532,13 @@ class InjectorSession implements TransportSession {
     target: 'main' | 'renderer',
     body: string,
     arg?: unknown,
+    opts: EvaluateOptions = {},
   ): Promise<T> {
     this.#requireRunning()
     if (target === 'renderer') {
       throw unsupported('evaluate(renderer)', 'supportsRendererEval')
     }
+    assertRendererPin(TRANSPORT_ID, target, opts.expectedSurfaceId)
     return this.#evaluateMain<T>(withElectronModule(body), arg)
   }
 
@@ -857,6 +861,7 @@ export class InjectorTransport implements ITransport {
     supportsRendererEval: false,
     supportsInteraction: false,
     supportsSurfaceTargeting: false,
+    supportsPinnedEvaluate: false,
   }
 
   readonly #wsFactory: WebSocketFactory | undefined

@@ -31,6 +31,8 @@ export const MAX_SCHEMA_DEPTH = 32
 export const MAX_REF_EXPANSIONS = 128
 /** Maximum character length returned from a WebMCP tool invocation (bounded inside renderer). */
 export const MAX_RESULT_CHARS = 32_000
+/** Maximum serialized UTF-8 size of the tools one `webmcp_list` response returns. */
+export const MAX_LIST_RESPONSE_BYTES = 384 * 1024
 /** Default renderer-side invocation timeout in milliseconds (stays below the 120s server backstop). */
 export const DEFAULT_INVOKE_TIMEOUT_MS = 30_000
 /** Minimum configurable invocation timeout in milliseconds. */
@@ -74,6 +76,8 @@ export interface WebMcpToolCandidate {
 /** Arguments passed as data into {@link buildListToolsBody}. */
 export interface WebMcpListRequest {
   readonly nameFilter?: string
+  /** Case-insensitive substring of the tool name, applied before the tool cap. */
+  readonly query?: string
   readonly includeCanonicalSchema?: boolean
 }
 
@@ -585,6 +589,22 @@ export function boundToolDescriptor(raw: unknown): WebMcpToolDescriptor {
   }
 }
 
+/** Keep listed tools, in order, while their serialized size fits {@link MAX_LIST_RESPONSE_BYTES}. */
+export function capListedTools(
+  tools: readonly WebMcpToolDescriptor[],
+): readonly WebMcpToolDescriptor[] {
+  // Counts the array's brackets and commas so the serialized `tools` array itself fits.
+  let used = 2
+  let kept = 0
+  for (const tool of tools) {
+    const size = Buffer.byteLength(JSON.stringify(tool), 'utf8') + (kept > 0 ? 1 : 0)
+    if (used + size > MAX_LIST_RESPONSE_BYTES) break
+    used += size
+    kept += 1
+  }
+  return tools.slice(0, kept)
+}
+
 /** Server-side re-check of the renderer's {@link MAX_RESULT_CHARS} result cap. */
 export function boundInvokeResult(
   result: unknown,
@@ -828,7 +848,10 @@ ${RENDERER_SHARED_HELPERS}
     };
   }
   const { scoped, excluded, unownedExcluded } = scopeTools(await probe.mc.getTools());
-  let filtered = scoped.map((entry) => entry.tool);
+  const query = typeof req.query === 'string' ? req.query.toLowerCase() : undefined;
+  let filtered = scoped
+    .map((entry) => entry.tool)
+    .filter((tool) => query === undefined || (typeof tool?.name === 'string' && tool.name.toLowerCase().includes(query)));
   let selection;
   if (typeof req.nameFilter === 'string') {
     const selected = selectByName(scoped, req.nameFilter);

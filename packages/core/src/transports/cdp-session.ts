@@ -61,6 +61,7 @@ import {
   type BodyCapturePlan,
 } from './network-filter.js'
 import { buildScrollIntoViewBody } from './playwright-electron-bodies.js'
+import { assertExpectedSurface, assertRendererPin } from './surface-guard.js'
 import { originRelation } from './surface-origin.js'
 import { RENDERER_RESIZE_BODY } from './window-size.js'
 import {
@@ -138,6 +139,7 @@ import type {
   NetworkStub,
   NetworkStubResponse,
   NotificationCaptureFilter,
+  EvaluateOptions,
   PressOptions,
   ReloadOptions,
   ScreenshotOptions,
@@ -1144,10 +1146,17 @@ export class CdpSession implements TransportSession {
     target: 'main' | 'renderer',
     body: string,
     arg?: unknown,
+    opts: EvaluateOptions = {},
   ): Promise<T> {
+    assertRendererPin(TRANSPORT_ID, target, opts.expectedSurfaceId)
     if (target === 'main') throw unsupported('evaluate(main)', 'supportsMainEval')
     await this.#ensureConnected()
-    return this.#evalIn<T>(await this.#activeRenderer(), body, arg)
+    const renderer = await this.#activeRenderer(opts.expectedSurfaceId)
+    // The socket and context are bound here, so a later switch cannot redirect this evaluation;
+    // resolving them awaits, so re-read the live selection too.
+    assertExpectedSurface(TRANSPORT_ID, opts.expectedSurfaceId, renderer.record.id)
+    this.#assertPinned(opts.expectedSurfaceId)
+    return this.#evalIn<T>(renderer, body, arg)
   }
 
   /** The pooled connection for the selected window target. */
@@ -1470,14 +1479,19 @@ export class CdpSession implements TransportSession {
    * The active window plus the selected surface below it. A closed window falls back as
    * {@link #selectWindow} does; a selected frame that is gone reports `SURFACE_CLOSED`.
    */
-  async #activeSelection(): Promise<{
+  async #activeSelection(expectedSurfaceId?: string): Promise<{
     readonly window: CdpTargetInfo
     readonly record: CdpSurfaceRecord
     readonly targets: readonly CdpTargetInfo[]
   }> {
     await this.#windowSwitch
+    this.#assertPinned(expectedSurfaceId)
     const targets = await this.#listTargets()
-    const window = this.#selectWindow(targets)
+    this.#assertPinned(expectedSurfaceId)
+    const window =
+      expectedSurfaceId === undefined
+        ? this.#selectWindow(targets)
+        : this.#pinnedWindow(targets, expectedSurfaceId)
     const root = this.#surfaceRecord(window.id)
     if (root.inputTargetId === undefined || root.closed) {
       // First sight of this window without a listing: describe it from its target alone.
@@ -1503,6 +1517,30 @@ export class CdpSession implements TransportSession {
       throw surfaceError('SURFACE_CLOSED', selectedId, `Surface "${selectedId}" is no longer live.`)
     }
     return { window, record, targets }
+  }
+
+  /** A moved selection outranks the liveness of the surface it moved to. */
+  #assertPinned(expectedSurfaceId: string | undefined): void {
+    if (expectedSurfaceId === undefined) return
+    const activeId =
+      this.#activeSurfaceId ??
+      (this.#activeTargetId === undefined
+        ? undefined
+        : this.#surfacesByFrame.get(this.#activeTargetId)?.id)
+    if (activeId !== undefined) assertExpectedSurface(TRANSPORT_ID, expectedSurfaceId, activeId)
+  }
+
+  /** The selected window for a pinned call, which never falls back to another window. */
+  #pinnedWindow(targets: readonly CdpTargetInfo[], expectedSurfaceId: string): CdpTargetInfo {
+    const selected = targets.find(
+      (target) => isWindowTarget(target) && target.id === this.#activeTargetId,
+    )
+    if (selected !== undefined) return selected
+    throw surfaceError(
+      'SURFACE_CLOSED',
+      expectedSurfaceId,
+      `Surface "${expectedSurfaceId}" is no longer live.`,
+    )
   }
 
   /** Find the target now hosting `record`'s frame, following an in-process/OOPIF move. */
@@ -1532,8 +1570,8 @@ export class CdpSession implements TransportSession {
   }
 
   /** Resolve the selected surface to the sockets and context that drive it. */
-  async #activeRenderer(): Promise<ActiveRenderer> {
-    const { window, record, targets } = await this.#activeSelection()
+  async #activeRenderer(expectedSurfaceId?: string): Promise<ActiveRenderer> {
+    const { window, record, targets } = await this.#activeSelection(expectedSurfaceId)
     const input = await this.connectionFor(window)
     if (record.frameId === window.id) {
       return { record, conn: input, contextId: undefined, input, isRoot: true, targets }

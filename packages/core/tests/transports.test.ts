@@ -564,6 +564,7 @@ describe('PlaywrightElectronTransport', () => {
       supportsMainEval: true,
       supportsRendererEval: true,
       supportsInteraction: true,
+      supportsPinnedEvaluate: true,
     })
   })
 
@@ -923,6 +924,61 @@ describe('PlaywrightElectronTransport', () => {
     await expect(session.evaluate('renderer', 'return arg.label;', { label: 'ok' })).resolves.toBe(
       'ok',
     )
+  })
+
+  it('evaluates with expectedSurfaceId only on that active surface and refuses it for main', async () => {
+    const app = createFakeElectronApp([createFakePage('A')])
+    const transport = new PlaywrightElectronTransport({
+      loadElectron: async () => ({ launch: async () => app }),
+    })
+    const session = await transport.launch({ appPath: '/abs/main.js' })
+    const active = await session.activeSurface()
+    const hits: number[] = []
+    const body = 'arg.hits.push(1); return arg.hits.length;'
+
+    await expect(
+      session.evaluate('renderer', body, { hits }, { expectedSurfaceId: active.id }),
+    ).resolves.toBe(1)
+    await expect(
+      session.evaluate('renderer', body, { hits }, { expectedSurfaceId: 'surface-elsewhere' }),
+    ).rejects.toMatchObject({
+      code: 'SURFACE_NOT_ACTIVE',
+      details: { surfaceId: 'surface-elsewhere', activeSurfaceId: active.id },
+    })
+    await expect(
+      session.evaluate('main', body, { hits }, { expectedSurfaceId: active.id }),
+    ).rejects.toMatchObject({ code: 'BAD_ARGUMENT' })
+    expect(hits).toEqual([1])
+    await expect(session.activeSurface()).resolves.toMatchObject({ id: active.id })
+  })
+
+  it('refuses a pinned evaluation as not-active before recovering a closed selected window', async () => {
+    const pageA = createFakePage('A')
+    const app = createFakeElectronApp([pageA, createFakePage('B')])
+    const transport = new PlaywrightElectronTransport({
+      loadElectron: async () => ({ launch: async () => app }),
+    })
+    const session = await transport.launch({ appPath: '/abs/main.js' })
+    const [surfaceA, surfaceB] = await session.surfacesList()
+    if (surfaceA === undefined || surfaceB === undefined) throw new Error('expected two surfaces')
+    await session.activateSurface(surfaceB.id)
+    app.setPages([pageA])
+    const hits: number[] = []
+
+    await expect(
+      session.evaluate(
+        'renderer',
+        'arg.hits.push(1);',
+        { hits },
+        { expectedSurfaceId: surfaceA.id },
+      ),
+    ).rejects.toMatchObject({
+      code: 'SURFACE_NOT_ACTIVE',
+      details: { surfaceId: surfaceA.id, activeSurfaceId: surfaceB.id },
+    })
+    expect(hits).toEqual([])
+    // Recovery to a live window is left to the next unpinned call.
+    await expect(session.activeSurface()).resolves.toMatchObject({ id: surfaceB.id })
   })
 
   it('reports a non-retryable SESSION_DISCONNECTED once the launched app exits on its own', async () => {

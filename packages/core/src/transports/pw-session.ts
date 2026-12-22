@@ -71,9 +71,11 @@ import {
   startNativeNotificationCapture,
   stopNativeNotificationCapture,
 } from './pw-native-ui.js'
+import { assertExpectedSurface, assertRendererPin } from './surface-guard.js'
 import { originRelation } from './surface-origin.js'
 import { RESIZE_BY_TARGET_BODY } from './window-size.js'
 import type {
+  EvaluateOptions,
   ClickOptions,
   ClockInstallOptions,
   ClockTime,
@@ -862,8 +864,10 @@ export class PlaywrightSession implements TransportSession {
     target: 'main' | 'renderer',
     body: string,
     arg?: unknown,
+    opts: EvaluateOptions = {},
   ): Promise<T> {
     const app = this.requireRunning()
+    assertRendererPin(TRANSPORT_ID, target, opts.expectedSurfaceId)
     const payload: EvalPayload = arg === undefined ? { body } : { body, arg }
     // Playwright serialises a function plus one argument into the target context.
     // Main process receives (electron module namespace, payload); renderer receives
@@ -888,7 +892,14 @@ export class PlaywrightSession implements TransportSession {
         payload,
       )
     }
-    const { target: renderer } = await this.activeRenderer()
+    const { target: renderer, surfaceId } = await this.activeRenderer(
+      'rendererEval',
+      opts.expectedSurfaceId,
+    )
+    // The target is bound here, so a later switch cannot redirect this evaluation; resolving it
+    // awaits, so re-read the live selection too.
+    assertExpectedSurface(TRANSPORT_ID, opts.expectedSurfaceId, surfaceId)
+    this.assertPinned(opts.expectedSurfaceId)
     return renderer.evaluate<T>(
       (input) =>
         // oxlint-disable-next-line typescript/no-implied-eval
@@ -1543,13 +1554,29 @@ export class PlaywrightSession implements TransportSession {
   }
 
   /** Resolve the selected surface to the actual Playwright page or frame. */
+  private assertPinned(expectedSurfaceId: string | undefined): void {
+    if (expectedSurfaceId === undefined || this.activeSurfaceId === undefined) return
+    assertExpectedSurface(TRANSPORT_ID, expectedSurfaceId, this.activeSurfaceId)
+  }
+
   private async activeRenderer(
     capability: RendererCapability = 'rendererEval',
-  ): Promise<{ readonly target: RendererTarget; readonly rootPage: PWPage }> {
-    // Preserve the mature window-recovery behaviour before looking up a selected frame/page. If the
-    // root disappeared, activePage deterministically selects a live replacement and resets the active
-    // surface to that root; a still-live selected frame keeps its root selected unchanged.
-    await this.activePage()
+    expectedSurfaceId?: string,
+  ): Promise<{
+    readonly target: RendererTarget
+    readonly rootPage: PWPage
+    readonly surfaceId: string
+  }> {
+    if (expectedSurfaceId === undefined) {
+      // Preserve the mature window-recovery behaviour before looking up a selected frame/page. If the
+      // root disappeared, activePage deterministically selects a live replacement and resets the
+      // active surface to that root; a still-live selected frame keeps its root selected unchanged.
+      await this.activePage()
+    } else {
+      // A pinned call never recovers the selection, and a moved selection outranks its liveness.
+      await this.windowSwitch
+      this.assertPinned(expectedSurfaceId)
+    }
     const descriptor = await this.activeSurface()
     const surface = this.surfaces.get(descriptor.id)
     if (surface === undefined || surface.closed || !this.surfaceIsLive(surface)) {
@@ -1570,7 +1597,7 @@ export class PlaywrightSession implements TransportSession {
         { transport: TRANSPORT_ID, surfaceId: descriptor.id, capability },
       )
     }
-    return { target: surface.target, rootPage: surface.rootPage }
+    return { target: surface.target, rootPage: surface.rootPage, surfaceId: descriptor.id }
   }
 
   /** Gather stable Electron ownership metadata for one Playwright page root. */

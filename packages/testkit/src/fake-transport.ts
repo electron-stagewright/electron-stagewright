@@ -11,6 +11,10 @@
 import { matchesNetworkFilter } from '../../core/src/transports/network-filter.js'
 import { StagewrightError } from '../../core/src/errors/registry.js'
 import {
+  assertExpectedSurface,
+  assertRendererPin,
+} from '../../core/src/transports/surface-guard.js'
+import {
   ARM_FILE_DIALOGS_BODY,
   FILE_DIALOG_STATE_BODY,
 } from '../../core/src/transports/native-instrumentation.js'
@@ -23,6 +27,7 @@ import type {
   CookieFilter,
   DialogEvent,
   DialogEventsOptions,
+  EvaluateOptions,
   DialogEventsResult,
   DialogPolicy,
   ITransport,
@@ -73,6 +78,7 @@ export type FakeEvaluate = (
   target: 'main' | 'renderer',
   body: string,
   arg?: unknown,
+  opts?: EvaluateOptions,
 ) => Promise<unknown>
 
 export interface FakeSessionOptions {
@@ -477,8 +483,13 @@ export class FakeSession implements TransportSession {
     target: 'main' | 'renderer',
     body: string,
     arg?: unknown,
+    opts?: EvaluateOptions,
   ): Promise<T> {
-    return (await this.#evaluate(target, body, arg)) as T
+    assertRendererPin('fake', target, opts?.expectedSurfaceId)
+    if (target === 'renderer' && opts?.expectedSurfaceId !== undefined) {
+      assertExpectedSurface('fake', opts.expectedSurfaceId, (await this.activeSurface()).id)
+    }
+    return (await this.#evaluate(target, body, arg, opts)) as T
   }
 
   /** Recorded reload calls, for asserting window targeting and cache bypass. */

@@ -55,6 +55,11 @@ export interface TransportCapabilities {
   readonly supportsInteraction: boolean
   /** The transport can enumerate and explicitly select renderer surfaces (pages and frames). */
   readonly supportsSurfaceTargeting: boolean
+  /**
+   * Renderer `evaluate` honours `EvaluateOptions.expectedSurfaceId`. Absent means `false`, so a
+   * transport written before the option is never trusted to enforce a pin it would ignore.
+   */
+  readonly supportsPinnedEvaluate?: boolean
 }
 
 /**
@@ -74,6 +79,7 @@ const TRANSPORT_CAPABILITY_REGISTRY = {
   supportsRendererEval: true,
   supportsInteraction: true,
   supportsSurfaceTargeting: true,
+  supportsPinnedEvaluate: true,
 } as const satisfies Record<keyof TransportCapabilities, true>
 
 /** Runtime capability names accepted by declarative plugin requirements. */

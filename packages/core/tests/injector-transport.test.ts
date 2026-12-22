@@ -386,6 +386,21 @@ describe('InjectorSession surface', () => {
     expect(result).toBe(3)
   })
 
+  it('declares no surface targeting and refuses a surface-pinned evaluation', async () => {
+    const { server, transport } = setup()
+    expect(transport.capabilities.supportsSurfaceTargeting).toBe(false)
+    expect(transport.capabilities.supportsPinnedEvaluate).toBe(false)
+    const session = await transport.inject({ pid: 4242 })
+    const before = server.sent.filter((call) => call.method === 'Runtime.evaluate').length
+    await expect(
+      session.evaluate('renderer', 'return 1;', undefined, { expectedSurfaceId: 'any' }),
+    ).rejects.toMatchObject({ code: 'TRANSPORT_UNSUPPORTED' })
+    await expect(
+      session.evaluate('main', 'return 1;', undefined, { expectedSurfaceId: 'any' }),
+    ).rejects.toMatchObject({ code: 'BAD_ARGUMENT' })
+    expect(server.sent.filter((call) => call.method === 'Runtime.evaluate')).toHaveLength(before)
+  })
+
   it('refuses renderer evaluation with TRANSPORT_UNSUPPORTED', async () => {
     const { transport } = setup()
     const session = await transport.inject({ pid: 4242 })
