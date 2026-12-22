@@ -892,9 +892,14 @@ export class PlaywrightSession implements TransportSession {
         payload,
       )
     }
-    const { target: renderer, surfaceId } = await this.activeRenderer()
-    // The target is bound here, so a later switch cannot redirect this evaluation.
+    const { target: renderer, surfaceId } = await this.activeRenderer(
+      'rendererEval',
+      opts.expectedSurfaceId,
+    )
+    // The target is bound here, so a later switch cannot redirect this evaluation; resolving it
+    // awaits, so re-read the live selection too.
     assertExpectedSurface(TRANSPORT_ID, opts.expectedSurfaceId, surfaceId)
+    this.assertPinned(opts.expectedSurfaceId)
     return renderer.evaluate<T>(
       (input) =>
         // oxlint-disable-next-line typescript/no-implied-eval
@@ -1549,15 +1554,29 @@ export class PlaywrightSession implements TransportSession {
   }
 
   /** Resolve the selected surface to the actual Playwright page or frame. */
-  private async activeRenderer(capability: RendererCapability = 'rendererEval'): Promise<{
+  private assertPinned(expectedSurfaceId: string | undefined): void {
+    if (expectedSurfaceId === undefined || this.activeSurfaceId === undefined) return
+    assertExpectedSurface(TRANSPORT_ID, expectedSurfaceId, this.activeSurfaceId)
+  }
+
+  private async activeRenderer(
+    capability: RendererCapability = 'rendererEval',
+    expectedSurfaceId?: string,
+  ): Promise<{
     readonly target: RendererTarget
     readonly rootPage: PWPage
     readonly surfaceId: string
   }> {
-    // Preserve the mature window-recovery behaviour before looking up a selected frame/page. If the
-    // root disappeared, activePage deterministically selects a live replacement and resets the active
-    // surface to that root; a still-live selected frame keeps its root selected unchanged.
-    await this.activePage()
+    if (expectedSurfaceId === undefined) {
+      // Preserve the mature window-recovery behaviour before looking up a selected frame/page. If the
+      // root disappeared, activePage deterministically selects a live replacement and resets the
+      // active surface to that root; a still-live selected frame keeps its root selected unchanged.
+      await this.activePage()
+    } else {
+      // A pinned call never recovers the selection, and a moved selection outranks its liveness.
+      await this.windowSwitch
+      this.assertPinned(expectedSurfaceId)
+    }
     const descriptor = await this.activeSurface()
     const surface = this.surfaces.get(descriptor.id)
     if (surface === undefined || surface.closed || !this.surfaceIsLive(surface)) {

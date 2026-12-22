@@ -683,9 +683,12 @@ names a main process blocked on an OS prompt or startup dialog as the usual caus
 `expectedSurfaceId`, makes a renderer evaluation run on the active surface only while that surface
 is the expected one; otherwise the transport rejects with the new registry code
 `SURFACE_NOT_ACTIVE` (or the existing `SURFACE_CLOSED` / `SURFACE_NOT_FOUND`) and evaluates
-nothing. The check happens after the transport has bound the evaluation target, so a concurrent
-`activateSurface` cannot redirect it, and it never changes the selection, so ADR-022 §3 still
-holds: renderer evaluation acts on the active surface. Playwright and CDP implement it. The
+nothing. The transport checks the selection before any liveness or capability check, so a moved
+selection reports `SURFACE_NOT_ACTIVE` rather than the state of the surface it moved to, and again
+once the evaluation target is bound, so a concurrent `activateSurface` cannot redirect it. A pinned
+call skips the closed-window recovery that resets the selection, so it never changes the selection
+and ADR-022 §3 still holds: renderer evaluation acts on the active surface. Playwright and CDP
+implement it. The
 injector declares `supportsSurfaceTargeting: false` and has no renderer evaluation, so a pinned
 renderer call still fails with `TRANSPORT_UNSUPPORTED`. Every transport rejects the option on
 main-process evaluation with `BAD_ARGUMENT`. The first consumer is the WebMCP plugin (ADR-035).

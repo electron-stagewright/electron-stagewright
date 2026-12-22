@@ -17,6 +17,7 @@ import { afterEach, describe, expect, it, vi } from 'vite-plus/test'
 import packageJson from '../package.json' with { type: 'json' }
 import webmcpPlugin from '../src/index.js'
 import {
+  capListedTools,
   MAX_REF_EXPANSIONS,
   MAX_RESULT_CHARS,
   MAX_SCHEMA_BYTES,
@@ -26,6 +27,7 @@ import {
   MAX_TOOLS,
   SCHEMA_TOO_LARGE,
   validateToolArgs,
+  type WebMcpToolDescriptor,
 } from '../src/webmcp.js'
 
 const lifecycle = new TestLifecycle()
@@ -1250,8 +1252,13 @@ describe('webmcp plugin — list response cap', () => {
     expect(listed).toMatchObject({ ok: true, count: 13, truncated: true })
     expect(listed.tools.length).toBeGreaterThan(0)
     expect(listed.omitted).toBe(13 - listed.tools.length)
-    expect(Buffer.byteLength(JSON.stringify(listed.tools), 'utf8')).toBeLessThanOrEqual(
-      MAX_LIST_RESPONSE_BYTES,
+    const used = Buffer.byteLength(JSON.stringify(listed.tools), 'utf8')
+    expect(used).toBeLessThanOrEqual(MAX_LIST_RESPONSE_BYTES)
+    // The bulky descriptors are the same size, so the last kept one stands in for the next.
+    const next = Buffer.byteLength(JSON.stringify(listed.tools.at(-1)), 'utf8') + 1
+    expect(used + next).toBeGreaterThan(MAX_LIST_RESPONSE_BYTES)
+    expect(listed.tools.map((tool) => tool['name'])).toEqual(
+      Array.from({ length: listed.tools.length }, (_, i) => `bulk_${i}`),
     )
     expect(listed.next_actions).toEqual([expect.stringContaining('webmcp_list({ query')])
 
@@ -1266,6 +1273,16 @@ describe('webmcp plugin — list response cap', () => {
       tools: [{ name: 'needle' }],
     })
     expect('omitted' in narrowed).toBe(false)
+  })
+
+  it('keeps tools up to exactly the byte cap and drops the one that would pass it', () => {
+    // `{"name":""}` is 11 bytes; the array adds 2 brackets and 1 comma for two tools.
+    const named = (bytes: number) => ({ name: 'x'.repeat(bytes - 11) }) as WebMcpToolDescriptor
+    const first = named(1_000)
+    const fits = [first, named(MAX_LIST_RESPONSE_BYTES - 3 - 1_000)]
+    expect(Buffer.byteLength(JSON.stringify(fits), 'utf8')).toBe(MAX_LIST_RESPONSE_BYTES)
+    expect(capListedTools(fits)).toHaveLength(2)
+    expect(capListedTools([first, named(MAX_LIST_RESPONSE_BYTES - 3 - 999)])).toEqual([first])
   })
 
   it('documents the cap the code enforces', () => {

@@ -237,8 +237,75 @@ describe('CDP surface selection', () => {
       code: 'SURFACE_NOT_ACTIVE',
       details: { surfaceId: cross.id, activeSurfaceId: root.id },
     })
+    await expect(
+      session.evaluate('main', 'return 1', undefined, { expectedSurfaceId: root.id }),
+    ).rejects.toMatchObject({ code: 'BAD_ARGUMENT' })
     expect(server.sentTo('page/O2', 'Runtime.evaluate')).toHaveLength(sent)
     await expect(session.activeSurface()).resolves.toMatchObject({ id: root.id })
+  })
+
+  it('refuses a pinned evaluation as not-active when the newly selected frame closed', async () => {
+    const { transport, setTargets } = setup()
+    const session = await transport.attach({ port: 9222 })
+    const surfaces = await session.surfacesList()
+    const root = surfaces[0]
+    if (root === undefined) throw new Error('no root surface')
+    const cross = byUrl(surfaces, 'nested-cross')
+    await session.activateSurface(cross.id)
+    setTargets(DEFAULT_TARGETS.filter((entry) => entry['id'] !== 'O2'))
+
+    await expect(
+      session.evaluate('renderer', 'return 1', undefined, { expectedSurfaceId: root.id }),
+    ).rejects.toMatchObject({
+      code: 'SURFACE_NOT_ACTIVE',
+      details: { surfaceId: root.id, activeSurfaceId: cross.id },
+    })
+  })
+
+  it('does not fall back to another window for a pinned evaluation', async () => {
+    const { server, transport, setTargets } = setup()
+    const session = await transport.attach({ port: 9222 })
+    const surfaces = await session.surfacesList()
+    const cross = byUrl(surfaces, 'cross.html')
+    await session.activateSurface(cross.id)
+    setTargets([target('V', 'page', 'http://127.0.0.1:4000/view.html')])
+
+    await expect(
+      session.evaluate('renderer', 'return 1', undefined, { expectedSurfaceId: cross.id }),
+    ).rejects.toMatchObject({ code: 'SURFACE_CLOSED', details: { surfaceId: cross.id } })
+    expect(server.sentTo('page/V', 'Runtime.evaluate')).toHaveLength(0)
+    // The next unpinned call still recovers to the live window.
+    await expect(session.activeSurface()).resolves.toMatchObject({
+      id: byUrl(surfaces, 'view.html').id,
+    })
+  })
+
+  it('refuses a pinned evaluation when the selection moves while its frame context resolves', async () => {
+    const { server, transport, context } = setup()
+    const session = await transport.attach({ port: 9222 })
+    const surfaces = await session.surfacesList()
+    const root = surfaces[0]
+    if (root === undefined) throw new Error('no root surface')
+    const same = byUrl(surfaces, '/same.html')
+    await session.activateSurface(same.id)
+
+    const pending = session.evaluate('renderer', 'return 1', undefined, {
+      expectedSurfaceId: same.id,
+    })
+    const settled = pending.catch((error: unknown) => error)
+    await new Promise((resolve) => setTimeout(resolve, 40))
+    await session.activateSurface(root.id)
+    context('H', 'S', 11)
+
+    await expect(settled).resolves.toMatchObject({
+      code: 'SURFACE_NOT_ACTIVE',
+      details: { surfaceId: same.id, activeSurfaceId: root.id },
+    })
+    expect(
+      server
+        .sentTo('page/H', 'Runtime.evaluate')
+        .filter((call) => call.params?.['contextId'] === 11),
+    ).toHaveLength(0)
   })
 
   it('evaluates in an out-of-process frame on its own socket', async () => {
