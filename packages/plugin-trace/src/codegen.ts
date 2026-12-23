@@ -28,10 +28,30 @@ const VALID_MOUSE_BUTTONS = new Set(['left', 'right', 'middle'])
 const VALID_WAIT_STATES = new Set(['attached', 'visible', 'hidden', 'detached'])
 const VALID_SCREENSHOT_FORMATS = new Set(['png', 'jpeg'])
 const SAFE_PROP_IDENT_RE = /^[A-Za-z_$][A-Za-z0-9_$]*$/
-const SENSITIVE_ENV_SUBSTRING_RE =
-  /(?:password|passwd|passphrase|token|secret|apikey|privatekey|accesskey|auth|authorization|cookie|credential|dsn|jwt)/
-const CREDENTIALED_URL_RE = /^[a-z][a-z0-9+.-]*:\/\/[^/\s?#]*@/i
-const NORMALIZED_SECURE_KEYS = new Set(SECURE_DEFAULT_REDACT.map(normalizeEnvKey))
+/** `scheme://…@` or an auth scheme anywhere, or a bare `user:password@host`. */
+const CREDENTIAL_VALUE_RE =
+  /:\/\/\S*@|^[^\s/:@]+:[^\s@]+@[^\s@]+$|\bbearer\s+\S|\bbasic\s+[\w+/=-]{8,}/i
+/** `name=value` and `name: value` pairs in URLs, connection strings, headers and JSON. */
+const ASSIGNMENT_RE = /(?<![\w.-])([\w.-]+)["']?\s*[=:]\s*["']?(?=[^\s&#;,"'])/g
+const SENSITIVE_ENV_FRAGMENTS = [
+  ...SECURE_DEFAULT_REDACT.map(normalizeEnvKey),
+  'passphrase',
+  'accesskey',
+  'auth',
+  'credential',
+  'dsn',
+  'bearer',
+  'webhook',
+  'sessionid',
+  'signature',
+]
+/** Too short to match inside a longer word (`COMPASS`, `PATH`), so only as a whole segment. */
+const SENSITIVE_ENV_SEGMENTS = new Set(['pass', 'pwd', 'pin', 'pat', 'sig'])
+/** Options that only bound how long a step may take, so a step is still worth exporting without them. */
+const TIMING_OPTIONS = ['timeoutMs', 'readyTimeoutMs', 'settleMs']
+/** Playwright's own default for `expect`. */
+const WINDOW_LOOKUP_TIMEOUT_MS = 5_000
+const TODO_PREFIX = '// TODO: '
 
 export interface PlaywrightCodegenOptions {
   /** Test title passed to `test('<title>', async () => { ... })`. */
@@ -62,19 +82,24 @@ interface SessionVars {
   pageUsed: boolean
 }
 
+interface SensitiveEnvBinding {
+  readonly id: string
+  readonly envVar: string
+}
+
 interface CodegenContext {
   readonly spec: ReplaySpec
   readonly explicitSessions: Map<string, SessionVars>
   readonly allSessions: SessionVars[]
   readonly declaredParams: Readonly<Record<string, ReplayParameter>>
   readonly usedParams: Set<string>
-  readonly forcedSensitiveParams: Set<string>
+  readonly forcedSensitiveParams: ReadonlySet<string>
   readonly paramIds: Map<string, string>
   readonly usedIdentifiers: Set<string>
   readonly paramEnvs: Map<string, string>
   readonly usedEnvVars: Set<string>
-  readonly sensitiveEnvVars: Map<string, string>
-  usesEnvHelper: boolean
+  readonly sensitiveEnvVars: Map<string, SensitiveEnvBinding>
+  usesTestingCredentialStore: boolean
   lastLaunchedSession: SessionVars | undefined
   usesExpect: boolean
   usesElectron: boolean
@@ -91,17 +116,30 @@ function normalizeEnvKey(key: string): string {
   return key.toLowerCase().replace(/[^a-z0-9]/g, '')
 }
 
+/** Environment variable names only: there `PWD` is the shell's directory, elsewhere a password. */
 function isSensitiveEnvKey(key: string): boolean {
+  return key !== 'PWD' && isSensitiveName(key)
+}
+
+function isSensitiveName(key: string): boolean {
   const normalized = normalizeEnvKey(key)
   return (
-    NORMALIZED_SECURE_KEYS.has(normalized) ||
-    SENSITIVE_ENV_SUBSTRING_RE.test(normalized) ||
-    normalized.endsWith('key')
+    normalized.endsWith('key') ||
+    key
+      .toLowerCase()
+      .split(/[^a-z0-9]+/)
+      .some((segment) => SENSITIVE_ENV_SEGMENTS.has(segment)) ||
+    SENSITIVE_ENV_FRAGMENTS.some((fragment) => normalized.includes(fragment))
   )
 }
 
 function isSensitiveEnvValue(raw: unknown): boolean {
-  return typeof raw === 'string' && (raw === REDACTED || CREDENTIALED_URL_RE.test(raw))
+  if (typeof raw !== 'string') return false
+  return (
+    raw === REDACTED ||
+    CREDENTIAL_VALUE_RE.test(raw) ||
+    [...raw.matchAll(ASSIGNMENT_RE)].some(([, name]) => isSensitiveName(name ?? ''))
+  )
 }
 
 function formatEnvPropertyKey(key: string): string {
@@ -123,14 +161,14 @@ function jsString(value: string): string {
     .replace(/\u2029/g, '\\u2029')
 }
 
-function formatCommentValue(value: unknown): string {
-  if (typeof value === 'string') return sanitizeComment(jsString(value))
-  return sanitizeComment(JSON.stringify(value) ?? 'unknown')
-}
-
 /** Strip every JS line terminator (`\r`, `\n`, U+2028, U+2029) so comments cannot inject code. */
 function sanitizeComment(text: string): string {
   return text.replace(/[\r\n\u2028\u2029]+/g, ' ').trim()
+}
+
+/** A review comment; any step that emits one is counted as partial. */
+function todo(text: string): string {
+  return `${TODO_PREFIX}${sanitizeComment(text)}`
 }
 
 function allocateUniqueName(base: string, used: Set<string>): string {
@@ -165,13 +203,21 @@ function resolveParamEnvVar(name: string, ctx: CodegenContext): string {
   return envVar
 }
 
-function resolveSensitiveEnvIdentifier(envKey: string, ctx: CodegenContext): string {
-  const existing = ctx.sensitiveEnvVars.get(envKey)
+/** One runtime binding per distinct value, so two accounts under the same key stay distinct. */
+function resolveSensitiveEnvBinding(
+  envKey: string,
+  value: string,
+  ctx: CodegenContext,
+): SensitiveEnvBinding {
+  const mapKey = JSON.stringify([envKey, value])
+  const existing = ctx.sensitiveEnvVars.get(mapKey)
   if (existing !== undefined) return existing
-  const sanitized = envKey.replace(/[^A-Za-z0-9_]/g, '_')
+  const envVar = allocateUniqueName(envKey, ctx.usedEnvVars)
+  const sanitized = envVar.replace(/[^A-Za-z0-9_]/g, '_')
   const id = allocateUniqueName(`env_${sanitized || 'secret'}`, ctx.usedIdentifiers)
-  ctx.sensitiveEnvVars.set(envKey, id)
-  return id
+  const binding = { id, envVar }
+  ctx.sensitiveEnvVars.set(mapKey, binding)
+  return binding
 }
 
 function stringExprOf(value: unknown, ctx: CodegenContext): string | undefined {
@@ -199,25 +245,33 @@ function stringArrayExprOf(values: readonly unknown[], ctx: CodegenContext): str
   return `[${items.join(', ')}]`
 }
 
-function numberLiteralOf(value: unknown): number | undefined {
-  return typeof value === 'number' && Number.isFinite(value) ? value : undefined
+/** Name of a parameter that is bound to a number at runtime. */
+function numberParamOf(value: unknown, ctx: CodegenContext): string | undefined {
+  const name = paramNameOf(value)
+  const type = name === undefined ? undefined : ctx.declaredParams[name]?.type
+  return type === 'number' || type === 'integer' ? name : undefined
 }
 
-function nonNegativeIntOf(value: unknown): number | undefined {
-  return typeof value === 'number' && Number.isInteger(value) && value >= 0 ? value : undefined
+/** Render a finite number of at least `min`, or a numeric parameter. */
+function numberExprOf(value: unknown, ctx: CodegenContext, min = -Infinity): string | undefined {
+  const param = numberParamOf(value, ctx)
+  if (param !== undefined) {
+    ctx.usedParams.add(param)
+    return resolveParamIdentifier(param, ctx)
+  }
+  return typeof value === 'number' && Number.isFinite(value) && value >= min
+    ? String(value)
+    : undefined
 }
 
-function positiveIntOf(value: unknown): number | undefined {
-  return typeof value === 'number' && Number.isInteger(value) && value > 0 ? value : undefined
+function intExprOf(value: unknown, ctx: CodegenContext, min = 0): string | undefined {
+  if (typeof value === 'number' && !Number.isInteger(value)) return undefined
+  return numberExprOf(value, ctx, min)
 }
 
-function collectUnhandledArgs(
-  args: Record<string, unknown>,
-  handled: ReadonlySet<string>,
-): string[] {
-  return Object.keys(args)
-    .filter((key) => args[key] !== undefined && !handled.has(key))
-    .sort()
+/** Assertion timeout: a recorded 0 checks once, while Playwright reads 0 as "no limit". */
+function expectTimeoutOf(value: unknown, ctx: CodegenContext): string | undefined {
+  return value === 0 ? '1' : intExprOf(value, ctx)
 }
 
 function hasRedactedLeaf(value: unknown): boolean {
@@ -264,8 +318,7 @@ function resolveLaunchedSession(
 
 interface ResolvedLocator {
   readonly expr: string
-  readonly comment?: string
-  readonly isRef?: boolean
+  readonly todos: readonly string[]
 }
 
 function resolveLocator(
@@ -279,7 +332,7 @@ function resolveLocator(
   if (rawSelector !== undefined) {
     const selectorExpr = nonEmptyStringExprOf(rawSelector, ctx)
     if (selectorExpr !== undefined) {
-      return { expr: `${pageVar}.locator(${selectorExpr})` }
+      return { expr: `${pageVar}.locator(${selectorExpr})`, todos: [] }
     }
     return undefined
   }
@@ -287,8 +340,9 @@ function resolveLocator(
   if (typeof ref === 'number' && Number.isInteger(ref) && ref > 0) {
     return {
       expr: `${pageVar}.locator(${jsString(`[data-sw-ref="${ref}"]`)})`,
-      comment: `TODO: replace snapshot ref ${ref} with a stable locator (e.g. getByRole or getByTestId)`,
-      isRef: true,
+      todos: [
+        todo(`replace snapshot ref ${ref} with a stable locator (e.g. getByRole or getByTestId)`),
+      ],
     }
   }
   return undefined
@@ -343,10 +397,8 @@ function renderStringExpectation(
   args: Record<string, unknown>,
   ctx: CodegenContext,
 ): string[] | undefined {
-  if (args['timeoutMs'] !== undefined && nonNegativeIntOf(args['timeoutMs']) === undefined) {
-    return undefined
-  }
-  const timeout = nonNegativeIntOf(args['timeoutMs'])
+  const timeout = expectTimeoutOf(args['timeoutMs'], ctx)
+  if (args['timeoutMs'] !== undefined && timeout === undefined) return undefined
   const optArg = timeout !== undefined ? `, { timeout: ${timeout} }` : ''
   const attrExpr = kind === 'attribute' ? stringExprOf(args['attribute'], ctx) : undefined
 
@@ -454,7 +506,7 @@ interface RenderedStateExpectations {
 function renderStateExpectations(
   locatorExpr: string,
   stateObj: Record<string, unknown>,
-  timeoutMs: number | undefined,
+  timeoutMs: string | undefined,
 ): RenderedStateExpectations | undefined {
   const entries = Object.entries(stateObj)
   if (entries.length === 0) return undefined
@@ -498,68 +550,279 @@ function renderStateExpectations(
   return { lines, unsupportedFlags }
 }
 
-type TranslateStepResult =
-  | {
-      readonly kind: 'translated'
-      readonly lines: readonly string[]
-      readonly partial?: boolean
-      readonly launchSession?: SessionVars
-      readonly firstWindowTimeoutMs?: number
-      readonly postLaunchLines?: readonly string[]
-    }
-  | {
-      readonly kind: 'skipped'
-      readonly reason: string
-    }
+type OptionEntry = readonly [string, string]
 
-function skipped(reason: string): TranslateStepResult {
+/** Lines emitted after `firstWindow()`, which is only rendered once every step has been read. */
+interface LaunchTail {
+  readonly session: SessionVars
+  readonly firstWindowTimeoutMs: string | undefined
+  readonly readyLines: readonly string[]
+}
+
+interface SkippedStep {
+  readonly kind: 'skipped'
+  readonly reason: string
+}
+
+type TranslateStepResult =
+  | { readonly kind: 'translated'; readonly lines: readonly string[]; readonly launch?: LaunchTail }
+  | SkippedStep
+
+function skipped(reason: string): SkippedStep {
   return { kind: 'skipped', reason }
 }
 
+/** Build a translated step, adding a TODO for every argument no translation claimed. */
 function finalizeTranslatedStep(
   tool: string,
   args: Record<string, unknown>,
   handled: ReadonlySet<string>,
   lines: readonly string[],
-  opts: {
-    readonly partial?: boolean
-    readonly skipRedactedKeys?: ReadonlySet<string>
-    readonly launchSession?: SessionVars
-    readonly firstWindowTimeoutMs?: number
-    readonly postLaunchLines?: readonly string[]
-  } = {},
+  launch?: LaunchTail,
 ): TranslateStepResult {
-  const prefixTodos: string[] = []
-  let partial = opts.partial === true
-
-  for (const key of collectUnhandledArgs(args, handled)) {
-    prefixTodos.push(
-      `// TODO: ${sanitizeComment(tool)} option ${sanitizeComment(jsString(key))} was not translated; review manually`,
-    )
-    partial = true
-  }
-
+  const todos: string[] = []
   for (const key of Object.keys(args).sort()) {
-    if (opts.skipRedactedKeys?.has(key)) continue
-    if (hasRedactedLeaf(args[key])) {
-      prefixTodos.push(
-        `// TODO: ${sanitizeComment(tool)} argument ${sanitizeComment(jsString(key))} contains a redacted placeholder ("${REDACTED}"); replace with a runtime value or parameter`,
+    if (args[key] === undefined) continue
+    if (!handled.has(key)) {
+      todos.push(todo(`${tool} option ${jsString(key)} was not translated; review manually`))
+    }
+    // Launch `env` replaces its own placeholders with runtime bindings.
+    if (!(tool === 'electron_launch' && key === 'env') && hasRedactedLeaf(args[key])) {
+      todos.push(
+        todo(
+          `${tool} argument ${jsString(key)} contains a redacted placeholder ("${REDACTED}"); replace with a runtime value or parameter`,
+        ),
       )
-      partial = true
     }
   }
-
   return {
     kind: 'translated',
-    lines: [...prefixTodos, ...lines],
-    ...(partial ? { partial: true } : {}),
-    ...(opts.launchSession !== undefined ? { launchSession: opts.launchSession } : {}),
-    ...(opts.firstWindowTimeoutMs !== undefined
-      ? { firstWindowTimeoutMs: opts.firstWindowTimeoutMs }
-      : {}),
-    ...(opts.postLaunchLines !== undefined && opts.postLaunchLines.length > 0
-      ? { postLaunchLines: opts.postLaunchLines }
-      : {}),
+    lines: [...todos, ...lines],
+    ...(launch !== undefined ? { launch } : {}),
+  }
+}
+
+/** Claim the shared `force`/`timeoutMs` action arguments; undefined when `timeoutMs` is invalid. */
+function takeActionOptions(
+  args: Record<string, unknown>,
+  ctx: CodegenContext,
+  handled: Set<string>,
+  supportsForce: boolean,
+): OptionEntry[] | undefined {
+  const opts: OptionEntry[] = []
+  if (args['force'] === false || (supportsForce && args['force'] === true)) {
+    handled.add('force')
+    if (args['force'] === true) opts.push(['force', 'true'])
+  }
+  if (args['timeoutMs'] !== undefined) {
+    const timeout = intExprOf(args['timeoutMs'], ctx)
+    if (timeout === undefined) return undefined
+    handled.add('timeoutMs')
+    opts.push(['timeout', timeout])
+  }
+  return opts
+}
+
+interface LocatorAction {
+  readonly method: string
+  readonly callArgs?: readonly string[]
+  readonly opts?: readonly OptionEntry[]
+  /** Tool-specific arguments already rendered into `callArgs` or `opts`. */
+  readonly handled?: readonly string[]
+  readonly supportsForce?: boolean
+}
+
+/** Translate a tool that maps to one `locator.<method>(...callArgs, options)` call. */
+function translateLocatorAction(
+  tool: string,
+  args: Record<string, unknown>,
+  ctx: CodegenContext,
+  action: LocatorAction,
+): TranslateStepResult {
+  const session = resolveLaunchedSession(args, ctx)
+  if (session === undefined) return skipped('has no active launched session')
+  const loc = resolveLocator(session.page, args, ctx)
+  if (loc === undefined) return skipped('has an invalid target locator')
+  const handled = new Set<string>(['sessionId', 'selector', 'ref', ...(action.handled ?? [])])
+  const shared = takeActionOptions(args, ctx, handled, action.supportsForce ?? true)
+  if (shared === undefined) return skipped('has an invalid timeoutMs')
+  session.pageUsed = true
+  const options = buildOptionsLiteral([...(action.opts ?? []), ...shared])
+  const callArgs = [...(action.callArgs ?? []), ...(options.length > 0 ? [options] : [])]
+  return finalizeTranslatedStep(tool, args, handled, [
+    ...loc.todos,
+    `await ${loc.expr}.${action.method}(${callArgs.join(', ')})`,
+  ])
+}
+
+/** Render `waitForUrl`/`waitForSelector`, claiming `readyTimeoutMs` only when a wait can use it. */
+function renderReadyWaits(
+  session: SessionVars,
+  args: Record<string, unknown>,
+  ctx: CodegenContext,
+  handled: Set<string>,
+): { readonly kind: 'waits'; readonly lines: readonly string[] } | SkippedStep {
+  const hasWait = args['waitForUrl'] !== undefined || args['waitForSelector'] !== undefined
+  // Playwright reads `timeout: 0` as "wait forever", so a recorded 0 stays a TODO.
+  const readyTimeoutMs = hasWait ? intExprOf(args['readyTimeoutMs'], ctx, 1) : undefined
+  const timeout: OptionEntry[] = readyTimeoutMs !== undefined ? [['timeout', readyTimeoutMs]] : []
+  const lines: string[] = []
+  if (args['waitForUrl'] !== undefined) {
+    const expr = nonEmptyStringExprOf(args['waitForUrl'], ctx)
+    if (expr === undefined) return skipped('has an invalid waitForUrl argument')
+    handled.add('waitForUrl')
+    ctx.usesExpect = true
+    const options = timeout.length > 0 ? `, ${buildOptionsLiteral(timeout)}` : ''
+    lines.push(
+      `await expect(${session.page}).toHaveURL(${renderContainsRegExpExpr(args['waitForUrl'], expr)}${options})`,
+    )
+  }
+  if (args['waitForSelector'] !== undefined) {
+    const expr = nonEmptyStringExprOf(args['waitForSelector'], ctx)
+    if (expr === undefined) return skipped('has an invalid waitForSelector argument')
+    handled.add('waitForSelector')
+    const options = buildOptionsLiteral([['state', '"visible"'], ...timeout])
+    // Core waits for the first match; a bare locator would reject several.
+    lines.push(`await ${session.page}.locator(${expr}).first().waitFor(${options})`)
+  }
+  if (lines.length > 0) {
+    session.pageUsed = true
+    if (timeout.length > 0) handled.add('readyTimeoutMs')
+  }
+  return { kind: 'waits', lines }
+}
+
+/** Look up a window by exact title or index, waiting for it as the recorded flow implicitly did. */
+function renderWindowLookup(
+  session: SessionVars,
+  titleValue: unknown,
+  indexValue: unknown,
+  prefix: string,
+  ctx: CodegenContext,
+):
+  | { readonly kind: 'window'; readonly page: string; readonly lines: readonly string[] }
+  | SkippedStep {
+  let search: string
+  let missing: string
+  if (titleValue !== undefined) {
+    const titleExpr = stringExprOf(titleValue, ctx)
+    if (titleExpr === undefined) return skipped('has an invalid windowTitle argument')
+    search = `for (const win of ${session.app}?.windows() ?? []) if ((await win.title().catch(() => '')) === ${titleExpr}) return win`
+    missing = `"Expected Electron window with title: " + ${titleExpr}`
+  } else {
+    const index = intExprOf(indexValue, ctx)
+    if (index === undefined) return skipped('has an invalid windowIndex argument')
+    search = `const win = ${session.app}?.windows()[${index}]; if (win !== undefined) return win`
+    missing = `"Expected Electron window at index " + ${index}`
+  }
+  ctx.nextTempVar += 1
+  const page = `${prefix}${ctx.nextTempVar}`
+  return {
+    kind: 'window',
+    page,
+    lines: [
+      `const ${page} = await (async () => {`,
+      `  for (const deadline = Date.now() + ${WINDOW_LOOKUP_TIMEOUT_MS}; Date.now() < deadline; await new Promise((resolve) => setTimeout(resolve, 100))) {`,
+      `    ${search}`,
+      `  }`,
+      `  throw new Error(${missing})`,
+      `})()`,
+    ],
+  }
+}
+
+/** Transport window ids do not exist in Playwright, so the step runs on the current page. */
+function windowIdTodos(
+  tool: string,
+  args: Record<string, unknown>,
+  session: SessionVars,
+  handled: Set<string>,
+): string[] {
+  if (args['windowId'] === undefined) return []
+  handled.add('windowId')
+  return [
+    todo(
+      `${tool} targeted windowId ${JSON.stringify(args['windowId'])}; select the target window from ${session.app}.windows() first`,
+    ),
+  ]
+}
+
+function closeAppLine(session: SessionVars, prefix: string, ctx: CodegenContext): string {
+  ctx.nextTempVar += 1
+  const prevVar = `${prefix}${ctx.nextTempVar}`
+  return `if (${session.app} !== undefined) { const ${prevVar} = ${session.app}; ${session.app} = undefined; await ${prevVar}.close() }`
+}
+
+/** Undeclared-sensitive parameters that any launch puts in a secret; read before translating a step. */
+function collectSensitiveEnvParams(
+  spec: ReplaySpec,
+  declaredParams: Readonly<Record<string, ReplayParameter>>,
+): ReadonlySet<string> {
+  const names = new Set<string>()
+  for (const step of spec.steps) {
+    const env = isPlainRecord(step.args) ? step.args['env'] : undefined
+    if (step.tool !== 'electron_launch' || !isPlainRecord(env)) continue
+    for (const [key, value] of Object.entries(env)) {
+      const name = paramNameOf(value)
+      if (name === undefined) continue
+      const def = declaredParams[name]
+      const secretDefault =
+        def !== undefined && 'default' in def && isSensitiveEnvValue(def.default)
+      if (def?.sensitive !== true && (isSensitiveEnvKey(key) || secretDefault)) names.add(name)
+    }
+  }
+  return names
+}
+
+/** Render launch `env` over the inherited environment, reading sensitive values at runtime. */
+function renderLaunchEnv(
+  env: unknown,
+  ctx: CodegenContext,
+): { readonly literal: string | undefined; readonly todos: readonly string[] } {
+  if (!isPlainRecord(env)) {
+    return {
+      literal: undefined,
+      todos: [todo('electron_launch env was not recorded as a string map; provide it at runtime')],
+    }
+  }
+  const entries: string[] = []
+  const todos: string[] = []
+  for (const [key, value] of Object.entries(env)) {
+    const property = `${formatEnvPropertyKey(key)}: `
+    const sensitiveKey = isSensitiveEnvKey(key)
+    const paramName = paramNameOf(value)
+    if (paramName !== undefined) {
+      ctx.usedParams.add(paramName)
+      if (ctx.forcedSensitiveParams.has(paramName)) {
+        todos.push(
+          todo(
+            `electron_launch env key ${jsString(key)} needs parameter ${jsString(paramName)} at runtime; its default was omitted as sensitive`,
+          ),
+        )
+      }
+      entries.push(`${property}String(${resolveParamIdentifier(paramName, ctx)})`)
+    } else if (typeof value !== 'string') {
+      todos.push(
+        todo(`electron_launch env key ${jsString(key)} had a non-string value and was omitted`),
+      )
+    } else if (value !== '' && (sensitiveKey || isSensitiveEnvValue(value))) {
+      const { id, envVar } = resolveSensitiveEnvBinding(key, value, ctx)
+      todos.push(
+        todo(
+          `provide environment variable ${jsString(envVar)} at runtime for sensitive env key ${jsString(key)}`,
+        ),
+      )
+      entries.push(`${property}${id}`)
+    } else {
+      entries.push(`${property}${jsString(value)}`)
+    }
+  }
+  return {
+    literal:
+      entries.length > 0
+        ? `{ ...(process.env as Record<string, string>), ${entries.join(', ')} }`
+        : undefined,
+    todos,
   }
 }
 
@@ -568,250 +831,129 @@ function translateLaunchStep(
   args: Record<string, unknown>,
   ctx: CodegenContext,
 ): TranslateStepResult {
-  // Validate skip-eligible fields before mutating env helper or sensitive binding state.
+  const handled = new Set<string>(['main', 'args', 'executablePath', 'cwd', 'timeoutMs', 'env'])
+  // These values already match what a plain Playwright launch does.
+  if (typeof args['allowMultiple'] === 'boolean') handled.add('allowMultiple')
+  if (args['instrumentNative'] === false) handled.add('instrumentNative')
+
   const launchArgs: string[] = []
-  let hasExplicitMain = false
+  const todos: string[] = []
   if (args['main'] !== undefined) {
     const mainExpr = stringExprOf(args['main'], ctx)
     if (mainExpr === undefined) return skipped('has an invalid main argument')
     launchArgs.push(mainExpr)
-    hasExplicitMain = true
+  } else if (args['executablePath'] === undefined) {
+    const detectedMain = sanitizeProjectRelativePath(ctx.spec.app?.main)
+    if (detectedMain === undefined) {
+      todos.push(
+        todo(
+          'electron_launch had no recorded main or executablePath; pass the app entry (e.g. args: ["./dist/main.js"]) or executablePath',
+        ),
+      )
+    } else {
+      launchArgs.push(jsString(detectedMain))
+      todos.push(
+        args['cwd'] === undefined
+          ? '// Run from the project root so the relative entry path resolves.'
+          : todo(
+              'electron_launch uses a project-root-relative entry path with an explicit cwd; verify the entry path resolves from cwd',
+            ),
+      )
+    }
   }
-  const extraLaunchArgs: string[] = []
+  // Core defaults to the testing store, and Chromium lets a later caller switch win.
+  const store = args['credentialStore'] ?? 'testing'
+  if (store === 'testing' || store === 'system') handled.add('credentialStore')
+  if (store !== 'system') {
+    ctx.usesTestingCredentialStore = true
+    launchArgs.push('...testingStore')
+  }
   if (args['args'] !== undefined) {
     if (!Array.isArray(args['args'])) return skipped('has an invalid args array')
     for (const item of args['args']) {
       const expr = stringExprOf(item, ctx)
       if (expr === undefined) return skipped('has an invalid args element')
-      extraLaunchArgs.push(expr)
+      launchArgs.push(expr)
     }
   }
-  let exeExpr: string | undefined
-  if (args['executablePath'] !== undefined) {
-    exeExpr = stringExprOf(args['executablePath'], ctx)
-    if (exeExpr === undefined) return skipped('has an invalid executablePath argument')
+  const fields: OptionEntry[] = []
+  if (launchArgs.length > 0) fields.push(['args', `[${launchArgs.join(', ')}]`])
+  for (const key of ['executablePath', 'cwd'] as const) {
+    if (args[key] === undefined) continue
+    const expr = stringExprOf(args[key], ctx)
+    if (expr === undefined) return skipped(`has an invalid ${key} argument`)
+    fields.push([key, expr])
   }
-  let cwdExpr: string | undefined
-  if (args['cwd'] !== undefined) {
-    cwdExpr = stringExprOf(args['cwd'], ctx)
-    if (cwdExpr === undefined) return skipped('has an invalid cwd argument')
-  }
-  let timeoutMs: number | undefined
-  if (args['timeoutMs'] !== undefined) {
-    timeoutMs = positiveIntOf(args['timeoutMs'])
-    if (timeoutMs === undefined) return skipped('has an invalid timeoutMs value')
-  }
-  let readyTimeoutMs: number | undefined
-  if (args['readyTimeoutMs'] !== undefined) {
-    readyTimeoutMs = nonNegativeIntOf(args['readyTimeoutMs'])
-    if (readyTimeoutMs === undefined) return skipped('has an invalid readyTimeoutMs value')
-  }
-  let waitForUrlExpr: string | undefined
-  if (args['waitForUrl'] !== undefined) {
-    waitForUrlExpr = nonEmptyStringExprOf(args['waitForUrl'], ctx)
-    if (waitForUrlExpr === undefined) return skipped('has an invalid waitForUrl argument')
-  }
-  let waitForSelectorExpr: string | undefined
-  if (args['waitForSelector'] !== undefined) {
-    waitForSelectorExpr = nonEmptyStringExprOf(args['waitForSelector'], ctx)
-    if (waitForSelectorExpr === undefined) return skipped('has an invalid waitForSelector argument')
-  }
-
-  const handled = new Set<string>([
-    'main',
-    'args',
-    'executablePath',
-    'cwd',
-    'timeoutMs',
-    'readyTimeoutMs',
-    'waitForUrl',
-    'waitForSelector',
-    'env',
-  ])
-  const todos: string[] = []
-  let partial = false
-
-  if (!hasExplicitMain && exeExpr === undefined) {
-    const detectedMain = sanitizeProjectRelativePath(ctx.spec.app?.main)
-    if (detectedMain !== undefined) {
-      launchArgs.push(jsString(detectedMain))
-      if (cwdExpr !== undefined) {
-        todos.push(
-          '// TODO: electron_launch uses a project-root-relative entry path with an explicit cwd; verify the entry path resolves from cwd',
-        )
-        partial = true
-      } else {
-        todos.push('// Run from the project root so the relative entry path resolves.')
-      }
-    } else {
-      todos.push(
-        '// TODO: electron_launch had no recorded main or executablePath; pass the app entry (e.g. args: ["./dist/main.js"]) or executablePath',
-      )
-      partial = true
-    }
-  }
-  launchArgs.push(...extraLaunchArgs)
-
-  if (typeof args['allowMultiple'] === 'boolean') {
-    handled.add('allowMultiple')
-  }
-  if (args['credentialStore'] === 'system') {
-    handled.add('credentialStore')
-  } else if (args['credentialStore'] === 'testing') {
-    handled.add('credentialStore')
-    todos.push(
-      '// TODO: electron_launch credentialStore "testing" (mock keychain flags) was not translated; pass OS-specific Chromium flags if needed',
-    )
-    partial = true
-  }
-  if (args['instrumentNative'] === false) {
-    handled.add('instrumentNative')
-  } else if (args['instrumentNative'] === true) {
-    handled.add('instrumentNative')
-    todos.push(
-      '// TODO: electron_launch option "instrumentNative" has no Playwright equivalent; review manually',
-    )
-    partial = true
-  }
-
-  const fields: Array<readonly [string, string]> = []
-  if (launchArgs.length > 0) {
-    fields.push(['args', `[${launchArgs.join(', ')}]`])
-  }
-  if (exeExpr !== undefined) {
-    fields.push(['executablePath', exeExpr])
-  }
-  if (cwdExpr !== undefined) {
-    fields.push(['cwd', cwdExpr])
-  }
-
   if (args['env'] !== undefined) {
-    if (!isPlainRecord(args['env'])) {
-      todos.push(
-        `// TODO: electron_launch env was ${args['env'] === REDACTED ? 'redacted' : 'not a string map'}; provide required environment variables at runtime`,
-      )
-      partial = true
-    } else {
-      const envEntries: string[] = []
-      for (const [key, rawValue] of Object.entries(args['env'])) {
-        const sensitiveKey = isSensitiveEnvKey(key)
-        const paramName = paramNameOf(rawValue)
-        if (paramName !== undefined) {
-          ctx.usedParams.add(paramName)
-          const paramExpr = `String(${resolveParamIdentifier(paramName, ctx)})`
-          const def = ctx.declaredParams[paramName]
-          if (sensitiveKey) {
-            if (def?.sensitive !== true) {
-              ctx.forcedSensitiveParams.add(paramName)
-              todos.push(
-                `// TODO: electron_launch env key ${sanitizeComment(jsString(key))} uses non-sensitive parameter ${sanitizeComment(jsString(paramName))}; default omitted — supply via process.env at runtime`,
-              )
-              partial = true
-            }
-          } else if (def !== undefined && 'default' in def && isSensitiveEnvValue(def.default)) {
-            ctx.forcedSensitiveParams.add(paramName)
-            todos.push(
-              `// TODO: electron_launch env key ${sanitizeComment(jsString(key))} parameter ${sanitizeComment(jsString(paramName))} has a credentialed or redacted default; default omitted — supply via process.env at runtime`,
-            )
-            partial = true
-          }
-          envEntries.push(`${formatEnvPropertyKey(key)}: ${paramExpr}`)
-        } else if (typeof rawValue === 'string') {
-          if (sensitiveKey || isSensitiveEnvValue(rawValue)) {
-            const envId = resolveSensitiveEnvIdentifier(key, ctx)
-            todos.push(
-              `// TODO: provide sensitive environment variable ${sanitizeComment(jsString(key))} at runtime (not written to spec)`,
-            )
-            partial = true
-            envEntries.push(`${formatEnvPropertyKey(key)}: ${envId}`)
-          } else {
-            envEntries.push(`${formatEnvPropertyKey(key)}: ${jsString(rawValue)}`)
-          }
-        } else {
-          todos.push(
-            `// TODO: electron_launch env key ${sanitizeComment(jsString(key))} had a non-string value and was omitted; review manually`,
-          )
-          partial = true
-        }
-      }
-      if (envEntries.length > 0) {
-        ctx.usesEnvHelper = true
-        fields.push(['env', `{ ...baseEnv, ${envEntries.join(', ')} }`])
-      }
-    }
+    const env = renderLaunchEnv(args['env'], ctx)
+    todos.push(...env.todos)
+    if (env.literal !== undefined) fields.push(['env', env.literal])
   }
-
-  if (timeoutMs !== undefined) {
-    fields.push(['timeout', String(timeoutMs)])
+  const timeoutMs = intExprOf(args['timeoutMs'], ctx, 1)
+  if (args['timeoutMs'] !== undefined) {
+    if (timeoutMs === undefined) return skipped('has an invalid timeoutMs value')
+    fields.push(['timeout', timeoutMs])
   }
 
   ctx.usesElectron = true
   const session = allocateSession(step.captureSession, ctx)
-  const lines: string[] = [...todos]
-  if (session.launched) {
-    ctx.nextTempVar += 1
-    const prevVar = `prevApp${ctx.nextTempVar}`
-    lines.push(
-      `if (${session.app} !== undefined) { const ${prevVar} = ${session.app}; ${session.app} = undefined; await ${prevVar}.close() }`,
-    )
-  }
+  const waits = renderReadyWaits(session, args, ctx, handled)
+  if (waits.kind === 'skipped') return waits
+  const lines = [...todos]
+  if (session.launched) lines.push(closeAppLine(session, 'prevApp', ctx))
   session.launched = true
   ctx.lastLaunchedSession = session
-  const optsLiteral = buildOptionsLiteral(fields)
-  const launchCall =
-    optsLiteral.length > 0 ? `electron.launch(${optsLiteral})` : 'electron.launch({})'
-  lines.push(`${session.app} = await ${launchCall}`)
-
-  const hasReadyWait = waitForUrlExpr !== undefined || waitForSelectorExpr !== undefined
-  let positiveReadyTimeout: number | undefined
-  if (readyTimeoutMs !== undefined) {
-    if (readyTimeoutMs > 0 && hasReadyWait) {
-      positiveReadyTimeout = readyTimeoutMs
-    } else {
-      lines.splice(
-        todos.length,
-        0,
-        '// TODO: electron_launch readyTimeoutMs has no direct Playwright equivalent without waitForUrl/waitForSelector',
-      )
-      partial = true
-    }
-  }
-
-  const postLaunchLines: string[] = []
-  if (waitForUrlExpr !== undefined) {
-    session.pageUsed = true
-    ctx.usesExpect = true
-    const urlRe = renderContainsRegExpExpr(args['waitForUrl'], waitForUrlExpr)
-    const readyOptArg =
-      positiveReadyTimeout !== undefined ? `, { timeout: ${positiveReadyTimeout} }` : ''
-    postLaunchLines.push(`await expect(${session.page}).toHaveURL(${urlRe}${readyOptArg})`)
-  }
-  if (waitForSelectorExpr !== undefined) {
-    session.pageUsed = true
-    const waitOpts: Array<readonly [string, string]> = [['state', '"visible"']]
-    if (positiveReadyTimeout !== undefined) {
-      waitOpts.push(['timeout', String(positiveReadyTimeout)])
-    }
-    postLaunchLines.push(
-      `await ${session.page}.locator(${waitForSelectorExpr}).waitFor(${buildOptionsLiteral(waitOpts)})`,
-    )
-  }
-
+  lines.push(
+    `${session.app} = await electron.launch(${fields.length > 0 ? buildOptionsLiteral(fields) : '{}'})`,
+  )
   return finalizeTranslatedStep(step.tool, args, handled, lines, {
-    partial,
-    skipRedactedKeys: new Set(['env']),
-    launchSession: session,
-    ...(timeoutMs !== undefined ? { firstWindowTimeoutMs: timeoutMs } : {}),
-    postLaunchLines,
+    session,
+    firstWindowTimeoutMs: timeoutMs,
+    readyLines: waits.lines,
   })
 }
+
+const STRING_EXPECTATION_KEYS = [
+  'equals',
+  'contains',
+  'regex',
+  'not_equals',
+  'not_contains',
+  'timeoutMs',
+]
 
 function translateStep(step: ReplayStep, ctx: CodegenContext): TranslateStepResult {
   // Expected-failure checkpoints cannot be emitted as plain Playwright actions without inverting them.
   if (step.expect.ok === false) return skipped('expected failure checkpoint; assert manually')
 
-  const args = isPlainRecord(step.args) ? step.args : {}
+  const todos: string[] = []
+  const args = isPlainRecord(step.args) ? { ...step.args } : {}
+  if (step.args !== undefined && !isPlainRecord(step.args)) {
+    todos.push(todo(`${step.tool} arguments were redacted or not recorded; review manually`))
+  }
+  if (step.expect.result !== undefined && step.expect.result.mode !== 'ignore') {
+    todos.push(todo(`${step.tool} result expectation was not translated; assert manually`))
+  }
+  for (const key of TIMING_OPTIONS) {
+    const value = args[key]
+    const unresolved =
+      value === REDACTED ||
+      (paramNameOf(value) !== undefined && numberParamOf(value, ctx) === undefined)
+    // `waitFor` has no single-check mode: 0 means "no limit".
+    if (unresolved || (value === 0 && step.tool === 'electron_wait_for_selector')) {
+      delete args[key]
+      todos.push(todo(`${step.tool} option ${jsString(key)} was not translated; review manually`))
+    }
+  }
+  const result = translateTool(step, args, ctx)
+  return result.kind === 'skipped' ? result : { ...result, lines: [...todos, ...result.lines] }
+}
 
+function translateTool(
+  step: ReplayStep,
+  args: Record<string, unknown>,
+  ctx: CodegenContext,
+): TranslateStepResult {
   switch (step.tool) {
     case 'electron_launch':
       return translateLaunchStep(step, args, ctx)
@@ -824,31 +966,14 @@ function translateStep(step: ReplayStep, ctx: CodegenContext): TranslateStepResu
         ctx.lastLaunchedSession = undefined
       }
       const handled = new Set<string>(['sessionId'])
-      const lines: string[] = []
-      let partial = false
-      if (args['force'] === false) {
-        handled.add('force')
-      } else if (args['force'] === true) {
-        handled.add('force')
-        lines.push(
-          '// TODO: electron_stop option "force" (immediate SIGKILL) has no Playwright app.close() equivalent',
-        )
-        partial = true
-      }
-      ctx.nextTempVar += 1
-      const prevVar = `closingApp${ctx.nextTempVar}`
-      lines.push(
-        `if (${session.app} !== undefined) { const ${prevVar} = ${session.app}; ${session.app} = undefined; await ${prevVar}.close() }`,
-      )
-      return finalizeTranslatedStep(step.tool, args, handled, lines, { partial })
+      if (args['force'] === false) handled.add('force')
+      return finalizeTranslatedStep(step.tool, args, handled, [
+        closeAppLine(session, 'closingApp', ctx),
+      ])
     }
 
     case 'electron_click': {
-      const session = resolveLaunchedSession(args, ctx)
-      if (session === undefined) return skipped('has no active launched session')
-      const loc = resolveLocator(session.page, args, ctx)
-      if (loc === undefined) return skipped('has an invalid target locator')
-      const opts: Array<readonly [string, string]> = []
+      const opts: OptionEntry[] = []
       if (args['button'] !== undefined) {
         if (typeof args['button'] !== 'string' || !VALID_MOUSE_BUTTONS.has(args['button'])) {
           return skipped('has an invalid mouse button')
@@ -856,200 +981,90 @@ function translateStep(step: ReplayStep, ctx: CodegenContext): TranslateStepResu
         opts.push(['button', jsString(args['button'])])
       }
       if (args['clickCount'] !== undefined) {
-        const count = positiveIntOf(args['clickCount'])
+        const count = intExprOf(args['clickCount'], ctx, 1)
         if (count === undefined) return skipped('has an invalid clickCount')
-        opts.push(['clickCount', String(count)])
+        opts.push(['clickCount', count])
       }
-      const handled = new Set<string>([
-        'sessionId',
-        'selector',
-        'ref',
-        'button',
-        'clickCount',
-        'timeoutMs',
-      ])
-      if (typeof args['force'] === 'boolean') {
-        handled.add('force')
-        if (args['force']) opts.push(['force', 'true'])
-      }
-      if (args['timeoutMs'] !== undefined) {
-        const timeout = nonNegativeIntOf(args['timeoutMs'])
-        if (timeout === undefined) return skipped('has an invalid timeoutMs')
-        opts.push(['timeout', String(timeout)])
-      }
-      session.pageUsed = true
-      const lines: string[] = []
-      if (loc.comment !== undefined) lines.push(`// ${sanitizeComment(loc.comment)}`)
-      lines.push(`await ${loc.expr}.click(${buildOptionsLiteral(opts)})`)
-      return finalizeTranslatedStep(step.tool, args, handled, lines, {
-        partial: loc.isRef === true,
+      return translateLocatorAction(step.tool, args, ctx, {
+        method: 'click',
+        opts,
+        handled: ['button', 'clickCount'],
       })
     }
 
-    case 'electron_hover': {
-      const session = resolveLaunchedSession(args, ctx)
-      if (session === undefined) return skipped('has no active launched session')
-      const loc = resolveLocator(session.page, args, ctx)
-      if (loc === undefined) return skipped('has an invalid target locator')
-      const opts: Array<readonly [string, string]> = []
-      const handled = new Set<string>(['sessionId', 'selector', 'ref', 'timeoutMs'])
-      if (typeof args['force'] === 'boolean') {
-        handled.add('force')
-        if (args['force']) opts.push(['force', 'true'])
-      }
-      if (args['timeoutMs'] !== undefined) {
-        const timeout = nonNegativeIntOf(args['timeoutMs'])
-        if (timeout === undefined) return skipped('has an invalid timeoutMs')
-        opts.push(['timeout', String(timeout)])
-      }
-      session.pageUsed = true
-      const lines: string[] = []
-      if (loc.comment !== undefined) lines.push(`// ${sanitizeComment(loc.comment)}`)
-      lines.push(`await ${loc.expr}.hover(${buildOptionsLiteral(opts)})`)
-      return finalizeTranslatedStep(step.tool, args, handled, lines, {
-        partial: loc.isRef === true,
-      })
-    }
+    case 'electron_hover':
+      return translateLocatorAction(step.tool, args, ctx, { method: 'hover' })
 
     case 'electron_drag': {
       const session = resolveLaunchedSession(args, ctx)
       if (session === undefined) return skipped('has no active launched session')
       const src = resolveLocator(session.page, args, ctx, 'selector', 'ref')
       const dst = resolveLocator(session.page, args, ctx, 'targetSelector', 'targetRef')
-      if (src === undefined || dst === undefined)
+      if (src === undefined || dst === undefined) {
         return skipped('has an invalid drag source or target')
-      const opts: Array<readonly [string, string]> = []
+      }
       const handled = new Set<string>([
         'sessionId',
         'selector',
         'ref',
         'targetSelector',
         'targetRef',
-        'timeoutMs',
       ])
-      if (typeof args['force'] === 'boolean') {
-        handled.add('force')
-        if (args['force']) opts.push(['force', 'true'])
-      }
-      if (args['timeoutMs'] !== undefined) {
-        const timeout = nonNegativeIntOf(args['timeoutMs'])
-        if (timeout === undefined) return skipped('has an invalid timeoutMs')
-        opts.push(['timeout', String(timeout)])
-      }
+      const opts = takeActionOptions(args, ctx, handled, true)
+      if (opts === undefined) return skipped('has an invalid timeoutMs')
       session.pageUsed = true
-      const optsLiteral = buildOptionsLiteral(opts)
-      const lines: string[] = []
-      if (src.comment !== undefined) lines.push(`// ${sanitizeComment(src.comment)}`)
-      if (dst.comment !== undefined) lines.push(`// ${sanitizeComment(dst.comment)}`)
-      lines.push(
-        `await ${src.expr}.dragTo(${dst.expr}${optsLiteral.length > 0 ? `, ${optsLiteral}` : ''})`,
-      )
-      return finalizeTranslatedStep(step.tool, args, handled, lines, {
-        partial: src.isRef === true || dst.isRef === true,
-      })
+      const options = opts.length > 0 ? `, ${buildOptionsLiteral(opts)}` : ''
+      return finalizeTranslatedStep(step.tool, args, handled, [
+        ...src.todos,
+        ...dst.todos,
+        `await ${src.expr}.dragTo(${dst.expr}${options})`,
+      ])
     }
 
     case 'electron_type': {
-      const session = resolveLaunchedSession(args, ctx)
-      if (session === undefined) return skipped('has no active launched session')
-      const loc = resolveLocator(session.page, args, ctx)
       const textExpr = stringExprOf(args['text'], ctx)
-      if (loc === undefined || textExpr === undefined) {
-        return skipped('has an invalid target locator or text argument')
-      }
-      const opts: Array<readonly [string, string]> = []
-      const handled = new Set<string>(['sessionId', 'selector', 'ref', 'text', 'timeoutMs'])
-      if (typeof args['force'] === 'boolean') {
-        handled.add('force')
-        if (args['force']) opts.push(['force', 'true'])
-      }
-      if (args['timeoutMs'] !== undefined) {
-        const timeout = nonNegativeIntOf(args['timeoutMs'])
-        if (timeout === undefined) return skipped('has an invalid timeoutMs')
-        opts.push(['timeout', String(timeout)])
-      }
-      session.pageUsed = true
-      const optsLiteral = buildOptionsLiteral(opts)
-      const lines: string[] = []
-      if (loc.comment !== undefined) lines.push(`// ${sanitizeComment(loc.comment)}`)
-      lines.push(
-        `await ${loc.expr}.fill(${textExpr}${optsLiteral.length > 0 ? `, ${optsLiteral}` : ''})`,
-      )
-      return finalizeTranslatedStep(step.tool, args, handled, lines, {
-        partial: loc.isRef === true,
+      if (textExpr === undefined) return skipped('has an invalid text argument')
+      return translateLocatorAction(step.tool, args, ctx, {
+        method: 'fill',
+        callArgs: [textExpr],
+        handled: ['text'],
       })
     }
 
-    case 'electron_keyboard_type': {
+    case 'electron_keyboard_type':
+    case 'electron_type_into_editor': {
       const session = resolveLaunchedSession(args, ctx)
       if (session === undefined) return skipped('has no active launched session')
       const textExpr = stringExprOf(args['text'], ctx)
       if (textExpr === undefined) return skipped('has an invalid text argument')
+      const isEditor = step.tool === 'electron_type_into_editor'
       const hasTargetArg = args['selector'] !== undefined || args['ref'] !== undefined
       const loc = resolveLocator(session.page, args, ctx)
-      if (hasTargetArg && loc === undefined) return skipped('has an invalid target locator')
+      if (loc === undefined && (isEditor || hasTargetArg)) {
+        return skipped('has an invalid target locator')
+      }
       const handled = new Set<string>(['sessionId', 'selector', 'ref', 'text'])
-      const clickOpts: Array<readonly [string, string]> = []
+      const lines: string[] = []
       if (loc !== undefined) {
-        if (typeof args['force'] === 'boolean') {
-          handled.add('force')
-          if (args['force']) clickOpts.push(['force', 'true'])
-        }
-        if (args['timeoutMs'] !== undefined) {
-          const timeout = nonNegativeIntOf(args['timeoutMs'])
-          if (timeout === undefined) return skipped('has an invalid timeoutMs')
-          handled.add('timeoutMs')
-          clickOpts.push(['timeout', String(timeout)])
-        }
+        const opts = takeActionOptions(args, ctx, handled, !isEditor)
+        if (opts === undefined) return skipped('has an invalid timeoutMs')
+        lines.push(...loc.todos, `await ${loc.expr}.click(${buildOptionsLiteral(opts)})`)
       } else if (args['force'] === false) {
         handled.add('force')
       }
       session.pageUsed = true
-      const lines: string[] = []
-      if (loc !== undefined) {
-        if (loc.comment !== undefined) lines.push(`// ${sanitizeComment(loc.comment)}`)
-        lines.push(`await ${loc.expr}.click(${buildOptionsLiteral(clickOpts)})`)
-      }
-      lines.push(`await ${session.page}.keyboard.type(${textExpr})`)
-      return finalizeTranslatedStep(step.tool, args, handled, lines, {
-        partial: loc?.isRef === true,
-      })
-    }
-
-    case 'electron_type_into_editor': {
-      const session = resolveLaunchedSession(args, ctx)
-      if (session === undefined) return skipped('has no active launched session')
-      const loc = resolveLocator(session.page, args, ctx)
-      const textExpr = stringExprOf(args['text'], ctx)
-      if (loc === undefined || textExpr === undefined) {
-        return skipped('has an invalid target locator or text argument')
-      }
-      const clickOpts: Array<readonly [string, string]> = []
-      if (args['timeoutMs'] !== undefined) {
-        const timeout = nonNegativeIntOf(args['timeoutMs'])
-        if (timeout === undefined) return skipped('has an invalid timeoutMs')
-        clickOpts.push(['timeout', String(timeout)])
-      }
-      const handled = new Set<string>(['sessionId', 'selector', 'ref', 'text', 'timeoutMs'])
-      if (typeof args['replace'] === 'boolean') handled.add('replace')
-      session.pageUsed = true
-      const lines: string[] = []
-      if (loc.comment !== undefined) lines.push(`// ${sanitizeComment(loc.comment)}`)
-      lines.push(`await ${loc.expr}.click(${buildOptionsLiteral(clickOpts)})`)
-      if (args['replace'] === true) {
+      const replaces = isEditor && args['replace'] === true
+      if (isEditor && typeof args['replace'] === 'boolean') handled.add('replace')
+      if (replaces) {
         lines.push(
           `await ${session.page}.keyboard.press(process.platform === 'darwin' ? 'Meta+a' : 'Control+a')`,
+          `await ${session.page}.keyboard.press('Backspace')`,
         )
-        lines.push(`await ${session.page}.keyboard.press('Backspace')`)
-        if (args['text'] !== '') {
-          lines.push(`await ${session.page}.keyboard.type(${textExpr})`)
-        }
-      } else {
+      }
+      if (!replaces || args['text'] !== '') {
         lines.push(`await ${session.page}.keyboard.type(${textExpr})`)
       }
-      return finalizeTranslatedStep(step.tool, args, handled, lines, {
-        partial: loc.isRef === true,
-      })
+      return finalizeTranslatedStep(step.tool, args, handled, lines)
     }
 
     case 'electron_key': {
@@ -1059,130 +1074,61 @@ function translateStep(step: ReplayStep, ctx: CodegenContext): TranslateStepResu
       const loc = resolveLocator(session.page, args, ctx)
       if (hasTargetArg && loc === undefined) return skipped('has an invalid target locator')
       const handled = new Set<string>(['sessionId', 'selector', 'ref', 'key', 'keys'])
-      if (args['force'] === false) handled.add('force')
-      const focusOpts: Array<readonly [string, string]> = []
-      if (loc !== undefined && args['timeoutMs'] !== undefined) {
-        const timeout = nonNegativeIntOf(args['timeoutMs'])
-        if (timeout === undefined) return skipped('has an invalid timeoutMs')
-        handled.add('timeoutMs')
-        focusOpts.push(['timeout', String(timeout)])
-      }
       const lines: string[] = []
       if (loc !== undefined) {
-        if (loc.comment !== undefined) lines.push(`// ${sanitizeComment(loc.comment)}`)
-        lines.push(`await ${loc.expr}.focus(${buildOptionsLiteral(focusOpts)})`)
+        const opts = takeActionOptions(args, ctx, handled, false)
+        if (opts === undefined) return skipped('has an invalid timeoutMs')
+        lines.push(...loc.todos, `await ${loc.expr}.focus(${buildOptionsLiteral(opts)})`)
+      } else if (args['force'] === false) {
+        handled.add('force')
       }
       const single = stringExprOf(args['key'], ctx)
-      if (single !== undefined) {
-        session.pageUsed = true
-        lines.push(`await ${session.page}.keyboard.press(${single})`)
-        return finalizeTranslatedStep(step.tool, args, handled, lines, {
-          partial: loc?.isRef === true,
-        })
+      const keys = single !== undefined ? [args['key']] : args['keys']
+      if (!Array.isArray(keys) || keys.length === 0) {
+        return skipped('has no valid key or keys argument')
       }
-      if (Array.isArray(args['keys']) && args['keys'].length > 0) {
-        for (const item of args['keys']) {
-          const keyExpr = stringExprOf(item, ctx)
-          if (keyExpr === undefined) return skipped('has an invalid keys element')
-          lines.push(`await ${session.page}.keyboard.press(${keyExpr})`)
-        }
-        session.pageUsed = true
-        return finalizeTranslatedStep(step.tool, args, handled, lines, {
-          partial: loc?.isRef === true,
-        })
+      for (const item of keys) {
+        const keyExpr = stringExprOf(item, ctx)
+        if (keyExpr === undefined) return skipped('has an invalid keys element')
+        lines.push(`await ${session.page}.keyboard.press(${keyExpr})`)
       }
-      return skipped('has no valid key or keys argument')
+      session.pageUsed = true
+      return finalizeTranslatedStep(step.tool, args, handled, lines)
     }
 
     case 'electron_check': {
-      const session = resolveLaunchedSession(args, ctx)
-      if (session === undefined) return skipped('has no active launched session')
-      const loc = resolveLocator(session.page, args, ctx)
-      if (loc === undefined) return skipped('has an invalid target locator')
       if (args['checked'] !== undefined && typeof args['checked'] !== 'boolean') {
         return skipped('has an invalid checked argument')
       }
-      const checked = args['checked'] ?? true
-      const opts: Array<readonly [string, string]> = []
-      const handled = new Set<string>(['sessionId', 'selector', 'ref', 'checked', 'timeoutMs'])
-      if (typeof args['force'] === 'boolean') {
-        handled.add('force')
-        if (args['force']) opts.push(['force', 'true'])
-      }
-      if (args['timeoutMs'] !== undefined) {
-        const timeout = nonNegativeIntOf(args['timeoutMs'])
-        if (timeout === undefined) return skipped('has an invalid timeoutMs')
-        opts.push(['timeout', String(timeout)])
-      }
-      session.pageUsed = true
-      const optsLiteral = buildOptionsLiteral(opts)
-      const lines: string[] = []
-      if (loc.comment !== undefined) lines.push(`// ${sanitizeComment(loc.comment)}`)
-      lines.push(
-        `await ${loc.expr}.setChecked(${checked}${optsLiteral.length > 0 ? `, ${optsLiteral}` : ''})`,
-      )
-      return finalizeTranslatedStep(step.tool, args, handled, lines, {
-        partial: loc.isRef === true,
+      return translateLocatorAction(step.tool, args, ctx, {
+        method: 'setChecked',
+        callArgs: [String(args['checked'] ?? true)],
+        handled: ['checked'],
       })
     }
 
     case 'electron_select_option': {
-      const session = resolveLaunchedSession(args, ctx)
-      if (session === undefined) return skipped('has no active launched session')
-      const loc = resolveLocator(session.page, args, ctx)
-      if (loc === undefined || !Array.isArray(args['values'])) {
-        return skipped('has an invalid target locator or values array')
-      }
-      const valuesExpr = stringArrayExprOf(args['values'], ctx)
-      if (valuesExpr === undefined) return skipped('has an invalid values element')
-      const opts: Array<readonly [string, string]> = []
-      const handled = new Set<string>(['sessionId', 'selector', 'ref', 'values', 'timeoutMs'])
-      if (typeof args['force'] === 'boolean') {
-        handled.add('force')
-        if (args['force']) opts.push(['force', 'true'])
-      }
-      if (args['timeoutMs'] !== undefined) {
-        const timeout = nonNegativeIntOf(args['timeoutMs'])
-        if (timeout === undefined) return skipped('has an invalid timeoutMs')
-        opts.push(['timeout', String(timeout)])
-      }
-      session.pageUsed = true
-      const optsLiteral = buildOptionsLiteral(opts)
-      const lines: string[] = []
-      if (loc.comment !== undefined) lines.push(`// ${sanitizeComment(loc.comment)}`)
-      lines.push(
-        `await ${loc.expr}.selectOption(${valuesExpr}${optsLiteral.length > 0 ? `, ${optsLiteral}` : ''})`,
-      )
-      return finalizeTranslatedStep(step.tool, args, handled, lines, {
-        partial: loc.isRef === true,
+      const valuesExpr = Array.isArray(args['values'])
+        ? stringArrayExprOf(args['values'], ctx)
+        : undefined
+      if (valuesExpr === undefined) return skipped('has an invalid values array')
+      return translateLocatorAction(step.tool, args, ctx, {
+        method: 'selectOption',
+        callArgs: [valuesExpr],
+        handled: ['values'],
       })
     }
 
     case 'electron_set_files': {
-      const session = resolveLaunchedSession(args, ctx)
-      if (session === undefined) return skipped('has no active launched session')
-      const loc = resolveLocator(session.page, args, ctx)
-      if (loc === undefined || !Array.isArray(args['paths'])) {
-        return skipped('has an invalid target locator or paths array')
-      }
-      const pathsExpr = stringArrayExprOf(args['paths'], ctx)
-      if (pathsExpr === undefined) return skipped('has an invalid paths element')
-      const opts: Array<readonly [string, string]> = []
-      if (args['timeoutMs'] !== undefined) {
-        const timeout = nonNegativeIntOf(args['timeoutMs'])
-        if (timeout === undefined) return skipped('has an invalid timeoutMs')
-        opts.push(['timeout', String(timeout)])
-      }
-      const handled = new Set<string>(['sessionId', 'selector', 'ref', 'paths', 'timeoutMs'])
-      session.pageUsed = true
-      const optsLiteral = buildOptionsLiteral(opts)
-      const lines: string[] = []
-      if (loc.comment !== undefined) lines.push(`// ${sanitizeComment(loc.comment)}`)
-      lines.push(
-        `await ${loc.expr}.setInputFiles(${pathsExpr}${optsLiteral.length > 0 ? `, ${optsLiteral}` : ''})`,
-      )
-      return finalizeTranslatedStep(step.tool, args, handled, lines, {
-        partial: loc.isRef === true,
+      const pathsExpr = Array.isArray(args['paths'])
+        ? stringArrayExprOf(args['paths'], ctx)
+        : undefined
+      if (pathsExpr === undefined) return skipped('has an invalid paths array')
+      return translateLocatorAction(step.tool, args, ctx, {
+        method: 'setInputFiles',
+        callArgs: [pathsExpr],
+        handled: ['paths'],
+        supportsForce: false,
       })
     }
 
@@ -1190,20 +1136,19 @@ function translateStep(step: ReplayStep, ctx: CodegenContext): TranslateStepResu
       const session = resolveLaunchedSession(args, ctx)
       if (session === undefined) return skipped('has no active launched session')
       for (const deltaKey of ['dx', 'dy', 'deltaX', 'deltaY'] as const) {
-        if (args[deltaKey] !== undefined && numberLiteralOf(args[deltaKey]) === undefined) {
+        if (args[deltaKey] !== undefined && numberExprOf(args[deltaKey], ctx) === undefined) {
           return skipped(`has an invalid ${deltaKey} value`)
         }
       }
       const hasTargetArg = args['selector'] !== undefined || args['ref'] !== undefined
       const loc = resolveLocator(session.page, args, ctx)
       if (hasTargetArg && loc === undefined) return skipped('has an invalid target locator')
-      const rawDx = args['dx'] !== undefined ? args['dx'] : args['deltaX']
-      const rawDy = args['dy'] !== undefined ? args['dy'] : args['deltaY']
-      const hasDelta = rawDx !== undefined || rawDy !== undefined
-      const deltaX = numberLiteralOf(rawDx) ?? 0
-      const deltaY = numberLiteralOf(rawDy) ?? 0
-      if (loc === undefined && !hasDelta)
+      const deltaX = numberExprOf(args['dx'] ?? args['deltaX'], ctx)
+      const deltaY = numberExprOf(args['dy'] ?? args['deltaY'], ctx)
+      const hasDelta = deltaX !== undefined || deltaY !== undefined
+      if (loc === undefined && !hasDelta) {
         return skipped('has neither target locator nor wheel delta')
+      }
       const handled = new Set<string>([
         'sessionId',
         'selector',
@@ -1213,188 +1158,90 @@ function translateStep(step: ReplayStep, ctx: CodegenContext): TranslateStepResu
         'deltaX',
         'deltaY',
       ])
-      const scrollOpts: Array<readonly [string, string]> = []
-      if (loc !== undefined && args['timeoutMs'] !== undefined) {
-        const timeout = nonNegativeIntOf(args['timeoutMs'])
-        if (timeout === undefined) return skipped('has an invalid timeoutMs')
-        handled.add('timeoutMs')
-        scrollOpts.push(['timeout', String(timeout)])
-      }
-      session.pageUsed = true
       const lines: string[] = []
       if (loc !== undefined) {
-        if (loc.comment !== undefined) lines.push(`// ${sanitizeComment(loc.comment)}`)
-        lines.push(`await ${loc.expr}.scrollIntoViewIfNeeded(${buildOptionsLiteral(scrollOpts)})`)
+        const opts = takeActionOptions(args, ctx, handled, false)
+        if (opts === undefined) return skipped('has an invalid timeoutMs')
+        lines.push(
+          ...loc.todos,
+          `await ${loc.expr}.scrollIntoViewIfNeeded(${buildOptionsLiteral(opts)})`,
+        )
       }
-      if (deltaX !== 0 || deltaY !== 0 || (loc === undefined && hasDelta)) {
+      session.pageUsed = true
+      if (loc === undefined || (deltaX ?? '0') !== '0' || (deltaY ?? '0') !== '0') {
         if (loc !== undefined) lines.push(`await ${loc.expr}.hover()`)
-        lines.push(`await ${session.page}.mouse.wheel(${deltaX}, ${deltaY})`)
+        lines.push(`await ${session.page}.mouse.wheel(${deltaX ?? 0}, ${deltaY ?? 0})`)
       }
-      return finalizeTranslatedStep(step.tool, args, handled, lines, {
-        partial: loc?.isRef === true,
-      })
+      return finalizeTranslatedStep(step.tool, args, handled, lines)
     }
 
     case 'electron_reload': {
       const session = resolveLaunchedSession(args, ctx)
       if (session === undefined) return skipped('has no active launched session')
-      let waitSelExpr: string | undefined
-      if (args['waitForSelector'] !== undefined) {
-        waitSelExpr = nonEmptyStringExprOf(args['waitForSelector'], ctx)
-        if (waitSelExpr === undefined) return skipped('has an invalid waitForSelector argument')
-      }
-      let readyTimeoutMs: number | undefined
-      if (args['readyTimeoutMs'] !== undefined) {
-        readyTimeoutMs = nonNegativeIntOf(args['readyTimeoutMs'])
-        if (readyTimeoutMs === undefined) return skipped('has an invalid readyTimeoutMs value')
-      }
-      const handled = new Set<string>(['sessionId', 'waitForSelector', 'readyTimeoutMs'])
-      const lines: string[] = []
-      let partial = false
-      if (args['windowId'] !== undefined) {
-        handled.add('windowId')
-        lines.push(
-          `// TODO: electron_reload targeted windowId ${formatCommentValue(args['windowId'])}; select the target window from ${session.app}.windows() first`,
-        )
-        partial = true
-      }
-      if (args['ignoreCache'] === false) {
-        handled.add('ignoreCache')
-      } else if (args['ignoreCache'] === true) {
-        handled.add('ignoreCache')
-        lines.push(
-          '// TODO: electron_reload option "ignoreCache" has no direct Playwright page.reload() equivalent',
-        )
-        partial = true
-      }
-      let positiveReadyTimeout: number | undefined
-      if (readyTimeoutMs !== undefined) {
-        if (readyTimeoutMs > 0 && waitSelExpr !== undefined) {
-          positiveReadyTimeout = readyTimeoutMs
-        } else {
-          lines.push(
-            '// TODO: electron_reload readyTimeoutMs has no direct Playwright equivalent without waitForSelector',
-          )
-          partial = true
-        }
-      }
+      const handled = new Set<string>(['sessionId'])
+      if (args['ignoreCache'] === false) handled.add('ignoreCache')
+      const waits = renderReadyWaits(session, args, ctx, handled)
+      if (waits.kind === 'skipped') return waits
       session.pageUsed = true
-      lines.push(`await ${session.page}.reload()`)
-      if (waitSelExpr !== undefined) {
-        const waitOpts: Array<readonly [string, string]> = [['state', '"visible"']]
-        if (positiveReadyTimeout !== undefined) {
-          waitOpts.push(['timeout', String(positiveReadyTimeout)])
-        }
-        lines.push(
-          `await ${session.page}.locator(${waitSelExpr}).waitFor(${buildOptionsLiteral(waitOpts)})`,
-        )
-      }
-      return finalizeTranslatedStep(step.tool, args, handled, lines, { partial })
+      return finalizeTranslatedStep(step.tool, args, handled, [
+        ...windowIdTodos(step.tool, args, session, handled),
+        `await ${session.page}.reload()`,
+        ...waits.lines,
+      ])
     }
 
     case 'electron_set_window_size': {
       const session = resolveLaunchedSession(args, ctx)
       if (session === undefined) return skipped('has no active launched session')
-      const width = numberLiteralOf(args['width'])
-      const height = numberLiteralOf(args['height'])
-      if (width === undefined || height === undefined || width <= 0 || height <= 0) {
+      const width = intExprOf(args['width'], ctx, 1)
+      const height = intExprOf(args['height'], ctx, 1)
+      if (width === undefined || height === undefined) {
         return skipped('has invalid window dimensions')
       }
-      const handled = new Set<string>(['sessionId', 'width', 'height'])
-      const lines: string[] = []
-      let partial = false
-      if (args['windowId'] !== undefined) {
-        handled.add('windowId')
+      const handled = new Set<string>(['sessionId', 'width', 'height', 'area'])
+      const lines = windowIdTodos(step.tool, args, session, handled)
+      // An omitted `area` sizes the whole window, exactly like "window".
+      if (args['area'] !== 'content') {
         lines.push(
-          `// TODO: electron_set_window_size targeted windowId ${formatCommentValue(args['windowId'])}; select the target window from ${session.app}.windows() first`,
-        )
-        partial = true
-      }
-      if (args['area'] === 'content') {
-        handled.add('area')
-      } else if (args['area'] === 'window') {
-        handled.add('area')
-        lines.push(
-          '// TODO: electron_set_window_size area "window" resizes the native BrowserWindow frame; Playwright setViewportSize resizes only the renderer viewport',
-        )
-        partial = true
-      } else if (args['area'] === undefined) {
-        lines.push(
-          '// Note: setViewportSize resizes the renderer viewport rather than the native BrowserWindow frame.',
+          todo(
+            'setViewportSize resizes the renderer viewport rather than the native BrowserWindow frame',
+          ),
         )
       }
       session.pageUsed = true
       lines.push(`await ${session.page}.setViewportSize({ width: ${width}, height: ${height} })`)
-      return finalizeTranslatedStep(step.tool, args, handled, lines, { partial })
+      return finalizeTranslatedStep(step.tool, args, handled, lines)
     }
 
     case 'electron_switch_window': {
       const session = resolveLaunchedSession(args, ctx)
       if (session === undefined) return skipped('has no active launched session')
-      const handled = new Set<string>([
-        'sessionId',
-        'windowId',
-        'windowTitle',
-        'windowIndex',
-        'index',
-      ])
       // Core precedence: windowId > windowTitle > windowIndex (with legacy index alias) > default.
       if (args['windowId'] !== undefined) {
         return skipped(
           'targets windowId (runtime transport id); select by windowIndex or windowTitle instead — subsequent steps may target the wrong window',
         )
       }
-      if (args['windowTitle'] !== undefined) {
-        const titleExpr = stringExprOf(args['windowTitle'], ctx)
-        if (titleExpr === undefined) return skipped('has an invalid windowTitle argument')
-        session.pageUsed = true
-        ctx.nextTempVar += 1
-        const n = ctx.nextTempVar
-        const winVar = `targetWindow${n}`
-        const loopVar = `win${n}`
+      const handled = new Set<string>(['sessionId', 'windowTitle', 'windowIndex', 'index'])
+      const index = args['windowIndex'] ?? args['index']
+      if (args['windowTitle'] === undefined && index === undefined) {
         return finalizeTranslatedStep(step.tool, args, handled, [
-          `let ${winVar}: typeof ${session.page} | undefined`,
-          `for (const ${loopVar} of ${session.app}?.windows() ?? []) {`,
-          `  if ((await ${loopVar}.title()) === ${titleExpr}) { ${winVar} = ${loopVar}; break }`,
-          `}`,
-          `if (${winVar} === undefined) throw new Error(${jsString('Expected Electron window with title: ')} + ${titleExpr})`,
-          `${session.page} = ${winVar}`,
+          '// electron_switch_window({}) keeps the active window',
         ])
       }
-      const rawIndex = args['windowIndex'] !== undefined ? args['windowIndex'] : args['index']
-      if (rawIndex !== undefined) {
-        const index = nonNegativeIntOf(rawIndex)
-        if (index === undefined) return skipped('has an invalid windowIndex argument')
-        session.pageUsed = true
-        ctx.nextTempVar += 1
-        const winVar = `targetWindow${ctx.nextTempVar}`
-        return finalizeTranslatedStep(step.tool, args, handled, [
-          `const ${winVar} = ${session.app}?.windows()[${index}]`,
-          `if (${winVar} === undefined) throw new Error(${jsString(`Expected Electron window at index ${index}`)})`,
-          `${session.page} = ${winVar}`,
-        ])
-      }
+      const target = renderWindowLookup(session, args['windowTitle'], index, 'targetWindow', ctx)
+      if (target.kind === 'skipped') return target
       session.pageUsed = true
-      ctx.nextTempVar += 1
-      const winVar = `targetWindow${ctx.nextTempVar}`
-      return finalizeTranslatedStep(
-        step.tool,
-        args,
-        handled,
-        [
-          '// TODO: electron_switch_window({}) prefers the focused window in Stagewright; verify window index',
-          `const ${winVar} = ${session.app}?.windows()[0]`,
-          `if (${winVar} === undefined) throw new Error("Expected at least one Electron window")`,
-          `${session.page} = ${winVar}`,
-        ],
-        { partial: true },
-      )
+      return finalizeTranslatedStep(step.tool, args, handled, [
+        ...target.lines,
+        `${session.page} = ${target.page}`,
+      ])
     }
 
     case 'electron_wait': {
       const session = resolveLaunchedSession(args, ctx)
       if (session === undefined) return skipped('has no active launched session')
-      const ms = nonNegativeIntOf(args['ms']) ?? nonNegativeIntOf(args['durationMs'])
+      const ms = intExprOf(args['ms'], ctx) ?? intExprOf(args['durationMs'], ctx)
       if (ms === undefined) return skipped('has an invalid wait duration')
       const handled = new Set<string>(['sessionId', 'ms', 'durationMs'])
       session.pageUsed = true
@@ -1404,29 +1251,18 @@ function translateStep(step: ReplayStep, ctx: CodegenContext): TranslateStepResu
     }
 
     case 'electron_wait_for_selector': {
-      const session = resolveLaunchedSession(args, ctx)
-      if (session === undefined) return skipped('has no active launched session')
-      const loc = resolveLocator(session.page, args, ctx)
-      if (loc === undefined) return skipped('has an invalid target locator')
-      const opts: Array<readonly [string, string]> = []
+      const opts: OptionEntry[] = []
       if (args['state'] !== undefined) {
         if (typeof args['state'] !== 'string' || !VALID_WAIT_STATES.has(args['state'])) {
           return skipped('has an invalid wait state')
         }
         opts.push(['state', jsString(args['state'])])
       }
-      if (args['timeoutMs'] !== undefined) {
-        const timeout = nonNegativeIntOf(args['timeoutMs'])
-        if (timeout === undefined) return skipped('has an invalid timeoutMs')
-        opts.push(['timeout', String(timeout)])
-      }
-      const handled = new Set<string>(['sessionId', 'selector', 'ref', 'state', 'timeoutMs'])
-      session.pageUsed = true
-      const lines: string[] = []
-      if (loc.comment !== undefined) lines.push(`// ${sanitizeComment(loc.comment)}`)
-      lines.push(`await ${loc.expr}.waitFor(${buildOptionsLiteral(opts)})`)
-      return finalizeTranslatedStep(step.tool, args, handled, lines, {
-        partial: loc.isRef === true,
+      return translateLocatorAction(step.tool, args, ctx, {
+        method: 'waitFor',
+        opts,
+        handled: ['state'],
+        supportsForce: false,
       })
     }
 
@@ -1439,174 +1275,107 @@ function translateStep(step: ReplayStep, ctx: CodegenContext): TranslateStepResu
       if (loc === undefined || stateObj === undefined) {
         return skipped('has an invalid target locator or state object')
       }
-      if (args['timeoutMs'] !== undefined && nonNegativeIntOf(args['timeoutMs']) === undefined) {
+      const timeout = expectTimeoutOf(args['timeoutMs'], ctx)
+      if (args['timeoutMs'] !== undefined && timeout === undefined) {
         return skipped('has an invalid timeoutMs')
       }
-      const renderedState = renderStateExpectations(
-        loc.expr,
-        stateObj,
-        nonNegativeIntOf(args['timeoutMs']),
-      )
-      if (renderedState === undefined) return skipped('has invalid state flags')
-      if (renderedState.lines.length === 0) {
+      const rendered = renderStateExpectations(loc.expr, stateObj, timeout)
+      if (rendered === undefined) return skipped('has invalid state flags')
+      if (rendered.lines.length === 0) {
         return skipped(
-          renderedState.unsupportedFlags.length > 0
-            ? `checks unsupported state flags (${renderedState.unsupportedFlags.join(', ')}); assert attributes manually`
-            : 'has no state flags',
+          `checks unsupported state flags (${rendered.unsupportedFlags.join(', ')}); assert attributes manually`,
         )
       }
       const handled = new Set<string>(['sessionId', 'selector', 'ref', 'state', 'timeoutMs'])
       session.pageUsed = true
       ctx.usesExpect = true
-      const lines: string[] = []
-      let partial = loc.isRef === true
-      if (loc.comment !== undefined) lines.push(`// ${sanitizeComment(loc.comment)}`)
-      for (const flag of renderedState.unsupportedFlags) {
-        lines.push(
-          `// TODO: ${sanitizeComment(step.tool)} state flag ${sanitizeComment(jsString(flag))} was not translated; assert manually`,
-        )
-        partial = true
-      }
-      lines.push(...renderedState.lines)
-      return finalizeTranslatedStep(step.tool, args, handled, lines, { partial })
-    }
-
-    case 'electron_expect_text': {
-      const session = resolveLaunchedSession(args, ctx)
-      if (session === undefined) return skipped('has no active launched session')
-      const loc = resolveLocator(session.page, args, ctx)
-      if (loc === undefined) return skipped('has an invalid target locator')
-      const kind = args['attribute'] !== undefined ? 'attribute' : 'text'
-      const rendered = renderStringExpectation(loc.expr, kind, args, ctx)
-      if (rendered === undefined) return skipped('has an invalid text expectation')
-      const handled = new Set<string>([
-        'sessionId',
-        'selector',
-        'ref',
-        'attribute',
-        'equals',
-        'contains',
-        'regex',
-        'not_equals',
-        'not_contains',
-        'timeoutMs',
+      return finalizeTranslatedStep(step.tool, args, handled, [
+        ...loc.todos,
+        ...rendered.unsupportedFlags.map((flag) =>
+          todo(`${step.tool} state flag ${jsString(flag)} was not translated; assert manually`),
+        ),
+        ...rendered.lines,
       ])
-      if (args['regex'] !== undefined) handled.add('flags')
-      session.pageUsed = true
-      ctx.usesExpect = true
-      return finalizeTranslatedStep(
-        step.tool,
-        args,
-        handled,
-        [...(loc.comment !== undefined ? [`// ${sanitizeComment(loc.comment)}`] : []), ...rendered],
-        { partial: loc.isRef === true },
-      )
     }
 
-    case 'electron_expect_value': {
-      const session = resolveLaunchedSession(args, ctx)
-      if (session === undefined) return skipped('has no active launched session')
-      const loc = resolveLocator(session.page, args, ctx)
-      if (loc === undefined) return skipped('has an invalid target locator')
-      const rendered = renderStringExpectation(loc.expr, 'value', args, ctx)
-      if (rendered === undefined) return skipped('has an invalid value expectation')
-      const handled = new Set<string>([
-        'sessionId',
-        'selector',
-        'ref',
-        'equals',
-        'contains',
-        'regex',
-        'not_equals',
-        'not_contains',
-        'timeoutMs',
-      ])
-      if (args['regex'] !== undefined) handled.add('flags')
-      session.pageUsed = true
-      ctx.usesExpect = true
-      return finalizeTranslatedStep(
-        step.tool,
-        args,
-        handled,
-        [...(loc.comment !== undefined ? [`// ${sanitizeComment(loc.comment)}`] : []), ...rendered],
-        { partial: loc.isRef === true },
-      )
-    }
-
+    case 'electron_expect_text':
+    case 'electron_expect_value':
     case 'electron_expect_url': {
       const session = resolveLaunchedSession(args, ctx)
       if (session === undefined) return skipped('has no active launched session')
-      const rendered = renderStringExpectation(session.page, 'url', args, ctx)
-      if (rendered === undefined) return skipped('has an invalid URL expectation')
-      const handled = new Set<string>([
-        'sessionId',
-        'equals',
-        'contains',
-        'regex',
-        'not_equals',
-        'not_contains',
-        'timeoutMs',
-      ])
+      const handled = new Set<string>(['sessionId', ...STRING_EXPECTATION_KEYS])
       if (args['regex'] !== undefined) handled.add('flags')
+      let target = session.page
+      let todos: readonly string[] = []
+      let kind: 'text' | 'value' | 'attribute' | 'url' = 'url'
+      if (step.tool !== 'electron_expect_url') {
+        const loc = resolveLocator(session.page, args, ctx)
+        if (loc === undefined) return skipped('has an invalid target locator')
+        target = loc.expr
+        todos = loc.todos
+        handled.add('selector').add('ref')
+        kind = 'value'
+        if (step.tool === 'electron_expect_text') {
+          handled.add('attribute')
+          kind = args['attribute'] !== undefined ? 'attribute' : 'text'
+        }
+      }
+      const rendered = renderStringExpectation(target, kind, args, ctx)
+      if (rendered === undefined) return skipped(`has an invalid ${kind} expectation`)
       session.pageUsed = true
       ctx.usesExpect = true
-      return finalizeTranslatedStep(step.tool, args, handled, rendered)
+      return finalizeTranslatedStep(step.tool, args, handled, [...todos, ...rendered])
     }
 
     case 'electron_expect_count': {
       const session = resolveLaunchedSession(args, ctx)
       if (session === undefined) return skipped('has no active launched session')
-      const rawSelector = args['selector']
-      if (rawSelector === undefined) {
+      if (args['selector'] === undefined) {
         return skipped(
           'uses snapshot role/name matching (case-insensitive with accessibility-tree filters); translate to getByRole() manually',
         )
       }
-      const selectorExpr = nonEmptyStringExprOf(rawSelector, ctx)
+      const selectorExpr = nonEmptyStringExprOf(args['selector'], ctx)
       if (selectorExpr === undefined) return skipped('has an invalid selector')
       if (args['visible'] !== undefined && typeof args['visible'] !== 'boolean') {
         return skipped('has an invalid visible filter')
       }
-      if (args['timeoutMs'] !== undefined && nonNegativeIntOf(args['timeoutMs']) === undefined) {
-        return skipped('has an invalid timeoutMs')
+      for (const key of ['timeoutMs', 'equals', 'min', 'max'] as const) {
+        if (args[key] !== undefined && intExprOf(args[key], ctx) === undefined) {
+          return skipped(`has an invalid ${key} value`)
+        }
       }
-      if (args['equals'] !== undefined && nonNegativeIntOf(args['equals']) === undefined) {
-        return skipped('has an invalid equals count')
-      }
-      if (args['min'] !== undefined && nonNegativeIntOf(args['min']) === undefined) {
-        return skipped('has an invalid min count')
-      }
-      if (args['max'] !== undefined && nonNegativeIntOf(args['max']) === undefined) {
-        return skipped('has an invalid max count')
-      }
-      const equals = nonNegativeIntOf(args['equals'])
-      const min = nonNegativeIntOf(args['min'])
-      const max = nonNegativeIntOf(args['max'])
+      const equals = intExprOf(args['equals'], ctx)
+      const min = intExprOf(args['min'], ctx)
+      const max = intExprOf(args['max'], ctx)
       if (equals === undefined && min === undefined && max === undefined) {
         return skipped('has no count predicate')
       }
-      const timeout = nonNegativeIntOf(args['timeoutMs'])
+      const timeout = expectTimeoutOf(args['timeoutMs'], ctx)
       const optArg = timeout !== undefined ? `, { timeout: ${timeout} }` : ''
-      const baseLocExpr = `${session.page}.locator(${selectorExpr})`
-      const locExpr =
-        typeof args['visible'] === 'boolean'
-          ? `${baseLocExpr}.filter({ visible: ${args['visible']} })`
-          : baseLocExpr
+      const visibleFilter =
+        args['visible'] !== undefined ? `.filter({ visible: ${args['visible']} })` : ''
+      const locExpr = `${session.page}.locator(${selectorExpr})${visibleFilter}`
       const lines: string[] = []
       if (equals !== undefined) {
         lines.push(`await expect(${locExpr}).toHaveCount(${equals}${optArg})`)
       }
-      if (min !== undefined && max !== undefined) {
+      if (min !== undefined || max !== undefined) {
+        const count = `${locExpr}.count()`
+        const [probe, matcher] =
+          max === undefined
+            ? [`() => ${count}`, `toBeGreaterThanOrEqual(${min})`]
+            : min === undefined
+              ? [`() => ${count}`, `toBeLessThanOrEqual(${max})`]
+              : [
+                  `async () => { const c = await ${count}; return c >= ${min} && c <= ${max} }`,
+                  'toBe(true)',
+                ]
+        // `expect.poll` aborts the count itself on a tiny timeout, so a single check skips it.
         lines.push(
-          `await expect.poll(async () => { const c = await ${locExpr}.count(); return c >= ${min} && c <= ${max} }${optArg}).toBe(true)`,
-        )
-      } else if (min !== undefined) {
-        lines.push(
-          `await expect.poll(() => ${locExpr}.count()${optArg}).toBeGreaterThanOrEqual(${min})`,
-        )
-      } else if (max !== undefined) {
-        lines.push(
-          `await expect.poll(() => ${locExpr}.count()${optArg}).toBeLessThanOrEqual(${max})`,
+          args['timeoutMs'] === 0
+            ? `expect(await (${probe})()).${matcher}`
+            : `await expect.poll(${probe}${optArg}).${matcher}`,
         )
       }
       const handled = new Set<string>([
@@ -1626,124 +1395,84 @@ function translateStep(step: ReplayStep, ctx: CodegenContext): TranslateStepResu
     case 'electron_screenshot': {
       const session = resolveLaunchedSession(args, ctx)
       if (session === undefined) return skipped('has no active launched session')
-      const opts: Array<readonly [string, string]> = []
+      const handled = new Set<string>(['sessionId', 'path', 'format', 'settleMs'])
+      if (args['waitForFrame'] === true) handled.add('waitForFrame')
+      const opts: OptionEntry[] = []
       if (args['path'] !== undefined) {
         const pathExpr = stringExprOf(args['path'], ctx)
         if (pathExpr === undefined) return skipped('has an invalid path argument')
         opts.push(['path', pathExpr])
       }
-      let format: string | undefined
       if (args['format'] !== undefined) {
         if (typeof args['format'] !== 'string' || !VALID_SCREENSHOT_FORMATS.has(args['format'])) {
           return skipped('has an invalid screenshot format')
         }
-        format = args['format']
-        opts.push(['type', jsString(format)])
+        opts.push(['type', jsString(args['format'])])
       }
-      let settleMs: number | undefined
-      if (args['settleMs'] !== undefined) {
-        settleMs = nonNegativeIntOf(args['settleMs'])
-        if (settleMs === undefined) return skipped('has an invalid settleMs value')
+      const settleMs = intExprOf(args['settleMs'], ctx)
+      if (args['settleMs'] !== undefined && settleMs === undefined) {
+        return skipped('has an invalid settleMs value')
       }
-
-      const handled = new Set<string>(['sessionId', 'path', 'format', 'settleMs'])
-      if (args['waitForFrame'] === true) handled.add('waitForFrame')
-      if (args['quality'] !== undefined && format === 'jpeg') {
-        const quality = nonNegativeIntOf(args['quality'])
-        if (quality === undefined || quality > 100) return skipped('has an invalid quality value')
+      if (args['quality'] !== undefined && args['format'] === 'jpeg') {
+        const quality = intExprOf(args['quality'], ctx)
+        if (quality === undefined || Number(quality) > 100)
+          return skipped('has an invalid quality value')
         handled.add('quality')
-        opts.push(['quality', String(quality)])
-      }
-
-      const elementTargeted = args['selector'] !== undefined || args['ref'] !== undefined
-      if (elementTargeted) {
-        const loc = resolveLocator(session.page, args, ctx)
-        if (loc === undefined) return skipped('has an invalid target locator')
-        handled.add('selector')
-        handled.add('ref')
-        session.pageUsed = true
-        const lines: string[] = []
-        if (loc.comment !== undefined) lines.push(`// ${sanitizeComment(loc.comment)}`)
-        if (settleMs !== undefined && settleMs > 0) {
-          lines.push(`await ${session.page}.waitForTimeout(${settleMs})`)
-        }
-        lines.push(`await ${loc.expr}.screenshot(${buildOptionsLiteral(opts)})`)
-        return finalizeTranslatedStep(step.tool, args, handled, lines, {
-          partial: loc.isRef === true,
-        })
-      }
-
-      if (typeof args['fullPage'] === 'boolean') {
-        handled.add('fullPage')
-        if (args['fullPage']) opts.push(['fullPage', 'true'])
-      }
-      if (args['clip'] !== undefined) {
-        if (!isPlainRecord(args['clip'])) return skipped('has an invalid clip rectangle')
-        const x = numberLiteralOf(args['clip']['x'])
-        const y = numberLiteralOf(args['clip']['y'])
-        const width = numberLiteralOf(args['clip']['width'])
-        const height = numberLiteralOf(args['clip']['height'])
-        if (
-          x === undefined ||
-          y === undefined ||
-          width === undefined ||
-          height === undefined ||
-          width <= 0 ||
-          height <= 0
-        ) {
-          return skipped('has an invalid clip rectangle')
-        }
-        handled.add('clip')
-        opts.push(['clip', `{ x: ${x}, y: ${y}, width: ${width}, height: ${height} }`])
+        opts.push(['quality', quality])
       }
 
       const lines: string[] = []
-      let partial = false
-      let targetPage = session.page
-      if (args['windowId'] !== undefined) {
-        handled.add('windowId')
-        handled.add('windowTitle')
-        handled.add('windowIndex')
-        lines.push(
-          `// TODO: electron_screenshot targeted windowId ${formatCommentValue(args['windowId'])}; select the target window from ${session.app}.windows() first`,
-        )
-        partial = true
-      } else if (args['windowTitle'] !== undefined) {
-        const titleExpr = stringExprOf(args['windowTitle'], ctx)
-        if (titleExpr === undefined) return skipped('has an invalid windowTitle argument')
-        handled.add('windowTitle')
-        handled.add('windowIndex')
-        ctx.nextTempVar += 1
-        const n = ctx.nextTempVar
-        const shotVar = `shotPage${n}`
-        const loopVar = `win${n}`
-        lines.push(
-          `let ${shotVar}: typeof ${session.page} | undefined`,
-          `for (const ${loopVar} of ${session.app}?.windows() ?? []) {`,
-          `  if ((await ${loopVar}.title()) === ${titleExpr}) { ${shotVar} = ${loopVar}; break }`,
-          `}`,
-          `if (${shotVar} === undefined) throw new Error(${jsString('Expected Electron window with title: ')} + ${titleExpr})`,
-        )
-        targetPage = shotVar
-      } else if (args['windowIndex'] !== undefined) {
-        const index = nonNegativeIntOf(args['windowIndex'])
-        if (index === undefined) return skipped('has an invalid windowIndex argument')
-        handled.add('windowIndex')
-        ctx.nextTempVar += 1
-        const shotVar = `shotPage${ctx.nextTempVar}`
-        lines.push(
-          `const ${shotVar} = ${session.app}?.windows()[${index}]`,
-          `if (${shotVar} === undefined) throw new Error(${jsString(`Expected Electron window at index ${index}`)})`,
-        )
-        targetPage = shotVar
+      let settlePage = session.page
+      let target = session.page
+      if (args['selector'] !== undefined || args['ref'] !== undefined) {
+        const loc = resolveLocator(session.page, args, ctx)
+        if (loc === undefined) return skipped('has an invalid target locator')
+        handled.add('selector').add('ref')
+        lines.push(...loc.todos)
+        // Core captures the first match; a bare locator would reject several.
+        target = `${loc.expr}.first()`
+      } else {
+        if (typeof args['fullPage'] === 'boolean') {
+          handled.add('fullPage')
+          if (args['fullPage']) opts.push(['fullPage', 'true'])
+        }
+        if (args['clip'] !== undefined) {
+          const clip = isPlainRecord(args['clip']) ? args['clip'] : {}
+          const [x, y] = [clip['x'], clip['y']].map((value) => numberExprOf(value, ctx))
+          const [width, height] = [clip['width'], clip['height']].map((value) =>
+            numberExprOf(value, ctx, Number.MIN_VALUE),
+          )
+          if ([x, y, width, height].includes(undefined)) {
+            return skipped('has an invalid clip rectangle')
+          }
+          handled.add('clip')
+          opts.push(['clip', `{ x: ${x}, y: ${y}, width: ${width}, height: ${height} }`])
+        }
+        // Core precedence: windowId > windowTitle > windowIndex > active window.
+        handled.add('windowTitle').add('windowIndex')
+        if (args['windowId'] !== undefined) {
+          lines.push(...windowIdTodos(step.tool, args, session, handled))
+        } else if (args['windowTitle'] !== undefined || args['windowIndex'] !== undefined) {
+          const shot = renderWindowLookup(
+            session,
+            args['windowTitle'],
+            args['windowIndex'],
+            'shotPage',
+            ctx,
+          )
+          if (shot.kind === 'skipped') return shot
+          lines.push(...shot.lines)
+          target = shot.page
+          settlePage = shot.page
+        }
       }
 
       session.pageUsed = true
-      if (settleMs !== undefined && settleMs > 0) {
-        lines.push(`await ${targetPage}.waitForTimeout(${settleMs})`)
+      if (settleMs !== undefined && settleMs !== '0') {
+        lines.push(`await ${settlePage}.waitForTimeout(${settleMs})`)
       }
-      lines.push(`await ${targetPage}.screenshot(${buildOptionsLiteral(opts)})`)
-      return finalizeTranslatedStep(step.tool, args, handled, lines, { partial })
+      lines.push(`await ${target}.screenshot(${buildOptionsLiteral(opts)})`)
+      return finalizeTranslatedStep(step.tool, args, handled, lines)
     }
 
     default:
@@ -1811,12 +1540,24 @@ function renderParamBinding(
   ]
 }
 
+/** Copy the mutable bookkeeping so a skipped step leaves no parameter or import behind. */
+function forkContext(ctx: CodegenContext): CodegenContext {
+  return {
+    ...ctx,
+    explicitSessions: new Map(ctx.explicitSessions),
+    allSessions: [...ctx.allSessions],
+    usedParams: new Set(ctx.usedParams),
+    paramIds: new Map(ctx.paramIds),
+    usedIdentifiers: new Set(ctx.usedIdentifiers),
+    paramEnvs: new Map(ctx.paramEnvs),
+    usedEnvVars: new Set(ctx.usedEnvVars),
+    sensitiveEnvVars: new Map(ctx.sensitiveEnvVars),
+  }
+}
+
 interface PendingBodyEntry {
-  readonly status: 'translated' | 'partial' | 'commented'
   readonly lines: readonly string[]
-  readonly launchSession?: SessionVars
-  readonly firstWindowTimeoutMs?: number
-  readonly postLaunchLines?: readonly string[]
+  readonly launch?: LaunchTail
 }
 
 /** Render a promoted {@link ReplaySpec} into a runnable `@playwright/test` TypeScript file. */
@@ -1830,19 +1571,19 @@ export function renderPlaywrightSpec(
 
   const declaredParams: Readonly<Record<string, ReplayParameter>> =
     spec.version === 2 ? spec.parameters : {}
-  const ctx: CodegenContext = {
+  let ctx: CodegenContext = {
     spec,
     explicitSessions: new Map(),
     allSessions: [],
     declaredParams,
     usedParams: new Set(),
-    forcedSensitiveParams: new Set(),
+    forcedSensitiveParams: collectSensitiveEnvParams(spec, declaredParams),
     paramIds: new Map(),
-    usedIdentifiers: new Set(['baseEnv']),
+    usedIdentifiers: new Set(),
     paramEnvs: new Map(),
     usedEnvVars: new Set(),
     sensitiveEnvVars: new Map(),
-    usesEnvHelper: false,
+    usesTestingCredentialStore: false,
     lastLaunchedSession: undefined,
     usesExpect: false,
     usesElectron: false,
@@ -1857,90 +1598,43 @@ export function renderPlaywrightSpec(
 
   const entries: PendingBodyEntry[] = []
   const unsupportedSet = new Set<string>()
+  let translatedSteps = 0
+  let partialSteps = 0
+  let commentedSteps = 0
 
   for (const [index, step] of spec.steps.entries()) {
-    const usedParamsSnapshot = new Set(ctx.usedParams)
-    const forcedSensitiveSnapshot = new Set(ctx.forcedSensitiveParams)
-    const paramIdsSnapshot = new Map(ctx.paramIds)
-    const paramEnvsSnapshot = new Map(ctx.paramEnvs)
-    const usedIdentifiersSnapshot = new Set(ctx.usedIdentifiers)
-    const usedEnvVarsSnapshot = new Set(ctx.usedEnvVars)
-    const sensitiveEnvVarsSnapshot = new Map(ctx.sensitiveEnvVars)
-    const usesEnvHelperSnapshot = ctx.usesEnvHelper
-    const usesExpectSnapshot = ctx.usesExpect
-    const usesElectronSnapshot = ctx.usesElectron
-    const nextTempVarSnapshot = ctx.nextTempVar
-
-    const translated = translateStep(step, ctx)
-    if (translated.kind === 'translated') {
+    const draft = forkContext(ctx)
+    const result = translateStep(step, draft)
+    if (result.kind === 'translated') {
+      ctx = draft
+      entries.push(result)
+      if (result.lines.some((line) => line.startsWith(TODO_PREFIX))) partialSteps += 1
+      else translatedSteps += 1
+      continue
+    }
+    commentedSteps += 1
+    unsupportedSet.add(step.tool)
+    if (includeSkippedComments) {
       entries.push({
-        status: translated.partial === true ? 'partial' : 'translated',
-        lines: translated.lines,
-        ...(translated.launchSession !== undefined
-          ? { launchSession: translated.launchSession }
-          : {}),
-        ...(translated.firstWindowTimeoutMs !== undefined
-          ? { firstWindowTimeoutMs: translated.firstWindowTimeoutMs }
-          : {}),
-        ...(translated.postLaunchLines !== undefined
-          ? { postLaunchLines: translated.postLaunchLines }
-          : {}),
-      })
-    } else {
-      // Roll back every mutable context side effect from an ultimately skipped step.
-      ctx.usedParams.clear()
-      for (const name of usedParamsSnapshot) ctx.usedParams.add(name)
-      ctx.forcedSensitiveParams.clear()
-      for (const name of forcedSensitiveSnapshot) ctx.forcedSensitiveParams.add(name)
-      ctx.paramIds.clear()
-      for (const [k, v] of paramIdsSnapshot) ctx.paramIds.set(k, v)
-      ctx.paramEnvs.clear()
-      for (const [k, v] of paramEnvsSnapshot) ctx.paramEnvs.set(k, v)
-      ctx.usedIdentifiers.clear()
-      for (const name of usedIdentifiersSnapshot) ctx.usedIdentifiers.add(name)
-      ctx.usedEnvVars.clear()
-      for (const name of usedEnvVarsSnapshot) ctx.usedEnvVars.add(name)
-      ctx.sensitiveEnvVars.clear()
-      for (const [k, v] of sensitiveEnvVarsSnapshot) ctx.sensitiveEnvVars.set(k, v)
-      ctx.usesEnvHelper = usesEnvHelperSnapshot
-      ctx.usesExpect = usesExpectSnapshot
-      ctx.usesElectron = usesElectronSnapshot
-      ctx.nextTempVar = nextTempVarSnapshot
-
-      unsupportedSet.add(step.tool)
-      entries.push({
-        status: 'commented',
-        lines: includeSkippedComments
-          ? [
-              `// [stagewright] step ${index + 1} (${sanitizeComment(step.tool)}) ${sanitizeComment(translated.reason)}`,
-            ]
-          : [],
+        lines: [
+          `// [stagewright] step ${index + 1} (${sanitizeComment(step.tool)}) ${sanitizeComment(result.reason)}`,
+        ],
       })
     }
   }
 
-  // Finalize `firstWindow(...)`, post-launch readiness waits, and mutually exclusive counts once
-  // every step has settled `session.pageUsed`.
+  // `firstWindow()` depends on whether any later step used the page, so launches finish here.
   const bodyLines: string[] = []
-  let translatedSteps = 0
-  let partialSteps = 0
-  let commentedSteps = 0
-  for (const entry of entries) {
-    if (entry.status === 'translated') translatedSteps += 1
-    else if (entry.status === 'partial') partialSteps += 1
-    else commentedSteps += 1
-
-    bodyLines.push(...entry.lines)
-    if (entry.launchSession !== undefined && entry.launchSession.pageUsed) {
-      const firstWindowArg =
-        entry.firstWindowTimeoutMs !== undefined ? `{ timeout: ${entry.firstWindowTimeoutMs} }` : ''
-      bodyLines.push(
-        `${entry.launchSession.page} = await ${entry.launchSession.app}.firstWindow(${firstWindowArg})`,
-      )
+  for (const { lines, launch } of entries) {
+    bodyLines.push(...lines)
+    if (launch === undefined) continue
+    const { session, firstWindowTimeoutMs, readyLines } = launch
+    if (session.pageUsed) {
+      const options =
+        firstWindowTimeoutMs !== undefined ? `{ timeout: ${firstWindowTimeoutMs} }` : ''
+      bodyLines.push(`${session.page} = await ${session.app}.firstWindow(${options})`)
     }
-    if (entry.postLaunchLines !== undefined) {
-      bodyLines.push(...entry.postLaunchLines)
-    }
+    bodyLines.push(...readyLines)
   }
 
   const imports: string[] = []
@@ -1949,24 +1643,20 @@ export function renderPlaywrightSpec(
   imports.push('test')
 
   const preambleLines: string[] = []
-  if (ctx.usesEnvHelper) {
-    preambleLines.push(
-      'const baseEnv: Record<string, string> = Object.fromEntries(',
-      '  Object.entries(process.env).filter(',
-      '    (entry): entry is [string, string] => entry[1] !== undefined,',
-      '  ),',
-      ')',
-    )
-  }
   for (const name of [...ctx.usedParams].sort()) {
     preambleLines.push(...renderParamBinding(name, declaredParams[name], ctx))
   }
-  for (const [envKey, id] of [...ctx.sensitiveEnvVars.entries()].sort(([a], [b]) =>
-    a.localeCompare(b),
+  for (const { id, envVar } of [...ctx.sensitiveEnvVars.values()].sort((a, b) =>
+    a.envVar.localeCompare(b.envVar),
   )) {
-    preambleLines.push(`const ${id} = process.env[${jsString(envKey)}]`)
     preambleLines.push(
-      `if (${id} === undefined) throw new Error(${jsString(`Missing required sensitive environment variable: ${envKey}`)})`,
+      `const ${id} = process.env[${jsString(envVar)}]`,
+      `if (${id} === undefined) throw new Error(${jsString(`Missing required sensitive environment variable: ${envVar}`)})`,
+    )
+  }
+  if (ctx.usesTestingCredentialStore) {
+    preambleLines.push(
+      "const testingStore = process.platform === 'darwin' ? ['--use-mock-keychain'] : process.platform === 'linux' ? ['--password-store=basic'] : []",
     )
   }
 
