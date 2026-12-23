@@ -14,7 +14,7 @@
  */
 
 import { execFile } from 'node:child_process'
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
@@ -25,9 +25,10 @@ import { createServer } from '@electron-stagewright/core'
 import { afterEach, describe, expect, it } from 'vite-plus/test'
 
 import { REPLAY_EXIT_CODES, runReplayCli, type ReplayCliIo } from '../src/cli.js'
-import { emitPlaywrightSpec } from '../src/codegen.js'
+import { emitPlaywrightSpec, renderPlaywrightSpec } from '../src/codegen.js'
 import tracePlugin from '../src/index.js'
 import { readTrace } from '../src/recorder.js'
+import { promoteTrace } from '../src/spec.js'
 
 const execFileAsync = promisify(execFile)
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..')
@@ -278,6 +279,123 @@ describe('trace replay smoke (real Electron)', () => {
         },
       )
       expect(stdout).toContain('1 passed')
+    },
+    90_000,
+  )
+
+  it.skipIf(!RUN_E2E)(
+    'exports an appRoot electron_launch({}) session from raw trace and promoted spec to runnable Playwright specs',
+    async () => {
+      const dir = await mkdtemp(path.join(tmpdir(), 'sw-pw-detected-main-e2e-'))
+      created.push(dir)
+      const distDir = path.join(dir, 'dist')
+      await mkdir(distDir, { recursive: true })
+      const mainPath = path.join(distDir, 'main.js')
+      const tracePath = path.join(dir, 'trace.jsonl')
+      const traceSpecPath = path.join(dir, 'from-trace.spec.ts')
+      const promotedSpecPath = path.join(dir, 'from-promoted.spec.ts')
+      const configPath = path.join(dir, 'playwright.config.mjs')
+
+      await writeFile(
+        path.join(dir, 'package.json'),
+        JSON.stringify({
+          name: 'sw-pw-detected-main-fixture',
+          type: 'module',
+          main: 'dist/main.js',
+        }),
+        'utf8',
+      )
+      await writeFile(
+        mainPath,
+        [
+          "import { BrowserWindow, app } from 'electron'",
+          'void app.whenReady().then(() => {',
+          '  const win = new BrowserWindow({ width: 400, height: 240, show: true })',
+          '  const html = `<!doctype html><html><head><title>Detected Main</title></head><body><h1 id="status">auto-detected-ok</h1></body></html>`',
+          '  void win.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(html)}`)',
+          '})',
+          "app.on('window-all-closed', () => app.quit())",
+          '',
+        ].join('\n'),
+        'utf8',
+      )
+
+      const recordServer = await createServer({ appRoot: dir, plugins: [tracePlugin] })
+      try {
+        await recordServer.dispatcher.dispatch('trace_start', { path: tracePath })
+        const launched = await recordServer.dispatcher.dispatch('electron_launch', {})
+        expect(launched.ok).toBe(true)
+        const sessionId = sessionIdOf(launched)
+        expect(
+          (
+            await recordServer.dispatcher.dispatch('electron_expect_text', {
+              sessionId,
+              selector: '#status',
+              equals: 'auto-detected-ok',
+            })
+          ).ok,
+        ).toBe(true)
+        expect((await recordServer.dispatcher.dispatch('electron_stop', { sessionId })).ok).toBe(
+          true,
+        )
+        expect(await recordServer.dispatcher.dispatch('trace_stop', {})).toMatchObject({
+          ok: true,
+          records: 3,
+        })
+      } finally {
+        await recordServer.close().catch(() => undefined)
+      }
+
+      const { calls } = await readTrace(tracePath)
+      expect(calls[0]?.args).toEqual({})
+      expect(calls[0]?.detected_main).toBe('dist/main.js')
+
+      const importFrom = pathToFileURL(path.join(PLAYWRIGHT_DIR, 'test.mjs')).href
+      const fromTrace = emitPlaywrightSpec(calls, {
+        testName: 'auto-detected launch from trace',
+        importFrom,
+      })
+      expect(fromTrace.translatedSteps).toBe(3)
+      expect(fromTrace.partialSteps).toBe(0)
+      expect(fromTrace.commentedSteps).toBe(0)
+      expect(fromTrace.code).toContain('args: ["dist/main.js"]')
+      expect(fromTrace.code).not.toContain(dir)
+
+      const promoted = promoteTrace(calls)
+      expect(promoted.app).toEqual({ main: 'dist/main.js' })
+      expect(promoted.steps[0]?.args).toEqual({})
+      const fromPromoted = renderPlaywrightSpec(promoted, {
+        testName: 'auto-detected launch from promoted spec',
+        importFrom,
+      })
+      expect(fromPromoted.translatedSteps).toBe(3)
+      expect(fromPromoted.partialSteps).toBe(0)
+      expect(fromPromoted.commentedSteps).toBe(0)
+      expect(fromPromoted.code).toContain('args: ["dist/main.js"]')
+      expect(fromPromoted.code).not.toContain(dir)
+
+      await writeFile(traceSpecPath, fromTrace.code, 'utf8')
+      await writeFile(promotedSpecPath, fromPromoted.code, 'utf8')
+      await writeFile(
+        configPath,
+        `export default { testDir: ${JSON.stringify(dir)}, testMatch: ['from-trace.spec.ts', 'from-promoted.spec.ts'], workers: 1, reporter: 'line' }\n`,
+        'utf8',
+      )
+
+      const existingNodePath = process.env['NODE_PATH']
+      const nodePath = existingNodePath
+        ? `${CORE_NODE_MODULES}${path.delimiter}${existingNodePath}`
+        : CORE_NODE_MODULES
+      const { stdout } = await execFileAsync(
+        process.execPath,
+        [path.join(PLAYWRIGHT_DIR, 'cli.js'), 'test', '--config', configPath],
+        {
+          cwd: dir,
+          env: { ...process.env, NODE_PATH: nodePath },
+          timeout: 60_000,
+        },
+      )
+      expect(stdout).toContain('2 passed')
     },
     90_000,
   )

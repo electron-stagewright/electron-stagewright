@@ -137,7 +137,7 @@
   },
   {
     "path": "packages/plugin-trace/tests/replay-smoke.test.ts",
-    "tests": 3
+    "tests": 4
   },
   {
     "path": "packages/plugin-visual/tests/visual-smoke.test.ts",

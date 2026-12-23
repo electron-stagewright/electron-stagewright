@@ -11,6 +11,7 @@
 import type { ToolResult } from '@electron-stagewright/core'
 import { z } from 'zod'
 
+import { sanitizeProjectRelativePath } from './path-safety.js'
 import type { TraceCallRecord } from './recorder.js'
 
 export const REPLAY_SPEC_FORMAT = 'stagewright-replay' as const
@@ -342,7 +343,8 @@ export function promoteTraceWithParameters(
     }
   }
   const launch = steps.find((step) => step.tool === 'electron_launch')
-  const main = launch === undefined ? undefined : mainOf(launch.args)
+  const main =
+    (launch === undefined ? undefined : mainOf(launch.args)) ?? selectedDetectedMain(selectedCalls)
   const body = {
     format: REPLAY_SPEC_FORMAT,
     ...(main !== undefined ? { app: { main } } : {}),
@@ -970,6 +972,15 @@ function sessionIdOf(value: unknown): string | undefined {
 
 function mainOf(value: unknown): string | undefined {
   return isObject(value) && typeof value['main'] === 'string' ? value['main'] : undefined
+}
+
+function selectedDetectedMain(calls: readonly TraceCallRecord[]): string | undefined {
+  for (const call of calls) {
+    if (call.tool !== 'electron_launch' || !call.ok) continue
+    const safe = sanitizeProjectRelativePath(call.detected_main)
+    if (safe !== undefined) return safe
+  }
+  return undefined
 }
 
 function okOf(value: unknown): boolean {

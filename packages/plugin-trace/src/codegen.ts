@@ -10,6 +10,7 @@
  * @module
  */
 
+import { sanitizeProjectRelativePath } from './path-safety.js'
 import { SECURE_DEFAULT_REDACT, type TraceCallRecord } from './recorder.js'
 import {
   promoteTrace,
@@ -569,17 +570,20 @@ function translateLaunchStep(
 ): TranslateStepResult {
   // Validate skip-eligible fields before mutating env helper or sensitive binding state.
   const launchArgs: string[] = []
+  let hasExplicitMain = false
   if (args['main'] !== undefined) {
     const mainExpr = stringExprOf(args['main'], ctx)
     if (mainExpr === undefined) return skipped('has an invalid main argument')
     launchArgs.push(mainExpr)
+    hasExplicitMain = true
   }
+  const extraLaunchArgs: string[] = []
   if (args['args'] !== undefined) {
     if (!Array.isArray(args['args'])) return skipped('has an invalid args array')
     for (const item of args['args']) {
       const expr = stringExprOf(item, ctx)
       if (expr === undefined) return skipped('has an invalid args element')
-      launchArgs.push(expr)
+      extraLaunchArgs.push(expr)
     }
   }
   let exeExpr: string | undefined
@@ -626,6 +630,27 @@ function translateLaunchStep(
   ])
   const todos: string[] = []
   let partial = false
+
+  if (!hasExplicitMain && exeExpr === undefined) {
+    const detectedMain = sanitizeProjectRelativePath(ctx.spec.app?.main)
+    if (detectedMain !== undefined) {
+      launchArgs.push(jsString(detectedMain))
+      if (cwdExpr !== undefined) {
+        todos.push(
+          '// TODO: electron_launch uses a project-root-relative entry path with an explicit cwd; verify the entry path resolves from cwd',
+        )
+        partial = true
+      } else {
+        todos.push('// Run from the project root so the relative entry path resolves.')
+      }
+    } else {
+      todos.push(
+        '// TODO: electron_launch had no recorded main or executablePath; pass the app entry (e.g. args: ["./dist/main.js"]) or executablePath',
+      )
+      partial = true
+    }
+  }
+  launchArgs.push(...extraLaunchArgs)
 
   if (typeof args['allowMultiple'] === 'boolean') {
     handled.add('allowMultiple')

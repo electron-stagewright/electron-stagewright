@@ -1681,4 +1681,204 @@ describe('Playwright codegen argument accounting, env safety, and window/visibil
       }
     }
   })
+
+  it('exports relative detected_main from raw traces and promoted specs for empty electron_launch({})', async () => {
+    const rawCalls: TraceCallRecord[] = [
+      {
+        kind: 'call',
+        seq: 1,
+        started_at: 1000,
+        finished_at: 1050,
+        elapsed_ms: 50,
+        tool: 'electron_launch',
+        args: { args: ['--no-sandbox'] },
+        ok: true,
+        estimated_tokens: 20,
+        result: { ok: true, session_id: 's1' },
+        detected_main: 'dist/main.js',
+      } as TraceCallRecord,
+      {
+        kind: 'call',
+        seq: 2,
+        started_at: 1060,
+        finished_at: 1080,
+        elapsed_ms: 20,
+        tool: 'electron_click',
+        args: { sessionId: 's1', selector: '#go' },
+        ok: true,
+        estimated_tokens: 10,
+        result: { ok: true },
+      },
+    ]
+
+    const fromTrace = emitPlaywrightSpec(rawCalls, { testName: 'detected main from trace' })
+    expect(fromTrace.translatedSteps).toBe(2)
+    expect(fromTrace.partialSteps).toBe(0)
+    expect(fromTrace.commentedSteps).toBe(0)
+    expect(fromTrace.code).toContain(
+      '// Run from the project root so the relative entry path resolves.',
+    )
+    expect(fromTrace.code).toContain(
+      'app = await electron.launch({ args: ["dist/main.js", "--no-sandbox"] })',
+    )
+
+    const promotedSpec: ReplaySpec = {
+      ...makeSpec([
+        {
+          tool: 'electron_launch',
+          args: {},
+          captureSession: '$stagewright.session.1',
+          expect: { ok: true },
+        },
+        {
+          tool: 'electron_click',
+          args: { sessionId: '$stagewright.session.1', selector: '#go' },
+          expect: { ok: true },
+        },
+      ]),
+      app: { main: 'dist/main.js' },
+    }
+    const fromSpec = renderPlaywrightSpec(promotedSpec, {
+      testName: 'detected main from spec',
+      importFrom: PLAYWRIGHT_TEST_DTS,
+    })
+    expect(fromSpec.translatedSteps).toBe(2)
+    expect(fromSpec.partialSteps).toBe(0)
+    expect(fromSpec.commentedSteps).toBe(0)
+    expect(fromSpec.code).toContain('app = await electron.launch({ args: ["dist/main.js"] })')
+    expect(fromSpec.code).toContain(
+      '// Run from the project root so the relative entry path resolves.',
+    )
+
+    // Verify strict TypeScript compilation of the exported spec.
+    const dir = await makeTempDir()
+    const specFile = path.join(dir, 'detected-main.spec.ts')
+    const tsconfigFile = path.join(dir, 'tsconfig.json')
+    await writeFile(specFile, fromSpec.code, 'utf8')
+    await writeFile(
+      tsconfigFile,
+      JSON.stringify({
+        compilerOptions: {
+          strict: true,
+          noEmit: true,
+          target: 'ES2023',
+          module: 'NodeNext',
+          moduleResolution: 'NodeNext',
+          skipLibCheck: true,
+          typeRoots: [path.join(REPO_ROOT, 'node_modules', '@types')],
+          types: ['node'],
+        },
+        include: ['detected-main.spec.ts'],
+      }),
+      'utf8',
+    )
+    const { stderr } = await execFileAsync(process.execPath, [
+      TSC_BIN,
+      '-p',
+      tsconfigFile,
+      '--noEmit',
+    ])
+    expect(stderr).toBe('')
+  })
+
+  it('marks cwd-overridden relative entry and missing-entry launches as partial with TODOs, and honors explicit main/executablePath priority', () => {
+    // Explicit cwd with relative detected_main warns that cwd may not match project root.
+    const withCwd = renderPlaywrightSpec({
+      ...makeSpec([
+        {
+          tool: 'electron_launch',
+          args: { cwd: '/other/dir' },
+          captureSession: '$stagewright.session.1',
+          expect: { ok: true },
+        },
+      ]),
+      app: { main: 'dist/main.js' },
+    })
+    expect(withCwd.translatedSteps).toBe(0)
+    expect(withCwd.partialSteps).toBe(1)
+    expect(withCwd.code).toContain(
+      'app = await electron.launch({ args: ["dist/main.js"], cwd: "/other/dir" })',
+    )
+    expect(withCwd.code).toContain('TODO:')
+    expect(withCwd.code).toContain('cwd')
+
+    // Legacy trace without detected_main marks the empty launch partial with actionable TODO.
+    const legacy = renderPlaywrightSpec(
+      makeSpec([
+        {
+          tool: 'electron_launch',
+          args: {},
+          captureSession: '$stagewright.session.1',
+          expect: { ok: true },
+        },
+      ]),
+    )
+    expect(legacy.translatedSteps).toBe(0)
+    expect(legacy.partialSteps).toBe(1)
+    expect(legacy.commentedSteps).toBe(0)
+    expect(legacy.code).toContain('electron_launch had no recorded main or executablePath')
+    expect(legacy.code).toContain('app = await electron.launch({})')
+
+    // Multi-launch trace mixing an explicit absolute main and an empty launch must NOT inherit
+    // the absolute spec.app.main onto the second launch.
+    const mixed = emitPlaywrightSpec([
+      {
+        kind: 'call',
+        seq: 1,
+        started_at: 1000,
+        finished_at: 1020,
+        elapsed_ms: 20,
+        tool: 'electron_launch',
+        args: { main: '/abs/first/main.js' },
+        ok: true,
+        estimated_tokens: 10,
+        result: { ok: true, session_id: 's1' },
+      },
+      {
+        kind: 'call',
+        seq: 2,
+        started_at: 1030,
+        finished_at: 1050,
+        elapsed_ms: 20,
+        tool: 'electron_launch',
+        args: {},
+        ok: true,
+        estimated_tokens: 10,
+        result: { ok: true, session_id: 's2' },
+      },
+    ])
+    expect(mixed.translatedSteps).toBe(1)
+    expect(mixed.partialSteps).toBe(1)
+    expect(mixed.code).toContain('app = await electron.launch({ args: ["/abs/first/main.js"] })')
+    expect(mixed.code).toContain('app2 = await electron.launch({})')
+    expect(mixed.code).toContain('electron_launch had no recorded main or executablePath')
+
+    // Explicit main and explicit executablePath both take priority over spec.app.main.
+    const prioritized = renderPlaywrightSpec({
+      ...makeSpec([
+        {
+          tool: 'electron_launch',
+          args: { main: '/explicit/main.js' },
+          captureSession: '$stagewright.session.1',
+          expect: { ok: true },
+        },
+        {
+          tool: 'electron_launch',
+          args: { executablePath: '/Applications/MyApp.app/Contents/MacOS/MyApp' },
+          captureSession: '$stagewright.session.2',
+          expect: { ok: true },
+        },
+      ]),
+      app: { main: 'dist/detected.js' },
+    })
+    expect(prioritized.translatedSteps).toBe(2)
+    expect(prioritized.partialSteps).toBe(0)
+    expect(prioritized.code).toContain(
+      'app = await electron.launch({ args: ["/explicit/main.js"] })',
+    )
+    expect(prioritized.code).toContain(
+      'app2 = await electron.launch({ executablePath: "/Applications/MyApp.app/Contents/MacOS/MyApp" })',
+    )
+    expect(prioritized.code).not.toContain('dist/detected.js')
+  })
 })

@@ -65,7 +65,12 @@ and redacted placeholders) are never hardcoded into the generated `.spec.ts`; th
 
 Export summaries partition every step into `translated_steps`, `partial_steps` (runnable Playwright
 statements paired with one or more `// TODO:` annotations for untranslatable options, snapshot
-`ref` locators, or runtime env placeholders), and `commented_steps` (diagnostic, plugin-only, or
-unsupported steps preserved as comments so nothing disappears silently). Visibility-filtered
-`electron_expect_count` exports emit `locator.filter({ visible })`, which requires
-`@playwright/test` `>= 1.51.0`.
+`ref` locators, missing launch entries, or runtime env placeholders), and `commented_steps`
+(diagnostic, plugin-only, or unsupported steps preserved as comments so nothing disappears
+silently). Visibility-filtered `electron_expect_count` exports emit `locator.filter({ visible })`,
+which requires `@playwright/test` `>= 1.51.0`.
+
+Traces recorded with `electron_launch({})` under `--app-root` preserve the auto-detected entry as a
+project-root-relative path (stored in `spec.app.main` when promoted) without writing host absolute
+paths into the trace or replay spec. Run the exported Playwright spec with the project root as the
+working directory so that relative entry path resolves.

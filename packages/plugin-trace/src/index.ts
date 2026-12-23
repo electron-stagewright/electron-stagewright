@@ -273,6 +273,7 @@ export function createTracePlugin(): StagewrightPlugin {
         coreVersion: VERSION,
         startedAt: ctx.now(),
         fsync: config.current.fsync,
+        ...(ctx.appRoot !== undefined ? { appRoot: ctx.appRoot } : {}),
         ...(ctx.artifacts === undefined ? {} : { captureBytes: ctx.artifacts.maxArtifactBytes }),
         ...(budget !== undefined ? { budget, warnThreshold } : {}),
       })
