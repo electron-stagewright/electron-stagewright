@@ -2,8 +2,8 @@
  * Emit runnable `@playwright/test` Electron specifications from promoted replay specs or raw
  * trace call records.
  *
- * Every recorded string is serialized via JS-safe escaping, sensitive v2 parameters and sensitive
- * launch environment variables always resolve from `process.env`, unhandled options emit explicit
+ * Every recorded string is serialized via JS-safe escaping, sensitive v2 parameters and launch
+ * environment values that are not clearly harmless resolve from `process.env`, unhandled options emit explicit
  * TODO comments counted under `partialSteps`, and unsupported or diagnostic-only tools are
  * preserved as structured comments rather than silently dropped.
  *
@@ -28,19 +28,13 @@ const VALID_MOUSE_BUTTONS = new Set(['left', 'right', 'middle'])
 const VALID_WAIT_STATES = new Set(['attached', 'visible', 'hidden', 'detached'])
 const VALID_SCREENSHOT_FORMATS = new Set(['png', 'jpeg'])
 const SAFE_PROP_IDENT_RE = /^[A-Za-z_$][A-Za-z0-9_$]*$/
-/**
- * URL user info, a bare `user:password@host` or a bearer token. A password may contain `/`, but
- * `host:8080/@scope` is a port and a path.
- */
-const CREDENTIAL_VALUE_RE =
-  /:\/\/(?:[^/\s?#]*|[^/\s?#:@]+:(?!\d+(?:[/?#]|$))\S*)@|^[^\s/:@]+:(?!\/\/)[^\s@]+@[^\s@]+$|\bbearer\s+\S/i
-const BASIC_AUTH_RE = /\bbasic\s+([\w+/=-]{4,})/gi
-/** `name=value` and `name: value` pairs in URLs, connection strings, headers and JSON; `name:*` is a filter. */
-const ASSIGNMENT_RE =
-  /(?<![\w.-])([\w.-]+)["']?\s*[=:]\s*["']?(?!\*(?:[\s,;&"']|$))(?=[^\s&#;,"'])/g
+/** Env values plain enough to write, numbers included; anything else is read at runtime. */
+const HARMLESS_ENV_VALUE_RE =
+  /^(?:|-?\d+(?:\.\d+)?|true|false|yes|no|on|off|test|testing|dev|development|prod|production|staging|local|ci|trace|verbose|debug|info|notice|warn|warning|error|fatal|silent|quiet)$/i
 const SENSITIVE_ENV_FRAGMENTS = [
   ...SECURE_DEFAULT_REDACT.map(normalizeEnvKey),
   'passphrase',
+  'passcode',
   'accesskey',
   'auth',
   'credential',
@@ -51,7 +45,7 @@ const SENSITIVE_ENV_FRAGMENTS = [
   'signature',
 ]
 /** Too short to match inside a longer word (`COMPASS`, `PATH`), so only as a whole segment. */
-const SENSITIVE_ENV_SEGMENTS = new Set(['pass', 'pwd', 'pin', 'pat', 'sig'])
+const SENSITIVE_ENV_SEGMENTS = new Set(['pass', 'pwd', 'pin', 'pat', 'sig', 'otp', 'mfa', 'cvv'])
 /** Options that only bound how long a step may take, so a step is still worth exporting without them. */
 const TIMING_OPTIONS = ['timeoutMs', 'readyTimeoutMs', 'settleMs']
 /** Playwright's own default for `expect`. */
@@ -87,7 +81,7 @@ interface SessionVars {
   pageUsed: boolean
 }
 
-interface SensitiveEnvBinding {
+interface RuntimeEnvBinding {
   readonly id: string
   readonly envVar: string
 }
@@ -105,7 +99,7 @@ interface CodegenContext {
   readonly usedIdentifiers: Set<string>
   readonly paramEnvs: Map<string, string>
   readonly usedEnvVars: Set<string>
-  readonly sensitiveEnvVars: Map<string, SensitiveEnvBinding>
+  readonly runtimeEnvVars: Map<string, RuntimeEnvBinding>
   usesTestingCredentialStore: boolean
   lastLaunchedSession: SessionVars | undefined
   usesExpect: boolean
@@ -123,12 +117,7 @@ function normalizeEnvKey(key: string): string {
   return key.toLowerCase().replace(/[^a-z0-9]/g, '')
 }
 
-/** Environment variable names only: there `PWD` is the shell's directory, elsewhere a password. */
 function isSensitiveEnvKey(key: string): boolean {
-  return key !== 'PWD' && isSensitiveName(key)
-}
-
-function isSensitiveName(key: string): boolean {
   const normalized = normalizeEnvKey(key)
   return (
     normalized.endsWith('key') ||
@@ -140,16 +129,9 @@ function isSensitiveName(key: string): boolean {
   )
 }
 
-function isSensitiveEnvValue(raw: unknown): boolean {
-  if (typeof raw !== 'string') return false
-  return (
-    raw === REDACTED ||
-    CREDENTIAL_VALUE_RE.test(raw) ||
-    [...raw.matchAll(BASIC_AUTH_RE)].some(([, token]) =>
-      /^[\x20-\x7e]*:/.test(Buffer.from(token ?? '', 'base64').toString('latin1')),
-    ) ||
-    [...raw.matchAll(ASSIGNMENT_RE)].some(([, name]) => isSensitiveName(name ?? ''))
-  )
+/** Whether a recorded env value, or the default of a parameter bound to it, may be written. */
+function isWritableEnvValue(key: string, value: string | number | boolean): boolean {
+  return value === '' || (!isSensitiveEnvKey(key) && HARMLESS_ENV_VALUE_RE.test(String(value)))
 }
 
 function formatEnvPropertyKey(key: string): string {
@@ -201,32 +183,42 @@ function resolveParamIdentifier(name: string, ctx: CodegenContext): string {
   return id
 }
 
-function resolveParamEnvVar(name: string, ctx: CodegenContext): string {
-  const existing = ctx.paramEnvs.get(name)
-  if (existing !== undefined) return existing
+/** Reserve a runtime variable that no app reads; `<prefix><NAME>`, suffixed when already taken. */
+function allocateRuntimeEnvVar(prefix: string, name: string, ctx: CodegenContext): string {
   const sanitized = name
     .replace(/[^A-Za-z0-9]+/g, '_')
     .replace(/^_+|_+$/g, '')
     .toUpperCase()
-  const envVar = allocateUniqueName(`STAGEWRIGHT_PARAM_${sanitized || 'VALUE'}`, ctx.usedEnvVars)
+  return allocateUniqueName(`${prefix}${sanitized || 'VALUE'}`, ctx.usedEnvVars)
+}
+
+function resolveParamEnvVar(name: string, ctx: CodegenContext): string {
+  const existing = ctx.paramEnvs.get(name)
+  if (existing !== undefined) return existing
+  const envVar = allocateRuntimeEnvVar('STAGEWRIGHT_PARAM_', name, ctx)
   ctx.paramEnvs.set(name, envVar)
   return envVar
 }
 
-/** One runtime binding per distinct value, so two accounts under the same key stay distinct. */
-function resolveSensitiveEnvBinding(
+/**
+ * One binding per distinct value of a launch env key. Reading the key itself would accept the
+ * runner's own `HOME` or `PATH`, and setting it would reach launches that never recorded it.
+ */
+function resolveRuntimeEnvBinding(
   envKey: string,
   value: string,
   ctx: CodegenContext,
-): SensitiveEnvBinding {
+): RuntimeEnvBinding {
   const mapKey = JSON.stringify([envKey, value])
-  const existing = ctx.sensitiveEnvVars.get(mapKey)
+  const existing = ctx.runtimeEnvVars.get(mapKey)
   if (existing !== undefined) return existing
-  const envVar = allocateUniqueName(envKey, ctx.usedEnvVars)
-  const sanitized = envVar.replace(/[^A-Za-z0-9_]/g, '_')
-  const id = allocateUniqueName(`env_${sanitized || 'secret'}`, ctx.usedIdentifiers)
+  const envVar = allocateRuntimeEnvVar('STAGEWRIGHT_ENV_', envKey, ctx)
+  const id = allocateUniqueName(
+    `env_${envKey.replace(/[^A-Za-z0-9_]/g, '_') || 'value'}`,
+    ctx.usedIdentifiers,
+  )
   const binding = { id, envVar }
-  ctx.sensitiveEnvVars.set(mapKey, binding)
+  ctx.runtimeEnvVars.set(mapKey, binding)
   return binding
 }
 
@@ -768,7 +760,7 @@ function closeAppLine(session: SessionVars, prefix: string, ctx: CodegenContext)
   return `if (${session.app} !== undefined) { const ${prevVar} = ${session.app}; ${session.app} = undefined; await ${prevVar}.close() }`
 }
 
-/** Undeclared-sensitive parameters that any launch puts in a secret; read before translating a step. */
+/** Parameters whose default no launch `env` may reveal; read before translating a step. */
 function collectSensitiveEnvParams(
   spec: ReplaySpec,
   declaredParams: Readonly<Record<string, ReplayParameter>>,
@@ -781,15 +773,14 @@ function collectSensitiveEnvParams(
       const name = paramNameOf(value)
       if (name === undefined) continue
       const def = declaredParams[name]
-      const secretDefault =
-        def !== undefined && 'default' in def && isSensitiveEnvValue(def.default)
-      if (def?.sensitive !== true && (isSensitiveEnvKey(key) || secretDefault)) names.add(name)
+      if (def?.default === undefined || def.sensitive === true) continue
+      if (!isWritableEnvValue(key, def.default)) names.add(name)
     }
   }
   return names
 }
 
-/** Render launch `env` over the inherited environment, reading sensitive values at runtime. */
+/** Render launch `env` over the inherited environment, reading every value that is not harmless at runtime. */
 function renderLaunchEnv(
   env: unknown,
   ctx: CodegenContext,
@@ -804,14 +795,13 @@ function renderLaunchEnv(
   const todos: string[] = []
   for (const [key, value] of Object.entries(env)) {
     const property = `${formatEnvPropertyKey(key)}: `
-    const sensitiveKey = isSensitiveEnvKey(key)
     const paramName = paramNameOf(value)
     if (paramName !== undefined) {
       ctx.usedParams.add(paramName)
       if (ctx.forcedSensitiveParams.has(paramName)) {
         todos.push(
           todo(
-            `electron_launch env key ${jsString(key)} needs parameter ${jsString(paramName)} at runtime; its default was omitted as sensitive`,
+            `electron_launch env key ${jsString(key)} needs parameter ${jsString(paramName)} at runtime; its default was not written`,
           ),
         )
       }
@@ -820,16 +810,16 @@ function renderLaunchEnv(
       todos.push(
         todo(`electron_launch env key ${jsString(key)} had a non-string value and was omitted`),
       )
-    } else if (value !== '' && (sensitiveKey || isSensitiveEnvValue(value))) {
-      const { id, envVar } = resolveSensitiveEnvBinding(key, value, ctx)
+    } else if (isWritableEnvValue(key, value)) {
+      entries.push(`${property}${jsString(value)}`)
+    } else {
+      const { id, envVar } = resolveRuntimeEnvBinding(key, value, ctx)
       todos.push(
         todo(
-          `provide environment variable ${jsString(envVar)} at runtime for sensitive env key ${jsString(key)}`,
+          `provide environment variable ${jsString(envVar)} at runtime for env key ${jsString(key)}; its recorded value was not written`,
         ),
       )
       entries.push(`${property}${id}`)
-    } else {
-      entries.push(`${property}${jsString(value)}`)
     }
   }
   return {
@@ -1581,7 +1571,7 @@ function forkContext(ctx: CodegenContext): CodegenContext {
     usedIdentifiers: new Set(ctx.usedIdentifiers),
     paramEnvs: new Map(ctx.paramEnvs),
     usedEnvVars: new Set(ctx.usedEnvVars),
-    sensitiveEnvVars: new Map(ctx.sensitiveEnvVars),
+    runtimeEnvVars: new Map(ctx.runtimeEnvVars),
   }
 }
 
@@ -1613,7 +1603,7 @@ export function renderPlaywrightSpec(
     usedIdentifiers: new Set(),
     paramEnvs: new Map(),
     usedEnvVars: new Set(),
-    sensitiveEnvVars: new Map(),
+    runtimeEnvVars: new Map(),
     usesTestingCredentialStore: false,
     lastLaunchedSession: undefined,
     usesExpect: false,
@@ -1677,12 +1667,12 @@ export function renderPlaywrightSpec(
   for (const name of [...ctx.usedParams].sort()) {
     preambleLines.push(...renderParamBinding(name, declaredParams[name], ctx))
   }
-  for (const { id, envVar } of [...ctx.sensitiveEnvVars.values()].sort((a, b) =>
+  for (const { id, envVar } of [...ctx.runtimeEnvVars.values()].sort((a, b) =>
     a.envVar.localeCompare(b.envVar),
   )) {
     preambleLines.push(
       `const ${id} = process.env[${jsString(envVar)}]`,
-      `if (${id} === undefined) throw new Error(${jsString(`Missing required sensitive environment variable: ${envVar}`)})`,
+      `if (${id} === undefined) throw new Error(${jsString(`Missing required environment variable: ${envVar}`)})`,
     )
   }
   if (ctx.usesTestingCredentialStore) {

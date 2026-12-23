@@ -255,8 +255,8 @@ describe('trace replay smoke (real Electron)', () => {
         testName: 'exported env profile',
         importFrom: pathToFileURL(path.join(PLAYWRIGHT_DIR, 'test.mjs')).href,
       })
-      expect(exported.translatedSteps).toBe(3)
-      expect(exported.partialSteps).toBe(0)
+      expect(exported.translatedSteps).toBe(2)
+      expect(exported.partialSteps).toBe(1)
       expect(exported.commentedSteps).toBe(0)
       await writeFile(specPath, exported.code, 'utf8')
       await writeFile(
@@ -274,7 +274,12 @@ describe('trace replay smoke (real Electron)', () => {
         [path.join(PLAYWRIGHT_DIR, 'cli.js'), 'test', '--config', configPath],
         {
           cwd: dir,
-          env: { ...process.env, NODE_PATH: nodePath },
+          env: {
+            ...process.env,
+            NODE_PATH: nodePath,
+            // The export asks for the profile instead of writing the recorded value.
+            STAGEWRIGHT_ENV_STAGEWRIGHT_TEST_PROFILE: 'isolated-profile-1',
+          },
           timeout: 60_000,
         },
       )

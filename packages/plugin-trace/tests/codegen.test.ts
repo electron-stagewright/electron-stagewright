@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process'
 import { mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
-import { createRequire } from 'node:module'
+import { createRequire, stripTypeScriptTypes } from 'node:module'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -881,9 +881,9 @@ describe('Playwright codegen argument accounting, env safety, and window/visibil
         args: {
           main: '/app/main.js',
           env: {
-            STAGEWRIGHT_TEST_PROFILE: 'isolated-profile-1',
+            STAGEWRIGHT_TEST_MODE: 'staging',
             'CUSTOM-FLAG': 'yes',
-            ...JSON.parse('{"__proto__":"safe-value"}'),
+            ...JSON.parse('{"__proto__":"on"}'),
             API_TOKEN: 'secret-value',
           },
           timeoutMs: 12_000,
@@ -938,9 +938,9 @@ describe('Playwright codegen argument accounting, env safety, and window/visibil
     expect(result.code.match(/TODO:/g)).toHaveLength(1)
     expect(result.code).not.toContain('secret-value')
     expect(result.code).toContain('env: { ...(process.env as Record<string, string>), ')
-    expect(result.code).toContain('STAGEWRIGHT_TEST_PROFILE: "isolated-profile-1"')
+    expect(result.code).toContain('STAGEWRIGHT_TEST_MODE: "staging"')
     expect(result.code).toContain('["CUSTOM-FLAG"]: "yes"')
-    expect(result.code).toContain('["__proto__"]: "safe-value"')
+    expect(result.code).toContain('["__proto__"]: "on"')
     expect(result.code).toContain('timeout: 12000')
     expect(result.code).toContain('page = await app.firstWindow({ timeout: 12000 })')
     expect(result.code).toContain(
@@ -1032,13 +1032,21 @@ describe('Playwright codegen argument accounting, env safety, and window/visibil
       expect(result.code).not.toContain(secret)
     }
     expect(result.code).toContain('SAFE_MODE: "staging"')
-    expect(result.code).toContain('const env_API_TOKEN = process.env["API_TOKEN"]')
-    expect(result.code).toContain('const env_API_TOKEN_2 = process.env["API-TOKEN"]')
+    expect(result.code).toContain('const env_API_TOKEN = process.env["STAGEWRIGHT_ENV_API_TOKEN"]')
+    expect(result.code).toContain(
+      'const env_API_TOKEN_2 = process.env["STAGEWRIGHT_ENV_API_TOKEN_2"]',
+    )
     // Repeated API_TOKEN across launches is deduplicated to a single const binding.
-    expect(result.code.match(/process\.env\["API_TOKEN"\]/g)).toHaveLength(1)
-    expect(result.code).toContain('Missing required sensitive environment variable: API_TOKEN')
-    expect(result.code).toContain('Missing required sensitive environment variable: DATABASE_URL')
-    expect(result.code).toContain('Missing required sensitive environment variable: REDACTED_VAR')
+    expect(result.code.match(/process\.env\["STAGEWRIGHT_ENV_API_TOKEN"\]/g)).toHaveLength(1)
+    expect(result.code).toContain(
+      'Missing required environment variable: STAGEWRIGHT_ENV_API_TOKEN',
+    )
+    expect(result.code).toContain(
+      'Missing required environment variable: STAGEWRIGHT_ENV_DATABASE_URL',
+    )
+    expect(result.code).toContain(
+      'Missing required environment variable: STAGEWRIGHT_ENV_REDACTED_VAR',
+    )
   })
 
   it('suppresses parameter defaults when bound to sensitive env keys or credentialed URL defaults', () => {
@@ -1344,66 +1352,105 @@ describe('Playwright codegen argument accounting, env safety, and window/visibil
   ): ReplaySpec => ({ ...makeSpec(steps), version: 2, parameters }) as unknown as ReplaySpec
 
   it.each([
-    ['DB_PASS', 'hidden-1'],
-    ['MYSQL_PWD', 'hidden-1'],
-    ['CARD_PIN', 'hidden-1'],
-    ['GITHUB_PAT', 'hidden-1'],
-    ['SESSION_ID', 'hidden-1'],
-    ['SLACK_WEBHOOK', 'https://hooks.example/hidden-1'],
-    ['HEADER', 'Bearer hidden-1'],
-    ['JDBC', 'jdbc:postgresql://u:hidden-1@h/db'],
-    ['DB', 'postgres://u:p/hidden-1@h/db'],
-    ['PROXY', 'u:hidden-1@host:80'],
-    ['LINK', 'https://h/x?a=1&token=hidden-1'],
-    ['CONN', 'Server=h;Password=hidden-1'],
-    ['ODBC', 'Server=h;UID=sa;PWD=hidden-1'],
-    ['HEADERS', 'Accept: */*, Authorization: Bearer hidden-1'],
-    // base64 of `user:pass`
-    ['EXTRA', 'X-Forwarded: Basic dXNlcjpwYXNz'],
-    ['CUSTOM', 'X-Api-Key: hidden-1'],
-    ['JSON', '{"user":"u","password":"hidden-1"}'],
-    ['NESTED', 'config: password=hidden-1'],
-    ['CHAINED', 'conn=token=hidden-1'],
-  ])(
-    'keeps the secret in env %s=%s out of the export, literal or parameter default',
-    (key, value) => {
+    ['DB_PASS', 'debug'],
+    ['PASSCODE', '123456'],
+    ['SMS_OTP', '123456'],
+    ['MFA_CODE', '123456'],
+    ['CARD_CVV', '123'],
+    ['PLAIN_NAME', 'correct-horse-battery'],
+    ['PROFILE', 'isolated-profile-1'],
+    ['CACHE', 'redis://:p/ss@h'],
+    ['STORE', 'postgres://u:123/abc@h/db'],
+    ['PROXY', 'u:p@ss@host'],
+    ['ARGS', '--password hunter2'],
+    // base64 of `Ünï:pass`
+    ['EXTRA', `Basic ${Buffer.from('Ünï:pass').toString('base64')}`],
+    ['MIXED', 'debug\nhunter2'],
+    ['MASKED', '[redacted]'],
+  ])('reads env %s at runtime instead of writing %j', (key, value) => {
+    const literal = renderPlaywrightSpec(makeSpec([launchWith({ env: { [key]: value } })]))
+    const parameterized = renderPlaywrightSpec(
+      withParams({ p: { type: 'string', default: value } }, [
+        launchWith({ env: { [key]: { $param: 'p' } } }),
+      ]),
+    )
+    for (const result of [literal, parameterized]) {
+      expect(result.partialSteps).toBe(1)
+      expect(result.code).not.toContain(JSON.stringify(value).slice(1, -1))
+    }
+    expect(literal.code).toContain(`const env_${key} = process.env["STAGEWRIGHT_ENV_${key}"]`)
+  })
+
+  it('writes harmless env values, literal or as a parameter default', () => {
+    const env = {
+      API_TOKEN: '',
+      EMPTY: '',
+      FLAG: 'true',
+      RATIO: '-1.5',
+      NODE_ENV: 'Test',
+      LOG: 'warn',
+      FOOTPRINT: '12',
+    }
+    for (const [key, value] of Object.entries(env)) {
       const literal = renderPlaywrightSpec(makeSpec([launchWith({ env: { [key]: value } })]))
-      expect(literal.partialSteps).toBe(1)
-      expect(literal.code).not.toContain('hidden-1')
-      expect(literal.code).not.toContain(JSON.stringify(value))
+      expect(literal.partialSteps).toBe(0)
+      expect(literal.code).toContain(`${key}: ${JSON.stringify(value)}`)
 
       const parameterized = renderPlaywrightSpec(
         withParams({ p: { type: 'string', default: value } }, [
           launchWith({ env: { [key]: { $param: 'p' } } }),
         ]),
       )
-      expect(parameterized.partialSteps).toBe(1)
-      expect(parameterized.code).not.toContain('hidden-1')
-      expect(parameterized.code).not.toContain(JSON.stringify(value))
-    },
-  )
+      expect(parameterized.partialSteps).toBe(0)
+      expect(parameterized.code).toContain(`?? ${JSON.stringify(value)}`)
+    }
+  })
 
-  it('exports ordinary env values that only resemble secrets', () => {
-    const env = {
-      PWD: '/work',
-      COMPASS: 'north',
-      LOG: 'level: debug, format=json',
-      SPINNER: 'off',
-      API_TOKEN: '',
-      HOME_URL: 'https://h:8080/x?tab=1',
-      REMOTE: 'git@example.com:org/repo.git',
-      REGISTRY: 'https://registry.npmjs.org/@scope/pkg',
-      LOCAL_REGISTRY: 'http://localhost:4873/@scope/pkg',
-      CDN: 'https://cdn.example/react@18/x.js',
-      MODULE: 'file:///w/node_modules/@scope/pkg',
-      DEBUG: 'app:auth:*',
-      MODE: 'basic rendering',
+  /** Run an exported spec against a stub Electron and return the env each launch received. */
+  async function launchEnvs(
+    code: string,
+    env: Record<string, string>,
+  ): Promise<Record<string, string>[]> {
+    const launches: Record<string, string>[] = []
+    const electron = {
+      launch: async (options: { env?: Record<string, string> }) => {
+        launches.push(options.env ?? env)
+        return { close: async () => {} }
+      },
     }
-    const result = renderPlaywrightSpec(makeSpec([launchWith({ env })]))
-    expect(result.partialSteps).toBe(0)
-    for (const [key, value] of Object.entries(env)) {
-      expect(result.code).toContain(`${key}: ${JSON.stringify(value)}`)
-    }
+    let body = async () => {}
+    const script = stripTypeScriptTypes(code.replace(/^import .*\n/, ''))
+    // oxlint-disable-next-line typescript/no-implied-eval
+    new Function('electron', 'test', 'process', script)(
+      electron,
+      (_title: string, run: () => Promise<void>) => (body = run),
+      { env, platform: 'linux' },
+    )
+    await body()
+    return launches
+  }
+
+  it('never takes the runner HOME for a recorded one', async () => {
+    const { code } = renderPlaywrightSpec(
+      makeSpec([launchWith({ env: { HOME: '/tmp/isolated-profile' } })]),
+    )
+    await expect(launchEnvs(code, { HOME: '/Users/real' })).rejects.toThrow(
+      'Missing required environment variable: STAGEWRIGHT_ENV_HOME',
+    )
+    const [launched] = await launchEnvs(code, {
+      HOME: '/Users/real',
+      STAGEWRIGHT_ENV_HOME: '/tmp/p',
+    })
+    expect(launched?.['HOME']).toBe('/tmp/p')
+  })
+
+  it('gives an env override only to the launch that recorded it', async () => {
+    const { code } = renderPlaywrightSpec(
+      makeSpec([launchWith({ env: { APP_PROFILE_DIR: '/tmp/one' } }), launchWith({})]),
+    )
+    const [first, second] = await launchEnvs(code, { STAGEWRIGHT_ENV_APP_PROFILE_DIR: '/tmp/p' })
+    expect(first?.['APP_PROFILE_DIR']).toBe('/tmp/p')
+    expect(second).not.toHaveProperty('APP_PROFILE_DIR')
   })
 
   it('gives distinct values of one sensitive key distinct runtime variables', () => {
@@ -1415,7 +1462,7 @@ describe('Playwright codegen argument accounting, env safety, and window/visibil
     )
     expect(code).toContain('API_TOKEN: env_API_TOKEN }')
     expect(code).toContain('API_TOKEN: env_API_TOKEN_2 }')
-    expect(code).toContain('provide environment variable "API_TOKEN_2" at runtime')
+    expect(code).toContain('provide environment variable "STAGEWRIGHT_ENV_API_TOKEN_2" at runtime')
     expect(code).not.toMatch(/user-[ab]/)
   })
 
