@@ -92,6 +92,7 @@ export interface ReplayCliReport {
   readonly playwright_spec?: {
     readonly path: string
     readonly translated_steps: number
+    readonly partial_steps: number
     readonly commented_steps: number
     readonly unsupported_tools: readonly string[]
   }
@@ -469,8 +470,13 @@ function formatHumanReport(report: ReplayCliReport): string {
     return `FAIL [${report.error.code}] ${report.error.message}`
   }
   if (report.playwright_spec !== undefined) {
-    const { path: outPath, translated_steps, commented_steps } = report.playwright_spec
-    return `PASS emitted Playwright spec ${outPath} (${translated_steps} translated, ${commented_steps} commented)`
+    const {
+      path: outPath,
+      translated_steps,
+      partial_steps,
+      commented_steps,
+    } = report.playwright_spec
+    return `PASS emitted Playwright spec ${outPath} (${translated_steps} translated, ${partial_steps} partial, ${commented_steps} commented)`
   }
   const summary = report.summary
   if (summary === undefined) return 'FAIL [INFRASTRUCTURE] report has no summary'
@@ -598,6 +604,7 @@ export async function runReplayCli(
       playwright_spec: {
         path: outPath,
         translated_steps: rendered.translatedSteps,
+        partial_steps: rendered.partialSteps,
         commented_steps: rendered.commentedSteps,
         unsupported_tools: rendered.unsupportedTools,
       },
