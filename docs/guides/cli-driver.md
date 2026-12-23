@@ -69,7 +69,13 @@ a sensitive parameter to keep it out of the file.
 
 Export summaries partition every step into `translated_steps`, `partial_steps` (runnable Playwright
 statements paired with one or more `// TODO:` annotations for untranslatable options, snapshot
-`ref` locators, or runtime env placeholders), and `commented_steps` (diagnostic, plugin-only, or
-unsupported steps preserved as comments so nothing disappears silently). Visibility-filtered
-`electron_expect_count` exports emit `locator.filter({ visible })`, which requires
-`@playwright/test` `>= 1.51.0`.
+`ref` locators, missing launch entries, or runtime env placeholders), and `commented_steps`
+(diagnostic, plugin-only, or unsupported steps preserved as comments so nothing disappears
+silently). Visibility-filtered `electron_expect_count` exports emit `locator.filter({ visible })`,
+which requires `@playwright/test` `>= 1.51.0`.
+
+Traces recorded with `electron_launch({})` under `--app-root` keep the auto-detected entry relative to
+the project root, also in `app.main` when promoted to a replay spec. Run the exported Playwright spec
+from the project root so that path resolves. The JSONL trace still holds the full launch response,
+including its absolute `detected_main`. Adding `detected_main` to the trace plugin's `redact` config
+drops both, and the export then asks for the entry with a `// TODO:`.

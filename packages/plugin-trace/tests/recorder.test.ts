@@ -3,13 +3,14 @@
  * partial-file lifecycle, bounded aggregation, ordering, redaction, and the independent v1 path.
  */
 
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 
 import type { DispatchRecord, ToolResult } from '@electron-stagewright/core'
 import { afterEach, describe, expect, it } from 'vite-plus/test'
 
+import { sanitizeProjectRelativePath, toProjectRelativeMain } from '../src/path-safety.js'
 import {
   LEGACY_TRACE_FORMAT_VERSION,
   Recorder,
@@ -64,6 +65,7 @@ function newRecorder(
     warnThreshold?: number
     fsync?: boolean
     captureBytes?: number
+    appRoot?: string
   } = {},
 ): Recorder {
   return new Recorder({
@@ -76,6 +78,7 @@ function newRecorder(
     ...(overrides.budget !== undefined ? { budget: overrides.budget } : {}),
     ...(overrides.warnThreshold !== undefined ? { warnThreshold: overrides.warnThreshold } : {}),
     ...(overrides.fsync !== undefined ? { fsync: overrides.fsync } : {}),
+    ...(overrides.appRoot !== undefined ? { appRoot: overrides.appRoot } : {}),
   })
 }
 
@@ -424,5 +427,186 @@ describe('summarizeTrace', () => {
     expect(report.total_estimated_tokens).toBe(820)
     expect(report.by_tool[0]).toEqual({ tool: 'snapshot', calls: 2, estimated_tokens: 800 })
     expect(report.largest.map((entry) => entry.estimated_tokens)).toEqual([500, 300, 20])
+  })
+})
+
+describe('detected_main path safety and recording', () => {
+  it('sanitizes relative paths cross-OS and rejects absolute, drive, UNC, traversal, NUL, and redacted values', () => {
+    expect(sanitizeProjectRelativePath('dist/main.js')).toBe('dist/main.js')
+    expect(sanitizeProjectRelativePath('./dist/main.js')).toBe('dist/main.js')
+    expect(sanitizeProjectRelativePath('dist\\sub\\..\\main.js')).toBe('dist/main.js')
+
+    for (const invalid of [
+      '',
+      '.',
+      './',
+      '..',
+      '../main.js',
+      'a/../../b',
+      'a\\..\\..\\b',
+      '/abs/main.js',
+      '\\rooted\\main.js',
+      '//server/share/main.js',
+      '\\\\server\\share\\main.js',
+      'C:\\app\\main.js',
+      'C:/app/main.js',
+      'C:main.js',
+      './C:/Users/a/main.js',
+      'a/../C:/Users/a/main.js',
+      'file:///Users/a/main.js',
+      './file:/Users/a/main.js',
+      'dist/\0main.js',
+      '[redacted]',
+      null,
+      123,
+    ]) {
+      expect(sanitizeProjectRelativePath(invalid), `expected ${String(invalid)} to fail`).toBe(
+        undefined,
+      )
+    }
+
+    expect(toProjectRelativeMain('/tmp/proj/dist/main.js', '/tmp/proj')).toBe('dist/main.js')
+    expect(toProjectRelativeMain('/tmp/other/main.js', '/tmp/proj')).toBeUndefined()
+    expect(toProjectRelativeMain('/tmp/proj/dist/main.js', undefined)).toBeUndefined()
+    expect(toProjectRelativeMain('[redacted]', '/tmp/proj')).toBeUndefined()
+    expect(toProjectRelativeMain('C:\\app\\main.js', '/tmp/proj')).toBeUndefined()
+    expect(toProjectRelativeMain('\\\\server\\share\\main.js', '/tmp/proj')).toBeUndefined()
+    expect(toProjectRelativeMain('C:main.js', '/tmp/proj')).toBeUndefined()
+  })
+
+  it('records relative detected_main on successful electron_launch within appRoot (including symlinked roots) and ignores redacted, outside, or failed launches', async () => {
+    const baseDir = await mkdtemp(path.join(tmpdir(), 'sw-detected-main-'))
+    created.push(baseDir)
+    const realRoot = path.join(baseDir, 'real-project')
+    const linkRoot = path.join(baseDir, 'link-project')
+    await mkdir(path.join(realRoot, 'dist'), { recursive: true })
+    await symlink(realRoot, linkRoot)
+
+    const traceFile = path.join(baseDir, 'trace.jsonl')
+    const recorder = await startedRecorder(traceFile, { appRoot: linkRoot })
+    recorder.record(
+      record('electron_launch', 10, {
+        args: {},
+        result: {
+          ok: true,
+          session_id: 's1',
+          detected_main: path.join(linkRoot, 'dist', 'main.js'),
+          _meta: { estimated_tokens: 10, elapsed_ms: 1 },
+        } as unknown as ToolResult,
+      }),
+    )
+    recorder.record(
+      record('electron_launch', 10, {
+        args: {},
+        result: {
+          ok: true,
+          session_id: 's2',
+          detected_main: path.join(baseDir, 'outside', 'main.js'),
+          _meta: { estimated_tokens: 10, elapsed_ms: 1 },
+        } as unknown as ToolResult,
+      }),
+    )
+    recorder.record(
+      record('electron_launch', 10, {
+        ok: false,
+        args: {},
+        result: {
+          ok: false,
+          code: 'LAUNCH_FAILED',
+          error: 'boom',
+          hint: 'h',
+          retryable: false,
+          http: 500,
+          detected_main: path.join(linkRoot, 'dist', 'main.js'),
+          _meta: { estimated_tokens: 10, elapsed_ms: 1 },
+        } as unknown as ToolResult,
+      }),
+    )
+    await recorder.stop()
+
+    const parsed = await readTrace(traceFile)
+    expect(parsed.calls[0]?.detected_main).toBe('dist/main.js')
+    expect(parsed.calls[1]?.detected_main).toBeUndefined()
+    expect(parsed.calls[2]?.detected_main).toBeUndefined()
+
+    // Redaction runs before extracting detected_main so redacted values are never copied.
+    const redactedTrace = path.join(baseDir, 'redacted.jsonl')
+    const redactedRecorder = await startedRecorder(redactedTrace, {
+      appRoot: linkRoot,
+      redact: ['detected_main'],
+    })
+    redactedRecorder.record(
+      record('electron_launch', 10, {
+        args: {},
+        result: {
+          ok: true,
+          session_id: 's1',
+          detected_main: path.join(linkRoot, 'dist', 'main.js'),
+          _meta: { estimated_tokens: 10, elapsed_ms: 1 },
+        } as unknown as ToolResult,
+      }),
+    )
+    await redactedRecorder.stop()
+    const parsedRedacted = await readTrace(redactedTrace)
+    expect(parsedRedacted.calls[0]?.detected_main).toBeUndefined()
+    expect(parsedRedacted.calls[0]?.result).toMatchObject({ detected_main: '[redacted]' })
+
+    const mainRedactedTrace = path.join(baseDir, 'main-redacted.jsonl')
+    const mainRedactedRecorder = await startedRecorder(mainRedactedTrace, {
+      appRoot: linkRoot,
+      redact: ['main'],
+    })
+    mainRedactedRecorder.record(
+      record('electron_launch', 10, {
+        args: {},
+        result: {
+          ok: true,
+          session_id: 's1',
+          detected_main: path.join(linkRoot, 'dist', 'main.js'),
+          _meta: { estimated_tokens: 10, elapsed_ms: 1 },
+        } as unknown as ToolResult,
+      }),
+    )
+    await mainRedactedRecorder.stop()
+    expect((await readTrace(mainRedactedTrace)).calls[0]?.detected_main).toBeUndefined()
+
+    // Without appRoot, host absolute detected_main is never stored on TraceCallRecord.
+    const noRootTrace = path.join(baseDir, 'no-root.jsonl')
+    const noRootRecorder = await startedRecorder(noRootTrace)
+    noRootRecorder.record(
+      record('electron_launch', 10, {
+        args: {},
+        result: {
+          ok: true,
+          session_id: 's1',
+          detected_main: path.join(realRoot, 'dist', 'main.js'),
+          _meta: { estimated_tokens: 10, elapsed_ms: 1 },
+        } as unknown as ToolResult,
+      }),
+    )
+    await noRootRecorder.stop()
+    expect((await readTrace(noRootTrace)).calls[0]?.detected_main).toBeUndefined()
+
+    // validateCall rejects non-string detected_main in corrupted traces.
+    expect(() =>
+      readTraceV2([
+        {
+          kind: 'header',
+          format: 'stagewright-trace',
+          version: TRACE_FORMAT_VERSION,
+          started_at: 1,
+          core_version: '0.0.0',
+        },
+        {
+          kind: 'call',
+          seq: 1,
+          tool: 'electron_launch',
+          ok: true,
+          detected_main: 42,
+          args: {},
+          result: {},
+        },
+      ]),
+    ).toThrow('detected_main')
   })
 })

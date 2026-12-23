@@ -17,6 +17,8 @@ import path from 'node:path'
 
 import type { DispatchRecord } from '@electron-stagewright/core'
 
+import { toProjectRelativeMain } from './path-safety.js'
+
 /** Schema version emitted by new trace artifacts. */
 export const TRACE_FORMAT_VERSION = 2 as const
 /** Legacy JSONL schema version, retained exclusively for the v1 reader. */
@@ -63,6 +65,8 @@ export interface TraceCallRecord {
   readonly ok: boolean
   /** Error code when `ok` is false; absent on success. */
   readonly code?: string
+  /** Project-root-relative entry path detected by `electron_launch({})` under `--app-root`. */
+  readonly detected_main?: string
   readonly started_at: number
   readonly finished_at: number
   readonly elapsed_ms: number
@@ -178,6 +182,8 @@ export interface RecorderOptions {
   readonly warnThreshold?: number
   /** Sync the partial artifact before its final atomic rename. Off by default for throughput. */
   readonly fsync?: boolean
+  /** Configured `--app-root`, used to store `electron_launch` `detected_main` as a relative path. */
+  readonly appRoot?: string
 }
 
 const LIVE_LARGEST_LIMIT = 10
@@ -196,6 +202,7 @@ export class Recorder {
   readonly #budget?: number
   readonly #warnThreshold: number
   readonly #fsync: boolean
+  readonly #appRoot?: string
   readonly #pending: string[] = []
   readonly #captureLimit: number
   #captured: Buffer[] = []
@@ -234,6 +241,7 @@ export class Recorder {
     if (opts.budget !== undefined) this.#budget = opts.budget
     this.#warnThreshold = opts.warnThreshold ?? DEFAULT_WARN_THRESHOLD
     this.#fsync = opts.fsync ?? false
+    if (opts.appRoot !== undefined) this.#appRoot = path.resolve(opts.appRoot)
   }
 
   /** Number of persisted `call` records accepted so far. */
@@ -312,18 +320,27 @@ export class Recorder {
       this.#overflowed = true
       return
     }
+    const redactedResult = redactValue(rec.result, this.#redact)
+    let detectedMain: string | undefined
+    if (rec.tool === 'electron_launch' && rec.result.ok) {
+      const { detected_main } = redactedResult as { detected_main?: unknown }
+      // The entry stands in for `main`, so redacting `main` withholds it too.
+      const { main } = redactValue({ main: detected_main }, this.#redact) as { main?: unknown }
+      detectedMain = toProjectRelativeMain(main, this.#appRoot)
+    }
     const call: TraceCallRecord = {
       kind: 'call',
       seq: this.#records + 1,
       tool: rec.tool,
       ok: rec.result.ok,
       ...(rec.result.ok ? {} : { code: rec.result.code }),
+      ...(detectedMain !== undefined ? { detected_main: detectedMain } : {}),
       started_at: rec.startedAt,
       finished_at: rec.finishedAt,
       elapsed_ms: Math.max(0, rec.finishedAt - rec.startedAt),
       estimated_tokens: tokens,
       args: redactValue(rec.args, this.#redact),
-      result: redactValue(rec.result, this.#redact),
+      result: redactedResult,
     }
     this.#records += 1
     this.#totalTokens += tokens
@@ -710,6 +727,9 @@ function asRecord(value: unknown): Record<string, unknown> {
 function validateCall(record: Record<string, unknown>): TraceCallRecord {
   if (typeof record['tool'] !== 'string' || record['tool'] === '') {
     throw new Error('Invalid trace call record: missing tool name')
+  }
+  if (record['detected_main'] !== undefined && typeof record['detected_main'] !== 'string') {
+    throw new Error('Invalid trace call record: detected_main must be a string')
   }
   return record as unknown as TraceCallRecord
 }

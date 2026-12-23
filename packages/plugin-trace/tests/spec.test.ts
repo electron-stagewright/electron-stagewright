@@ -3,7 +3,7 @@
 import type { ToolResult } from '@electron-stagewright/core'
 import { describe, expect, it, vi } from 'vite-plus/test'
 
-import { promoteTrace, replaySpec, type ReplaySpec } from '../src/spec.js'
+import { parseReplaySpec, promoteTrace, replaySpec, type ReplaySpec } from '../src/spec.js'
 import type { TraceCallRecord } from '../src/recorder.js'
 
 function call(tool: string, args: unknown, result: unknown, ok = true): TraceCallRecord {
@@ -64,6 +64,145 @@ describe('promoteTrace', () => {
       { tool: 'electron_snapshot', args: { sessionId: '$stagewright.session.1' } },
     ])
     expect(spec.app).toEqual({ main: '/app/main.js' })
+  })
+
+  it('preserves relative detected_main in spec.app.main while keeping empty launch args and strict v1/v2 schemas', () => {
+    const launchCall = {
+      ...call('electron_launch', {}, { ok: true, _meta: { session_id: 'old-1' } }),
+      detected_main: 'dist/main.js',
+    } as TraceCallRecord
+    const clickCall = call(
+      'electron_type',
+      { sessionId: 'old-1', selector: '#q', text: 'hello' },
+      { ok: true, _meta: { session_id: 'old-1' } },
+    )
+
+    const v1 = promoteTrace([launchCall, clickCall])
+    expect(v1.app).toEqual({ main: 'dist/main.js' })
+    expect(v1.steps[0]?.args).toEqual({})
+    expect(parseReplaySpec(v1)).toEqual(v1)
+    expect(() =>
+      parseReplaySpec({
+        ...v1,
+        steps: [{ ...v1.steps[0], detectedMain: 'dist/main.js' }],
+      }),
+    ).toThrow('Invalid replay spec')
+
+    const v2 = promoteTrace([launchCall, clickCall], {
+      parameters: { query: { definition: { type: 'string' }, value: 'hello' } },
+    })
+    expect(v2.version).toBe(2)
+    expect(v2.app).toEqual({ main: 'dist/main.js' })
+    expect(v2.steps[0]?.args).toEqual({})
+    expect(parseReplaySpec(v2)).toEqual(v2)
+  })
+
+  it('uses the first valid selected detected_main across failed retries, executablePath launches, and filters', () => {
+    const failedLaunch = call('electron_launch', {}, { ok: false }, false)
+    const retryLaunch = {
+      ...call('electron_launch', {}, { ok: true, _meta: { session_id: 's1' } }),
+      detected_main: 'dist/retry-main.js',
+    } as TraceCallRecord
+    const afterRetry = promoteTrace([failedLaunch, retryLaunch])
+    expect(afterRetry.app).toEqual({ main: 'dist/retry-main.js' })
+
+    const packagedLaunch = call(
+      'electron_launch',
+      { executablePath: '/bin/app' },
+      { ok: true, _meta: { session_id: 's-pack' } },
+    )
+    const withPackagedFirst = promoteTrace([packagedLaunch, retryLaunch])
+    expect(withPackagedFirst.app).toEqual({ main: 'dist/retry-main.js' })
+
+    const filteredOut = promoteTrace([retryLaunch, call('electron_doctor', {}, { ok: true })], {
+      include: ['electron_doctor'],
+    })
+    expect(filteredOut.app).toBeUndefined()
+  })
+
+  it('ignores a failed explicit main and keeps app.main only when detected entries agree', () => {
+    const launch = (session: string, detected?: string) =>
+      ({
+        ...call('electron_launch', {}, { ok: true, _meta: { session_id: session } }),
+        ...(detected !== undefined ? { detected_main: detected } : {}),
+      }) as TraceCallRecord
+    const failed = call('electron_launch', { main: '/proj/wrong.js' }, { ok: false }, false)
+
+    expect(promoteTrace([failed, launch('s1', 'dist/main.js')]).app).toEqual({
+      main: 'dist/main.js',
+    })
+    expect(promoteTrace([launch('s1', 'a.js'), launch('s2', 'a.js')]).app).toEqual({ main: 'a.js' })
+    expect(promoteTrace([launch('s1', 'a.js'), launch('s2', 'b.js')]).app).toBeUndefined()
+    expect(promoteTrace([launch('s1', 'a.js'), launch('s2')]).app).toBeUndefined()
+  })
+
+  it('applies promotion redactions and sensitive parameters to the detected entry', () => {
+    const launch = {
+      ...call('electron_launch', {}, { ok: true, _meta: { session_id: 's1' } }),
+      detected_main: 'dist/main.js',
+    } as TraceCallRecord
+    for (const rule of ['args', 'args.main', 'result', 'result.detected_main']) {
+      expect(promoteTrace([launch], { redactions: [rule] }).app, rule).toBeUndefined()
+    }
+    expect(promoteTrace([launch], { redactions: ['args.env'] }).app).toBeDefined()
+
+    const typed = call('electron_type', { selector: '#q', text: 'dist/main.js' }, { ok: true })
+    const spec = promoteTrace([launch, typed], {
+      parameters: {
+        entry: { definition: { type: 'string', sensitive: true }, value: 'dist/main.js' },
+      },
+    })
+    expect(JSON.stringify(spec)).not.toContain('dist/main.js')
+  })
+
+  it('withholds a detected entry that is the tail of a sensitive path, by whole segments', () => {
+    const appFor = (value: string, detected: string) => {
+      const explicit = call(
+        'electron_launch',
+        { main: value },
+        { ok: true, _meta: { session_id: 's1' } },
+      )
+      const detectedLaunch = {
+        ...call('electron_launch', {}, { ok: true, _meta: { session_id: 's2' } }),
+        detected_main: detected,
+      } as TraceCallRecord
+      return promoteTrace([explicit, detectedLaunch], {
+        parameters: { entry: { definition: { type: 'string', sensitive: true }, value } },
+      }).app
+    }
+    const entry = 'acme-secret/dist/main.js'
+    for (const value of [
+      '/proj/acme-secret/dist/main.js',
+      '/proj/acme-secret/./dist/main.js',
+      'C:\\proj\\acme-secret\\dist\\main.js',
+    ]) {
+      expect(appFor(value, entry), value).toBeUndefined()
+    }
+    for (const value of ['main.js', '/proj/other/main.js', '/proj/not-acme-secret/dist/main.js']) {
+      expect(appFor(value, entry), value).toEqual({ main: entry })
+    }
+  })
+
+  it('rejects absolute, Windows, UNC, redacted, and traversing detected_main values in hand-edited traces', () => {
+    for (const bad of [
+      '/Users/alice/app/dist/main.js',
+      '../outside/main.js',
+      'a/../../escape.js',
+      'C:\\app\\main.js',
+      'C:main.js',
+      '\\\\server\\share\\main.js',
+      '//server/share/main.js',
+      '.',
+      '[redacted]',
+    ]) {
+      const spec = promoteTrace([
+        {
+          ...call('electron_launch', {}, { ok: true, _meta: { session_id: 's1' } }),
+          detected_main: bad,
+        } as TraceCallRecord,
+      ])
+      expect(spec.app, `expected ${bad} to be rejected`).toBeUndefined()
+    }
   })
 })
 

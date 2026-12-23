@@ -588,6 +588,51 @@ describe('trace plugin view (in-process)', () => {
       await server.close().catch(() => undefined)
     }
   })
+
+  it('threads server appRoot into trace_start so electron_launch({}) preserves relative detected_main through trace_promote', async () => {
+    const appRoot = await mkdtemp(path.join(tmpdir(), 'sw-trace-approot-'))
+    created.push(appRoot)
+    const file = path.join(appRoot, 'trace.jsonl')
+    const fakeLaunch = defineTool({
+      name: 'electron_launch',
+      description: 'Stub launch returning detected_main inside appRoot.',
+      inputSchema: z.object({}),
+      operationType: 'command',
+      handler: async (_args, ctx) =>
+        makeSuccess(
+          {
+            session_id: 's1',
+            detected_main: path.join(ctx.appRoot ?? appRoot, 'dist', 'main.js'),
+          },
+          { startedAt: ctx.startedAt, now: ctx.now },
+        ),
+    })
+
+    const server = await createServer({ appRoot, plugins: [tracePlugin], tools: [fakeLaunch] })
+    try {
+      await server.dispatcher.dispatch('trace_start', { path: file })
+      expect((await server.dispatcher.dispatch('electron_launch', {})).ok).toBe(true)
+      await server.dispatcher.dispatch('trace_stop', {})
+
+      const { calls } = await readTrace(file)
+      expect(calls[0]?.detected_main).toBe('dist/main.js')
+
+      const promoted = await server.dispatcher.dispatch('trace_promote', {
+        path: file,
+        format: 'playwright',
+      })
+      expect(promoted.ok).toBe(true)
+      if (promoted.ok) {
+        expect(promoted['translated_steps']).toBe(1)
+        expect(promoted['partial_steps']).toBe(0)
+        const specText = await readFile(String(promoted['path']), 'utf8')
+        expect(specText).toContain('args: ["dist/main.js", ...testingStore]')
+        expect(specText).not.toContain(appRoot)
+      }
+    } finally {
+      await server.close().catch(() => undefined)
+    }
+  })
 })
 
 describe('trace plugin (over the MCP protocol)', () => {

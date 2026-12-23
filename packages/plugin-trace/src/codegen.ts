@@ -12,6 +12,7 @@
 
 import { SECURE_DEFAULT_REDACT, type TraceCallRecord } from './recorder.js'
 import {
+  detectedMainOf,
   promoteTrace,
   type PromoteTraceOptions,
   type ReplayParameter,
@@ -841,10 +842,29 @@ function translateLaunchStep(
   if (args['instrumentNative'] === false) handled.add('instrumentNative')
 
   const launchArgs: string[] = []
+  const todos: string[] = []
   if (args['main'] !== undefined) {
     const mainExpr = stringExprOf(args['main'], ctx)
     if (mainExpr === undefined) return skipped('has an invalid main argument')
     launchArgs.push(mainExpr)
+  } else if (args['executablePath'] === undefined) {
+    const detectedMain = detectedMainOf(ctx.spec)
+    if (detectedMain === undefined) {
+      todos.push(
+        todo(
+          'electron_launch had no recorded main or executablePath; pass the app entry (e.g. args: ["./dist/main.js"]) or executablePath',
+        ),
+      )
+    } else {
+      launchArgs.push(jsString(detectedMain))
+      todos.push(
+        args['cwd'] === undefined
+          ? '// Run from the project root so the relative entry path resolves.'
+          : todo(
+              'electron_launch uses a project-root-relative entry path with an explicit cwd; verify the entry path resolves from cwd',
+            ),
+      )
+    }
   }
   // Core defaults to the testing store, and Chromium lets a later caller switch win.
   const store = args['credentialStore'] ?? 'testing'
@@ -869,7 +889,6 @@ function translateLaunchStep(
     if (expr === undefined) return skipped(`has an invalid ${key} argument`)
     fields.push([key, expr])
   }
-  const todos: string[] = []
   if (args['env'] !== undefined) {
     const env = renderLaunchEnv(args['env'], ctx)
     todos.push(...env.todos)
