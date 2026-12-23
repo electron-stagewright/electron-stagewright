@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process'
 import { mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
-import { createRequire } from 'node:module'
+import { createRequire, stripTypeScriptTypes } from 'node:module'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -1032,13 +1032,21 @@ describe('Playwright codegen argument accounting, env safety, and window/visibil
       expect(result.code).not.toContain(secret)
     }
     expect(result.code).toContain('SAFE_MODE: "staging"')
-    expect(result.code).toContain('const env_API_TOKEN = process.env["API_TOKEN"]')
-    expect(result.code).toContain('const env_API_TOKEN_2 = process.env["API-TOKEN"]')
+    expect(result.code).toContain('const env_API_TOKEN = process.env["STAGEWRIGHT_ENV_API_TOKEN"]')
+    expect(result.code).toContain(
+      'const env_API_TOKEN_2 = process.env["STAGEWRIGHT_ENV_API_TOKEN_2"]',
+    )
     // Repeated API_TOKEN across launches is deduplicated to a single const binding.
-    expect(result.code.match(/process\.env\["API_TOKEN"\]/g)).toHaveLength(1)
-    expect(result.code).toContain('Missing required environment variable: API_TOKEN')
-    expect(result.code).toContain('Missing required environment variable: DATABASE_URL')
-    expect(result.code).toContain('Missing required environment variable: REDACTED_VAR')
+    expect(result.code.match(/process\.env\["STAGEWRIGHT_ENV_API_TOKEN"\]/g)).toHaveLength(1)
+    expect(result.code).toContain(
+      'Missing required environment variable: STAGEWRIGHT_ENV_API_TOKEN',
+    )
+    expect(result.code).toContain(
+      'Missing required environment variable: STAGEWRIGHT_ENV_DATABASE_URL',
+    )
+    expect(result.code).toContain(
+      'Missing required environment variable: STAGEWRIGHT_ENV_REDACTED_VAR',
+    )
   })
 
   it('suppresses parameter defaults when bound to sensitive env keys or credentialed URL defaults', () => {
@@ -1345,6 +1353,10 @@ describe('Playwright codegen argument accounting, env safety, and window/visibil
 
   it.each([
     ['DB_PASS', 'debug'],
+    ['PASSCODE', '123456'],
+    ['SMS_OTP', '123456'],
+    ['MFA_CODE', '123456'],
+    ['CARD_CVV', '123'],
     ['PLAIN_NAME', 'correct-horse-battery'],
     ['PROFILE', 'isolated-profile-1'],
     ['CACHE', 'redis://:p/ss@h'],
@@ -1366,10 +1378,10 @@ describe('Playwright codegen argument accounting, env safety, and window/visibil
       expect(result.partialSteps).toBe(1)
       expect(result.code).not.toContain(JSON.stringify(value).slice(1, -1))
     }
-    expect(literal.code).toContain(`const env_${key} = process.env["${key}"]`)
+    expect(literal.code).toContain(`const env_${key} = process.env["STAGEWRIGHT_ENV_${key}"]`)
   })
 
-  it('writes env values that cannot carry a secret, literal or as a parameter default', () => {
+  it('writes harmless env values, literal or as a parameter default', () => {
     const env = {
       API_TOKEN: '',
       EMPTY: '',
@@ -1377,6 +1389,7 @@ describe('Playwright codegen argument accounting, env safety, and window/visibil
       RATIO: '-1.5',
       NODE_ENV: 'Test',
       LOG: 'warn',
+      FOOTPRINT: '12',
     }
     for (const [key, value] of Object.entries(env)) {
       const literal = renderPlaywrightSpec(makeSpec([launchWith({ env: { [key]: value } })]))
@@ -1393,6 +1406,53 @@ describe('Playwright codegen argument accounting, env safety, and window/visibil
     }
   })
 
+  /** Run an exported spec against a stub Electron and return the env each launch received. */
+  async function launchEnvs(
+    code: string,
+    env: Record<string, string>,
+  ): Promise<Record<string, string>[]> {
+    const launches: Record<string, string>[] = []
+    const electron = {
+      launch: async (options: { env?: Record<string, string> }) => {
+        launches.push(options.env ?? env)
+        return { close: async () => {} }
+      },
+    }
+    let body = async () => {}
+    const script = stripTypeScriptTypes(code.replace(/^import .*\n/, ''))
+    // oxlint-disable-next-line typescript/no-implied-eval
+    new Function('electron', 'test', 'process', script)(
+      electron,
+      (_title: string, run: () => Promise<void>) => (body = run),
+      { env, platform: 'linux' },
+    )
+    await body()
+    return launches
+  }
+
+  it('never takes the runner HOME for a recorded one', async () => {
+    const { code } = renderPlaywrightSpec(
+      makeSpec([launchWith({ env: { HOME: '/tmp/isolated-profile' } })]),
+    )
+    await expect(launchEnvs(code, { HOME: '/Users/real' })).rejects.toThrow(
+      'Missing required environment variable: STAGEWRIGHT_ENV_HOME',
+    )
+    const [launched] = await launchEnvs(code, {
+      HOME: '/Users/real',
+      STAGEWRIGHT_ENV_HOME: '/tmp/p',
+    })
+    expect(launched?.['HOME']).toBe('/tmp/p')
+  })
+
+  it('gives an env override only to the launch that recorded it', async () => {
+    const { code } = renderPlaywrightSpec(
+      makeSpec([launchWith({ env: { APP_PROFILE_DIR: '/tmp/one' } }), launchWith({})]),
+    )
+    const [first, second] = await launchEnvs(code, { STAGEWRIGHT_ENV_APP_PROFILE_DIR: '/tmp/p' })
+    expect(first?.['APP_PROFILE_DIR']).toBe('/tmp/p')
+    expect(second).not.toHaveProperty('APP_PROFILE_DIR')
+  })
+
   it('gives distinct values of one sensitive key distinct runtime variables', () => {
     const { code } = renderPlaywrightSpec(
       makeSpec([
@@ -1402,7 +1462,7 @@ describe('Playwright codegen argument accounting, env safety, and window/visibil
     )
     expect(code).toContain('API_TOKEN: env_API_TOKEN }')
     expect(code).toContain('API_TOKEN: env_API_TOKEN_2 }')
-    expect(code).toContain('provide environment variable "API_TOKEN_2" at runtime')
+    expect(code).toContain('provide environment variable "STAGEWRIGHT_ENV_API_TOKEN_2" at runtime')
     expect(code).not.toMatch(/user-[ab]/)
   })
 

@@ -277,7 +277,7 @@ describe('trace replay smoke (real Electron)', () => {
             ...process.env,
             NODE_PATH: nodePath,
             // The export asks for the profile instead of writing the recorded value.
-            STAGEWRIGHT_TEST_PROFILE: 'isolated-profile-1',
+            STAGEWRIGHT_ENV_STAGEWRIGHT_TEST_PROFILE: 'isolated-profile-1',
           },
           timeout: 60_000,
         },

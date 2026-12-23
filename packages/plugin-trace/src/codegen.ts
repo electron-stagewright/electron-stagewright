@@ -27,12 +27,13 @@ const VALID_MOUSE_BUTTONS = new Set(['left', 'right', 'middle'])
 const VALID_WAIT_STATES = new Set(['attached', 'visible', 'hidden', 'detached'])
 const VALID_SCREENSHOT_FORMATS = new Set(['png', 'jpeg'])
 const SAFE_PROP_IDENT_RE = /^[A-Za-z_$][A-Za-z0-9_$]*$/
-/** Env values that cannot carry a secret; anything else is read at runtime instead of written. */
+/** Env values plain enough to write, numbers included; anything else is read at runtime. */
 const HARMLESS_ENV_VALUE_RE =
   /^(?:|-?\d+(?:\.\d+)?|true|false|yes|no|on|off|test|testing|dev|development|prod|production|staging|local|ci|trace|verbose|debug|info|notice|warn|warning|error|fatal|silent|quiet)$/i
 const SENSITIVE_ENV_FRAGMENTS = [
   ...SECURE_DEFAULT_REDACT.map(normalizeEnvKey),
   'passphrase',
+  'passcode',
   'accesskey',
   'auth',
   'credential',
@@ -43,7 +44,7 @@ const SENSITIVE_ENV_FRAGMENTS = [
   'signature',
 ]
 /** Too short to match inside a longer word (`COMPASS`, `PATH`), so only as a whole segment. */
-const SENSITIVE_ENV_SEGMENTS = new Set(['pass', 'pwd', 'pin', 'pat', 'sig'])
+const SENSITIVE_ENV_SEGMENTS = new Set(['pass', 'pwd', 'pin', 'pat', 'sig', 'otp', 'mfa', 'cvv'])
 /** Options that only bound how long a step may take, so a step is still worth exporting without them. */
 const TIMING_OPTIONS = ['timeoutMs', 'readyTimeoutMs', 'settleMs']
 /** Playwright's own default for `expect`. */
@@ -181,19 +182,27 @@ function resolveParamIdentifier(name: string, ctx: CodegenContext): string {
   return id
 }
 
-function resolveParamEnvVar(name: string, ctx: CodegenContext): string {
-  const existing = ctx.paramEnvs.get(name)
-  if (existing !== undefined) return existing
+/** Reserve a runtime variable that no app reads; `<prefix><NAME>`, suffixed when already taken. */
+function allocateRuntimeEnvVar(prefix: string, name: string, ctx: CodegenContext): string {
   const sanitized = name
     .replace(/[^A-Za-z0-9]+/g, '_')
     .replace(/^_+|_+$/g, '')
     .toUpperCase()
-  const envVar = allocateUniqueName(`STAGEWRIGHT_PARAM_${sanitized || 'VALUE'}`, ctx.usedEnvVars)
+  return allocateUniqueName(`${prefix}${sanitized || 'VALUE'}`, ctx.usedEnvVars)
+}
+
+function resolveParamEnvVar(name: string, ctx: CodegenContext): string {
+  const existing = ctx.paramEnvs.get(name)
+  if (existing !== undefined) return existing
+  const envVar = allocateRuntimeEnvVar('STAGEWRIGHT_PARAM_', name, ctx)
   ctx.paramEnvs.set(name, envVar)
   return envVar
 }
 
-/** One runtime binding per distinct value, so two accounts under the same key stay distinct. */
+/**
+ * One binding per distinct value of a launch env key. Reading the key itself would accept the
+ * runner's own `HOME` or `PATH`, and setting it would reach launches that never recorded it.
+ */
 function resolveRuntimeEnvBinding(
   envKey: string,
   value: string,
@@ -202,9 +211,11 @@ function resolveRuntimeEnvBinding(
   const mapKey = JSON.stringify([envKey, value])
   const existing = ctx.runtimeEnvVars.get(mapKey)
   if (existing !== undefined) return existing
-  const envVar = allocateUniqueName(envKey, ctx.usedEnvVars)
-  const sanitized = envVar.replace(/[^A-Za-z0-9_]/g, '_')
-  const id = allocateUniqueName(`env_${sanitized || 'secret'}`, ctx.usedIdentifiers)
+  const envVar = allocateRuntimeEnvVar('STAGEWRIGHT_ENV_', envKey, ctx)
+  const id = allocateUniqueName(
+    `env_${envKey.replace(/[^A-Za-z0-9_]/g, '_') || 'value'}`,
+    ctx.usedIdentifiers,
+  )
   const binding = { id, envVar }
   ctx.runtimeEnvVars.set(mapKey, binding)
   return binding
