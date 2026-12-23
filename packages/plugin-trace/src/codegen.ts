@@ -27,11 +27,16 @@ const VALID_MOUSE_BUTTONS = new Set(['left', 'right', 'middle'])
 const VALID_WAIT_STATES = new Set(['attached', 'visible', 'hidden', 'detached'])
 const VALID_SCREENSHOT_FORMATS = new Set(['png', 'jpeg'])
 const SAFE_PROP_IDENT_RE = /^[A-Za-z_$][A-Za-z0-9_$]*$/
-/** `scheme://…@` or an auth scheme anywhere, or a bare `user:password@host`. */
+/**
+ * URL user info, a bare `user:password@host` or a bearer token. A password may contain `/`, but
+ * `host:8080/@scope` is a port and a path.
+ */
 const CREDENTIAL_VALUE_RE =
-  /:\/\/\S*@|^[^\s/:@]+:[^\s@]+@[^\s@]+$|\bbearer\s+\S|\bbasic\s+[\w+/=-]{8,}/i
-/** `name=value` and `name: value` pairs in URLs, connection strings, headers and JSON. */
-const ASSIGNMENT_RE = /(?<![\w.-])([\w.-]+)["']?\s*[=:]\s*["']?(?=[^\s&#;,"'])/g
+  /:\/\/(?:[^/\s?#]*|[^/\s?#:@]+:(?!\d+(?:[/?#]|$))\S*)@|^[^\s/:@]+:(?!\/\/)[^\s@]+@[^\s@]+$|\bbearer\s+\S/i
+const BASIC_AUTH_RE = /\bbasic\s+([\w+/=-]{4,})/gi
+/** `name=value` and `name: value` pairs in URLs, connection strings, headers and JSON; `name:*` is a filter. */
+const ASSIGNMENT_RE =
+  /(?<![\w.-])([\w.-]+)["']?\s*[=:]\s*["']?(?!\*(?:[\s,;&"']|$))(?=[^\s&#;,"'])/g
 const SENSITIVE_ENV_FRAGMENTS = [
   ...SECURE_DEFAULT_REDACT.map(normalizeEnvKey),
   'passphrase',
@@ -92,6 +97,8 @@ interface CodegenContext {
   readonly allSessions: SessionVars[]
   readonly declaredParams: Readonly<Record<string, ReplayParameter>>
   readonly usedParams: Set<string>
+  /** Smallest value each numeric parameter may take, checked when the exported test starts. */
+  readonly paramMins: Map<string, number>
   readonly forcedSensitiveParams: ReadonlySet<string>
   readonly paramIds: Map<string, string>
   readonly usedIdentifiers: Set<string>
@@ -137,6 +144,9 @@ function isSensitiveEnvValue(raw: unknown): boolean {
   return (
     raw === REDACTED ||
     CREDENTIAL_VALUE_RE.test(raw) ||
+    [...raw.matchAll(BASIC_AUTH_RE)].some(([, token]) =>
+      /^[\x20-\x7e]*:/.test(Buffer.from(token ?? '', 'base64').toString('latin1')),
+    ) ||
     [...raw.matchAll(ASSIGNMENT_RE)].some(([, name]) => isSensitiveName(name ?? ''))
   )
 }
@@ -251,11 +261,14 @@ function numberParamOf(value: unknown, ctx: CodegenContext): string | undefined 
   return type === 'number' || type === 'integer' ? name : undefined
 }
 
-/** Render a finite number of at least `min`, or a numeric parameter. */
+/** Render a finite number of at least `min`, or a numeric parameter held to the same minimum. */
 function numberExprOf(value: unknown, ctx: CodegenContext, min = -Infinity): string | undefined {
   const param = numberParamOf(value, ctx)
   if (param !== undefined) {
+    const fallback = ctx.declaredParams[param]?.default
+    if (typeof fallback === 'number' && fallback < min) return undefined
     ctx.usedParams.add(param)
+    ctx.paramMins.set(param, Math.max(min, ctx.paramMins.get(param) ?? -Infinity))
     return resolveParamIdentifier(param, ctx)
   }
   return typeof value === 'number' && Number.isFinite(value) && value >= min
@@ -270,7 +283,9 @@ function intExprOf(value: unknown, ctx: CodegenContext, min = 0): string | undef
 
 /** Assertion timeout: a recorded 0 checks once, while Playwright reads 0 as "no limit". */
 function expectTimeoutOf(value: unknown, ctx: CodegenContext): string | undefined {
-  return value === 0 ? '1' : intExprOf(value, ctx)
+  const expr = intExprOf(value, ctx)
+  if (expr === '0') return '1'
+  return expr === undefined || typeof value === 'number' ? expr : `${expr} || 1`
 }
 
 function hasRedactedLeaf(value: unknown): boolean {
@@ -830,7 +845,7 @@ function translateLaunchStep(
   args: Record<string, unknown>,
   ctx: CodegenContext,
 ): TranslateStepResult {
-  const handled = new Set<string>(['main', 'args', 'executablePath', 'cwd', 'timeoutMs', 'env'])
+  const handled = new Set<string>(['main', 'args', 'executablePath', 'cwd', 'env'])
   // These values already match what a plain Playwright launch does.
   if (typeof args['allowMultiple'] === 'boolean') handled.add('allowMultiple')
   if (args['instrumentNative'] === false) handled.add('instrumentNative')
@@ -870,9 +885,10 @@ function translateLaunchStep(
     todos.push(...env.todos)
     if (env.literal !== undefined) fields.push(['env', env.literal])
   }
+  // Skipping the launch would comment out the whole test, so an unusable timeout stays a TODO.
   const timeoutMs = intExprOf(args['timeoutMs'], ctx, 1)
-  if (args['timeoutMs'] !== undefined) {
-    if (timeoutMs === undefined) return skipped('has an invalid timeoutMs value')
+  if (timeoutMs !== undefined) {
+    handled.add('timeoutMs')
     fields.push(['timeout', timeoutMs])
   }
 
@@ -917,11 +933,13 @@ function translateStep(step: ReplayStep, ctx: CodegenContext): TranslateStepResu
   }
   for (const key of TIMING_OPTIONS) {
     const value = args[key]
+    if (value === undefined) continue
+    // `waitFor` has no single-check mode: 0 means "no limit".
     const unresolved =
       value === REDACTED ||
-      (paramNameOf(value) !== undefined && numberParamOf(value, ctx) === undefined)
-    // `waitFor` has no single-check mode: 0 means "no limit".
-    if (unresolved || (value === 0 && step.tool === 'electron_wait_for_selector')) {
+      (paramNameOf(value) !== undefined && numberParamOf(value, ctx) === undefined) ||
+      (step.tool === 'electron_wait_for_selector' && intExprOf(value, ctx, 1) === undefined)
+    if (unresolved) {
       delete args[key]
       todos.push(todo(`${step.tool} option ${jsString(key)} was not translated; review manually`))
     }
@@ -1206,8 +1224,15 @@ function translateTool(
       const handled = new Set<string>(['sessionId', 'windowTitle', 'windowIndex', 'index'])
       const index = args['windowIndex'] ?? args['index']
       if (args['windowTitle'] === undefined && index === undefined) {
+        // Core keeps the active window, or takes the first open one once it has closed.
+        const first = renderWindowLookup(session, undefined, 0, 'targetWindow', ctx)
+        if (first.kind === 'skipped') return first
+        session.pageUsed = true
         return finalizeTranslatedStep(step.tool, args, handled, [
-          '// electron_switch_window({}) keeps the active window',
+          `if (${session.page}.isClosed()) {`,
+          ...first.lines.map((line) => `  ${line}`),
+          `  ${session.page} = ${first.page}`,
+          '}',
         ])
       }
       const target = renderWindowLookup(session, args['windowTitle'], index, 'targetWindow', ctx)
@@ -1353,11 +1378,13 @@ function translateTool(
                   'toBe(true)',
                 ]
         // `expect.poll` aborts the count itself on a tiny timeout, so a single check skips it.
-        lines.push(
-          args['timeoutMs'] === 0
-            ? `expect(await (${probe})()).${matcher}`
-            : `await expect.poll(${probe}${optArg}).${matcher}`,
-        )
+        const limit = intExprOf(args['timeoutMs'], ctx)
+        const once = `expect(await (${probe})()).${matcher}`
+        const poll = `await expect.poll(${probe}${limit !== undefined ? `, { timeout: ${limit} }` : ''}).${matcher}`
+        if (limit === '0') lines.push(once)
+        else if (typeof args['timeoutMs'] === 'object') {
+          lines.push(`if (${limit} === 0) ${once}`, `else ${poll}`)
+        } else lines.push(poll)
       }
       const handled = new Set<string>([
         'sessionId',
@@ -1480,8 +1507,10 @@ function renderParamBinding(
       (def.type === 'number' || Number.isInteger(rawDefault))
         ? rawDefault
         : undefined
+    const min = ctx.paramMins.get(name) ?? -Infinity
     const checkExpr =
-      def.type === 'integer' ? `!Number.isInteger(${id})` : `!Number.isFinite(${id})`
+      (def.type === 'integer' ? `!Number.isInteger(${id})` : `!Number.isFinite(${id})`) +
+      (min > -Infinity ? ` || ${id} < ${min}` : '')
     if (validDefault !== undefined) {
       return [
         `const ${rawId} = ${envExpr}`,
@@ -1528,6 +1557,7 @@ function forkContext(ctx: CodegenContext): CodegenContext {
     explicitSessions: new Map(ctx.explicitSessions),
     allSessions: [...ctx.allSessions],
     usedParams: new Set(ctx.usedParams),
+    paramMins: new Map(ctx.paramMins),
     paramIds: new Map(ctx.paramIds),
     usedIdentifiers: new Set(ctx.usedIdentifiers),
     paramEnvs: new Map(ctx.paramEnvs),
@@ -1558,6 +1588,7 @@ export function renderPlaywrightSpec(
     allSessions: [],
     declaredParams,
     usedParams: new Set(),
+    paramMins: new Map(),
     forcedSensitiveParams: collectSensitiveEnvParams(spec, declaredParams),
     paramIds: new Map(),
     usedIdentifiers: new Set(),
