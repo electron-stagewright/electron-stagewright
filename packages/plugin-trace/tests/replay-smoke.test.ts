@@ -13,16 +13,27 @@
  * @module
  */
 
+import { execFile } from 'node:child_process'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+import { promisify } from 'node:util'
 
 import { createServer } from '@electron-stagewright/core'
 import { afterEach, describe, expect, it } from 'vite-plus/test'
 
 import { REPLAY_EXIT_CODES, runReplayCli, type ReplayCliIo } from '../src/cli.js'
+import { emitPlaywrightSpec } from '../src/codegen.js'
 import tracePlugin from '../src/index.js'
+import { readTrace } from '../src/recorder.js'
+
+const execFileAsync = promisify(execFile)
+const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..')
+const coreRequire = createRequire(path.join(REPO_ROOT, 'packages', 'core', 'package.json'))
+const PLAYWRIGHT_DIR = path.dirname(coreRequire.resolve('playwright/package.json'))
+const CORE_NODE_MODULES = path.join(REPO_ROOT, 'packages', 'core', 'node_modules')
 
 const RUN_E2E = process.env['STAGEWRIGHT_E2E'] === '1'
 
@@ -176,5 +187,98 @@ describe('trace replay smoke (real Electron)', () => {
       })
     },
     60_000,
+  )
+
+  it.skipIf(!RUN_E2E)(
+    'exports a recorded session with env overrides to a runnable Playwright spec that passes',
+    async () => {
+      const dir = await mkdtemp(path.join(tmpdir(), 'sw-pw-env-e2e-'))
+      created.push(dir)
+      const mainPath = path.join(dir, 'main.js')
+      const tracePath = path.join(dir, 'trace.jsonl')
+      const specPath = path.join(dir, 'exported.spec.ts')
+      const configPath = path.join(dir, 'playwright.config.mjs')
+
+      await writeFile(
+        path.join(dir, 'package.json'),
+        JSON.stringify({ name: 'sw-pw-env-fixture', type: 'module', main: 'main.js' }),
+        'utf8',
+      )
+      await writeFile(
+        mainPath,
+        [
+          "import { BrowserWindow, app } from 'electron'",
+          'void app.whenReady().then(() => {',
+          '  const win = new BrowserWindow({ width: 400, height: 240, show: true })',
+          "  const profile = process.env.STAGEWRIGHT_TEST_PROFILE ?? 'missing'",
+          '  const html = `<!doctype html><html><head><title>${profile}</title></head><body><h1 id="profile">${profile}</h1></body></html>`',
+          '  void win.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(html)}`)',
+          '})',
+          "app.on('window-all-closed', () => app.quit())",
+          '',
+        ].join('\n'),
+        'utf8',
+      )
+
+      const recordServer = await createServer({ plugins: [tracePlugin] })
+      try {
+        await recordServer.dispatcher.dispatch('trace_start', { path: tracePath })
+        const launched = await recordServer.dispatcher.dispatch('electron_launch', {
+          main: mainPath,
+          env: { STAGEWRIGHT_TEST_PROFILE: 'isolated-profile-1' },
+        })
+        expect(launched.ok).toBe(true)
+        const sessionId = sessionIdOf(launched)
+        expect(
+          (
+            await recordServer.dispatcher.dispatch('electron_expect_text', {
+              sessionId,
+              selector: '#profile',
+              equals: 'isolated-profile-1',
+            })
+          ).ok,
+        ).toBe(true)
+        expect((await recordServer.dispatcher.dispatch('electron_stop', { sessionId })).ok).toBe(
+          true,
+        )
+        expect(await recordServer.dispatcher.dispatch('trace_stop', {})).toMatchObject({
+          ok: true,
+          records: 3,
+        })
+      } finally {
+        await recordServer.close().catch(() => undefined)
+      }
+
+      const { calls } = await readTrace(tracePath)
+      const exported = emitPlaywrightSpec(calls, {
+        testName: 'exported env profile',
+        importFrom: pathToFileURL(path.join(PLAYWRIGHT_DIR, 'test.mjs')).href,
+      })
+      expect(exported.translatedSteps).toBe(3)
+      expect(exported.partialSteps).toBe(0)
+      expect(exported.commentedSteps).toBe(0)
+      await writeFile(specPath, exported.code, 'utf8')
+      await writeFile(
+        configPath,
+        `export default { testDir: ${JSON.stringify(dir)}, testMatch: ['exported.spec.ts'], reporter: 'line' }\n`,
+        'utf8',
+      )
+
+      const existingNodePath = process.env['NODE_PATH']
+      const nodePath = existingNodePath
+        ? `${CORE_NODE_MODULES}${path.delimiter}${existingNodePath}`
+        : CORE_NODE_MODULES
+      const { stdout } = await execFileAsync(
+        process.execPath,
+        [path.join(PLAYWRIGHT_DIR, 'cli.js'), 'test', '--config', configPath],
+        {
+          cwd: dir,
+          env: { ...process.env, NODE_PATH: nodePath },
+          timeout: 60_000,
+        },
+      )
+      expect(stdout).toContain('1 passed')
+    },
+    90_000,
   )
 })

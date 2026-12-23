@@ -648,7 +648,7 @@ export function createTracePlugin(): StagewrightPlugin {
       'Convert a JSONL trace into a stagewright-replay spec (format: "replay", default) or a',
       'runnable @playwright/test Electron spec (format: "playwright"). Keeps tool args and ok',
       'checkpoints, normalizes session ids, applies args.* redactions before writing, and supports',
-      'v2 parameters. Returns: { ok, path, source, steps, format?, translated_steps?,',
+      'v2 parameters. Returns: { ok, path, source, steps, format?, translated_steps?, partial_steps?,',
       'commented_steps?, unsupported_tools?, parameters? } plus artifact metadata/resource_link.',
       'Errors: trace.ARTIFACT_NOT_FOUND, trace.ARTIFACT_INVALID, trace.ARTIFACT_WRITE_FAILED, BAD_ARGUMENT.',
     ].join(' '),
@@ -698,6 +698,7 @@ export function createTracePlugin(): StagewrightPlugin {
       steps: z.number().int().nonnegative(),
       format: z.enum(['replay', 'playwright']).optional(),
       translated_steps: z.number().int().nonnegative().optional(),
+      partial_steps: z.number().int().nonnegative().optional(),
       commented_steps: z.number().int().nonnegative().optional(),
       unsupported_tools: z.array(z.string()).optional(),
       parameters: z.record(z.string(), z.number().int().nonnegative()).optional(),
@@ -771,6 +772,7 @@ export function createTracePlugin(): StagewrightPlugin {
             ? {
                 format: 'playwright' as const,
                 translated_steps: playwrightResult.translatedSteps,
+                partial_steps: playwrightResult.partialSteps,
                 commented_steps: playwrightResult.commentedSteps,
                 unsupported_tools: [...playwrightResult.unsupportedTools],
               }

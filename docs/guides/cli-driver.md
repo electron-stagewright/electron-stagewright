@@ -58,6 +58,14 @@ launching Electron:
 electron-stagewright-replay tests/login.replay.json --emit-playwright tests/login.spec.ts
 ```
 
-Sensitive v2 parameters are never hardcoded into the generated `.spec.ts`; they read from
-`process.env.STAGEWRIGHT_PARAM_<NAME>` at runtime. Diagnostic and plugin-only steps are preserved as
-comments so nothing in the recorded flow disappears silently.
+Sensitive v2 parameters and sensitive `electron_launch` `env` variables (including credentialed URLs
+and redacted placeholders) are never hardcoded into the generated `.spec.ts`; they resolve from
+`process.env` at runtime, while non-sensitive `env` overrides merge onto a typed copy of
+`process.env`.
+
+Export summaries partition every step into `translated_steps`, `partial_steps` (runnable Playwright
+statements paired with one or more `// TODO:` annotations for untranslatable options, snapshot
+`ref` locators, or runtime env placeholders), and `commented_steps` (diagnostic, plugin-only, or
+unsupported steps preserved as comments so nothing disappears silently). Visibility-filtered
+`electron_expect_count` exports emit `locator.filter({ visible })`, which requires
+`@playwright/test` `>= 1.51.0`.
