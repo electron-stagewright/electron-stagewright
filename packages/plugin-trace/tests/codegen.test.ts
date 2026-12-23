@@ -128,7 +128,7 @@ describe('renderPlaywrightSpec', () => {
     )
     expect(result.code).toContain('test("login flow", async () => {')
     expect(result.code).toContain(
-      'app = await electron.launch({ args: ["/app/dist/main.js", "--no-sandbox"], cwd: "/app" })',
+      'app = await electron.launch({ args: ["/app/dist/main.js", ...testingStore, "--no-sandbox"], cwd: "/app" })',
     )
     expect(result.code).toContain('page = await app.firstWindow()')
     expect(result.code).toContain('await page.locator("#email").fill("dev@example.com")')
@@ -201,7 +201,9 @@ describe('renderPlaywrightSpec', () => {
     expect(result.translatedSteps).toBe(6)
     expect(result.partialSteps).toBe(1)
     expect(result.commentedSteps).toBe(0)
-    expect(result.code).toContain('app2 = await electron.launch({ args: ["/b/main.js"] })')
+    expect(result.code).toContain(
+      'app2 = await electron.launch({ args: ["/b/main.js", ...testingStore] })',
+    )
     expect(result.code).toContain('TODO: replace snapshot ref 7 with a stable locator')
     expect(result.code).toContain('page.locator("[data-sw-ref=\\"7\\"]").click()')
     expect(result.code).toContain('await page2.locator(".monaco-editor .view-lines").click()')
@@ -565,7 +567,7 @@ describe('renderPlaywrightSpec', () => {
     expect(result.code).toContain('.mouse.wheel(0, 200)')
     expect(result.code).toContain('.reload()')
     expect(result.code).toContain('.setViewportSize({ width: 1280, height: 800 })')
-    expect(result.code).toContain('Expected Electron window at index 1')
+    expect(result.code).toContain('.windows()[1]')
     expect(result.code).toContain('.waitForTimeout(100)')
     expect(result.code).toContain('.waitFor({ state: "visible", timeout: 2000 })')
     expect(result.code).toContain('.toHaveAttribute("aria-label", "Save")')
@@ -663,7 +665,7 @@ describe('replay CLI --emit-playwright and trace_promote format: playwright', ()
     const spec = makeSpec([
       {
         tool: 'electron_launch',
-        args: { main: '/app/main.js', credentialStore: 'testing' },
+        args: { main: '/app/main.js', runtime: 'project' },
         captureSession: '$stagewright.session.1',
         expect: { ok: true },
       },
@@ -945,7 +947,7 @@ describe('Playwright codegen argument accounting, env safety, and window/visibil
       'await expect(page).toHaveURL(new RegExp("/ready\\\\?x=1"), { timeout: 4000 })',
     )
     expect(result.code).toContain(
-      'await page.locator("#app-ready").waitFor({ state: "visible", timeout: 4000 })',
+      'await page.locator("#app-ready").first().waitFor({ state: "visible", timeout: 4000 })',
     )
 
     const dir = await makeTempDir()
@@ -1129,7 +1131,7 @@ describe('Playwright codegen argument accounting, env safety, and window/visibil
     expect(skippedRes.code).not.toContain('secret')
   })
 
-  it('handles launch readyTimeoutMs: 0, standalone readyTimeoutMs, credentialStore, runtime, and instrumentNative accurately', () => {
+  it('handles launch readyTimeoutMs: 0, standalone readyTimeoutMs, runtime, and instrumentNative accurately', () => {
     const spec = makeSpec([
       {
         tool: 'electron_launch',
@@ -1137,7 +1139,6 @@ describe('Playwright codegen argument accounting, env safety, and window/visibil
           main: '/app/main.js',
           readyTimeoutMs: 0,
           waitForSelector: '#app',
-          credentialStore: 'testing',
           runtime: 'project',
           instrumentNative: true,
         },
@@ -1162,7 +1163,6 @@ describe('Playwright codegen argument accounting, env safety, and window/visibil
     expect(result.code).not.toContain('timeout: 0')
     expect(result.code).not.toContain('firstWindow({ timeout: 3000 })')
     expect(result.code).toContain('readyTimeoutMs')
-    expect(result.code).toContain('option "credentialStore"')
     expect(result.code).toContain('option "runtime"')
     expect(result.code).toContain('instrumentNative')
   })
@@ -1302,13 +1302,14 @@ describe('Playwright codegen argument accounting, env safety, and window/visibil
       spec.steps.length,
     )
     expect(result.commentedSteps).toBe(3)
-    expect(result.code).toContain('Expected Electron window at index 1')
-    expect(result.code).toContain('(await win')
-    expect(result.code).toContain('.title()) === "Settings"')
-    expect(result.code).toContain('prefers the focused window')
+    expect(result.code).toContain('.windows()[1]')
+    expect(result.code).toContain('(await win.title()')
+    expect(result.code).toContain('=== "Settings") return win')
+    expect(result.code).toContain('electron_switch_window({}) keeps the active window')
+    expect(result.code).not.toContain('.windows()[0]')
     expect(result.code).toContain('subsequent steps may target the wrong window')
     expect(result.code).toContain(
-      'await page.locator("#loaded").waitFor({ state: "visible", timeout: 2500 })',
+      'await page.locator("#loaded").first().waitFor({ state: "visible", timeout: 2500 })',
     )
     expect(result.code).toContain('ignoreCache')
     expect(result.code).toContain('page.locator(".row").filter({ visible: true })')
@@ -1319,16 +1320,192 @@ describe('Playwright codegen argument accounting, env safety, and window/visibil
       '.screenshot({ path: "/tmp/settings.jpg", type: "jpeg", quality: 85, clip: { x: 10, y: 20, width: 300, height: 200 } })',
     )
     expect(result.code).toContain(
-      'await page.locator("#card").screenshot({ path: "/tmp/card.png", type: "png" })',
+      'await page.locator("#card").first().screenshot({ path: "/tmp/card.png", type: "png" })',
     )
     expect(result.code).toContain('option "quality" was not translated')
     expect(result.code).toContain('option "fullPage" was not translated')
     expect(result.code).toContain(
-      'page.locator("[data-sw-ref=\\"9\\"]").screenshot({ path: "/tmp/ref.png" })',
+      'page.locator("[data-sw-ref=\\"9\\"]").first().screenshot({ path: "/tmp/ref.png" })',
     )
     expect(result.code).toContain('await expect(page.locator("#btn")).toBeDisabled()')
     expect(result.code).toContain('state flag "expanded" was not translated')
     expect(result.code).toContain('checks unsupported state flags (busy, expanded)')
+  })
+
+  const S = '$stagewright.session.1'
+  const launchWith = (args: Record<string, unknown>) => ({
+    tool: 'electron_launch',
+    args: { main: '/app/main.js', ...args },
+    captureSession: S,
+    expect: { ok: true },
+  })
+  const withParams = (
+    parameters: Record<string, unknown>,
+    steps: ReplaySpec['steps'],
+  ): ReplaySpec => ({ ...makeSpec(steps), version: 2, parameters }) as unknown as ReplaySpec
+
+  it.each([
+    ['DB_PASS', 'hidden-1'],
+    ['MYSQL_PWD', 'hidden-1'],
+    ['CARD_PIN', 'hidden-1'],
+    ['GITHUB_PAT', 'hidden-1'],
+    ['SESSION_ID', 'hidden-1'],
+    ['SLACK_WEBHOOK', 'https://hooks.example/hidden-1'],
+    ['HEADER', 'Bearer hidden-1'],
+    ['JDBC', 'jdbc:postgresql://u:hidden-1@h/db'],
+    ['DB', 'postgres://u:p/hidden-1@h/db'],
+    ['PROXY', 'u:hidden-1@host:80'],
+    ['LINK', 'https://h/x?a=1&token=hidden-1'],
+    ['CONN', 'Server=h;Password=hidden-1'],
+    ['ODBC', 'Server=h;UID=sa;PWD=hidden-1'],
+    ['HEADERS', 'Accept: */*, Authorization: Bearer hidden-1'],
+    ['EXTRA', 'X-Forwarded: Basic hidden-1hidden'],
+    ['CUSTOM', 'X-Api-Key: hidden-1'],
+    ['JSON', '{"user":"u","password":"hidden-1"}'],
+    ['NESTED', 'config: password=hidden-1'],
+    ['CHAINED', 'conn=token=hidden-1'],
+  ])(
+    'keeps the secret in env %s=%s out of the export, literal or parameter default',
+    (key, value) => {
+      const literal = renderPlaywrightSpec(makeSpec([launchWith({ env: { [key]: value } })]))
+      expect(literal.partialSteps).toBe(1)
+      expect(literal.code).not.toContain('hidden-1')
+
+      const parameterized = renderPlaywrightSpec(
+        withParams({ p: { type: 'string', default: value } }, [
+          launchWith({ env: { [key]: { $param: 'p' } } }),
+        ]),
+      )
+      expect(parameterized.partialSteps).toBe(1)
+      expect(parameterized.code).not.toContain('hidden-1')
+    },
+  )
+
+  it('exports ordinary env values that only resemble secrets', () => {
+    const env = {
+      PWD: '/work',
+      COMPASS: 'north',
+      LOG: 'level: debug, format=json',
+      SPINNER: 'off',
+      API_TOKEN: '',
+      HOME_URL: 'https://h:8080/x?tab=1',
+      REMOTE: 'git@example.com:org/repo.git',
+    }
+    const result = renderPlaywrightSpec(makeSpec([launchWith({ env })]))
+    expect(result.partialSteps).toBe(0)
+    for (const [key, value] of Object.entries(env)) {
+      expect(result.code).toContain(`${key}: ${JSON.stringify(value)}`)
+    }
+  })
+
+  it('gives distinct values of one sensitive key distinct runtime variables', () => {
+    const { code } = renderPlaywrightSpec(
+      makeSpec([
+        launchWith({ env: { API_TOKEN: 'user-a' } }),
+        launchWith({ env: { API_TOKEN: 'user-b' } }),
+      ]),
+    )
+    expect(code).toContain('API_TOKEN: env_API_TOKEN }')
+    expect(code).toContain('API_TOKEN: env_API_TOKEN_2 }')
+    expect(code).toContain('provide environment variable "API_TOKEN_2" at runtime')
+    expect(code).not.toMatch(/user-[ab]/)
+  })
+
+  it('omits a sensitive parameter default even when the launch that marks it is skipped', () => {
+    const { code } = renderPlaywrightSpec(
+      withParams({ k: { type: 'string', default: 'leaked-default' } }, [
+        { ...launchWith({ env: { API_KEY: { $param: 'k' } } }), expect: { ok: false } },
+        launchWith({}),
+        {
+          tool: 'electron_type',
+          args: { sessionId: S, selector: '#k', text: { $param: 'k' } },
+          expect: { ok: true },
+        },
+      ]),
+    )
+    expect(code).toContain('.fill(String(param_k))')
+    expect(code).not.toContain('leaked-default')
+  })
+
+  it('renders numeric parameters and keeps steps whose timing cannot be resolved', () => {
+    const n = { $param: 'n' }
+    const steps = [
+      launchWith({ timeoutMs: n, readyTimeoutMs: n, waitForSelector: '#app' }),
+      {
+        tool: 'electron_click',
+        args: { sessionId: S, selector: '#a', timeoutMs: n, clickCount: n },
+      },
+      { tool: 'electron_expect_count', args: { sessionId: S, selector: '.r', equals: n } },
+      { tool: 'electron_screenshot', args: { sessionId: S, settleMs: n } },
+    ].map((step) => ({ ...step, expect: { ok: true } }))
+    const numeric = renderPlaywrightSpec(withParams({ n: { type: 'integer', default: 2 } }, steps))
+    expect(numeric.translatedSteps).toBe(4)
+    expect(numeric.code).toContain('.firstWindow({ timeout: param_n })')
+    expect(numeric.code).toContain('.waitFor({ state: "visible", timeout: param_n })')
+    expect(numeric.code).toContain('.click({ clickCount: param_n, timeout: param_n })')
+    expect(numeric.code).toContain('.toHaveCount(param_n)')
+    expect(numeric.code).toContain('.waitForTimeout(param_n)')
+
+    const redacted = renderPlaywrightSpec(
+      makeSpec([
+        launchWith({ timeoutMs: '[redacted]' }),
+        {
+          tool: 'electron_click',
+          args: { sessionId: S, selector: '#a', timeoutMs: { $param: 'untyped' } },
+          expect: { ok: true },
+        },
+      ]),
+    )
+    expect(redacted).toMatchObject({ partialSteps: 2, commentedSteps: 0 })
+    expect(redacted.code).toContain('.click()')
+    expect(redacted.code).not.toContain('param_untyped')
+  })
+
+  it('reports arguments redacted as a whole and result expectations', () => {
+    const result = renderPlaywrightSpec(
+      makeSpec([
+        { ...launchWith({}), args: '[redacted]' as unknown as Record<string, unknown> },
+        {
+          tool: 'electron_wait',
+          args: { sessionId: S, ms: 1 },
+          expect: { ok: true, result: { mode: 'exact', value: { ok: true } } },
+        },
+      ]),
+    )
+    expect(result).toMatchObject({ translatedSteps: 0, partialSteps: 2 })
+  })
+
+  it('checks once when an assertion recorded timeoutMs 0', () => {
+    const at0 = (tool: string, args: Record<string, unknown>) =>
+      renderPlaywrightSpec(
+        makeSpec([
+          launchWith({}),
+          {
+            tool,
+            args: { sessionId: S, selector: '.r', timeoutMs: 0, ...args },
+            expect: { ok: true },
+          },
+        ]),
+      )
+    expect(at0('electron_expect_count', { min: 1 }).code).toContain(
+      'expect(await (() => page.locator(".r").count())()).toBeGreaterThanOrEqual(1)',
+    )
+    expect(at0('electron_expect_count', { equals: 1 }).code).toContain('(1, { timeout: 1 })')
+    expect(at0('electron_expect_text', { equals: 'x' }).code).toContain('("x", { timeout: 1 })')
+    expect(at0('electron_expect_state', { state: { visible: true } }).code).toContain(
+      '.toBeVisible({ timeout: 1 })',
+    )
+    const wait = at0('electron_wait_for_selector', {})
+    expect(wait.partialSteps).toBe(1)
+    expect(wait.code).toContain('.waitFor()')
+  })
+
+  it('launches with the testing credential store unless the recording chose the system one', () => {
+    const code = (args: Record<string, unknown>) =>
+      renderPlaywrightSpec(makeSpec([launchWith(args)])).code
+    expect(code({ args: ['--x'] })).toContain('args: ["/app/main.js", ...testingStore, "--x"]')
+    expect(code({ credentialStore: 'testing' })).toBe(code({}))
+    expect(code({ credentialStore: 'system' })).not.toContain('testingStore')
   })
 
   it('detects redacted placeholder leaves recursively inside arrays and nested args', () => {
@@ -1377,7 +1554,7 @@ describe('Playwright codegen argument accounting, env safety, and window/visibil
         {
           executablePath: '/bin/app',
           runtime: 'project',
-          credentialStore: 'testing',
+          credentialStore: 'system',
           instrumentNative: true,
         },
       ],

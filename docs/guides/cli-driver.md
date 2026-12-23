@@ -58,10 +58,11 @@ launching Electron:
 electron-stagewright-replay tests/login.replay.json --emit-playwright tests/login.spec.ts
 ```
 
-Sensitive v2 parameters and sensitive `electron_launch` `env` variables (including credentialed URLs
-and redacted placeholders) are never hardcoded into the generated `.spec.ts`; they resolve from
-`process.env` at runtime, while non-sensitive `env` overrides are written over the inherited
-environment.
+Sensitive v2 parameters and `electron_launch` `env` entries whose key or value looks like a secret
+(tokens, passwords, credentialed URLs, redacted placeholders) are never hardcoded into the generated
+`.spec.ts`; they resolve from `process.env` at runtime. Other `env` overrides are written over the
+inherited environment. Everything outside `env`, such as launch `args` or typed text, is written as
+recorded: declare it as a sensitive parameter to keep it out of the file.
 
 Export summaries partition every step into `translated_steps`, `partial_steps` (runnable Playwright
 statements paired with one or more `// TODO:` annotations for untranslatable options, snapshot
