@@ -322,8 +322,11 @@ export class Recorder {
     }
     const redactedResult = redactValue(rec.result, this.#redact)
     const detectedMain =
-      rec.tool === 'electron_launch' && rec.result.ok && isPlainRecord(redactedResult)
-        ? toProjectRelativeMain(redactedResult['detected_main'], this.#appRoot)
+      rec.tool === 'electron_launch' && rec.result.ok
+        ? toProjectRelativeMain(
+            (redactedResult as { detected_main?: unknown }).detected_main,
+            this.#appRoot,
+          )
         : undefined
     const call: TraceCallRecord = {
       kind: 'call',
@@ -719,12 +722,6 @@ function asRecord(value: unknown): Record<string, unknown> {
     throw new Error('Invalid trace record: missing kind')
   }
   return value as Record<string, unknown>
-}
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (value === null || typeof value !== 'object' || Array.isArray(value)) return false
-  const proto = Object.getPrototypeOf(value) as unknown
-  return proto === null || proto === Object.prototype
 }
 
 function validateCall(record: Record<string, unknown>): TraceCallRecord {

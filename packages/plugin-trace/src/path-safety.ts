@@ -25,11 +25,9 @@ export function sanitizeProjectRelativePath(raw: unknown): string | undefined {
   if (ABSOLUTE_OR_DRIVE_PREFIX_RE.test(raw)) return undefined
   const normalized = path.posix.normalize(raw.replace(/\\/g, '/'))
   if (
-    normalized === '' ||
     normalized === '.' ||
     normalized === '..' ||
     normalized.startsWith('../') ||
-    normalized.startsWith('/') ||
     normalized.endsWith('/')
   ) {
     return undefined
@@ -45,14 +43,9 @@ export function toProjectRelativeMain(
   raw: unknown,
   appRoot: string | undefined,
 ): string | undefined {
-  if (typeof raw !== 'string' || raw.length === 0 || raw === REDACTED || raw.includes('\0')) {
-    return undefined
+  if (typeof raw !== 'string' || appRoot === undefined || !path.isAbsolute(raw)) {
+    return sanitizeProjectRelativePath(raw)
   }
-  const direct = sanitizeProjectRelativePath(raw)
-  if (direct !== undefined) return direct
-  if (appRoot === undefined || !path.isAbsolute(raw)) return undefined
-  // Core derives detected_main from path.resolve(appRoot), so lexical path.relative handles
-  // symlinked roots without synchronous realpath I/O on the observer hot path.
-  const rel = path.relative(path.resolve(appRoot), path.resolve(raw))
-  return sanitizeProjectRelativePath(rel)
+  // Core joins detected_main onto the app root as given, so a lexical comparison handles symlinks.
+  return sanitizeProjectRelativePath(path.relative(appRoot, raw))
 }

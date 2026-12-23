@@ -1828,8 +1828,8 @@ describe('Playwright codegen argument accounting, env safety, and window/visibil
     expect(legacy.code).toContain('electron_launch had no recorded main or executablePath')
     expect(legacy.code).toContain('app = await electron.launch({ args: [...testingStore] })')
 
-    // An explicit first main says nothing about a later empty launch.
-    for (const main of ['/abs/first/main.js']) {
+    // An explicit first main, even a relative one, says nothing about a later empty launch.
+    for (const main of ['/abs/first/main.js', 'other/main.js']) {
       const mixed = renderPlaywrightSpec({
         ...makeSpec([
           {

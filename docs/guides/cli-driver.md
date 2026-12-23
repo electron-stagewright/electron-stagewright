@@ -71,7 +71,8 @@ statements paired with one or more `// TODO:` annotations for untranslatable opt
 silently). Visibility-filtered `electron_expect_count` exports emit `locator.filter({ visible })`,
 which requires `@playwright/test` `>= 1.51.0`.
 
-Traces recorded with `electron_launch({})` under `--app-root` preserve the auto-detected entry as a
-project-root-relative path (stored in `spec.app.main` when promoted) without writing host absolute
-paths into the trace or replay spec. Run the exported Playwright spec with the project root as the
-working directory so that relative entry path resolves.
+Traces recorded with `electron_launch({})` under `--app-root` keep the auto-detected entry relative to
+the project root, also in `app.main` when promoted to a replay spec. Run the exported Playwright spec
+from the project root so that path resolves. The JSONL trace still holds the full launch response,
+including its absolute `detected_main`. Adding `detected_main` to the trace plugin's `redact` config
+drops both, and the export then asks for the entry with a `// TODO:`.

@@ -10,9 +10,9 @@
  * @module
  */
 
-import { sanitizeProjectRelativePath } from './path-safety.js'
 import { SECURE_DEFAULT_REDACT, type TraceCallRecord } from './recorder.js'
 import {
+  detectedMainOf,
   promoteTrace,
   type PromoteTraceOptions,
   type ReplayParameter,
@@ -843,7 +843,7 @@ function translateLaunchStep(
     if (mainExpr === undefined) return skipped('has an invalid main argument')
     launchArgs.push(mainExpr)
   } else if (args['executablePath'] === undefined) {
-    const detectedMain = sanitizeProjectRelativePath(ctx.spec.app?.main)
+    const detectedMain = detectedMainOf(ctx.spec)
     if (detectedMain === undefined) {
       todos.push(
         todo(

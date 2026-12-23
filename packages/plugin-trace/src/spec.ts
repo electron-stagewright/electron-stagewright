@@ -974,6 +974,16 @@ function mainOf(value: unknown): string | undefined {
   return isObject(value) && typeof value['main'] === 'string' ? value['main'] : undefined
 }
 
+/**
+ * The auto-detected entry a spec carries in `app.main`. Undefined when `app.main` came from the
+ * first launch's explicit `main`, which says nothing about a later launch without one.
+ */
+export function detectedMainOf(spec: ReplaySpec): string | undefined {
+  const launch = spec.steps.find((step) => step.tool === 'electron_launch')
+  if (launch !== undefined && mainOf(launch.args) !== undefined) return undefined
+  return sanitizeProjectRelativePath(spec.app?.main)
+}
+
 function selectedDetectedMain(calls: readonly TraceCallRecord[]): string | undefined {
   for (const call of calls) {
     if (call.tool !== 'electron_launch' || !call.ok) continue
