@@ -51,3 +51,9 @@ export function toProjectRelativeMain(
   // Core joins detected_main onto the app root as given, so a lexical comparison handles symlinks.
   return sanitizeProjectRelativePath(path.relative(appRoot, raw))
 }
+
+/** Whether `value`, in either separator style, is `relativePath` or ends with it as whole segments. */
+export function endsWithRelativePath(value: unknown, relativePath: string): boolean {
+  if (typeof value !== 'string') return false
+  return `/${path.posix.normalize(value.replace(/\\/g, '/'))}`.endsWith(`/${relativePath}`)
+}

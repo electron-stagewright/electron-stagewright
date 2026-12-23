@@ -155,6 +155,34 @@ describe('promoteTrace', () => {
     expect(JSON.stringify(spec)).not.toContain('dist/main.js')
   })
 
+  it('withholds a detected entry that is the tail of a sensitive path, by whole segments', () => {
+    const appFor = (value: string, detected: string) => {
+      const explicit = call(
+        'electron_launch',
+        { main: value },
+        { ok: true, _meta: { session_id: 's1' } },
+      )
+      const detectedLaunch = {
+        ...call('electron_launch', {}, { ok: true, _meta: { session_id: 's2' } }),
+        detected_main: detected,
+      } as TraceCallRecord
+      return promoteTrace([explicit, detectedLaunch], {
+        parameters: { entry: { definition: { type: 'string', sensitive: true }, value } },
+      }).app
+    }
+    const entry = 'acme-secret/dist/main.js'
+    for (const value of [
+      '/proj/acme-secret/dist/main.js',
+      '/proj/acme-secret/./dist/main.js',
+      'C:\\proj\\acme-secret\\dist\\main.js',
+    ]) {
+      expect(appFor(value, entry), value).toBeUndefined()
+    }
+    for (const value of ['main.js', '/proj/other/main.js', '/proj/not-acme-secret/dist/main.js']) {
+      expect(appFor(value, entry), value).toEqual({ main: entry })
+    }
+  })
+
   it('rejects absolute, Windows, UNC, redacted, and traversing detected_main values in hand-edited traces', () => {
     for (const bad of [
       '/Users/alice/app/dist/main.js',

@@ -11,7 +11,7 @@
 import type { ToolResult } from '@electron-stagewright/core'
 import { z } from 'zod'
 
-import { sanitizeProjectRelativePath } from './path-safety.js'
+import { endsWithRelativePath, sanitizeProjectRelativePath } from './path-safety.js'
 import type { TraceCallRecord } from './recorder.js'
 
 export const REPLAY_SPEC_FORMAT = 'stagewright-replay' as const
@@ -342,11 +342,9 @@ export function promoteTraceWithParameters(
       )
     }
   }
-  const sensitiveValues = new Set(
-    parameters
-      .filter(([, { definition }]) => definition.sensitive === true)
-      .map(([, p]) => p.value),
-  )
+  const sensitiveValues = parameters
+    .filter(([, { definition }]) => definition.sensitive === true)
+    .map(([, p]) => p.value)
   const main =
     mainOf(entryLaunchOf(steps)?.args) ??
     agreedDetectedMain(selectedCalls, redactions, sensitiveValues)
@@ -1001,7 +999,7 @@ export function detectedMainOf(spec: ReplaySpec): string | undefined {
 function agreedDetectedMain(
   calls: readonly TraceCallRecord[],
   redactions: readonly string[],
-  sensitiveValues: ReadonlySet<unknown>,
+  sensitiveValues: readonly unknown[],
 ): string | undefined {
   const entries = new Set<string | undefined>()
   for (const call of calls) {
@@ -1013,7 +1011,9 @@ function agreedDetectedMain(
     entries.add(isObject(result) ? sanitizeProjectRelativePath(result['detected_main']) : undefined)
   }
   const [entry] = entries
-  return entries.size === 1 && !sensitiveValues.has(entry) ? entry : undefined
+  if (entries.size !== 1 || entry === undefined) return undefined
+  // A sensitive path is usually absolute while the entry is relative, so compare path tails.
+  return sensitiveValues.some((value) => endsWithRelativePath(value, entry)) ? undefined : entry
 }
 
 function okOf(value: unknown): boolean {
