@@ -1118,7 +1118,7 @@ describe('Playwright codegen argument accounting, env safety, and window/visibil
     const skippedLaunchSpec = makeSpec([
       {
         tool: 'electron_launch',
-        args: { main: '/app/main.js', env: { API_TOKEN: 'secret', MODE: 'dev' }, timeoutMs: 0 },
+        args: { main: '/app/main.js', env: { API_TOKEN: 'secret', MODE: 'dev' }, waitForUrl: '' },
         captureSession: '$stagewright.session.1',
         expect: { ok: true },
       },
@@ -1305,8 +1305,7 @@ describe('Playwright codegen argument accounting, env safety, and window/visibil
     expect(result.code).toContain('.windows()[1]')
     expect(result.code).toContain('(await win.title()')
     expect(result.code).toContain('=== "Settings") return win')
-    expect(result.code).toContain('electron_switch_window({}) keeps the active window')
-    expect(result.code).not.toContain('.windows()[0]')
+    expect(result.code).toMatch(/if \(page\.isClosed\(\)\) \{[^}]*\.windows\(\)\[0\]/)
     expect(result.code).toContain('subsequent steps may target the wrong window')
     expect(result.code).toContain(
       'await page.locator("#loaded").first().waitFor({ state: "visible", timeout: 2500 })',
@@ -1359,7 +1358,8 @@ describe('Playwright codegen argument accounting, env safety, and window/visibil
     ['CONN', 'Server=h;Password=hidden-1'],
     ['ODBC', 'Server=h;UID=sa;PWD=hidden-1'],
     ['HEADERS', 'Accept: */*, Authorization: Bearer hidden-1'],
-    ['EXTRA', 'X-Forwarded: Basic hidden-1hidden'],
+    // base64 of `user:pass`
+    ['EXTRA', 'X-Forwarded: Basic dXNlcjpwYXNz'],
     ['CUSTOM', 'X-Api-Key: hidden-1'],
     ['JSON', '{"user":"u","password":"hidden-1"}'],
     ['NESTED', 'config: password=hidden-1'],
@@ -1370,6 +1370,7 @@ describe('Playwright codegen argument accounting, env safety, and window/visibil
       const literal = renderPlaywrightSpec(makeSpec([launchWith({ env: { [key]: value } })]))
       expect(literal.partialSteps).toBe(1)
       expect(literal.code).not.toContain('hidden-1')
+      expect(literal.code).not.toContain(JSON.stringify(value))
 
       const parameterized = renderPlaywrightSpec(
         withParams({ p: { type: 'string', default: value } }, [
@@ -1378,6 +1379,7 @@ describe('Playwright codegen argument accounting, env safety, and window/visibil
       )
       expect(parameterized.partialSteps).toBe(1)
       expect(parameterized.code).not.toContain('hidden-1')
+      expect(parameterized.code).not.toContain(JSON.stringify(value))
     },
   )
 
@@ -1390,6 +1392,12 @@ describe('Playwright codegen argument accounting, env safety, and window/visibil
       API_TOKEN: '',
       HOME_URL: 'https://h:8080/x?tab=1',
       REMOTE: 'git@example.com:org/repo.git',
+      REGISTRY: 'https://registry.npmjs.org/@scope/pkg',
+      LOCAL_REGISTRY: 'http://localhost:4873/@scope/pkg',
+      CDN: 'https://cdn.example/react@18/x.js',
+      MODULE: 'file:///w/node_modules/@scope/pkg',
+      DEBUG: 'app:auth:*',
+      MODE: 'basic rendering',
     }
     const result = renderPlaywrightSpec(makeSpec([launchWith({ env })]))
     expect(result.partialSteps).toBe(0)
@@ -1498,6 +1506,40 @@ describe('Playwright codegen argument accounting, env safety, and window/visibil
     const wait = at0('electron_wait_for_selector', {})
     expect(wait.partialSteps).toBe(1)
     expect(wait.code).toContain('.waitFor()')
+  })
+
+  it('holds numeric parameters to the limits a literal value has', () => {
+    const render = (parameter: Record<string, unknown>, tool: string, args: object) =>
+      renderPlaywrightSpec(
+        withParams({ n: { type: 'integer', ...parameter } }, [
+          launchWith({}),
+          { tool, args: { sessionId: S, selector: '.r', ...args }, expect: { ok: true } },
+        ]),
+      )
+    const timeoutMs = { $param: 'n' }
+
+    expect(
+      render({ default: 0 }, 'electron_expect_text', { equals: 'x', timeoutMs }).code,
+    ).toContain('("x", { timeout: param_n || 1 })')
+    const count = render({ default: 0 }, 'electron_expect_count', { min: 1, timeoutMs }).code
+    expect(count).toContain('if (param_n === 0) expect(await (() =>')
+    expect(count).toContain('else await expect.poll(')
+
+    const wait = render({ default: 0 }, 'electron_wait_for_selector', { timeoutMs })
+    expect(wait.partialSteps).toBe(1)
+    expect(wait.code).toContain('.waitFor()')
+    const reload = { waitForSelector: '#a', readyTimeoutMs: { $param: 'n' } }
+    expect(
+      render({ default: 0 }, 'electron_reload', { ...reload, selector: undefined }).code,
+    ).toContain('.waitFor({ state: "visible" })')
+
+    const click = render({}, 'electron_click', { clickCount: { $param: 'n' } }).code
+    expect(click).toContain('if (!Number.isInteger(param_n) || param_n < 1) throw')
+    const launch = renderPlaywrightSpec(
+      withParams({ n: { type: 'integer', default: 0 } }, [launchWith({ timeoutMs })]),
+    )
+    expect(launch).toMatchObject({ partialSteps: 1, commentedSteps: 0 })
+    expect(launch.code).not.toContain('timeout:')
   })
 
   it('launches with the testing credential store unless the recording chose the system one', () => {
