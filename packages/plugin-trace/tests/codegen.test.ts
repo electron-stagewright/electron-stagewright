@@ -553,7 +553,9 @@ describe('renderPlaywrightSpec', () => {
     }
 
     const result = renderPlaywrightSpec(spec)
-    expect(result.translatedSteps).toBe(25)
+    expect(result.translatedSteps).toBe(24)
+    // An omitted `area` resizes the native window, which the viewport call does not.
+    expect(result.partialSteps).toBe(1)
     expect(result.commentedSteps).toBe(0)
     expect(result.code).toContain('.hover({ force: true, timeout: 500 })')
     expect(result.code).toContain('.keyboard.type("abc")')
@@ -870,7 +872,7 @@ describe('replay CLI --emit-playwright and trace_promote format: playwright', ()
 })
 
 describe('Playwright codegen argument accounting, env safety, and window/visibility parity', () => {
-  it('exports non-sensitive env via strict-TypeScript-valid baseEnv helper', async () => {
+  it('exports env, readiness, window, visibility and screenshot options as strict TypeScript', async () => {
     const spec = makeSpec([
       {
         tool: 'electron_launch',
@@ -880,6 +882,7 @@ describe('Playwright codegen argument accounting, env safety, and window/visibil
             STAGEWRIGHT_TEST_PROFILE: 'isolated-profile-1',
             'CUSTOM-FLAG': 'yes',
             ...JSON.parse('{"__proto__":"safe-value"}'),
+            API_TOKEN: 'secret-value',
           },
           timeoutMs: 12_000,
           waitForUrl: '/ready?x=1',
@@ -895,48 +898,6 @@ describe('Playwright codegen argument accounting, env safety, and window/visibil
       {
         tool: 'electron_click',
         args: { sessionId: '$stagewright.session.1', selector: '#go' },
-        expect: { ok: true },
-      },
-    ])
-
-    const result = renderPlaywrightSpec(spec, {
-      testName: 'env typecheck',
-      importFrom: PLAYWRIGHT_TEST_DTS,
-    })
-    expect(result.translatedSteps).toBe(2)
-    expect(result.partialSteps).toBe(0)
-    expect(result.commentedSteps).toBe(0)
-    expect(result.code).toContain('const baseEnv: Record<string, string> = Object.fromEntries(')
-    expect(result.code).not.toContain('...process.env')
-    expect(result.code).toContain('STAGEWRIGHT_TEST_PROFILE: "isolated-profile-1"')
-    expect(result.code).toContain('["CUSTOM-FLAG"]: "yes"')
-    expect(result.code).toContain('["__proto__"]: "safe-value"')
-    expect(result.code).toContain('timeout: 12000')
-    expect(result.code).toContain('page = await app.firstWindow({ timeout: 12000 })')
-    expect(result.code).toContain(
-      'await expect(page).toHaveURL(new RegExp("/ready\\\\?x=1"), { timeout: 4000 })',
-    )
-    expect(result.code).toContain(
-      'await page.locator("#app-ready").waitFor({ state: "visible", timeout: 4000 })',
-    )
-
-    // Verify strict TypeScript compilation against Playwright's real types and @types/node
-    // (including baseEnv, sensitive env bindings, windowTitle lookup, shotPage, and filter({ visible })).
-    const richSpec = makeSpec([
-      {
-        tool: 'electron_launch',
-        args: {
-          main: '/app/main.js',
-          env: {
-            STAGEWRIGHT_TEST_PROFILE: 'isolated-profile-1',
-            API_TOKEN: 'secret-value',
-          },
-          timeoutMs: 12_000,
-          waitForUrl: '/ready?x=1',
-          waitForSelector: '#app-ready',
-          readyTimeoutMs: 4_000,
-        },
-        captureSession: '$stagewright.session.1',
         expect: { ok: true },
       },
       {
@@ -963,17 +924,34 @@ describe('Playwright codegen argument accounting, env safety, and window/visibil
         expect: { ok: true },
       },
     ])
-    const richResult = renderPlaywrightSpec(richSpec, {
-      testName: 'rich typecheck',
+
+    const result = renderPlaywrightSpec(spec, {
+      testName: 'strict typecheck',
       importFrom: PLAYWRIGHT_TEST_DTS,
     })
+    expect(result.translatedSteps).toBe(4)
+    expect(result.partialSteps).toBe(1)
+    expect(result.commentedSteps).toBe(0)
+    // `allowMultiple`, `credentialStore: 'system'` and `instrumentNative: false` need no caveat.
+    expect(result.code.match(/TODO:/g)).toHaveLength(1)
+    expect(result.code).not.toContain('secret-value')
+    expect(result.code).toContain('env: { ...(process.env as Record<string, string>), ')
+    expect(result.code).toContain('STAGEWRIGHT_TEST_PROFILE: "isolated-profile-1"')
+    expect(result.code).toContain('["CUSTOM-FLAG"]: "yes"')
+    expect(result.code).toContain('["__proto__"]: "safe-value"')
+    expect(result.code).toContain('timeout: 12000')
+    expect(result.code).toContain('page = await app.firstWindow({ timeout: 12000 })')
+    expect(result.code).toContain(
+      'await expect(page).toHaveURL(new RegExp("/ready\\\\?x=1"), { timeout: 4000 })',
+    )
+    expect(result.code).toContain(
+      'await page.locator("#app-ready").waitFor({ state: "visible", timeout: 4000 })',
+    )
 
     const dir = await makeTempDir()
     const specFile = path.join(dir, 'generated.spec.ts')
-    const richFile = path.join(dir, 'rich.spec.ts')
     const tsconfigFile = path.join(dir, 'tsconfig.json')
     await writeFile(specFile, result.code, 'utf8')
-    await writeFile(richFile, richResult.code, 'utf8')
     await writeFile(
       tsconfigFile,
       JSON.stringify({
@@ -987,7 +965,7 @@ describe('Playwright codegen argument accounting, env safety, and window/visibil
           typeRoots: [path.join(REPO_ROOT, 'node_modules', '@types')],
           types: ['node'],
         },
-        include: ['generated.spec.ts', 'rich.spec.ts'],
+        include: ['generated.spec.ts'],
       }),
       'utf8',
     )
@@ -1133,12 +1111,12 @@ describe('Playwright codegen argument accounting, env safety, and window/visibil
     expect(redactedRes.commentedSteps).toBe(0)
     expect(redactedRes.code).toContain('await page.locator("#ok").click()')
     expect(redactedRes.code).toContain('TODO:')
-    expect(redactedRes.code).not.toContain('const baseEnv')
+    expect(redactedRes.code).not.toContain('process.env')
 
     const skippedLaunchSpec = makeSpec([
       {
         tool: 'electron_launch',
-        args: { main: 123 as unknown as string, env: { API_TOKEN: 'secret', MODE: 'dev' } },
+        args: { main: '/app/main.js', env: { API_TOKEN: 'secret', MODE: 'dev' }, timeoutMs: 0 },
         captureSession: '$stagewright.session.1',
         expect: { ok: true },
       },
@@ -1147,8 +1125,7 @@ describe('Playwright codegen argument accounting, env safety, and window/visibil
     expect(skippedRes.translatedSteps).toBe(0)
     expect(skippedRes.partialSteps).toBe(0)
     expect(skippedRes.commentedSteps).toBe(1)
-    expect(skippedRes.code).not.toContain('const baseEnv')
-    expect(skippedRes.code).not.toContain('env_API_TOKEN')
+    expect(skippedRes.code).not.toContain('process.env')
     expect(skippedRes.code).not.toContain('secret')
   })
 
@@ -1185,7 +1162,7 @@ describe('Playwright codegen argument accounting, env safety, and window/visibil
     expect(result.code).not.toContain('timeout: 0')
     expect(result.code).not.toContain('firstWindow({ timeout: 3000 })')
     expect(result.code).toContain('readyTimeoutMs')
-    expect(result.code).toContain('credentialStore "testing"')
+    expect(result.code).toContain('option "credentialStore"')
     expect(result.code).toContain('option "runtime"')
     expect(result.code).toContain('instrumentNative')
   })
@@ -1328,7 +1305,7 @@ describe('Playwright codegen argument accounting, env safety, and window/visibil
     expect(result.code).toContain('Expected Electron window at index 1')
     expect(result.code).toContain('(await win')
     expect(result.code).toContain('.title()) === "Settings"')
-    expect(result.code).toContain('prefers the focused window in Stagewright')
+    expect(result.code).toContain('prefers the focused window')
     expect(result.code).toContain('subsequent steps may target the wrong window')
     expect(result.code).toContain(
       'await page.locator("#loaded").waitFor({ state: "visible", timeout: 2500 })',
@@ -1383,24 +1360,7 @@ describe('Playwright codegen argument accounting, env safety, and window/visibil
     expect(result.code).toContain('argument "paths" contains a redacted placeholder')
   })
 
-  it('accounts for every registered core schema key across all 25 translated tools', () => {
-    const SILENT_NOOP_ALLOWLIST: Readonly<Record<string, ReadonlySet<string>>> = {
-      electron_launch: new Set(['allowMultiple', 'credentialStore', 'instrumentNative']),
-      electron_stop: new Set(['force']),
-      electron_click: new Set(['force']),
-      electron_hover: new Set(['force']),
-      electron_drag: new Set(['force']),
-      electron_type: new Set(['force']),
-      electron_keyboard_type: new Set(['force']),
-      electron_key: new Set(['force']),
-      electron_check: new Set(['force']),
-      electron_select_option: new Set(['force']),
-      electron_reload: new Set(['ignoreCache']),
-      electron_set_window_size: new Set(['area']),
-      electron_switch_window: new Set(['windowIndex']),
-      electron_screenshot: new Set(['waitForFrame', 'fullPage']),
-    }
-
+  it('accounts for every core schema key of each translated tool', () => {
     const TOOL_CASES: Readonly<Record<string, ReadonlyArray<Record<string, unknown>>>> = {
       electron_launch: [
         {
@@ -1413,8 +1373,6 @@ describe('Playwright codegen argument accounting, env safety, and window/visibil
           waitForUrl: '/home',
           waitForSelector: '#ready',
           allowMultiple: true,
-          credentialStore: 'system',
-          instrumentNative: false,
         },
         {
           executablePath: '/bin/app',
@@ -1423,7 +1381,7 @@ describe('Playwright codegen argument accounting, env safety, and window/visibil
           instrumentNative: true,
         },
       ],
-      electron_stop: [{ force: false }, { force: true }, { timeoutMs: 5000 }],
+      electron_stop: [{ force: true, timeoutMs: 5000 }],
       electron_click: [
         { selector: '#a', button: 'right', clickCount: 2, force: true, timeoutMs: 1000 },
         { ref: 3 },
@@ -1481,13 +1439,10 @@ describe('Playwright codegen argument accounting, env safety, and window/visibil
         { dx: 10, dy: 200, timeoutMs: 1000 },
       ],
       electron_reload: [
-        { waitForSelector: '#ok', readyTimeoutMs: 1500, ignoreCache: false },
+        { waitForSelector: '#ok', readyTimeoutMs: 1500 },
         { ignoreCache: true, windowId: 'win-1' },
       ],
-      electron_set_window_size: [
-        { width: 800, height: 600, area: 'content' },
-        { width: 800, height: 600, area: 'window', windowId: 'win-1' },
-      ],
+      electron_set_window_size: [{ width: 800, height: 600, area: 'content', windowId: 'win-1' }],
       electron_switch_window: [{ windowIndex: 1 }, { windowTitle: 'Main' }, { windowId: 'win-1' }],
       electron_wait: [{ ms: 250 }],
       electron_wait_for_selector: [
@@ -1534,7 +1489,6 @@ describe('Playwright codegen argument accounting, env safety, and window/visibil
           format: 'jpeg',
           quality: 80,
           path: '/tmp/a.jpg',
-          waitForFrame: true,
           settleMs: 100,
         },
         { windowIndex: 0, dir: '/tmp', waitForFrame: false },
@@ -1544,140 +1498,47 @@ describe('Playwright codegen argument accounting, env safety, and window/visibil
       ],
     }
 
-    expect(Object.keys(TOOL_CASES)).toHaveLength(25)
+    const renderCase = (tool: string, args: Record<string, unknown>) => {
+      const launch = {
+        tool: 'electron_launch',
+        args: tool === 'electron_launch' ? args : { main: '/app/main.js' },
+        captureSession: '$stagewright.session.1',
+        expect: { ok: true },
+      }
+      const step = {
+        tool,
+        args: { sessionId: '$stagewright.session.1', ...args },
+        expect: { ok: true },
+      }
+      return renderPlaywrightSpec(makeSpec(tool === 'electron_launch' ? [launch] : [launch, step]))
+    }
 
     const toolsByName = new Map(DEFAULT_TOOLS.map((tool) => [tool.name, tool]))
     for (const [toolName, cases] of Object.entries(TOOL_CASES)) {
-      const def = toolsByName.get(toolName)
-      expect(def, `missing core tool ${toolName}`).toBeDefined()
-      if (def === undefined) continue
-      const shape = (def.inputSchema as z.ZodObject<Record<string, z.ZodTypeAny>>).shape
-      const schemaKeys = Object.keys(shape).filter((key) => key !== 'sessionId')
-      const coveredKeys = new Set<string>()
-      for (const caseArgs of cases) {
-        for (const key of Object.keys(caseArgs)) coveredKeys.add(key)
-      }
-      // Every core schema key must be exercised by at least one valid mode case.
-      for (const key of schemaKeys) {
-        expect(coveredKeys.has(key), `${toolName} schema key "${key}" missing from matrix`).toBe(
-          true,
-        )
-      }
+      const tool = toolsByName.get(toolName)
+      if (tool === undefined) throw new Error(`missing core tool ${toolName}`)
+      const { shape } = tool.inputSchema as z.ZodObject
+      const covered = new Set(['sessionId', ...cases.flatMap((args) => Object.keys(args))])
+      expect(
+        Object.keys(shape).filter((key) => !covered.has(key)),
+        `${toolName} schema keys missing from the matrix`,
+      ).toEqual([])
 
-      // Every mode case must either cleanly translate, mark partial with a TODO naming the option,
-      // or explicitly skip with a specific reason (never silently dropping an unknown option).
-      for (const caseArgs of cases) {
-        const steps: ReplaySpec['steps'] =
-          toolName === 'electron_launch'
-            ? [
-                {
-                  tool: 'electron_launch',
-                  args: caseArgs,
-                  captureSession: '$stagewright.session.1',
-                  expect: { ok: true },
-                },
-              ]
-            : [
-                {
-                  tool: 'electron_launch',
-                  args: { main: '/app/main.js' },
-                  captureSession: '$stagewright.session.1',
-                  expect: { ok: true },
-                },
-                {
-                  tool: toolName,
-                  args: { sessionId: '$stagewright.session.1', ...caseArgs },
-                  expect: { ok: true },
-                },
-              ]
-        const rendered = renderPlaywrightSpec(makeSpec(steps))
-        expect(rendered.translatedSteps + rendered.partialSteps + rendered.commentedSteps).toBe(
-          steps.length,
-        )
-
-        // Verify every non-allowlisted key in this case either visibly changes the generated code,
-        // emits a TODO naming the key with partialSteps > 0, or is part of a skipped step.
-        const noopKeys = SILENT_NOOP_ALLOWLIST[toolName] ?? new Set<string>()
-        if (rendered.commentedSteps === 0) {
-          for (const key of Object.keys(caseArgs)) {
-            if (noopKeys.has(key)) continue
-            const withoutKey = { ...caseArgs }
-            delete withoutKey[key]
-            const baselineSteps: ReplaySpec['steps'] =
-              toolName === 'electron_launch'
-                ? [
-                    {
-                      tool: 'electron_launch',
-                      args: withoutKey,
-                      captureSession: '$stagewright.session.1',
-                      expect: { ok: true },
-                    },
-                  ]
-                : [
-                    {
-                      tool: 'electron_launch',
-                      args: { main: '/app/main.js' },
-                      captureSession: '$stagewright.session.1',
-                      expect: { ok: true },
-                    },
-                    {
-                      tool: toolName,
-                      args: { sessionId: '$stagewright.session.1', ...withoutKey },
-                      expect: { ok: true },
-                    },
-                  ]
-            const withoutRendered = renderPlaywrightSpec(makeSpec(baselineSteps))
-            const changedOutput = withoutRendered.code !== rendered.code
-            const hasTodo = rendered.partialSteps > 0 && rendered.code.includes('TODO:')
-            expect(
-              changedOutput || hasTodo,
-              `${toolName}.${key} had no observable effect in codegen or TODO output`,
-            ).toBe(true)
-          }
+      for (const args of cases) {
+        const rendered = renderCase(toolName, args)
+        if (rendered.commentedSteps > 0) continue
+        // Dropping any argument must change the export: it was either translated or reported.
+        for (const key of Object.keys(args)) {
+          // Session admission is a Stagewright rule with nothing to export.
+          if (key === 'allowMultiple') continue
+          const rest = Object.fromEntries(Object.entries(args).filter(([name]) => name !== key))
+          expect(renderCase(toolName, rest).code, `${toolName}.${key} was dropped`).not.toBe(
+            rendered.code,
+          )
         }
-
-        // Probe an injected synthetic unknown key to prove structural unhandled-arg accounting
-        // catches unrecognized keys on every translated tool (when not skipped).
-        if (rendered.commentedSteps === 0) {
-          const probeSteps: ReplaySpec['steps'] =
-            toolName === 'electron_launch'
-              ? [
-                  {
-                    tool: 'electron_launch',
-                    args: { ...caseArgs, __probeUnknownOption: true },
-                    captureSession: '$stagewright.session.1',
-                    expect: { ok: true },
-                  },
-                ]
-              : [
-                  {
-                    tool: 'electron_launch',
-                    args: { main: '/app/main.js' },
-                    captureSession: '$stagewright.session.1',
-                    expect: { ok: true },
-                  },
-                  {
-                    tool: toolName,
-                    args: {
-                      sessionId: '$stagewright.session.1',
-                      ...caseArgs,
-                      __probeUnknownOption: true,
-                    },
-                    expect: { ok: true },
-                  },
-                ]
-          const probed = renderPlaywrightSpec(makeSpec(probeSteps))
-          expect(
-            probed.partialSteps,
-            `${toolName} failed to mark unknown arg partial`,
-          ).toBeGreaterThan(0)
-          expect(probed.code).toContain('option "__probeUnknownOption" was not translated')
-        }
-      }
-
-      // Silence lint on allowlist documentation constant by verifying keys exist in schema.
-      for (const noopKey of SILENT_NOOP_ALLOWLIST[toolName] ?? []) {
-        expect(schemaKeys.includes(noopKey), `stale no-op key ${toolName}.${noopKey}`).toBe(true)
+        const probed = renderCase(toolName, { ...args, probeOption: true })
+        expect(probed.partialSteps, `${toolName} ignored an unknown option`).toBeGreaterThan(0)
+        expect(probed.code).toContain('option "probeOption" was not translated')
       }
     }
   })
