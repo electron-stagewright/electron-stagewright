@@ -342,9 +342,14 @@ export function promoteTraceWithParameters(
       )
     }
   }
-  const launch = steps.find((step) => step.tool === 'electron_launch')
+  const sensitiveValues = new Set(
+    parameters
+      .filter(([, { definition }]) => definition.sensitive === true)
+      .map(([, p]) => p.value),
+  )
   const main =
-    (launch === undefined ? undefined : mainOf(launch.args)) ?? selectedDetectedMain(selectedCalls)
+    mainOf(entryLaunchOf(steps)?.args) ??
+    agreedDetectedMain(selectedCalls, redactions, sensitiveValues)
   const body = {
     format: REPLAY_SPEC_FORMAT,
     ...(main !== undefined ? { app: { main } } : {}),
@@ -974,23 +979,41 @@ function mainOf(value: unknown): string | undefined {
   return isObject(value) && typeof value['main'] === 'string' ? value['main'] : undefined
 }
 
+/** The launch `app.main` describes: the first successful one, or the first when all failed. */
+function entryLaunchOf(steps: readonly ReplayStep[]): ReplayStep | undefined {
+  const launches = steps.filter((step) => step.tool === 'electron_launch')
+  return launches.find((step) => step.expect.ok !== false) ?? launches[0]
+}
+
 /**
- * The auto-detected entry a spec carries in `app.main`. Undefined when `app.main` came from the
- * first launch's explicit `main`, which says nothing about a later launch without one.
+ * The auto-detected entry a spec carries in `app.main`. Undefined when `app.main` is an explicit
+ * `main`, which says nothing about a later launch without one.
  */
 export function detectedMainOf(spec: ReplaySpec): string | undefined {
-  const launch = spec.steps.find((step) => step.tool === 'electron_launch')
-  if (launch !== undefined && mainOf(launch.args) !== undefined) return undefined
+  if (mainOf(entryLaunchOf(spec.steps)?.args) !== undefined) return undefined
   return sanitizeProjectRelativePath(spec.app?.main)
 }
 
-function selectedDetectedMain(calls: readonly TraceCallRecord[]): string | undefined {
+/**
+ * The entry every successful launch without an explicit one detected. `app.main` holds a single
+ * value, so launches that disagree or lack one yield undefined. Rules for `main` also cover it.
+ */
+function agreedDetectedMain(
+  calls: readonly TraceCallRecord[],
+  redactions: readonly string[],
+  sensitiveValues: ReadonlySet<unknown>,
+): string | undefined {
+  const entries = new Set<string | undefined>()
   for (const call of calls) {
     if (call.tool !== 'electron_launch' || !call.ok) continue
-    const safe = sanitizeProjectRelativePath(call.detected_main)
-    if (safe !== undefined) return safe
+    const args = isObject(call.args) ? call.args : {}
+    if (args['main'] !== undefined || args['executablePath'] !== undefined) continue
+    const main = mainOf(redactScopedValue({ main: call.detected_main }, redactions, 'args'))
+    const result = redactScopedValue({ detected_main: main }, redactions, 'result')
+    entries.add(isObject(result) ? sanitizeProjectRelativePath(result['detected_main']) : undefined)
   }
-  return undefined
+  const [entry] = entries
+  return entries.size === 1 && !sensitiveValues.has(entry) ? entry : undefined
 }
 
 function okOf(value: unknown): boolean {

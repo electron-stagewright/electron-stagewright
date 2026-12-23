@@ -11,20 +11,22 @@
 import path from 'node:path'
 
 const REDACTED = '[redacted]'
-const ABSOLUTE_OR_DRIVE_PREFIX_RE = /^(?:[A-Za-z]:|[\\/])/
+// A Windows drive is a one-letter scheme here, so `C:` and `file:` are both covered.
+const ABSOLUTE_OR_SCHEME_PREFIX_RE = /^(?:[A-Za-z][A-Za-z\d+.-]*:|[\\/])/
 
 /**
  * Validate and normalize a project-root-relative path to POSIX form, or return `undefined` if
- * the input is empty, redacted, absolute on POSIX or Windows, drive-relative, UNC, `.`, or
+ * the input is empty, redacted, absolute on POSIX or Windows, drive-relative, UNC, a URL, `.`, or
  * traverses above the project root.
  */
 export function sanitizeProjectRelativePath(raw: unknown): string | undefined {
   if (typeof raw !== 'string' || raw.length === 0 || raw === REDACTED || raw.includes('\0')) {
     return undefined
   }
-  if (ABSOLUTE_OR_DRIVE_PREFIX_RE.test(raw)) return undefined
+  if (ABSOLUTE_OR_SCHEME_PREFIX_RE.test(raw)) return undefined
   const normalized = path.posix.normalize(raw.replace(/\\/g, '/'))
   if (
+    ABSOLUTE_OR_SCHEME_PREFIX_RE.test(normalized) ||
     normalized === '.' ||
     normalized === '..' ||
     normalized.startsWith('../') ||

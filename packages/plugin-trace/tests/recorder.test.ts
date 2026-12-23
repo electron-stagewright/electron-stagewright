@@ -451,6 +451,10 @@ describe('detected_main path safety and recording', () => {
       'C:\\app\\main.js',
       'C:/app/main.js',
       'C:main.js',
+      './C:/Users/a/main.js',
+      'a/../C:/Users/a/main.js',
+      'file:///Users/a/main.js',
+      './file:/Users/a/main.js',
       'dist/\0main.js',
       '[redacted]',
       null,
@@ -546,6 +550,25 @@ describe('detected_main path safety and recording', () => {
     const parsedRedacted = await readTrace(redactedTrace)
     expect(parsedRedacted.calls[0]?.detected_main).toBeUndefined()
     expect(parsedRedacted.calls[0]?.result).toMatchObject({ detected_main: '[redacted]' })
+
+    const mainRedactedTrace = path.join(baseDir, 'main-redacted.jsonl')
+    const mainRedactedRecorder = await startedRecorder(mainRedactedTrace, {
+      appRoot: linkRoot,
+      redact: ['main'],
+    })
+    mainRedactedRecorder.record(
+      record('electron_launch', 10, {
+        args: {},
+        result: {
+          ok: true,
+          session_id: 's1',
+          detected_main: path.join(linkRoot, 'dist', 'main.js'),
+          _meta: { estimated_tokens: 10, elapsed_ms: 1 },
+        } as unknown as ToolResult,
+      }),
+    )
+    await mainRedactedRecorder.stop()
+    expect((await readTrace(mainRedactedTrace)).calls[0]?.detected_main).toBeUndefined()
 
     // Without appRoot, host absolute detected_main is never stored on TraceCallRecord.
     const noRootTrace = path.join(baseDir, 'no-root.jsonl')

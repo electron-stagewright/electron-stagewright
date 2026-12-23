@@ -321,13 +321,13 @@ export class Recorder {
       return
     }
     const redactedResult = redactValue(rec.result, this.#redact)
-    const detectedMain =
-      rec.tool === 'electron_launch' && rec.result.ok
-        ? toProjectRelativeMain(
-            (redactedResult as { detected_main?: unknown }).detected_main,
-            this.#appRoot,
-          )
-        : undefined
+    let detectedMain: string | undefined
+    if (rec.tool === 'electron_launch' && rec.result.ok) {
+      const { detected_main } = redactedResult as { detected_main?: unknown }
+      // The entry stands in for `main`, so redacting `main` withholds it too.
+      const { main } = redactValue({ main: detected_main }, this.#redact) as { main?: unknown }
+      detectedMain = toProjectRelativeMain(main, this.#appRoot)
+    }
     const call: TraceCallRecord = {
       kind: 'call',
       seq: this.#records + 1,

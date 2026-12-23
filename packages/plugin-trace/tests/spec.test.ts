@@ -120,6 +120,41 @@ describe('promoteTrace', () => {
     expect(filteredOut.app).toBeUndefined()
   })
 
+  it('ignores a failed explicit main and keeps app.main only when detected entries agree', () => {
+    const launch = (session: string, detected?: string) =>
+      ({
+        ...call('electron_launch', {}, { ok: true, _meta: { session_id: session } }),
+        ...(detected !== undefined ? { detected_main: detected } : {}),
+      }) as TraceCallRecord
+    const failed = call('electron_launch', { main: '/proj/wrong.js' }, { ok: false }, false)
+
+    expect(promoteTrace([failed, launch('s1', 'dist/main.js')]).app).toEqual({
+      main: 'dist/main.js',
+    })
+    expect(promoteTrace([launch('s1', 'a.js'), launch('s2', 'a.js')]).app).toEqual({ main: 'a.js' })
+    expect(promoteTrace([launch('s1', 'a.js'), launch('s2', 'b.js')]).app).toBeUndefined()
+    expect(promoteTrace([launch('s1', 'a.js'), launch('s2')]).app).toBeUndefined()
+  })
+
+  it('applies promotion redactions and sensitive parameters to the detected entry', () => {
+    const launch = {
+      ...call('electron_launch', {}, { ok: true, _meta: { session_id: 's1' } }),
+      detected_main: 'dist/main.js',
+    } as TraceCallRecord
+    for (const rule of ['args', 'args.main', 'result', 'result.detected_main']) {
+      expect(promoteTrace([launch], { redactions: [rule] }).app, rule).toBeUndefined()
+    }
+    expect(promoteTrace([launch], { redactions: ['args.env'] }).app).toBeDefined()
+
+    const typed = call('electron_type', { selector: '#q', text: 'dist/main.js' }, { ok: true })
+    const spec = promoteTrace([launch, typed], {
+      parameters: {
+        entry: { definition: { type: 'string', sensitive: true }, value: 'dist/main.js' },
+      },
+    })
+    expect(JSON.stringify(spec)).not.toContain('dist/main.js')
+  })
+
   it('rejects absolute, Windows, UNC, redacted, and traversing detected_main values in hand-edited traces', () => {
     for (const bad of [
       '/Users/alice/app/dist/main.js',

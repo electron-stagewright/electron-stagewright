@@ -1898,6 +1898,36 @@ describe('Playwright codegen argument accounting, env safety, and window/visibil
       expect(mixed.code).toContain('electron_launch had no recorded main or executablePath')
     }
 
+    // A failed launch with an explicit main does not hide the entry a later launch detected.
+    const recordedLaunch = (seq: number, args: unknown, ok: boolean, detected?: string) =>
+      ({
+        kind: 'call',
+        seq,
+        started_at: seq,
+        finished_at: seq,
+        elapsed_ms: 0,
+        tool: 'electron_launch',
+        args,
+        ok,
+        estimated_tokens: 0,
+        result: ok ? { ok, session_id: `s${seq}` } : { ok },
+        ...(detected !== undefined ? { detected_main: detected } : {}),
+      }) as TraceCallRecord
+    const retried = emitPlaywrightSpec([
+      recordedLaunch(1, { main: '/proj/wrong.js' }, false),
+      recordedLaunch(2, {}, true, 'dist/main.js'),
+    ])
+    expect(retried.translatedSteps).toBe(1)
+    expect(retried.code).toContain('electron.launch({ args: ["dist/main.js", ...testingStore] })')
+
+    const disagreeing = emitPlaywrightSpec([
+      recordedLaunch(1, {}, true, 'dist/a.js'),
+      recordedLaunch(2, {}, true, 'dist/b.js'),
+    ])
+    expect(disagreeing.translatedSteps).toBe(0)
+    expect(disagreeing.partialSteps).toBe(2)
+    expect(disagreeing.code).not.toContain('dist/a.js')
+
     // Explicit main and explicit executablePath both take priority over spec.app.main.
     const prioritized = renderPlaywrightSpec({
       ...makeSpec([
