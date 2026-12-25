@@ -38,7 +38,7 @@ Attach to a running Electron app exposing a loopback CDP endpoint (port + option
 
 **Check or uncheck a checkbox**
 
-Check a checkbox/radio (checked: true, default) or uncheck a checkbox (checked: false); no-op if already in that state (radios cannot be unchecked). Options: force, timeoutMs. Returns: { ok, session_id, target, checked }. Errors: REF_NOT_FOUND / SELECTOR_NO_MATCH (similar_refs), ELEMENT_NOT_VISIBLE (retryable), ELEMENT_DISABLED, POINTER_NOT_DELIVERED (over CDP, retryable), NOT_RUNNING, BAD_ARGUMENT.
+Check a checkbox/radio (checked: true, default) or uncheck a checkbox (checked: false); no-op if already in that state (radios cannot be unchecked). Options: force, timeoutMs. Returns: { ok, session_id, target, checked }. Errors: REF_NOT_FOUND / SELECTOR_NO_MATCH (similar_refs), ELEMENT_NOT_VISIBLE (retryable), ELEMENT_DISABLED, POINTER_NOT_DELIVERED (over CDP, retryable), POINTER_UNCONFIRMED (over CDP: pressed, but the state may not have changed; not retryable), NOT_RUNNING, BAD_ARGUMENT.
 
 - Operation: `command`
 
@@ -55,7 +55,7 @@ Check a checkbox/radio (checked: true, default) or uncheck a checkbox (checked: 
 
 **Click an element**
 
-Click the element identified by ref (from a snapshot) or selector. Options: button (left|right|middle, default left), clickCount (2 = double-click), force (bypass actionability), timeoutMs. Returns: { ok, session_id, target }. Errors: REF_NOT_FOUND / SELECTOR_NO_MATCH (no such element — re-snapshot; not retryable, carries similar_refs), ELEMENT_NOT_VISIBLE (retryable), ELEMENT_DISABLED (not retryable), POINTER_NOT_DELIVERED (over CDP: something else is on top, named in covered_by, and nothing was pressed; retryable), NOT_RUNNING, BAD_ARGUMENT (ref+selector both/neither).
+Click the element identified by ref (from a snapshot) or selector. Options: button (left|right|middle, default left), clickCount (2 = double-click), force (bypass actionability), timeoutMs. Returns: { ok, session_id, target }. Errors: REF_NOT_FOUND / SELECTOR_NO_MATCH (no such element — re-snapshot; not retryable, carries similar_refs), ELEMENT_NOT_VISIBLE (retryable), ELEMENT_DISABLED (not retryable), POINTER_NOT_DELIVERED (over CDP: something else is on top, named in covered_by, and nothing was pressed; retryable), POINTER_UNCONFIRMED (over CDP: pressed, but the click missed or did not complete; not retryable), NOT_RUNNING, BAD_ARGUMENT (ref+selector both/neither).
 
 - Operation: `command`
 
@@ -85,7 +85,7 @@ Disconnect from an attached or injected app without stopping it. Launch-owned se
 
 **Drag one element onto another**
 
-Drag the source element (ref or selector) onto the target element (targetRef or targetSelector), using the real mouse API. Options: force, timeoutMs. Returns: { ok, session_id, source, target }. Errors: SELECTOR_NO_MATCH / REF_NOT_FOUND (carries similar_refs), ELEMENT_NOT_VISIBLE (retryable), POINTER_NOT_DELIVERED (over CDP: something else is on top of the source; retryable), NOT_RUNNING, BAD_ARGUMENT (a side missing or both ref+selector given).
+Drag the source element (ref or selector) onto the target element (targetRef or targetSelector), using the real mouse API. Options: force, timeoutMs. Returns: { ok, session_id, source, target }. Errors: SELECTOR_NO_MATCH / REF_NOT_FOUND (carries similar_refs), ELEMENT_NOT_VISIBLE (retryable), POINTER_NOT_DELIVERED (over CDP: something else is on top of the source; retryable), POINTER_UNCONFIRMED (over CDP: pressed, but the drag missed or did not complete; not retryable), NOT_RUNNING, BAD_ARGUMENT (a side missing or both ref+selector given).
 
 - Operation: `command`
 
@@ -387,7 +387,7 @@ Set the value of an input/textarea (ref or selector; pass text: "" to clear). Fo
 
 **Type into a code editor**
 
-Click a code editor content area (ref/selector, e.g. ".monaco-editor .view-lines") and type real keystrokes into the focused editor (Monaco/EditContext, CodeMirror, contenteditable). Pass replace: true to select-all before typing (or clear when text is ""). Caveat: real keystrokes trigger editor auto-pairing of quotes/brackets, so type pairing-safe fragments or pass replace: true with full text. Returns: { ok, session_id, target, typed, replaced }. Errors: REF_NOT_FOUND / SELECTOR_NO_MATCH (similar_refs), ELEMENT_NOT_VISIBLE (retryable), POINTER_NOT_DELIVERED (over CDP, retryable), TYPE_NO_EFFECT, NOT_RUNNING, BAD_ARGUMENT.
+Click a code editor content area (ref/selector, e.g. ".monaco-editor .view-lines") and type real keystrokes into the focused editor (Monaco/EditContext, CodeMirror, contenteditable). Pass replace: true to select-all before typing (or clear when text is ""). Caveat: real keystrokes trigger editor auto-pairing of quotes/brackets, so type pairing-safe fragments or pass replace: true with full text. Returns: { ok, session_id, target, typed, replaced }. Errors: REF_NOT_FOUND / SELECTOR_NO_MATCH (similar_refs), ELEMENT_NOT_VISIBLE (retryable), POINTER_NOT_DELIVERED (over CDP, retryable), POINTER_UNCONFIRMED (over CDP: clicked elsewhere, nothing typed; not retryable), TYPE_NO_EFFECT, NOT_RUNNING, BAD_ARGUMENT.
 
 - Operation: `command`
 

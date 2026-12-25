@@ -2,7 +2,7 @@
  * Real Electron proof for CDP renderer-surface targeting (ADR-029). Launches the ADR-022 surface
  * fixture as an executable-only app over CDP and verifies parent-first discovery, honest kinds,
  * ref-based clicks inside an in-process nested frame, an OOPIF nested in another OOPIF and a
- * webview guest, clicks on covered and awkward frame targets, ref isolation between surfaces,
+ * webview guest, clicks on covered, awkward and moving frame targets, ref isolation between surfaces,
  * detach recovery and clean stop.
  */
 
@@ -268,6 +268,24 @@ describe('CDP renderer surface targeting (real Electron)', () => {
         }
         // The pointer is still inside, and an out-of-process frame never hears that it left.
         await refuseUnderCover()
+
+        // A modal that slides in: a point read while it moves is not where the target ends up.
+        for (let round = 0; round < 5; round++) {
+          await activate(host)
+          await session.evaluate(
+            'renderer',
+            `document.getElementById(arg).animate(
+               [{ transform: 'translateY(-150px)' }, { transform: 'none' }],
+               { duration: 300, easing: 'ease-out' }); return true;`,
+            frame === sameFrame ? 'same-frame' : 'cross-frame',
+          )
+          await activate(frame)
+          expect(
+            await dispatcher.dispatch('electron_click', { sessionId, selector: '#icon' }),
+            `sliding ${frame.url}`,
+          ).toMatchObject({ ok: true })
+          await expect.poll(clicks, { message: `sliding ${frame.url}` }).toEqual(['iconButton'])
+        }
       }
       await activate(host)
 

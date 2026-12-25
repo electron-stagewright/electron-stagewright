@@ -325,30 +325,55 @@ viewport, is retried for up to `timeoutMs`; a hidden or disabled one still fails
 `details.covered_by` describes the element on top by tag, id, up to two classes and role, never by
 its text, value or label. A click point that stays outside the viewport is `ELEMENT_NOT_VISIBLE`.
 
-- Everything is checked before the press and nothing after it, on every surface. The click may close
-  or navigate the page or re-render the target, and a page listener may hide the event, so a missing
-  event does not prove a missed press, and a retryable error for a click that did land would make an
-  agent press twice. This removes the press check described above. For the same reason a click whose
-  press closed or hung the page succeeds. A cover that appears between the last check and the press is
-  therefore not reported.
+- Before anything is checked, two reads of the click point, taken in different rendered frames at
+  least 32 ms apart, must agree. A dialog or an iframe that slides in is pressed where it stops. The
+  wait is bounded by one second or half of `timeoutMs`, whichever is shorter; a target that never
+  stops is then pressed where it is.
+- What the press landed on is recorded in the frame and read afterwards. A press that is known to
+  have missed fails with `POINTER_UNCONFIRMED` (below), never with a retryable code. Nothing seen in
+  a frame is a failure; nothing seen in a window's own document is not, because a page can hide its
+  events, and neither is a frame that no longer answers, because the click may have closed it.
+- The check after the move runs in the page as soon as the move arrives, and the press follows about
+  half a millisecond later than it would without a check. A layer that the page opens over the target
+  within a few milliseconds of the hover can get the press in that time: `elsewhere`, not `ok`.
+- When a hover re-renders the target, its snapshot ref is gone. The enclosing button or link that
+  stayed, or an element of the same kind that receives the pointer at that point under the nearest
+  ancestor that stayed, takes its place for the rest of the action.
+- Code editors, comboboxes and styled checkboxes hide their real field or draw over it. A hit on the
+  small widget around such a field counts, unless it is on a link, button, other field, dialog or
+  fixed element inside that widget.
 - In a frame, `:hover` tells where the browser put the pointer. An out-of-process frame keeps a stale
-  `:hover` after the pointer leaves, so there a new move event is required as well, after the window
-  has rendered a frame. When a nested frame is at the click point its own window gets the events, so
+  `:hover` after the pointer leaves, so there a new move event is required as well. When a nested frame is at the click point its own window gets the events, so
   the documents around the frame are asked for what is on top of it instead.
 - `setChecked` reads the state again right before the press and does not press when it already matches.
 - The drop side of `dragTo` stays unchecked: a drag preview or a drag shield is often on top of it.
 - Text that is `pointer-events: none` leaves its clicks to the container, and pressing that container
-  is accepted, unlike in Playwright: scripts rely on it for a label inside a tab or a row. A control
+  is accepted, unlike in Playwright: scripts rely on it for a label inside a tab or a row. Other parts
+  of that container count only when it is one line high (under 80 px). A control
   that is itself `pointer-events: none` is refused, because its container gets the click instead.
 - Refused from now on, as in Playwright: an element whose own `clip-path` hides its centre, and a
   checkbox whose label has a link or button at the click point.
 - Still stricter than Playwright: a `display: contents` element is `ELEMENT_NOT_VISIBLE`, hidden or
   disabled elements are not awaited, and a small target in a frame scaled by CSS `transform` or
   `zoom` is refused, because the frame offset does not account for the scale.
-- Looser than Playwright: labels count in both directions, a moving element is accepted, and the
-  pointer moves onto a cover at first, so a tooltip that closes when its trigger is left does not block.
+- Looser than Playwright: labels count in both directions, an element that never stops moving is
+  pressed after the bound, and the pointer moves onto a cover at first, so a tooltip that closes when its trigger is left does not block.
 
 Launched (Playwright) sessions keep reporting a covered element as `ELEMENT_NOT_VISIBLE`.
+
+**Added the same day: `POINTER_UNCONFIRMED`** — `http: 409`, `retryable: false`, hint: look at the
+page before repeating the action. A retryable error after a press would make an agent press twice,
+and `ok` would hide a click that went elsewhere. `click`, `setChecked` and `dragTo` raise it only
+once the button was pressed. `details.outcome` is one of:
+
+- `elsewhere`: another element got the press; `details.received_by` describes it like `covered_by`.
+- `unseen`: the frame saw no press.
+- `incomplete`: the page did not confirm the press or the release, or a later step failed.
+  `details.cause` keeps the original code, for example a hidden drop target.
+
+The release is always sent once the press was. A lost answer to the last release alone still counts
+as a click, because closing the window is what many buttons do; `setChecked` reports it instead,
+because it cannot tell the state of the box.
 
 ## Status Update (2026-10-15) — added `ELECTRON_RUNTIME_MISSING`
 

@@ -2,24 +2,27 @@
  * Unit tests for the CDP interaction surface — Input.dispatch* synthesis over
  * the fake CDP endpoint. Covers the chord parser, pointer events at the
  * eval-resolved centre, the light actionability checks (and force bypass),
- * the wait for a covered element to receive the pointer,
+ * the wait for a moving or covered element, what a press landed on,
  * value-setting bodies, DOM.setFileInputFiles, drag, and wheel scrolling.
  *
  * The real-renderer behaviour is covered by the gated `cdp-attach-smoke`.
  */
 
 import { JSDOM } from 'jsdom'
-import { describe, expect, it } from 'vite-plus/test'
+import { describe, expect, it, vi } from 'vite-plus/test'
 
+import { ERROR_CODES } from '../src/errors/registry.js'
 import { CDPTransport, type FetchJson } from '../src/transports/cdp.js'
 import {
   FRAME_COVER_FN,
   parseKeyChord,
   POINT_AFTER_MOVE_BODY,
+  PRESS_SEEN_BODY,
   RESOLVE_POINT_BODY,
   SELECT_OPTION_BODY,
   type HitTestResult,
   type PointAfterMove,
+  type PressSeen,
   type ResolvedPoint,
 } from '../src/transports/cdp-interaction.js'
 import { FakeCdpServer, type Json } from './helpers/fake-cdp.js'
@@ -37,6 +40,14 @@ interface PointOverrides {
   readonly hitsAfterMove?: readonly (HitTestResult | null)[]
   /** Checked states answer in order; the last one repeats. */
   readonly checked?: readonly boolean[]
+  /** Horizontal click points answer in order; the last one repeats. */
+  readonly xs?: readonly number[]
+  /** Times of the rendered frames the points belong to; the last one repeats. */
+  readonly frames?: readonly number[]
+  /** The check that runs as the move arrives; null when the page never hears the move. */
+  readonly early?: Json
+  /** What the press landed on, as the page recorded it. */
+  readonly pressed?: PressSeen
 }
 
 const ON_TARGET: HitTestResult = { hit: 'target' }
@@ -52,6 +63,8 @@ function setup(point: PointOverrides = {}, platform: NodeJS.Platform = 'linux') 
   const server = new FakeCdpServer()
   const nextHit = inOrder(point.hits ?? [ON_TARGET])
   const nextChecked = inOrder(point.checked ?? [false])
+  const nextX = inOrder(point.xs ?? [100])
+  const nextFrame = inOrder<number | null>(point.frames ?? [null])
   const nextHitAfterMove = inOrder(point.hitsAfterMove ?? [ON_TARGET])
   const fetchJson: FetchJson = async (url) => {
     if (url.endsWith('/json/version')) return { webSocketDebuggerUrl: BROWSER_WS }
@@ -66,22 +79,29 @@ function setup(point: PointOverrides = {}, platform: NodeJS.Platform = 'linux') 
   // select, checked-state, and viewport-centre each return their fixture.
   server.respond('Runtime.evaluate', (params) => {
     const expr = typeof params?.['expression'] === 'string' ? params['expression'] : ''
-    if (expr.includes('scrollIntoView({ block')) {
+    if (expr.includes("return { status: 'ok', x: point.x")) {
       return {
         result: {
           value: {
             status: point.status ?? 'ok',
-            x: 100,
+            x: nextX(),
             y: 40,
             visible: point.visible ?? true,
             disabled: point.disabled ?? false,
             hit: nextHit(),
+            frame: nextFrame(),
           },
         },
       }
     }
-    if (expr.includes('nested: ')) {
-      return { result: { value: { arrived: true, hit: nextHitAfterMove() } } }
+    // The page never hears this move, so only the check asked for after it answers.
+    if (expr.includes('"wait":true')) return { result: { value: point.early ?? null } }
+    if (expr.includes('action.check(')) {
+      const hit = nextHitAfterMove()
+      return { result: { value: { arrived: true, hit, checked: nextChecked() } } }
+    }
+    if (expr.includes('pressed: action.pressed')) {
+      return { result: { value: point.pressed ?? { pressed: true } } }
     }
     if (expr.includes('el.focus();') && expr.includes("return { status: 'ok' };")) {
       return { result: { value: { status: point.status ?? 'ok' } } }
@@ -120,7 +140,7 @@ function setup(point: PointOverrides = {}, platform: NodeJS.Platform = 'linux') 
     server
       .sentTo('page/T1', 'Runtime.evaluate')
       .map((f) => String(f.params?.['expression']))
-      .filter((expr) => expr.includes('scrollIntoView({ block'))
+      .filter((expr) => expr.includes("return { status: 'ok', x: point.x"))
   return { server, transport, inputEvents, keyEvents, resolveCalls }
 }
 
@@ -300,12 +320,14 @@ describe('CDP covered pointer targets', () => {
   })
 
   it('waits for the cover to leave, moving onto it once and pressing once', async () => {
-    const { transport, inputEvents, resolveCalls } = setup({ hits: [COVERED, COVERED, ON_TARGET] })
+    const { transport, inputEvents, resolveCalls } = setup({
+      hits: [COVERED, COVERED, COVERED, ON_TARGET],
+    })
     const session = await transport.attach({ port: 9222 })
 
     await session.click('#pay', { timeoutMs: 30_000 })
 
-    expect(resolveCalls()).toHaveLength(3)
+    expect(resolveCalls()).toHaveLength(4)
     // The first move leaves whatever trigger keeps a tooltip open over the target.
     expect(inputEvents().map((e) => e['type'])).toEqual([
       'mouseMoved',
@@ -317,7 +339,7 @@ describe('CDP covered pointer targets', () => {
 
   it('tries other scroll alignments, then stays centred', async () => {
     const { transport, resolveCalls } = setup({
-      hits: [COVERED, COVERED, COVERED, COVERED, ON_TARGET],
+      hits: [COVERED, COVERED, COVERED, COVERED, COVERED, ON_TARGET],
     })
     const session = await transport.attach({ port: 9222 })
 
@@ -325,11 +347,21 @@ describe('CDP covered pointer targets', () => {
 
     expect(resolveCalls().map((expr) => /"block":"(\w+)"/.exec(expr)?.[1])).toEqual([
       'center',
+      'center',
       'end',
       'start',
       'center',
       'center',
     ])
+  })
+
+  it('names what covers the centred target, not a scrollbar over another alignment', async () => {
+    const { transport } = setup({ hits: [COVERED, COVERED, { hit: 'covered', by: 'html' }] })
+    const session = await transport.attach({ port: 9222 })
+
+    await expect(session.click('#pay', { timeoutMs: 60 })).rejects.toMatchObject({
+      details: { covered_by: 'div#backdrop' },
+    })
   })
 
   it('refuses to press, but accepts a hover, when the move opens something over the target', async () => {
@@ -407,23 +439,157 @@ describe('CDP covered pointer targets', () => {
     const session = await transport.attach({ port: 9222 })
 
     await expect(session.setChecked('#agree', true)).resolves.toBeUndefined()
-    expect(inputEvents().map((e) => e['type'])).toEqual(['mouseMoved', 'mouseMoved'])
+    expect(inputEvents().map((e) => e['type'])).toEqual(['mouseMoved'])
   })
 
-  it.each(['mousePressed', 'mouseReleased'])(
-    'does not fail a click whose %s closed the page',
-    async (type) => {
-      const { server, transport, inputEvents } = setup()
-      const session = await transport.attach({ port: 9222 })
-      server.respond('Input.dispatchMouseEvent', (params) => {
-        if (params?.['type'] === type) server.closeSockets('page/T1')
-        return {}
-      })
+  it('waits until the target stays in place, then presses there', async () => {
+    const { transport, inputEvents } = setup({ xs: [10, 60, 90, 90] })
+    const session = await transport.attach({ port: 9222 })
 
-      await expect(session.click('#close')).resolves.toBeUndefined()
-      expect(inputEvents().at(-1)?.['type']).toBe(type)
-    },
-  )
+    await session.click('#go', { timeoutMs: 30_000 })
+
+    expect(inputEvents().map((e) => [e['type'], e['x']])).toEqual([
+      ['mouseMoved', 90],
+      ['mousePressed', 90],
+      ['mouseReleased', 90],
+    ])
+  })
+
+  it('does not take two reads of the same rendered frame for a target that stopped', async () => {
+    const { transport, inputEvents } = setup({
+      xs: [10, 10, 10, 90, 90],
+      frames: [1, 1, 1, 2, 3],
+    })
+    const session = await transport.attach({ port: 9222 })
+
+    await session.click('#go', { timeoutMs: 30_000 })
+
+    expect(inputEvents().map((e) => e['x'])).toEqual([90, 90, 90])
+  })
+
+  it('decides on the check that ran as the move arrived', async () => {
+    const early = { arrived: true, hit: COVERED }
+    const { transport, inputEvents } = setup({ early })
+    const session = await transport.attach({ port: 9222 })
+
+    await expect(session.click('#go', now)).rejects.toMatchObject({ code: 'POINTER_NOT_DELIVERED' })
+    expect(inputEvents().map((e) => e['type'])).not.toContain('mousePressed')
+  })
+
+  it('presses a target that never stops moving', async () => {
+    const { transport, inputEvents } = setup({ xs: Array.from({ length: 1000 }, (_, i) => i) })
+    const session = await transport.attach({ port: 9222 })
+
+    await session.click('#spinner', { timeoutMs: 100 })
+
+    expect(inputEvents().filter((e) => e['type'] === 'mousePressed')).toHaveLength(1)
+  })
+
+  it('does not fail a click that closed the page', async () => {
+    const { server, transport, inputEvents } = setup()
+    const session = await transport.attach({ port: 9222 })
+    server.respond('Input.dispatchMouseEvent', (params) => {
+      if (params?.['type'] === 'mouseReleased') server.closeSockets('page/T1')
+      return {}
+    })
+
+    await expect(session.click('#close')).resolves.toBeUndefined()
+    expect(inputEvents().at(-1)?.['type']).toBe('mouseReleased')
+  })
+
+  /** Never answer these mouse events, as a page that hangs while handling them. */
+  const hangOn = (server: FakeCdpServer, ...types: string[]) => {
+    const handle = server.handle.bind(server)
+    vi.spyOn(server, 'handle').mockImplementation((socket, raw) => {
+      const { method, params } = JSON.parse(raw) as { method: string; params?: Json }
+      if (!types.includes(String(params?.['type']))) return handle(socket, raw)
+      server.sent.push({ url: socket.url, method, params: params ?? {} })
+    })
+  }
+
+  it('releases after a press without an answer, and trusts the answer to the release', async () => {
+    const { server, transport, inputEvents } = setup()
+    const session = await transport.attach({ port: 9222 })
+    hangOn(server, 'mousePressed')
+
+    await expect(session.click('#slow')).resolves.toBeUndefined()
+    expect(inputEvents().at(-1)?.['type']).toBe('mouseReleased')
+  })
+
+  it.each<[string, (session: Session) => Promise<void>]>([
+    ['click', (session) => session.click('#slow')],
+    ['check', (session) => session.setChecked('#slow', true)],
+    ['drag', (session) => session.dragTo('#slow', '#drop')],
+  ])('reports a %s whose press never completed as not retryable', async (_name, act) => {
+    const { server, transport, inputEvents } = setup()
+    const session = await transport.attach({ port: 9222 })
+    server.respond('Input.dispatchMouseEvent', (params) => {
+      if (params?.['type'] === 'mousePressed') server.closeSockets('page/T1')
+      return {}
+    })
+
+    await expect(act(session)).rejects.toMatchObject({
+      code: 'POINTER_UNCONFIRMED',
+      details: { selector: '#slow', outcome: 'incomplete', cause: 'CDP_DISCONNECTED' },
+    })
+    expect(inputEvents().filter((e) => e['type'] === 'mousePressed')).toHaveLength(1)
+    expect(ERROR_CODES.POINTER_UNCONFIRMED.retryable).toBe(false)
+  })
+
+  it('does not claim a checkbox state after a release without an answer', async () => {
+    const { server, transport } = setup()
+    const session = await transport.attach({ port: 9222 })
+    hangOn(server, 'mouseReleased')
+
+    await expect(session.setChecked('#agree', true)).rejects.toMatchObject({
+      code: 'POINTER_UNCONFIRMED',
+    })
+  })
+
+  it('checks the box again only when something else took the click for it', async () => {
+    const proxy: HitTestResult = { hit: 'target', proxy: true }
+    const act = async (checked: readonly boolean[], hit: HitTestResult) => {
+      const { transport } = setup({ checked, hits: [hit], hitsAfterMove: [hit] })
+      const session = await transport.attach({ port: 9222 })
+      return session.setChecked('#agree', true)
+    }
+    await expect(act([false, false, true], proxy)).resolves.toBeUndefined()
+    await expect(act([false], ON_TARGET)).resolves.toBeUndefined()
+    await expect(act([false], proxy)).rejects.toMatchObject({ code: 'POINTER_UNCONFIRMED' })
+  })
+
+  it('reports a press that landed on something else as not retryable', async () => {
+    const { transport, inputEvents } = setup({ pressed: { pressed: 'button#delete' } })
+    const session = await transport.attach({ port: 9222 })
+    const failure = {
+      code: 'POINTER_UNCONFIRMED',
+      details: { selector: '#pay', outcome: 'elsewhere', received_by: 'button#delete' },
+    }
+
+    await expect(session.click('#pay')).rejects.toMatchObject(failure)
+    await expect(session.dragTo('#pay', '#drop')).rejects.toMatchObject(failure)
+    expect(inputEvents().at(-1)?.['type']).toBe('mouseReleased')
+    // A page can hide the press, so seeing nothing proves nothing in a window's own document.
+    const quiet = setup({ pressed: {} })
+    await expect(
+      (await quiet.transport.attach({ port: 9222 })).click('#pay'),
+    ).resolves.toBeUndefined()
+  })
+
+  it('reports a drop that failed after the press as not retryable', async () => {
+    const { server, transport } = setup()
+    const session = await transport.attach({ port: 9222 })
+    server.respond('Runtime.evaluate', (params) => {
+      const visible = !String(params?.['expression']).includes('#drop')
+      const value = { status: 'ok', x: 1, y: 1, visible, hit: ON_TARGET, arrived: true }
+      return { result: { value: { ...value, pressed: true } } }
+    })
+
+    await expect(session.dragTo('#card', '#drop')).rejects.toMatchObject({
+      code: 'POINTER_UNCONFIRMED',
+      details: { selector: '#card', outcome: 'incomplete', cause: 'ELEMENT_NOT_VISIBLE' },
+    })
+  })
 
   it('reports a page that was lost before the press', async () => {
     const { server, transport, inputEvents } = setup()
@@ -473,10 +639,17 @@ function page(html: string, rects: Record<string, readonly DOMRect[]> = {}) {
   }
   const run = <T>(body: string, arg: unknown) =>
     (dom.window.eval(`(async (arg) => { ${body} })`) as (a: unknown) => Promise<T>)(arg)
-  const resolve = (selector: string, how: Json = {}) =>
-    run<ResolvedPoint>(RESOLVE_POINT_BODY, { selector, ...how })
-  const afterMove = (selector: string, how: Json = {}) =>
-    run<PointAfterMove>(POINT_AFTER_MOVE_BODY, { selector, x: 1, y: 1, ...how })
+  const known = new Set<unknown>()
+  const resolve = (selector: string, how: Json = {}) => {
+    known.add(how['id'])
+    return run<ResolvedPoint>(RESOLVE_POINT_BODY, { selector, ...how })
+  }
+  /** The check after the move, for an action resolved first when it is a new one. */
+  const afterMove = async (selector: string, how: Json = {}) => {
+    const arg: Json = { id: 'after', ...how }
+    if (!known.has(arg['id'])) await resolve(selector, arg)
+    return run<PointAfterMove>(POINT_AFTER_MOVE_BODY, arg)
+  }
   /** Put the pointer over one element, as the browser would report it. */
   const hover = (over: Element | null) => {
     const { matches } = dom.window.HTMLElement.prototype
@@ -486,7 +659,14 @@ function page(html: string, rects: Record<string, readonly DOMRect[]> = {}) {
         : matches.call(this, selector)
     } as typeof matches
   }
-  return { dom, document, stack, get, resolve, afterMove, hover, points }
+  const pressSeen = (id: string) => run<PressSeen | null>(PRESS_SEEN_BODY, { id })
+  /** Fire mouse events, which bubble as the browser's own do. */
+  const fire = (on: Element, ...types: readonly string[]) => {
+    for (const type of types) {
+      on.dispatchEvent(new dom.window.MouseEvent(type, { bubbles: true, composed: true }))
+    }
+  }
+  return { dom, document, stack, get, resolve, afterMove, hover, pressSeen, fire, points }
 }
 
 function rect(left: number, top: number, width: number, height: number): DOMRect {
@@ -513,6 +693,72 @@ describe('CDP hit test in the renderer', () => {
     expect((await resolve('#t')).hit).toEqual({ hit: 'target' })
   })
 
+  const TALL = { w: [rect(0, 0, 400, 300)] }
+  const TINY = [rect(0, 0, 1, 18)]
+  it.each<[string, string, Record<string, readonly DOMRect[]>?]>([
+    [
+      "a code editor's line over its hidden textarea",
+      '<div id="w"><textarea id="t"></textarea><div><p id="top"></p></div></div>',
+      { ...TALL, t: TINY },
+    ],
+    [
+      "a code editor's line over a textarea clipped by its parent",
+      '<div id="w"><div id="clip"><textarea id="t"></textarea></div><p id="top"></p></div>',
+      { ...TALL, clip: [rect(0, 0, 3, 0)] },
+    ],
+    [
+      "a code editor's line over a field behind it",
+      '<div id="w"><div id="t" role="textbox" style="z-index:-10"></div><p id="top"></p></div>',
+      TALL,
+    ],
+    [
+      'the value drawn over a combobox',
+      '<div id="w"><span><input id="t" role="combobox"></span><span id="top"></span></div>',
+    ],
+    [
+      'the drawn part of a hidden checkbox',
+      '<div id="w"><input id="t" type="checkbox" style="opacity:0"><i id="top"></i></div>',
+    ],
+    [
+      'the rest of a widget whose icon ignores the pointer',
+      '<div id="w"><i id="t" style="pointer-events:none"></i><b id="top"></b></div>',
+    ],
+  ])('accepts %s as standing in for it', async (_name, html, rects) => {
+    const { document, stack, get, resolve } = page(html, rects)
+    stack(document, [get('#top')])
+    expect((await resolve('#t')).hit).toEqual({ hit: 'target', proxy: true })
+  })
+
+  it.each<[string, string, Record<string, readonly DOMRect[]>?]>([
+    [
+      'a dialog over a code editor',
+      '<div id="w"><textarea id="t"></textarea><div role="dialog"><p id="top"></p></div></div>',
+      { t: TINY },
+    ],
+    [
+      'a backdrop next to a code editor',
+      '<div id="w"><textarea id="t"></textarea><p id="top" style="position:fixed"></p></div>',
+      { t: TINY },
+    ],
+    [
+      'the clear button of a combobox',
+      '<div id="w"><input id="t" role="combobox"><button id="top"></button></div>',
+    ],
+    [
+      'a cover over a visible field',
+      '<div id="w"><textarea id="t"></textarea><p id="top"></p></div>',
+    ],
+    [
+      'something else in the large container of text that ignores the pointer',
+      '<div id="w"><i id="t" style="pointer-events:none"></i><b id="top"></b></div>',
+      TALL,
+    ],
+  ])('does not take %s for the target', async (_name, html, rects) => {
+    const { document, stack, get, resolve } = page(html, rects)
+    stack(document, [get('#top')])
+    expect((await resolve('#t')).hit).toMatchObject({ hit: 'covered' })
+  })
+
   it.each([
     [
       'a sibling',
@@ -534,11 +780,6 @@ describe('CDP hit test in the renderer', () => {
       'the container of a button that ignores the pointer',
       '<div id="top"><button id="t" style="pointer-events:none"></button></div>',
       'div#top',
-    ],
-    [
-      'something else in the container of text that ignores the pointer',
-      '<div><i id="t" style="pointer-events:none"></i><b id="top"></b></div>',
-      'b#top',
     ],
     [
       'a link inside its label',
@@ -706,23 +947,170 @@ describe('CDP pointer position in the renderer', () => {
   })
 
   it.each(['pointermove', 'mousemove'])('asks for a new %s before trusting it', async (type) => {
-    const { dom, document, stack, get, hover, resolve, afterMove } = page(button)
+    const { document, stack, get, hover, resolve, afterMove, fire } = page(button)
     stack(document, [get('#t')])
     hover(get('#t'))
-    const watchMove = { watchMove: true }
+    const watchMove = { id: 'a', watchMove: true }
     for (let round = 0; round < 2; round++) {
       await resolve('#t', watchMove)
       expect(await afterMove('#t', watchMove)).toMatchObject({ arrived: false })
-      get('#t').dispatchEvent(new dom.window.MouseEvent(type))
+      fire(get('#t'), type)
       expect(await afterMove('#t', watchMove)).toMatchObject({ arrived: true })
     }
   })
 
+  it('checks once, in the task after the page handled the move', async () => {
+    const { dom, document, stack, get, hover, resolve, afterMove, fire, pressSeen } = page(
+      `${button}<b id="tip"></b>`,
+    )
+    Object.assign(dom.window, { MessageChannel })
+    stack(document, [get('#t')])
+    hover(get('#t'))
+    await resolve('#t', { id: 'a', press: true })
+    const early = afterMove('#t', { id: 'a', wait: true })
+    // Somewhere else, as the user's own mouse would be: not the move to check.
+    fire(get('#t'), 'mousemove')
+    await new Promise((done) => setTimeout(done, 20))
+    get('#t').addEventListener('mousemove', () => stack(document, [get('#tip')]))
+    get('#t').dispatchEvent(
+      new dom.window.MouseEvent('mousemove', { bubbles: true, clientX: 50, clientY: 10 }),
+    )
+    const covered = { arrived: true, hit: { hit: 'covered', by: 'b#tip' } }
+    expect(await early).toMatchObject(covered)
+
+    // A later request gives the same answer and keeps what the press landed on.
+    fire(get('#t'), 'pointerdown')
+    stack(document, [get('#t')])
+    expect(await afterMove('#t', { id: 'a', press: true })).toMatchObject(covered)
+    expect(await pressSeen('a')).toEqual({ pressed: true })
+  })
+
+  it('takes a pointer over the enclosing button for a pointer over its icon', async () => {
+    const { document, stack, get, hover, afterMove } = page(
+      '<button id="b"><i id="t"></i></button>',
+    )
+    stack(document, [])
+    hover(get('#b'))
+    expect(await afterMove('#t')).toMatchObject({ arrived: true })
+  })
+
   it('tells when a nested frame is at the click point', async () => {
-    const { dom, document, stack, get, afterMove } = page('<div id="t"><iframe></iframe></div>')
-    dom.window.requestAnimationFrame = (run) => (run(0), 0)
+    const { document, stack, get, afterMove } = page('<div id="t"><iframe></iframe></div>')
     stack(document, [get('iframe')])
     expect(await afterMove('#t')).toMatchObject({ nested: true, hit: { hit: 'target' } })
+  })
+})
+
+describe('CDP target replaced while the pointer acts on it', () => {
+  const REF = '[data-sw-ref="7"]'
+
+  it.each([
+    ['its button', '<button data-sw-ref="7">Buy</button>', '<button id="top">Buy</button>'],
+    [
+      'an icon inside a button that stays',
+      '<button><svg data-sw-ref="7"></svg></button>',
+      '<button><b id="top"></b></button>',
+    ],
+    [
+      'the label around its checkbox',
+      '<label><input type="checkbox" data-sw-ref="7"><i></i></label>',
+      '<label><input type="checkbox"><i id="top"></i></label>',
+    ],
+  ])('finds the target again after a hover replaced %s', async (_name, before, after) => {
+    const { document, stack, get, resolve, afterMove } = page(`<div id="w">${before}</div>`)
+    stack(document, [get(REF)])
+    expect((await resolve(REF, { id: 'a' })).hit).toEqual({ hit: 'target' })
+
+    const button = get('#w').querySelector('button')
+    if (button !== null && before.includes('svg')) button.innerHTML = '<b id="top"></b>'
+    else get('#w').innerHTML = after
+    stack(document, [get('#top')])
+
+    expect((await afterMove(REF, { id: 'a' })).hit).toEqual({ hit: 'target' })
+    expect(await resolve(REF, { id: 'a' })).toMatchObject({ status: 'ok' })
+    expect(await resolve(REF, { id: 'b' })).toMatchObject({ status: 'no-match' })
+  })
+
+  it.each([
+    ['another kind of element is there now', '<a id="top"></a>', false],
+    ['it was covered before', '<button id="top"></button>', true],
+  ])('gives up when %s', async (_name, after, covered) => {
+    const { document, stack, get, resolve } = page(
+      '<div id="w"><button data-sw-ref="7"></button></div><b id="cover"></b>',
+    )
+    stack(document, [get(covered ? '#cover' : REF)])
+    await resolve(REF, { id: 'a' })
+    get('#w').innerHTML = after
+    stack(document, [get('#top')])
+    expect(await resolve(REF, { id: 'a' })).toMatchObject({ status: 'no-match' })
+  })
+})
+
+describe('CDP press recorded in the renderer', () => {
+  const html =
+    '<div id="w"><button id="t"><i id="in"></i></button><label for="c" id="l"></label>' +
+    '<input id="c" type="checkbox"><b id="other"></b></div>'
+  const arm = async (selector = '#t', at = selector) => {
+    const loaded = page(html)
+    loaded.stack(loaded.document, [loaded.get(at)])
+    await loaded.afterMove(selector, { id: 'a', press: true })
+    return loaded
+  }
+
+  it.each([
+    ['#t', '#t'],
+    ['#t', '#in'],
+    ['#in', '#t'],
+    ['#c', '#l'],
+  ])('sees a press meant for %s land on %s', async (selector, on) => {
+    const { get, fire, pressSeen } = await arm(selector)
+    fire(get(on), 'pointerdown', 'mousedown')
+    expect(await pressSeen('a')).toEqual({ pressed: true })
+    expect(await pressSeen('a')).toBeNull()
+  })
+
+  it('names what got the press instead, whatever gets the release', async () => {
+    const { get, fire, pressSeen } = await arm()
+    fire(get('#other'), 'pointerdown', 'mousedown')
+    fire(get('#t'), 'pointerup', 'mouseup')
+    expect(await pressSeen('a')).toEqual({ pressed: 'b#other' })
+  })
+
+  it('uses the release when the page hides the press, and says when nothing was seen', async () => {
+    const { dom, document, stack, get, fire, afterMove, pressSeen } = page(html)
+    for (const type of ['pointerdown', 'mousedown']) {
+      dom.window.addEventListener(type, (event) => event.stopImmediatePropagation(), true)
+    }
+    stack(document, [get('#t')])
+    await afterMove('#t', { id: 'a', press: true })
+    fire(get('#t'), 'pointerdown', 'mousedown', 'pointerup')
+    expect(await pressSeen('a')).toEqual({ pressed: true })
+
+    await afterMove('#t', { id: 'b', press: true })
+    fire(get('#t'), 'pointerdown')
+    expect((await pressSeen('b'))?.pressed).toBeUndefined()
+  })
+
+  // A detached link is its own root node, with the host of its URL in "host".
+  it.each(['<button id="t"></button>', '<a id="t" href="https://a.test/"></a>'])(
+    'accepts the press on the node that replaced %s',
+    async (target) => {
+      const { document, stack, get, fire, afterMove, pressSeen } = page(`<p id="w">${target}</p>`)
+      stack(document, [get('#t')])
+      await afterMove('#t', { id: 'a', press: true })
+      get('#w').innerHTML = target.replace('id="t"', 'id="new"')
+      fire(get('#new'), 'pointerdown')
+      expect(await pressSeen('a')).toEqual({ pressed: true })
+    },
+  )
+
+  it('keeps a bounded number of actions', async () => {
+    const { document, stack, get, fire, afterMove, pressSeen } = page(html)
+    stack(document, [get('#t')])
+    for (let i = 0; i < 9; i++) await afterMove('#t', { id: `a${i}`, press: true })
+    fire(get('#t'), 'pointerdown')
+    expect(await pressSeen('a0')).toBeNull()
+    expect(await pressSeen('a1')).toEqual({ pressed: true })
   })
 })
 

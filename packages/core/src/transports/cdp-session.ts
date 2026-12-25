@@ -22,8 +22,8 @@ import {
   FILL_BODY,
   FOCUS_BODY,
   FRAME_COVER_FN,
-  NEXT_FRAME_BODY,
   POINT_AFTER_MOVE_BODY,
+  PRESS_SEEN_BODY,
   RESOLVE_POINT_BODY,
   SELECT_OPTION_BODY,
   VIEWPORT_CENTER_BODY,
@@ -32,6 +32,7 @@ import {
   type HitTestResult,
   type ParsedKey,
   type PointAfterMove,
+  type PressSeen,
   type ResolvedPoint,
   type ScrollBlock,
 } from './cdp-interaction.js'
@@ -77,8 +78,12 @@ import {
   MAX_FRAME_DEPTH,
   NETWORK_CAP,
   POINTER_POLL_MS,
+  POINTER_RELEASE_MS,
   POINTER_SETTLE_ATTEMPTS,
+  POINTER_STEADY_GAP_MS,
+  POINTER_STEADY_MS,
   POINTER_WAIT_MS,
+  PRESS_SEEN_MS,
   PROCESS_REAP_BUDGET_MS,
   RECONNECT_ATTEMPTS,
   RECONNECT_BACKOFF_MS,
@@ -86,6 +91,7 @@ import {
   SCROLL_BLOCKS,
   STOP_GRACEFUL_BUDGET_MS,
   TRANSPORT_ID,
+  afterPress,
   applyFulfilled,
   asCreatedWindowTarget,
   asRendererTargets,
@@ -99,7 +105,9 @@ import {
   inflightTargetPrefix,
   isWindowTarget,
   notImplemented,
+  isLostReply,
   pointerNotDelivered,
+  pointerUnconfirmed,
   surfaceError,
   unsupported,
   type ActiveRenderer,
@@ -113,6 +121,7 @@ import {
   type DialogOpeningParams,
   type FrameOwner,
   type FulfilledResponse,
+  type PointerRefusal,
   type ProcessControl,
   type ResolvedTarget,
   type SurfaceNode,
@@ -1957,7 +1966,12 @@ export class CdpSession implements TransportSession {
     renderer: ActiveRenderer,
     selector: string,
     opts: InteractionOptions,
-    how: { readonly block?: ScrollBlock; readonly watchMove?: boolean } = {},
+    how: {
+      readonly block?: ScrollBlock
+      readonly id?: string
+      readonly watchMove?: boolean
+      readonly press?: boolean
+    } = {},
   ): Promise<ResolvedTarget> {
     const point = await this.#evalIn<ResolvedPoint>(renderer, RESOLVE_POINT_BODY, {
       selector,
@@ -1982,14 +1996,14 @@ export class CdpSession implements TransportSession {
       y: local.y + offset.y,
       local,
       hit: point.hit ?? { hit: 'target' },
+      frame: point.frame ?? null,
       owners: offset.owners,
     }
   }
 
   /**
-   * Move the pointer onto `selector`, retrying until the element receives it or the time runs out;
-   * `force` skips the checks. Nothing is checked after a press: the page may have changed, and an
-   * error for a press that landed would make the caller press twice.
+   * Move the pointer onto `selector`, retrying until it stays in place and receives the pointer or
+   * the time runs out; `force` skips the checks. Every retry happens before the press.
    */
   async #movePointer(
     renderer: ActiveRenderer,
@@ -2001,42 +2015,81 @@ export class CdpSession implements TransportSession {
     const watchMove = renderer.conn !== renderer.input
     // The browser may still be updating a frame's position after a layout change.
     const settleAttempts = renderer.isRoot ? 1 : POINTER_SETTLE_ATTEMPTS
-    const deadline = Date.now() + (opts.timeoutMs ?? POINTER_WAIT_MS)
-    for (let attempt = 1, scrolls = 0; ; attempt++) {
+    const id = randomUUID()
+    const budget = opts.timeoutMs ?? POINTER_WAIT_MS
+    const deadline = Date.now() + budget
+    const steadyBy = Date.now() + Math.min(POINTER_STEADY_MS, budget / 2)
+    let last: ResolvedTarget | undefined
+    let refusal: PointerRefusal | undefined
+    for (let attempt = 1, scrolls = 0; ;) {
       opts.signal?.throwIfAborted()
       // Back to centre after one pass, so a permanent cover does not keep the page scrolling.
       const block = SCROLL_BLOCKS[scrolls] ?? 'center'
-      const point = await this.#pointIn(renderer, selector, opts, { block, watchMove })
+      const point = await this.#pointIn(renderer, selector, opts, {
+        block,
+        id,
+        watchMove,
+        press: press && !force,
+      })
       const { conn, x, y } = point
+      const still =
+        last !== undefined &&
+        Math.hypot(x - last.x, y - last.y) < 0.5 &&
+        (point.frame === null || point.frame !== last.frame)
+      const steady = force || still || (last !== undefined && Date.now() >= steadyBy)
+      last = point
+      if (!steady) {
+        await delay(POINTER_STEADY_GAP_MS)
+        this.#requireRunning()
+        continue
+      }
       let hit: HitTestResult | null = point.hit
       let arrived = true
-      if (watchMove && !force) await evaluateExpression(conn, NEXT_FRAME_BODY)
       // Also onto a cover at first: a tooltip closes when the pointer leaves its trigger.
+      const read = (wait: boolean): Promise<PointAfterMove | null> =>
+        this.#evalIn(renderer, POINT_AFTER_MOVE_BODY, { id, press: press && !force, wait })
+      // Asked before the move, so the answer comes at once and the page has less time to change.
+      const early = press && !force && hit.hit === 'target' ? read(true) : undefined
+      early?.catch(() => {})
+      if (early) await delay(1)
+      let move: Promise<unknown> = Promise.resolve()
       if (force || hit.hit === 'target' || (hit.hit === 'covered' && attempt <= settleAttempts)) {
-        await conn.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y, button: 'none' })
+        move = conn.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y, button: 'none' })
       }
-      if (force || (hit.hit === 'target' && renderer.isRoot && !press)) return point
-      if (hit.hit === 'target') {
-        const read = this.#evalIn<PointAfterMove>(renderer, POINT_AFTER_MOVE_BODY, {
-          selector,
-          watchMove,
-          ...point.local,
-        })
+      if (early === undefined) await move
+      if (!press && (force || (hit.hit === 'target' && renderer.isRoot))) return point
+      if (force || hit.hit === 'target') {
+        const late = move.then(() => read(false))
+        late.catch(() => {})
         // A hover is delivered by now, so losing its frame is not a failure.
-        const after = await (press ? read : read.catch(() => null))
+        const after = await (early
+          ? Promise.race([early.then((seen) => seen ?? late), late])
+          : late.catch(() => null))
         if (after === null) return point
+        const { nested = false, checked } = after
+        if (force) return { ...point, checked }
         // Nothing in an out-of-process frame tells that the pointer went on into a nested one.
-        const unseen = watchMove && after.nested === true
+        const unseen = watchMove && nested
         arrived =
           renderer.isRoot || (unseen ? (await this.#frameCover(point)) === null : after.arrived)
         hit = after.hit
         // Something the hover itself opened over the element does not undo the hover.
-        if (arrived && (!press || hit?.hit === 'target')) return point
+        if (arrived && (!press || hit?.hit === 'target')) {
+          return { ...point, hit: hit ?? point.hit, action: id, nested, checked }
+        }
       }
+      // Report the centred try: another alignment may put the target under a scrollbar.
+      if (block === 'center') refusal = { point, hit, arrived }
       const left = deadline - Date.now()
       if (left <= 0 && attempt >= (arrived ? 1 : settleAttempts)) {
-        throw await this.#pointerFailure(renderer, selector, point, hit, arrived, attempt)
+        throw await this.#pointerFailure(
+          renderer,
+          selector,
+          refusal ?? { point, hit, arrived },
+          attempt,
+        )
       }
+      attempt++
       // Another scroll would only delay a move that is still being routed.
       if (arrived || !watchMove) scrolls++
       await delay(left > 0 ? Math.min(POINTER_POLL_MS, left) : POINTER_POLL_MS)
@@ -2047,9 +2100,7 @@ export class CdpSession implements TransportSession {
   async #pointerFailure(
     renderer: ActiveRenderer,
     selector: string,
-    point: ResolvedTarget,
-    hit: HitTestResult | null,
-    arrived: boolean,
+    { point, hit, arrived }: PointerRefusal,
     attempts: number,
   ): Promise<StagewrightError> {
     // Its own hover handler removed the element.
@@ -2123,28 +2174,75 @@ export class CdpSession implements TransportSession {
 
   async click(selector: string, opts: ClickOptions = {}): Promise<void> {
     await this.#ensureConnected()
-    await this.#pressAt(
-      await this.#movePointer(await this.#activeRenderer(), selector, opts, true),
-      opts,
-    )
+    const renderer = await this.#activeRenderer()
+    const target = await this.#movePointer(renderer, selector, opts, true)
+    await this.#pressAt(renderer, selector, target, opts)
   }
 
-  /** Press and release at a point {@link #movePointer} settled on. */
-  async #pressAt({ conn, x, y }: ResolvedTarget, opts: ClickOptions): Promise<void> {
+  /**
+   * Press and release at a point {@link #movePointer} settled on. False when only the last release
+   * got no answer: the click itself often closes or hangs the page.
+   */
+  async #pressAt(
+    renderer: ActiveRenderer,
+    selector: string,
+    target: ResolvedTarget,
+    opts: ClickOptions,
+  ): Promise<boolean> {
     opts.signal?.throwIfAborted()
+    const { conn, x, y } = target
     const button = opts.button ?? 'left'
     const clickCount = opts.clickCount ?? 1
-    try {
-      for (let i = 1; i <= clickCount; i++) {
-        const event = { x, y, button, clickCount: i }
-        await conn.send('Input.dispatchMouseEvent', { type: 'mousePressed', ...event })
-        await conn.send('Input.dispatchMouseEvent', { type: 'mouseReleased', ...event })
-      }
-    } catch (err) {
-      // The press itself can close or hang the page. A retry would press twice.
-      const lost = ['CDP_DISCONNECTED', 'CDP_TIMEOUT']
-      if (!(err instanceof StagewrightError) || !lost.includes(err.code)) throw err
+    const send = async (type: string, i: number, timeoutMs?: number): Promise<unknown> =>
+      conn
+        .send(
+          'Input.dispatchMouseEvent',
+          { type, x, y, button, clickCount: i },
+          timeoutMs !== undefined ? { timeoutMs } : {},
+        )
+        .then(
+          () => null,
+          (err: unknown) => err,
+        )
+    for (let i = 1; i <= clickCount; i++) {
+      if (i === 1 && conn.closed) throw await send('mousePressed', i)
+      const press = await send('mousePressed', i)
+      const open = !conn.closed
+      // Sent even when the press got no answer, or the button would stay down for later actions.
+      const release = await send(
+        'mouseReleased',
+        i,
+        press !== null ? POINTER_RELEASE_MS : undefined,
+      )
+      // The page handles input in order, so an answered release covers a slow press too.
+      if (release === null && (press === null || isLostReply(press))) continue
+      if (press === null && open && i === clickCount && isLostReply(release)) return false
+      throw afterPress(renderer, selector, press ?? release)
     }
+    await this.#confirmPress(renderer, selector, target)
+    return true
+  }
+
+  /** Throw when the press is known to have landed elsewhere, or a frame saw nothing of it. */
+  async #confirmPress(
+    renderer: ActiveRenderer,
+    selector: string,
+    { action, nested }: ResolvedTarget,
+  ): Promise<void> {
+    if (action === undefined) return
+    const { conn, contextId } = renderer
+    // Without an answer the press navigated, closed or hung the page, so it did land.
+    const seen = await evaluateExpression<PressSeen | null>(
+      conn,
+      PRESS_SEEN_BODY,
+      { id: action },
+      { timeoutMs: PRESS_SEEN_MS, ...(contextId !== undefined ? { contextId } : {}) },
+    ).catch(() => null)
+    if (seen === null || seen.pressed === true) return
+    if (seen.pressed !== undefined) {
+      throw pointerUnconfirmed(renderer, selector, 'elsewhere', { received_by: seen.pressed })
+    }
+    if (!renderer.isRoot && nested !== true) throw pointerUnconfirmed(renderer, selector, 'unseen')
   }
 
   async hover(selector: string, opts: InteractionOptions = {}): Promise<void> {
@@ -2216,8 +2314,14 @@ export class CdpSession implements TransportSession {
     if ((await this.#isChecked(renderer, selector, opts)) === checked) return
     const target = await this.#movePointer(renderer, selector, opts, true)
     // The page can load the state while the pointer waits for a cover to leave.
-    if ((await this.#isChecked(renderer, selector, opts)) === checked) return
-    await this.#pressAt(target, opts)
+    if (target.checked === checked) return
+    const answered = await this.#pressAt(renderer, selector, target, opts)
+    // What takes the clicks for a hidden box may not switch it. A box that is gone did react.
+    const switched =
+      target.hit.hit !== 'target' ||
+      target.hit.proxy !== true ||
+      (await this.#isChecked(renderer, selector, opts).catch(() => checked)) === checked
+    if (!answered || !switched) throw pointerUnconfirmed(renderer, selector, 'incomplete')
   }
 
   async #isChecked(
@@ -2307,14 +2411,16 @@ export class CdpSession implements TransportSession {
     const renderer = await this.#activeRenderer()
     const from = await this.#movePointer(renderer, source, opts, true)
     opts.signal?.throwIfAborted()
-    await from.conn.send('Input.dispatchMouseEvent', {
-      type: 'mousePressed',
-      x: from.x,
-      y: from.y,
-      button: 'left',
-      clickCount: 1,
-    })
+    const sent = !from.conn.closed
     try {
+      await from.conn.send('Input.dispatchMouseEvent', {
+        type: 'mousePressed',
+        x: from.x,
+        y: from.y,
+        button: 'left',
+        clickCount: 1,
+      })
+      await this.#confirmPress(renderer, source, from)
       // Not checked for a cover: a drag preview or shield is often on top of the drop target.
       const to = await this.#pointIn(await this.#activeRenderer(), target, opts)
       await to.conn.send('Input.dispatchMouseEvent', {
@@ -2331,6 +2437,7 @@ export class CdpSession implements TransportSession {
         clickCount: 1,
       })
     } catch (err) {
+      if (!sent) throw err
       // The button is already synthesised DOWN; leaving it held would corrupt
       // every later pointer interaction on the page. Release where the drag
       // started, then surface the original failure.
@@ -2345,7 +2452,7 @@ export class CdpSession implements TransportSession {
       } catch {
         // Releasing on a target that just died is best-effort.
       }
-      throw err
+      throw afterPress(renderer, source, err)
     }
   }
 

@@ -166,6 +166,12 @@ export const ERROR_CODES = {
     hint: 'Something else is on top of the target or received the pointer. Close or wait for what is on top (details.covered_by, when present), take a fresh snapshot and retry. force presses whatever is on top: pass it, where the tool offers it, only when that is intended.',
     defaultNextActions: ['electron_snapshot({ format: "text" })'],
   },
+  POINTER_UNCONFIRMED: {
+    http: 409,
+    retryable: false,
+    hint: 'The mouse button was pressed, but the target did not get the click or it is unknown whether it did (details.outcome, details.received_by). Look at the page before repeating the action: it may have taken effect.',
+    defaultNextActions: ['electron_snapshot({ format: "text" })'],
+  },
   NO_FOCUSED_EDITABLE: {
     http: 409,
     retryable: true,

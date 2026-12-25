@@ -23,7 +23,8 @@ export const clickTool: AnyToolDefinition = defineTool({
     'force (bypass actionability), timeoutMs. Returns: { ok, session_id, target }.',
     'Errors: REF_NOT_FOUND / SELECTOR_NO_MATCH (no such element — re-snapshot; not retryable, carries similar_refs),',
     'ELEMENT_NOT_VISIBLE (retryable), ELEMENT_DISABLED (not retryable), POINTER_NOT_DELIVERED (over CDP: something',
-    'else is on top, named in covered_by, and nothing was pressed; retryable), NOT_RUNNING, BAD_ARGUMENT (ref+selector both/neither).',
+    'else is on top, named in covered_by, and nothing was pressed; retryable), POINTER_UNCONFIRMED (over CDP: pressed, but the click missed or',
+    'did not complete; not retryable), NOT_RUNNING, BAD_ARGUMENT (ref+selector both/neither).',
   ].join(' '),
   inputSchema: z.object({
     ref: refField,
@@ -89,7 +90,8 @@ export const dragTool: AnyToolDefinition = defineTool({
     'Drag the source element (ref or selector) onto the target element (targetRef or targetSelector),',
     'using the real mouse API. Options: force, timeoutMs. Returns: { ok, session_id, source, target }.',
     'Errors: SELECTOR_NO_MATCH / REF_NOT_FOUND (carries similar_refs), ELEMENT_NOT_VISIBLE (retryable),',
-    'POINTER_NOT_DELIVERED (over CDP: something else is on top of the source; retryable), NOT_RUNNING,',
+    'POINTER_NOT_DELIVERED (over CDP: something else is on top of the source; retryable),',
+    'POINTER_UNCONFIRMED (over CDP: pressed, but the drag missed or did not complete; not retryable), NOT_RUNNING,',
     'BAD_ARGUMENT (a side missing or both ref+selector given).',
   ].join(' '),
   inputSchema: z.object({

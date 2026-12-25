@@ -16,8 +16,8 @@
  *   that use the native value setter and fire `input`/`change`, since their
  *   semantic is "set state", not "synthesise hardware events".
  *
- * Known deviations from the Playwright transport, by design: only a covered or
- * off-viewport click point is awaited (a not-yet-visible element fails
+ * Known deviations from the Playwright transport, by design: only a moving, covered
+ * or off-viewport click point is awaited (a not-yet-visible element fails
  * retryably at once), and `typeText` emits keyDown/keyUp per character without
  * OS-level key repeat semantics.
  *
@@ -157,7 +157,8 @@ function parseChord(chord: string): ParsedKey {
 
 /** What receives the pointer at a point, relative to the wanted element. */
 export type HitTestResult =
-  | { readonly hit: 'target' }
+  /** `proxy`: a part of the widget around the element takes the clicks for it. */
+  | { readonly hit: 'target'; readonly proxy?: boolean }
   | { readonly hit: 'outside' }
   | { readonly hit: 'covered'; readonly by: string }
 
@@ -166,12 +167,16 @@ export type ScrollBlock = 'center' | 'end' | 'start'
 
 /**
  * Renderer helpers: `__swHitTest(el, x, y)` follows Playwright's hit-target rule (descendants and
- * the enclosing button or link count). It also accepts an associated label and, for an element that
- * ignores the pointer, the container that gets its clicks.
+ * the enclosing button or link count). It also accepts an associated label, the container that gets
+ * the clicks of an element that ignores the pointer, and the widget around a field it hides.
  */
 const HIT_TEST_FN = `
-const __swFlatParent = (node) =>
-  node.assignedSlot || node.parentElement || node.getRootNode().host || null;
+// A detached link is its own root, and its "host" is part of its URL.
+const __swHost = (node) => {
+  const root = node.getRootNode();
+  return (root.nodeType === 11 && root.host) || null;
+};
+const __swFlatParent = (node) => node.assignedSlot || node.parentElement || __swHost(node);
 const __swIsFrame = (node) =>
   node !== null && ['iframe', 'webview', 'object', 'embed', 'frame'].includes(node.localName);
 const __swControl =
@@ -181,6 +186,9 @@ const __swControl =
 const __swLabelStops =
   'a[href], button, input, select, textarea, details, iframe, object, embed, ' +
   'audio[controls], video[controls]';
+const __swIsCover = (node) =>
+  node.matches(__swLabelStops + ', [role=dialog], [role=alertdialog]') ||
+  getComputedStyle(node).position === 'fixed';
 // Attributes only: text, values and labels can hold user data. getAttribute, because a form
 // control named "id" shadows form.id.
 const __swDescribe = (node) => {
@@ -199,7 +207,7 @@ const __swDescribe = (node) => {
 const __swTopmost = (root, x, y, hosts) => {
   const stack = root.elementsFromPoint(x, y);
   const single = root.elementFromPoint(x, y);
-  const parent = single && (single.parentElement || single.getRootNode().host || null);
+  const parent = single && (single.parentElement || __swHost(single));
   if (single && parent === stack[0] && getComputedStyle(single).display === 'contents') return single;
   if (single && stack[1] === single && hosts.includes(stack[0])) return single;
   return stack[0] || null;
@@ -207,9 +215,7 @@ const __swTopmost = (root, x, y, hosts) => {
 // What is at the point, looking into every shadow root around el, closed ones included.
 const __swElementAt = (el, x, y) => {
   const roots = [];
-  for (let root = el.getRootNode(); root; root = root.host ? root.host.getRootNode() : null) {
-    roots.unshift(root);
-  }
+  for (let node = el; node; node = __swHost(node)) roots.unshift(node.getRootNode());
   let hit = null;
   for (let i = 0; i < roots.length; i++) {
     // Outer hosts only: adding inner ones refuses text slotted through two shadow roots.
@@ -221,11 +227,31 @@ const __swElementAt = (el, x, y) => {
   }
   return hit;
 };
-const __swHitTest = (el, x, y) => {
-  const hit = __swElementAt(el, x, y);
-  if (!hit) return { hit: 'outside' };
+const __swClickTarget = (el) => {
   const field = el.matches('input, textarea, select') || el.isContentEditable;
-  const target = (!field && el.closest('button, a, [role="button"], [role="link"]')) || el;
+  return (!field && el.closest('button, a, [role="button"], [role="link"]')) || el;
+};
+const __swOneLine = (node) =>
+  !node.contains(document.body) && node.getBoundingClientRect().height < 80;
+// A widget can hide its real field, or draw the value over it, and take the clicks for it: code
+// editors, comboboxes, styled checkboxes.
+const __swWidgets = (el) => {
+  const around = [el.parentElement, el.parentElement && el.parentElement.parentElement];
+  const { opacity, zIndex } = getComputedStyle(el);
+  if (el.matches('textarea, [role=textbox]')) {
+    const tiny = [el, around[0]].some((node) => {
+      const box = node && node.getBoundingClientRect();
+      return box && Math.min(box.width, box.height) < 4;
+    });
+    if (tiny || opacity === '0' || Number(zIndex) < 0) {
+      return around.filter((node) => node && !node.contains(document.body));
+    }
+  }
+  const field = el.matches('[role=combobox]') || (el.matches('input') && opacity === '0');
+  return around.filter((node) => field && node && __swOneLine(node));
+};
+const __swJudge = (el, hit) => {
+  const target = __swClickTarget(el);
   // Text that ignores the pointer leaves clicks to its container; for a control it means disabled.
   let receiver = target;
   while (!receiver.matches(__swControl) && getComputedStyle(receiver).pointerEvents === 'none') {
@@ -233,6 +259,8 @@ const __swHitTest = (el, x, y) => {
     if (!parent) break;
     receiver = parent;
   }
+  const widgets =
+    receiver === target ? __swWidgets(target) : __swOneLine(receiver) ? [receiver] : [];
   // A closed root hides assignedSlot from its slotted children.
   const slotted = Array.from(target.querySelectorAll('slot'), (slot) =>
     slot.assignedElements({ flatten: true }),
@@ -250,6 +278,7 @@ const __swHitTest = (el, x, y) => {
     ) {
       return { hit: 'target' };
     }
+    if (widgets.includes(node) && !above.some(__swIsCover)) return { hit: 'target', proxy: true };
     above.push(node);
   }
   const own = new Set();
@@ -262,6 +291,109 @@ const __swHitTest = (el, x, y) => {
   const by = __swDescribe(hit) + (top === hit ? '' : ' in ' + __swDescribe(top));
   return { hit: 'covered', by: by.slice(0, 120) };
 };
+const __swHitTest = (el, x, y) => {
+  const hit = __swElementAt(el, x, y);
+  return hit ? __swJudge(el, hit) : { hit: 'outside' };
+};
+`
+
+/**
+ * Renderer helpers: what the action `arg.id` last saw of its element. `__swFind` also finds the
+ * element a re-render just put in its place, which a snapshot ref no longer matches.
+ */
+const POINTER_ACTION_FN = `
+const __swActions = (window[Symbol.for('stagewright.pointerActions')] ??= new Map());
+const __swSame = (node, other) =>
+  node.localName === other.localName &&
+  ['type', 'role'].every((name) => node.getAttribute(name) === other.getAttribute(name));
+// The surviving button or link, or the same kind of element under the nearest surviving ancestor.
+const __swStandIn = ({ el, target, parents }, hits) => {
+  if (target !== el && target.isConnected) return target;
+  const root = parents.find((node) => node.isConnected);
+  const nodes = root ? Array.from(root.querySelectorAll('*')) : [];
+  return nodes.find((node) => __swSame(node, el) && hits(node)) || null;
+};
+const __swFind = () => {
+  const el = __swQueryTarget(String(arg.selector));
+  const last = __swActions.get(arg.id);
+  if (el || !last || !last.onTarget) return el;
+  return __swStandIn(last, (node) => __swHitTest(node, last.x, last.y).hit === 'target');
+};
+const __swTrack = (el, x, y, hit) => {
+  if (!arg.id) return null;
+  const old = __swActions.get(arg.id);
+  if (old) {
+    old.stop.abort();
+    old.settle(null);
+  }
+  const target = __swClickTarget(el);
+  const parents = [];
+  for (let node = target; (node = node.parentNode || __swHost(node)); ) parents.push(node);
+  const stop = new AbortController();
+  const onTarget = hit.hit === 'target';
+  const action = { el, target, parents, x, y, onTarget, stop, check: __swCheck };
+  action.checked = new Promise((resolve) => { action.settle = resolve; });
+  __swActions.set(arg.id, action);
+  if (__swActions.size > 8) {
+    const [id, oldest] = __swActions.entries().next().value;
+    oldest.stop.abort();
+    __swActions.delete(id);
+  }
+  return action;
+};
+const __swListen = (action, types, run) => {
+  for (const type of types) {
+    window.addEventListener(type, run, { capture: true, passive: true, signal: action.stop.signal });
+  }
+};
+const __swRecordPress = (action, wanted) => {
+  const { el } = action;
+  const hosts = [];
+  for (let host = el; (host = __swHost(host)); ) hosts.push(host);
+  __swListen(action, ['pointerdown', 'mousedown', 'pointerup', 'mouseup'], (event) => {
+    // The first press decides; a release counts only when the page hid the press.
+    if (action.pressed === true || (event.type.endsWith('up') && action.pressed)) return;
+    const path = event.composedPath();
+    const on = path[0];
+    const lands = (node) => __swJudge(node, on).hit === 'target';
+    action.pressed =
+      wanted.some((node) => path.includes(node)) ||
+      hosts.includes(on) ||
+      !on.localName ||
+      lands(el) ||
+      (!el.isConnected && __swStandIn(action, lands) !== null) ||
+      __swDescribe(on);
+  });
+};
+const __swCheck = (press) => {
+  const last = __swActions.get(arg.id);
+  if (last.result) return last.result;
+  const { x, y } = last;
+  const moved = arg.watchMove !== true || last.moved === true;
+  const el = __swFind();
+  if (el === null) return { arrived: moved && document.querySelector(':hover') !== null, hit: null };
+  const at = __swElementAt(el, x, y);
+  const hit = __swHitTest(el, x, y);
+  // An image map hovers its area, which only elementFromPoint returns.
+  const area = at && at.getRootNode().elementFromPoint(x, y);
+  // Page listeners cannot hide :hover, but it is stale in an out-of-process frame: see "moved".
+  const hovered = [el, __swClickTarget(el), at, area].some(
+    (node) => node && node.matches(':hover'),
+  );
+  const result = {
+    arrived: moved && hovered,
+    nested: __swIsFrame(at),
+    hit,
+    checked: el.checked === true,
+  };
+  last.settle(result);
+  if (press) {
+    const next = __swTrack(el, x, y, hit);
+    next.result = result;
+    __swRecordPress(next, [el, at, area]);
+  }
+  return result;
+};
 `
 
 /** Result of {@link RESOLVE_POINT_BODY}. */
@@ -272,6 +404,8 @@ export interface ResolvedPoint {
   readonly visible?: boolean
   readonly disabled?: boolean
   readonly hit?: HitTestResult
+  /** Time of the rendered frame the point belongs to; page code cannot freeze this clock. */
+  readonly frame?: number | null
 }
 
 /**
@@ -280,10 +414,10 @@ export interface ResolvedPoint {
  * it into view first so the synthesized pointer event lands inside the viewport.
  * `arg.watchMove` notes whether a move reaches this window from now on.
  */
-export const RESOLVE_POINT_BODY = `${TARGET_RESOLVER_FN}${HIT_TEST_FN}
+export const RESOLVE_POINT_BODY = `${TARGET_RESOLVER_FN}${HIT_TEST_FN}${POINTER_ACTION_FN}
 let el = null;
 try {
-  el = __swQueryTarget(String(arg.selector));
+  el = __swFind();
 } catch {
   return { status: 'bad-selector' };
 }
@@ -317,35 +451,23 @@ for (const next of visible ? points : []) {
   }
   if (hit.hit === 'target') break;
 }
-if (arg.watchMove === true) {
-  const watch = (window[Symbol.for('stagewright.pointerWatch')] ??= { moved: true });
-  if (watch.moved) {
-    watch.moved = false;
-    const stop = new AbortController();
-    const onMove = () => {
-      watch.moved = true;
-      stop.abort();
+const action = __swTrack(el, point.x, point.y, hit);
+if (action) {
+  __swListen(action, ['pointermove', 'mousemove'], (event) => {
+    action.moved = true;
+    const off = Math.hypot(event.clientX - point.x, event.clientY - point.y);
+    if (event.type !== 'mousemove' || off > 1 || action.channel) return;
+    // Check in the task after the page's own handlers; a page cannot stop this clock.
+    action.channel = new MessageChannel();
+    action.channel.port1.onmessage = () => {
+      if (__swActions.get(arg.id) === action) action.check(arg.press === true);
+      action.channel.port1.close();
     };
-    for (const type of ['pointermove', 'mousemove']) {
-      window.addEventListener(type, onMove, { capture: true, signal: stop.signal });
-    }
-  }
+    action.channel.port2.postMessage(0);
+  });
 }
-return { status: 'ok', x: point.x, y: point.y, visible, disabled, hit };
-`
-
-/** Bounded, because a hidden window may never run animation frames. */
-const NEXT_FRAME_JS = `await new Promise((resolve) => {
-  setTimeout(resolve, 100);
-  requestAnimationFrame(() => requestAnimationFrame(resolve));
-});`
-
-/**
- * Renderer body: wait for a rendered frame. Only then does the browser know where this document's
- * out-of-process frames are and what is on top of them.
- */
-export const NEXT_FRAME_BODY = `${NEXT_FRAME_JS}
-return true;
+const frame = document.timeline ? document.timeline.currentTime : null;
+return { status: 'ok', x: point.x, y: point.y, visible, disabled, hit, frame };
 `
 
 /** Result of {@link POINT_AFTER_MOVE_BODY}. */
@@ -356,31 +478,33 @@ export interface PointAfterMove {
   readonly nested?: boolean
   /** Null when the element is gone. */
   readonly hit: HitTestResult | null
+  readonly checked?: boolean
 }
 
 /**
- * Renderer body: hit-test `arg.x`/`arg.y` again after the move, without scrolling. `:hover` says
- * where the browser put the pointer, and page listeners cannot hide it. An out-of-process frame
- * keeps a stale `:hover` once the pointer leaves it, so there `arg.watchMove` asks for a new move.
+ * Renderer body: hit-test the point again after the move, once, with {@link RESOLVE_POINT_BODY}'s
+ * code. `arg.wait` waits for the run the move starts, as the press must follow it closely.
  */
-export const POINT_AFTER_MOVE_BODY = `${TARGET_RESOLVER_FN}${HIT_TEST_FN}
-const find = () => __swQueryTarget(String(arg.selector));
-let el = find();
-if (el !== null && __swIsFrame(__swElementAt(el, arg.x, arg.y))) {
-  ${NEXT_FRAME_JS}
-  el = find();
+export const POINT_AFTER_MOVE_BODY = `
+const actions = window[Symbol.for('stagewright.pointerActions')];
+const action = actions && actions.get(arg.id);
+if (!action) return { arrived: true, hit: null };
+return arg.wait === true ? action.checked : action.check(arg.press === true);
+`
+
+/** Result of {@link PRESS_SEEN_BODY}: true, or what the press landed on; absent when none was seen. */
+export interface PressSeen {
+  readonly pressed?: true | string
 }
-const watch = window[Symbol.for('stagewright.pointerWatch')];
-const moved = arg.watchMove !== true || !watch || watch.moved;
-if (el === null) return { arrived: moved && document.querySelector(':hover') !== null, hit: null };
-const at = __swElementAt(el, arg.x, arg.y);
-// An image map hovers its area, which only elementFromPoint returns.
-const area = at && at.getRootNode().elementFromPoint(arg.x, arg.y);
-return {
-  arrived: moved && [el, at, area].some((node) => node !== null && node.matches(':hover')),
-  nested: __swIsFrame(at),
-  hit: __swHitTest(el, arg.x, arg.y),
-};
+
+/** Renderer body: what the press armed by {@link POINT_AFTER_MOVE_BODY} landed on. */
+export const PRESS_SEEN_BODY = `
+const actions = window[Symbol.for('stagewright.pointerActions')];
+const action = actions && actions.get(arg.id);
+if (!action) return null;
+action.stop.abort();
+actions.delete(arg.id);
+return { pressed: action.pressed };
 `
 
 /**

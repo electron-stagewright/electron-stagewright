@@ -60,6 +60,7 @@ function setup() {
   // What the frame reports after each move, in order; the last one repeats.
   let moves: unknown[] = [{ arrived: true }]
   let frameCover: string | null = null
+  let pressed: unknown = { pressed: true }
   const fetchJson: FetchJson = async (url) => {
     if (url.endsWith('/json/version')) return { webSocketDebuggerUrl: BROWSER_WS }
     if (url.endsWith('/json/list')) return targets
@@ -72,15 +73,18 @@ function setup() {
   })
   server.respond('Runtime.evaluate', (params) => {
     const expr = typeof params?.['expression'] === 'string' ? params['expression'] : ''
-    if (expr.includes('scrollIntoView({ block')) {
+    if (expr.includes("return { status: 'ok', x: point.x")) {
       const value = { status: 'ok', x: 10, y: 20, visible: true, disabled: false }
       return { result: { value } }
     }
-    if (expr.includes('nested: ')) {
+    // The page never hears this move, so only the check asked for after it answers.
+    if (expr.includes('"wait":true')) return { result: { value: null } }
+    if (expr.includes('action.check(')) {
       const seen = moves.length > 1 ? moves.shift() : moves[0]
       if (seen instanceof Error) throw seen
       return { result: { value: { hit: { hit: 'target' }, ...(seen as Json) } } }
     }
+    if (expr.includes('pressed: action.pressed')) return { result: { value: pressed } }
     return { result: { value: 'ok' } }
   })
   server.respond('DOM.getFrameOwner', (params) => {
@@ -120,6 +124,10 @@ function setup() {
     /** An `Error` makes that read fail. */
     setMoves: (next: unknown[]) => {
       moves = next
+    },
+    /** What the frame recorded of the press; null when the frame is gone. */
+    setPressed: (next: unknown) => {
+      pressed = next
     },
     /** What the window document has on top of the frame. */
     setFrameCover: (next: string | null) => {
@@ -398,29 +406,43 @@ describe('CDP frame input', () => {
     })
   })
 
-  it('checks that the pointer is inside an out-of-process frame, and nothing after the press', async () => {
+  it('waits for a moving frame to stop before it presses', async () => {
     const { server, transport } = setup()
+    const tops = [120, 60, 30, 30]
+    server.respond('DOM.getBoxModel', () => {
+      const y = tops.length > 1 ? tops.shift() : tops[0]
+      return { model: { content: [0, y, 300, y] } }
+    })
     const session = await transport.attach({ port: 9222 })
-    await session.activateSurface(byUrl(await session.surfacesList(), 'nested-cross').id)
+    await session.activateSurface(byUrl(await session.surfacesList(), '/cross.html').id)
 
-    await session.click('#go')
+    await session.click('#go', { timeoutMs: 30_000 })
 
-    const sent = server.sent.map((f) =>
-      f.method === 'Runtime.evaluate'
-        ? /requestAnimationFrame/.exec(String(f.params?.['expression']).slice(0, 200))?.[0]
-        : f.params?.['type'],
-    )
-    // The window renders first, so the browser routes by the current layout.
-    expect(sent.filter((step) => step !== undefined)).toEqual([
-      'requestAnimationFrame',
-      'mouseMoved',
-      'mousePressed',
-      'mouseReleased',
-    ])
-    expect(sent.at(-1)).toBe('mouseReleased')
-    const evals = server.sentTo('page/O2', 'Runtime.evaluate').map((f) => f.params?.['expression'])
-    expect(evals.filter((e) => String(e).includes('"watchMove":true'))).toHaveLength(2)
+    const sent = server.sentTo('page/H', 'Input.dispatchMouseEvent').map((f) => f.params?.['y'])
+    expect(sent).toEqual([50, 50, 50])
   })
+
+  it.each(['nested-same', 'nested-cross'])(
+    'reports a press that a %s frame did not see, unless a nested frame or a new page got it',
+    async (frame) => {
+      const { transport, context, setMoves, setPressed } = setup()
+      const session = await transport.attach({ port: 9222 })
+      const surface = byUrl(await session.surfacesList(), frame)
+      await session.activateSurface(surface.id)
+      context('H', 'S2', 7)
+
+      setPressed({})
+      await expect(session.click('#go')).rejects.toMatchObject({
+        code: 'POINTER_UNCONFIRMED',
+        details: { selector: '#go', surface_id: surface.id, outcome: 'unseen' },
+      })
+      setMoves([{ arrived: true, nested: true }])
+      await expect(session.click('#go')).resolves.toBeUndefined()
+      setMoves([{ arrived: true }])
+      setPressed(null)
+      await expect(session.click('#go')).resolves.toBeUndefined()
+    },
+  )
 
   it('moves again until the pointer reaches the frame', async () => {
     const { server, transport, setMoves } = setup()
@@ -459,8 +481,11 @@ describe('CDP frame input', () => {
 
     await session.click('#go', { force: true })
 
-    const evals = server.sent.filter((f) => f.method === 'Runtime.evaluate')
-    expect(evals.some((f) => String(f.params?.['expression']).includes('nested: '))).toBe(false)
+    const sent = server.sentTo('page/H', 'Input.dispatchMouseEvent').map((f) => f.params?.['type'])
+    expect(sent).toEqual(['mouseMoved', 'mousePressed', 'mouseReleased'])
+    const evals = server.sent.map((f) => String(f.params?.['expression']))
+    expect(evals.some((e) => e.includes('pressed: action.pressed'))).toBe(false)
+    expect(evals.some((e) => e.includes('"press":true'))).toBe(false)
   })
 
   it('does not fail a hover that lost its frame', async () => {

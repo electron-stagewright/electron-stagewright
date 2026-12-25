@@ -9,7 +9,7 @@ import { type ChildProcess, type SpawnOptions, spawn } from 'node:child_process'
 import { createServer } from 'node:net'
 import process from 'node:process'
 
-import { StagewrightError } from '../errors/registry.js'
+import { ERROR_CODES, StagewrightError } from '../errors/registry.js'
 import type { CdpConnection, WebSocketFactory } from './cdp-connection.js'
 import type { HitTestResult, ScrollBlock } from './cdp-interaction.js'
 import { applyResponse, type CdpResponse, type InflightRequest } from './cdp-network.js'
@@ -59,6 +59,14 @@ export const POINTER_SETTLE_ATTEMPTS = 10
 export const POINTER_WAIT_MS = 5_000
 /** Delay between two tries at reaching a pointer target. */
 export const POINTER_POLL_MS = 50
+/** Delay between the two reads that must agree on where a target is: about two rendered frames. */
+export const POINTER_STEADY_GAP_MS = 32
+/** Longest wait for a target to stop moving; one that never stops is pressed where it is. */
+export const POINTER_STEADY_MS = 1_000
+/** Wait for the release after a press the page never answered. */
+export const POINTER_RELEASE_MS = 5_000
+/** Wait for the frame to say what a press landed on. */
+export const PRESS_SEEN_MS = 2_000
 /** Alignments tried in turn to get a target out from under a fixed panel. */
 export const SCROLL_BLOCKS: readonly ScrollBlock[] = ['center', 'end', 'start']
 
@@ -372,6 +380,21 @@ export interface ResolvedTarget {
   readonly local: { readonly x: number; readonly y: number }
   readonly hit: HitTestResult
   readonly owners: readonly FrameOwner[]
+  /** Time of the rendered frame the point was read in; null when unknown. */
+  readonly frame: number | null
+  /** Names the press recorded in the frame; absent when nothing checks the press. */
+  readonly action?: string
+  /** A nested frame is at the point, so its window gets the press. */
+  readonly nested?: boolean
+  /** Checkbox state read right after the move. */
+  readonly checked?: boolean | undefined
+}
+
+/** Why one try did not reach the target; `hit` is null when the element was gone. */
+export interface PointerRefusal {
+  readonly point: ResolvedTarget
+  readonly hit: HitTestResult | null
+  readonly arrived: boolean
 }
 
 /** A frame element between the active frame and its window, innermost first. */
@@ -381,6 +404,41 @@ export interface FrameOwner {
   /** Offset of the active frame's viewport inside this element's content box. */
   readonly x: number
   readonly y: number
+}
+
+/** An error for a press that was sent: never retryable, because the target may have received it. */
+export function pointerUnconfirmed(
+  renderer: ActiveRenderer,
+  selector: string,
+  outcome: 'elsewhere' | 'unseen' | 'incomplete',
+  extra: { readonly received_by?: string; readonly cause?: string } = {},
+): StagewrightError {
+  const what = {
+    elsewhere: `landed on ${extra.received_by ?? 'another element'} instead: the page changed at that moment`,
+    unseen: 'was sent, but its frame did not see it',
+    incomplete: 'was sent, but the page did not confirm that it completed',
+  }[outcome]
+  return new StagewrightError('POINTER_UNCONFIRMED', `The press on "${selector}" ${what}.`, {
+    selector,
+    surface_id: renderer.record.id,
+    outcome,
+    ...extra,
+  })
+}
+
+/** Whether a sent command got no answer: the page may have closed or hung while handling it. */
+export function isLostReply(err: unknown): boolean {
+  return (
+    err instanceof StagewrightError &&
+    (err.code === 'CDP_DISCONNECTED' || err.code === 'CDP_TIMEOUT')
+  )
+}
+
+/** The error to report once the button was pressed: a retry would press it again. */
+export function afterPress(renderer: ActiveRenderer, selector: string, err: unknown): unknown {
+  return err instanceof StagewrightError && ERROR_CODES[err.code].retryable
+    ? pointerUnconfirmed(renderer, selector, 'incomplete', { cause: err.code })
+    : err
 }
 
 export function pointerNotDelivered(

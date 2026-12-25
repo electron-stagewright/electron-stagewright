@@ -322,7 +322,7 @@ export const typeIntoEditorTool: AnyToolDefinition = defineTool({
     'auto-pairing of quotes/brackets, so type pairing-safe fragments or pass replace: true with full text.',
     'Returns: { ok, session_id, target, typed, replaced }. Errors: REF_NOT_FOUND / SELECTOR_NO_MATCH',
     '(similar_refs), ELEMENT_NOT_VISIBLE (retryable), POINTER_NOT_DELIVERED (over CDP, retryable),',
-    'TYPE_NO_EFFECT, NOT_RUNNING, BAD_ARGUMENT.',
+    'POINTER_UNCONFIRMED (over CDP: clicked elsewhere, nothing typed; not retryable), TYPE_NO_EFFECT, NOT_RUNNING, BAD_ARGUMENT.',
   ].join(' '),
   inputSchema: z.object({
     ref: refField,

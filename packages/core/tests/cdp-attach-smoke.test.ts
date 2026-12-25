@@ -640,6 +640,38 @@ describe('CDP attach smoke (real Electron)', () => {
             '#t',
             't',
           ],
+          // The new node has no ref any more.
+          [
+            '<div id="w"><button data-sw-ref="901">Buy</button></div>',
+            '[data-sw-ref="901"]',
+            't w',
+            `document.querySelector('#w').addEventListener('mouseover', (e) => {
+               e.currentTarget.innerHTML = '<button id="t">Buy</button>';
+             }, { once: true })`,
+          ],
+          [
+            '<button id="t"><svg data-sw-ref="901" width="16" height="16"><rect width="16" height="16"/></svg></button>',
+            '[data-sw-ref="901"]',
+            't',
+            `document.querySelector('#t').addEventListener('mouseenter', (e) => {
+               e.target.innerHTML = '<b>x</b>';
+             }, { once: true })`,
+          ],
+          // A code editor: a tiny textarea under the line it edits.
+          [
+            `<div id="editor" style="position:relative;width:200px;height:100px">
+               <textarea data-sw-ref="901" style="position:absolute;left:20px;top:0;width:1px;height:18px;padding:0;border:0"></textarea>
+               <div style="position:absolute;inset:0"><p id="line" style="margin:0">first line of code</p></div></div>`,
+            '[data-sw-ref="901"]',
+            'line editor',
+          ],
+          [
+            `<div id="select" style="position:relative;width:150px;height:30px">
+               <span style="position:absolute;inset:0"><input id="t" role="combobox"></span>
+               <span id="value" style="position:relative;display:block;height:30px">Value</span></div>`,
+            '#t',
+            'value select',
+          ],
           // A tooltip over the target that closes once the pointer leaves its trigger.
           [
             `<b id="trigger">?</b><div style="position:relative">${button}
@@ -651,6 +683,9 @@ describe('CDP attach smoke (real Electron)', () => {
           ],
         ]
         for (const [html, selector, ids, script] of reachable) {
+          // A pointer left on the target would hover it before the click does.
+          await stage('<b id="away" style="position:fixed;right:0;bottom:0">x</b>')
+          await session.hover('#away')
           await stage(html, script)
           if (html.includes('trigger')) await session.hover('#trigger')
           await clicks()
