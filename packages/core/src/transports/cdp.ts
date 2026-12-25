@@ -42,7 +42,12 @@ import process from 'node:process'
 
 import { StagewrightError } from '../errors/registry.js'
 import { CdpConnection, type WebSocketFactory } from './cdp-connection.js'
-import { credentialStoreArgs, hasSwitch } from './credential-store.js'
+import {
+  credentialStoreSetup,
+  ensureProfileDir,
+  hasSwitch,
+  type EnsureProfileDir,
+} from './credential-store.js'
 import { findDeniedEnvKeys, findDeniedLaunchArgs } from './launch-args.js'
 import { assertLoopbackAttachTarget } from './loopback.js'
 import { createKillProcessTree, noProcessTree, type KillProcessTree } from './process-tree.js'
@@ -100,6 +105,8 @@ export interface CDPTransportOptions {
   readonly killProcessTree?: KillProcessTree
   /** Packaged-process spawn override. Defaults to `node:child_process.spawn`. */
   readonly spawnProcess?: SpawnProcess
+  /** Creates the profile folder before spawning. A no-op under an injected `spawnProcess`. */
+  readonly ensureProfileDir?: EnsureProfileDir
   /** Loopback-port reservation override. Defaults to a short-lived IPv4 TCP listener. */
   readonly reserveLoopbackPort?: ReserveLoopbackPort
   /** Platform override for credential-store and editing-command defaults. Defaults to `process.platform`. */
@@ -136,6 +143,7 @@ export class CDPTransport implements ITransport {
   readonly #killProcessTree: KillProcessTree
   /** False under an injected spawn, whose fake pids must never reach the exit hook. */
   readonly #spawnsRealProcesses: boolean
+  readonly #ensureProfileDir: EnsureProfileDir
   readonly #reserveLoopbackPort: ReserveLoopbackPort
   readonly #launchPollIntervalMs: number
 
@@ -149,6 +157,8 @@ export class CDPTransport implements ITransport {
     }
     this.#spawnProcess = opts.spawnProcess ?? defaultSpawnProcess
     this.#spawnsRealProcesses = opts.spawnProcess === undefined
+    this.#ensureProfileDir =
+      opts.ensureProfileDir ?? (this.#spawnsRealProcesses ? ensureProfileDir : async () => {})
     // An injected spawn yields a fake child whose pid must never reach a real kill.
     this.#killProcessTree =
       opts.killProcessTree ??
@@ -197,6 +207,9 @@ export class CDPTransport implements ITransport {
       }
     }
 
+    const store = credentialStoreSetup(opts, this.#deps.platform)
+    if (store.profileDir !== undefined) await this.#ensureProfileDir(store.profileDir)
+
     const timeoutMs = opts.timeoutMs ?? LAUNCH_BUDGET_MS
     const deadline = Date.now() + timeoutMs
     let port: number
@@ -211,15 +224,10 @@ export class CDPTransport implements ITransport {
         { transport: TRANSPORT_ID, executable_path: opts.executablePath },
       )
     }
-    const storeArgs = credentialStoreArgs(
-      callerArgs,
-      opts.credentialStore ?? 'testing',
-      this.#deps.platform,
-    )
     const launchArgs = [
       `--remote-debugging-address=127.0.0.1`,
       `--remote-debugging-port=${port}`,
-      ...storeArgs,
+      ...store.args,
       ...callerArgs,
     ]
     let child: ChildProcess
@@ -282,7 +290,7 @@ export class CDPTransport implements ITransport {
           kill: killChild,
           release,
           waitForExit: (budgetMs) => waitForProcessExit(child, budgetMs),
-          launchSwitches: storeArgs,
+          launchSwitches: store.args,
         },
       )
     } catch (error) {

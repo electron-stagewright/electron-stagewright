@@ -511,7 +511,13 @@ describe('electron_open_url tool', () => {
 
   it('second-instance replays the switches the transport added to the primary, not agent ones', async () => {
     const sessions = new SessionManager()
-    const session = new FakeSession({ launchSwitches: ['--no-sandbox', '--password-store=basic'] })
+    const session = new FakeSession({
+      launchSwitches: [
+        '--no-sandbox',
+        '--password-store=basic',
+        '--user-data-dir=/tmp/test-profile',
+      ],
+    })
     const transport = new FakeTransport({ session })
     const transports = new TransportRegistry({ transports: [transport] })
     const dispatcher = new Dispatcher({ sessions, transports, allowEval: false })
@@ -530,7 +536,7 @@ describe('electron_open_url tool', () => {
     const launched = (await dispatcher.dispatch('electron_launch', {
       main: '/app/main.js',
       executablePath: '/app/Electron',
-      args: ['--user-data-dir=/tmp/ud'],
+      args: ['--dev'],
       readyTimeoutMs: 0,
     })) as unknown as { ok: boolean; session_id: string }
     expect(launched.ok).toBe(true)
@@ -545,7 +551,8 @@ describe('electron_open_url tool', () => {
       '/app/main.js',
       '--no-sandbox',
       '--password-store=basic',
-      '--user-data-dir=/tmp/ud',
+      '--user-data-dir=/tmp/test-profile',
+      '--dev',
       'myapp://x',
     ])
   })

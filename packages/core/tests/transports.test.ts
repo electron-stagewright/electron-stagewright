@@ -50,6 +50,10 @@ import {
   headerValue,
 } from '../src/transports/network-filter.js'
 
+const TEST_PROFILE_ARG = expect.stringMatching(
+  /^--user-data-dir=.+[\\/]stagewright[\\/][0-9a-f]{12}$/,
+) as unknown as string
+
 const FAKE_SESSION: TransportSession = {
   id: 'fake-session',
   transport: 'playwright-electron',
@@ -720,18 +724,18 @@ describe('PlaywrightElectronTransport', () => {
     {
       platform: 'darwin' as const,
       args: undefined,
-      expected: ['/abs/main.js', '--use-mock-keychain'],
+      expected: ['/abs/main.js', '--use-mock-keychain', TEST_PROFILE_ARG],
     },
     {
       platform: 'linux' as const,
       args: undefined,
-      expected: ['/abs/main.js', '--password-store=basic'],
+      expected: ['/abs/main.js', '--password-store=basic', TEST_PROFILE_ARG],
     },
     { platform: 'win32' as const, args: undefined, expected: ['/abs/main.js'] },
     {
       platform: 'darwin' as const,
       args: ['--use-mock-keychain'],
-      expected: ['/abs/main.js', '--use-mock-keychain'],
+      expected: ['/abs/main.js', TEST_PROFILE_ARG, '--use-mock-keychain'],
     },
     {
       platform: 'linux' as const,
@@ -741,7 +745,13 @@ describe('PlaywrightElectronTransport', () => {
     {
       platform: 'darwin' as const,
       args: ['--', '--use-mock-keychain'],
-      expected: ['/abs/main.js', '--use-mock-keychain', '--', '--use-mock-keychain'],
+      expected: [
+        '/abs/main.js',
+        '--use-mock-keychain',
+        TEST_PROFILE_ARG,
+        '--',
+        '--use-mock-keychain',
+      ],
     },
   ])(
     'keeps a $platform development launch off the OS credential store by default',
@@ -831,13 +841,27 @@ describe('PlaywrightElectronTransport', () => {
 
     await transport.launch({ appPath: '/abs/main.js', args: ['--dev'] })
 
-    expect(received?.args).toEqual(['/abs/main.js', '--password-store=basic', '--dev'])
+    expect(received?.args).toEqual([
+      '/abs/main.js',
+      '--password-store=basic',
+      TEST_PROFILE_ARG,
+      '--dev',
+    ])
   })
 
   it.each([
-    { platform: 'linux', opts: {}, expected: ['--no-sandbox', '--password-store=basic'] },
-    { platform: 'darwin', opts: {}, expected: ['--use-mock-keychain'] },
-    { platform: 'darwin', opts: { args: ['--use-mock-keychain'] }, expected: [] },
+    {
+      platform: 'linux',
+      opts: {},
+      expected: ['--no-sandbox', '--password-store=basic', TEST_PROFILE_ARG],
+    },
+    { platform: 'darwin', opts: {}, expected: ['--use-mock-keychain', TEST_PROFILE_ARG] },
+    { platform: 'darwin', opts: { args: ['--use-mock-keychain'] }, expected: [TEST_PROFILE_ARG] },
+    {
+      platform: 'darwin',
+      opts: { args: ['--user-data-dir=/x'] },
+      expected: ['--use-mock-keychain'],
+    },
     { platform: 'darwin', opts: { credentialStore: 'system' }, expected: [] },
     { platform: 'win32', opts: {}, expected: [] },
   ] as const)(

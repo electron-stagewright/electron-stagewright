@@ -11,7 +11,7 @@
  */
 
 import { existsSync } from 'node:fs'
-import { isAbsolute } from 'node:path'
+import { dirname, isAbsolute } from 'node:path'
 
 import { z } from 'zod'
 
@@ -32,6 +32,7 @@ import {
   inspectElectronLaunchFuses,
   type ElectronLaunchFuseInspection,
 } from '../../runtime/electron-fuses.js'
+import { lastSwitchValue } from '../../transports/credential-store.js'
 import {
   extractUserDataDirArgs,
   findDeniedEnvKeys,
@@ -103,7 +104,7 @@ const inputSchema = z.object({
     .enum(['testing', 'system'])
     .optional()
     .describe(
-      'Default "testing" avoids blocking credential prompts with --use-mock-keychain on macOS or --password-store=basic on Linux. Use "system" to verify genuine safeStorage behavior.',
+      'Default "testing" avoids blocking credential prompts with --use-mock-keychain on macOS or --password-store=basic on Linux, in a persistent test profile per app unless args has --user-data-dir. Use "system" for genuine safeStorage behavior and the app\'s own profile.',
     ),
   readyTimeoutMs: z
     .number()
@@ -144,9 +145,9 @@ const DESCRIPTION = [
   'Launch an Electron app and start a session. Provide main (absolute main-process entry) or',
   'executablePath (packaged app, loopback CDP; --demo supplies a default entry). With --app-root,',
   'omitting main auto-detects the project entry and prefers the project Electron (runtime: "project" | "server").',
-  'credentialStore defaults to "testing" (mock keychain); use "system" for real safeStorage.',
+  'credentialStore defaults to "testing" (mock key, per-app test profile); use "system" for real safeStorage and profile.',
   'Waits up to readyTimeoutMs (default 5000) for initial render and optional waitForUrl/waitForSelector; single-instance by default (allowMultiple: true overrides).',
-  'Returns: { ok, session_id, transport, windows, renderer_ready, runtime_source, runtime_fallback?, detected_main?, detected_entry_source?, launch_mode, capabilities }.',
+  'Returns: { ok, session_id, transport, windows, renderer_ready, runtime_source, runtime_fallback?, detected_main?, detected_entry_source?, launch_mode, user_data, user_data_path?, user_data_warning?, capabilities }.',
   'Errors: ALREADY_RUNNING, ABSOLUTE_PATH_REQUIRED, FILE_NOT_FOUND, BAD_ARGUMENT (missing entry, outside --app-root,',
   'denied launch arg/env, invalid selector, or instrumentNative without main), FUSES_BLOCK_LAUNCH, ELECTRON_RUNTIME_MISSING,',
   'SINGLE_INSTANCE_LOCK, LAUNCH_FAILED, LAUNCH_TIMEOUT (retryable), WAIT_TIMEOUT (retryable; session remains live), TRANSPORT_UNSUPPORTED.',
@@ -167,6 +168,8 @@ export interface LaunchToolDeps {
   readonly inspectElectronFuses?: (
     executablePath: string,
   ) => Promise<ElectronLaunchFuseInspection | undefined>
+  /** Platform whose switch syntax the launch follows. Defaults to `process.platform`. */
+  readonly platform?: NodeJS.Platform
 }
 
 /** Throws a {@link StagewrightError} when a supplied path is relative or missing. */
@@ -211,18 +214,16 @@ function toLaunchOptions(args: z.infer<typeof inputSchema>): LaunchOptions {
   }
 }
 
-const WINDOW_REFRESH_TIMEOUT_MS = 2_000
+const BEST_EFFORT_TIMEOUT_MS = 2_000
 
-async function refreshWindowsBounded(
-  session: Pick<TransportSession, 'windowsList'>,
-  signal?: AbortSignal,
-): Promise<readonly WindowDescriptor[] | undefined> {
+/** Result of `work`, or `undefined` when it fails, is aborted or takes over two seconds. */
+async function bestEffort<T>(work: () => Promise<T>, signal?: AbortSignal): Promise<T | undefined> {
   let timer: ReturnType<typeof setTimeout> | undefined
   try {
     return await Promise.race([
-      untilAborted(session.windowsList(), signal),
+      untilAborted(work(), signal),
       new Promise<undefined>((resolve) => {
-        timer = setTimeout(() => resolve(undefined), WINDOW_REFRESH_TIMEOUT_MS)
+        timer = setTimeout(() => resolve(undefined), BEST_EFFORT_TIMEOUT_MS)
         timer.unref?.()
       }),
     ])
@@ -230,6 +231,51 @@ async function refreshWindowsBounded(
     return undefined
   } finally {
     if (timer !== undefined) clearTimeout(timer)
+  }
+}
+
+/** Which profile a launch uses: Stagewright's, the caller's `--user-data-dir`, or the app's own. */
+interface UserDataReport {
+  readonly user_data: 'test' | 'custom' | 'app'
+  readonly user_data_path?: string
+  readonly user_data_warning?: string
+}
+
+/** Runs in the main process. Cookies live in `sessionData`, which an app can move on its own. */
+const USER_DATA_PROBE_BODY = `
+const get = (name) => { try { return electronApp.app.getPath(name); } catch { return null; } };
+return [get('userData'), get('sessionData')];
+`
+
+async function reportUserData(
+  session: TransportSession,
+  callerArgs: readonly string[],
+  platform: NodeJS.Platform,
+  canProbe: boolean,
+  signal?: AbortSignal,
+): Promise<UserDataReport> {
+  const testDir = lastSwitchValue(session.launchSwitches ?? [], 'user-data-dir')
+  if (testDir === undefined) {
+    const custom =
+      platform === 'win32'
+        ? extractUserDataDirArgs(callerArgs, platform).at(-1)
+        : lastSwitchValue(callerArgs, 'user-data-dir')
+    return custom !== undefined && custom !== ''
+      ? { user_data: 'custom', user_data_path: custom }
+      : { user_data: 'app' }
+  }
+  const actual = canProbe
+    ? await bestEffort(() => session.evaluate<unknown>('main', USER_DATA_PROBE_BODY), signal)
+    : undefined
+  const outside = (Array.isArray(actual) ? actual : []).find(
+    (dir): dir is string => typeof dir === 'string' && !isWithinRoot(dirname(testDir), dir),
+  )
+  if (outside === undefined) return { user_data: 'test', user_data_path: testDir }
+  return {
+    user_data: 'app',
+    user_data_path: outside,
+    user_data_warning:
+      'The app chose this folder itself and opened it with a test key. If it holds real data, stop the app and relaunch with credentialStore: "system".',
   }
 }
 
@@ -244,6 +290,7 @@ export function makeLaunchTool(deps: LaunchToolDeps = {}): AnyToolDefinition {
     deps.resolveProjectElectron ??
     ((appRoot: string, fromFile?: string) => resolveProjectElectron(appRoot, {}, fromFile))
   const inspectFuses = deps.inspectElectronFuses ?? inspectElectronLaunchFuses
+  const platform = deps.platform ?? process.platform
   return defineTool({
     name: 'electron_launch',
     title: 'Launch Electron app',
@@ -491,6 +538,7 @@ export function makeLaunchTool(deps: LaunchToolDeps = {}): AnyToolDefinition {
         phase('Registering Electron session')
         const readyBudgetMs = args.readyTimeoutMs ?? DEFAULT_READY_TIMEOUT_MS
         let renderer_ready = false
+        let userData: UserDataReport | undefined
         let refreshedWindows: readonly WindowDescriptor[] | undefined
         let waitTimeout:
           | {
@@ -505,6 +553,13 @@ export function makeLaunchTool(deps: LaunchToolDeps = {}): AnyToolDefinition {
           session,
           'stop',
           async () => {
+            userData = await reportUserData(
+              session,
+              args.args ?? [],
+              platform,
+              transport.capabilities.supportsMainEval,
+              ctx.signal,
+            )
             const readyDeadline = ctx.now() + readyBudgetMs
             const remainingReady = (): number => Math.max(0, readyDeadline - ctx.now())
             phase('Waiting for initial renderer')
@@ -587,7 +642,7 @@ export function makeLaunchTool(deps: LaunchToolDeps = {}): AnyToolDefinition {
             }
 
             if (args.waitForUrl !== undefined || args.waitForSelector !== undefined) {
-              refreshedWindows = await refreshWindowsBounded(session, ctx.signal)
+              refreshedWindows = await bestEffort(() => session.windowsList(), ctx.signal)
             }
           },
           {
@@ -607,7 +662,7 @@ export function makeLaunchTool(deps: LaunchToolDeps = {}): AnyToolDefinition {
           return makeError('WAIT_TIMEOUT', {
             ...sessionMeta,
             message: waitTimeout.message,
-            details: { session_id: managed.id, ...waitTimeout.details },
+            details: { session_id: managed.id, ...waitTimeout.details, ...userData },
             next_actions: waitTimeout.next_actions,
           })
         }
@@ -628,6 +683,7 @@ export function makeLaunchTool(deps: LaunchToolDeps = {}): AnyToolDefinition {
                 }
               : {}),
             launch_mode: packagedLaunch ? 'packaged' : 'development',
+            ...userData,
             capabilities: transport.capabilities,
           },
           sessionMeta,

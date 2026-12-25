@@ -13,6 +13,8 @@
  * @module
  */
 
+import { mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -22,7 +24,7 @@ import { type SuccessResponse } from '../src/errors/envelope.js'
 import { Dispatcher } from '../src/server/dispatcher.js'
 import { SessionManager } from '../src/server/session-manager.js'
 import { TransportRegistry } from '../src/server/transport-registry.js'
-import { PlaywrightElectronTransport } from '../src/transports/index.js'
+import { CDPTransport, PlaywrightElectronTransport } from '../src/transports/index.js'
 import {
   infoTool,
   launchTool,
@@ -202,5 +204,74 @@ describe('lifecycle smoke (real Electron)', () => {
       expect(sessions.size).toBe(0)
     },
     60_000,
+  )
+
+  // Windows adds no test key and has no test profile, so there the caller names the folder.
+  it.skipIf(!RUN_E2E)(
+    'keeps development and packaged launches out of the default profile, with data that persists',
+    async () => {
+      for (const mode of ['development', 'packaged'] as const) {
+        const home = await realpath(await mkdtemp(path.join(tmpdir(), 'sw-test-profile-')))
+        const appData =
+          process.platform === 'darwin' ? path.join(home, 'Library', 'Application Support') : home
+        const windows = process.platform === 'win32'
+        const profileParent = windows ? home : path.join(appData, 'stagewright')
+        const callerArgs = windows ? [`--user-data-dir=${path.join(home, 'mine')}`] : []
+        const env =
+          process.platform === 'darwin' ? { CFFIXED_USER_HOME: home } : { XDG_CONFIG_HOME: home }
+        const marker = path.join(appData, 'Electron', 'Local State')
+        const registry = new SessionManager()
+        const dispatcher = new Dispatcher({
+          sessions: registry,
+          transports: new TransportRegistry({
+            transports: [new PlaywrightElectronTransport(), new CDPTransport()],
+          }),
+        })
+        dispatcher.registerAll([launchTool, infoTool, stopTool])
+        const target =
+          mode === 'development'
+            ? { main: FIXTURE_MAIN, args: callerArgs }
+            : {
+                executablePath: (await import('electron')).default as unknown as string,
+                args: [...callerArgs, FIXTURE_MAIN],
+              }
+        const visit = async (body: string): Promise<{ dir: string; value: unknown }> => {
+          const launched = (await dispatcher.dispatch('electron_launch', {
+            ...target,
+            env,
+            timeoutMs: 30_000,
+          })) as SuccessResponse & { user_data_path: string }
+          expect(launched).toMatchObject({ ok: true, user_data: windows ? 'custom' : 'test' })
+          const { session } = registry.resolve(undefined)
+          const value = await session.evaluate('renderer', body)
+          if (mode === 'development') {
+            const info = await dispatcher.dispatch('electron_info', {})
+            expect(info).toMatchObject({ app: { user_data_path: expect.any(String) } })
+            const { app } = info as unknown as { app: { user_data_path: string } }
+            expect(await realpath(app.user_data_path)).toBe(await realpath(launched.user_data_path))
+          }
+          expect(await dispatcher.dispatch('electron_stop', {})).toMatchObject({ ok: true })
+          return { dir: launched.user_data_path, value }
+        }
+        try {
+          await mkdir(path.dirname(marker), { recursive: true })
+          await writeFile(marker, 'untouched')
+
+          const first = await visit("localStorage.setItem('saved', 'yes')")
+          expect(path.dirname(first.dir)).toBe(profileParent)
+          expect(await readdir(first.dir)).toContain('Local Storage')
+
+          const second = await visit("return localStorage.getItem('saved')")
+          expect(second).toEqual({ dir: first.dir, value: 'yes' })
+
+          expect(await readFile(marker, 'utf8')).toBe('untouched')
+          expect(await readdir(path.dirname(marker))).toEqual(['Local State'])
+        } finally {
+          await registry.disposeAll()
+          await rm(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
+        }
+      }
+    },
+    180_000,
   )
 })

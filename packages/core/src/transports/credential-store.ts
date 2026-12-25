@@ -1,9 +1,16 @@
 /**
- * Credential-store switches shared by every transport that spawns Electron.
+ * Credential-store switches and test profile shared by every transport that spawns Electron.
  *
  * @module
  */
 
+import { createHash } from 'node:crypto'
+import { realpathSync } from 'node:fs'
+import { mkdir } from 'node:fs/promises'
+import { homedir } from 'node:os'
+import { basename, isAbsolute, join, resolve } from 'node:path'
+
+import { StagewrightError } from '../errors/registry.js'
 import type { LaunchOptions } from './types.js'
 
 /** True when `args` carries `--name` or `--name=value` anywhere. */
@@ -13,23 +20,119 @@ export function hasSwitch(args: readonly string[], name: string): boolean {
 }
 
 /**
- * Switches that keep `safeStorage` off the OS credential store under `testing`: an unanswered
- * Keychain or secret-service prompt blocks the main process before the first window exists.
- * Chromium stops parsing switches at `--`, so a caller switch after it does not count.
+ * Value Chromium uses on POSIX for `name`: ASCII whitespace is trimmed, one or two dashes count, names
+ * are case-sensitive, `--` ends the switches and the last one wins. `''` when it has no value.
  */
-export function credentialStoreArgs(
-  callerArgs: readonly string[],
-  mode: NonNullable<LaunchOptions['credentialStore']>,
+export function lastSwitchValue(args: readonly string[], name: string): string | undefined {
+  let value: string | undefined
+  for (const arg of args) {
+    const trimmed = arg.replace(/^[\t-\r ]+/, '').replace(/[\t-\r ]+$/, '')
+    if (trimmed === '--') break
+    const [, key, rest] = /^--?([^=]*)(?:=(.*))?$/s.exec(trimmed) ?? []
+    if (key === name) value = rest ?? ''
+  }
+  return value
+}
+
+/** `path` with symlinks resolved, or as given when it does not exist. */
+function canonical(path: string): string {
+  try {
+    return realpathSync.native(path)
+  } catch {
+    return path
+  }
+}
+
+/** Per-user data folder Electron derives from the environment the app will receive. */
+function appDataDir(opts: LaunchOptions, platform: NodeJS.Platform): string {
+  const env = { ...process.env, ...opts.env }
+  const absolute = (value: string | undefined): string | undefined =>
+    value !== undefined && isAbsolute(value) ? value : undefined
+  if (platform === 'darwin') {
+    // macOS ignores HOME here.
+    const home = absolute(env['CFFIXED_USER_HOME']) ?? homedir()
+    return join(home, 'Library', 'Application Support')
+  }
+  return absolute(env['XDG_CONFIG_HOME']) ?? join(absolute(env['HOME']) ?? homedir(), '.config')
+}
+
+/**
+ * Persistent profile for launches of one app under a test key. Kept short because apps open Unix
+ * sockets inside userData and macOS limits those paths to 103 bytes.
+ */
+export function testProfileDir(opts: LaunchOptions, platform: NodeJS.Platform): string {
+  // Resolve before following symlinks, so a relative path means a different app in each cwd.
+  const locate = (path: string): string => canonical(resolve(opts.cwd ?? process.cwd(), path))
+  const target = opts.appPath ?? opts.executablePath ?? ''
+  const key = [locate(target)]
+  // A stock Electron binary runs many apps; its first positional argument says which one.
+  if (opts.appPath === undefined && basename(target).toLowerCase() === 'electron') {
+    const app = opts.args?.find((arg) => !arg.startsWith('-'))
+    if (app !== undefined) key.push(locate(app))
+  }
+  const id = createHash('sha256').update(key.join('\0')).digest('hex').slice(0, 12)
+  return join(appDataDir(opts, platform), 'stagewright', id)
+}
+
+export interface CredentialStoreSetup {
+  /** Switches the transport must place before the caller's, so a caller's `--` cannot hide them. */
+  readonly args: readonly string[]
+  /** Folder that must exist before spawning; set only when the launch uses a test key. */
+  readonly profileDir?: string
+}
+
+/**
+ * Under `testing`, keep `safeStorage` off the OS credential store: an unanswered Keychain or
+ * secret-service prompt blocks the main process before the first window exists. An app that opens
+ * its own profile with a test key can lose its saved logins, so such a launch gets a test profile
+ * unless the caller chose a folder.
+ */
+export function credentialStoreSetup(
+  opts: LaunchOptions,
   platform: NodeJS.Platform,
-): readonly string[] {
-  if (mode === 'system') return []
-  const end = callerArgs.indexOf('--')
-  const parsed = end === -1 ? callerArgs : callerArgs.slice(0, end)
-  if (platform === 'darwin' && !hasSwitch(parsed, 'use-mock-keychain')) {
-    return ['--use-mock-keychain']
+): CredentialStoreSetup {
+  const callerArgs = opts.args ?? []
+  const testing = opts.credentialStore !== 'system'
+  const args: string[] = []
+  let testKey = false
+  if (platform === 'darwin') {
+    const requested = lastSwitchValue(callerArgs, 'use-mock-keychain') !== undefined
+    if (testing && !requested) args.push('--use-mock-keychain')
+    testKey = testing || requested
+  } else if (platform === 'linux') {
+    const requested = lastSwitchValue(callerArgs, 'password-store')
+    if (testing && requested === undefined) args.push('--password-store=basic')
+    testKey = requested === undefined ? testing : requested === 'basic'
   }
-  if (platform === 'linux' && !hasSwitch(parsed, 'password-store')) {
-    return ['--password-store=basic']
+  if (!testKey) return { args }
+
+  const callerDir = lastSwitchValue(callerArgs, 'user-data-dir')
+  if (callerDir === '') {
+    throw new StagewrightError(
+      'BAD_ARGUMENT',
+      '--user-data-dir needs a value; pass it as --user-data-dir=<folder>.',
+    )
   }
-  return []
+  if (callerDir !== undefined) {
+    return { args, profileDir: resolve(opts.cwd ?? process.cwd(), callerDir) }
+  }
+  const profileDir = testProfileDir(opts, platform)
+  return { args: [...args, `--user-data-dir=${profileDir}`], profileDir }
+}
+
+/** Creates the profile folder of a launch, or throws. */
+export type EnsureProfileDir = (dir: string) => Promise<void>
+
+/** Electron silently opens the app's own profile when it cannot create the folder, so fail first. */
+export const ensureProfileDir: EnsureProfileDir = async (dir) => {
+  try {
+    await mkdir(dir, { recursive: true, mode: 0o700 })
+  } catch (cause) {
+    throw new StagewrightError(
+      'LAUNCH_FAILED',
+      `Could not create the profile folder ${dir}: ${cause instanceof Error ? cause.message : String(cause)}`,
+      { user_data_dir: dir },
+      'The app was not started: without this folder Electron would open the app\'s own profile with a test key. Pass args: ["--user-data-dir=<writable test folder>"].',
+    )
+  }
 }

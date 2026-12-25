@@ -46,6 +46,7 @@ function setup(
     inspectElectronFuses?: (
       executablePath: string,
     ) => Promise<ElectronLaunchFuseInspection | undefined>
+    platform?: NodeJS.Platform
   } = {},
 ) {
   const sessions = new SessionManager()
@@ -73,6 +74,7 @@ function setup(
       ...(opts.inspectElectronFuses !== undefined
         ? { inspectElectronFuses: opts.inspectElectronFuses }
         : {}),
+      ...(opts.platform !== undefined ? { platform: opts.platform } : {}),
     }),
   )
   return { sessions, transport, packagedTransport, dispatcher }
@@ -1031,6 +1033,100 @@ describe('electron_launch waitForUrl and waitForSelector', () => {
     expect(res._meta.session_id).toBe('spa-timeout')
     // The launched session stays registered so the agent can inspect it instead of relaunching.
     expect(sessions.has('spa-timeout')).toBe(true)
+  })
+
+  describe('user data report', () => {
+    const appData = path.resolve('sw-app-data')
+    const testDir = path.join(appData, 'stagewright', '0123456789ab')
+    const launchWith = async (
+      userData: () => Promise<unknown>,
+      args: Record<string, unknown> = {},
+      appRoot?: string,
+    ) => {
+      const session = new FakeSession({
+        id: 'profiled',
+        windows: [WIN],
+        launchSwitches: ['--use-mock-keychain', `--user-data-dir=${testDir}`],
+        evaluate: async (target, body) => {
+          if (target === 'main') return userData()
+          return body.includes('hasMeaningfulText') ? { ready: true } : { satisfied: false }
+        },
+      })
+      const { dispatcher } = setup({
+        transport: new FakeTransport({ session }),
+        ...(appRoot !== undefined ? { appRoot } : {}),
+      })
+      return dispatcher.dispatch('electron_launch', {
+        main: path.join(appRoot ?? path.resolve('/abs'), 'main.js'),
+        ...args,
+      })
+    }
+
+    it('names the test profile the transport added, also under --app-root', async () => {
+      const report = { ok: true, user_data: 'test', user_data_path: testDir }
+      const inside = async () => [testDir, testDir]
+      const res = await launchWith(inside)
+      expect(res).toMatchObject(report)
+      expect(res).not.toHaveProperty('user_data_warning')
+      expect(await launchWith(inside, {}, path.resolve('sw-app-root'))).toMatchObject(report)
+    })
+
+    it('names the profile when the launch ends in WAIT_TIMEOUT', async () => {
+      const res = await launchWith(async () => [testDir, testDir], {
+        waitForSelector: '#inbox',
+        readyTimeoutMs: 50,
+      })
+      expect(res).toMatchObject({
+        code: 'WAIT_TIMEOUT',
+        details: { user_data: 'test', user_data_path: testDir },
+      })
+    })
+
+    it.each([
+      ['userData', [path.join(appData, 'My App'), path.join(appData, 'My App')]],
+      ['sessionData only', [testDir, path.join(appData, 'My App')]],
+    ])('warns when the app fixes its own %s', async (_label, actual) => {
+      const res = await launchWith(async () => actual)
+      expect(res).toMatchObject({
+        ok: true,
+        user_data: 'app',
+        user_data_path: path.join(appData, 'My App'),
+        user_data_warning: expect.stringContaining('credentialStore: "system"'),
+      })
+    })
+
+    it('accepts an app that derives a sibling of the test profile', async () => {
+      const res = await launchWith(async () => [`${testDir}-dev`, `${testDir}-dev`])
+      expect(res).toMatchObject({ ok: true, user_data: 'test' })
+      expect(res).not.toHaveProperty('user_data_warning')
+    })
+
+    it.each([
+      ['rejects', () => Promise.reject(new Error('main process busy'))],
+      ['returns something else', async () => [null, 7]],
+      ['never answers', () => new Promise(() => {})],
+    ])('still launches when the folder probe %s', async (_label, probe) => {
+      expect(await launchWith(probe)).toMatchObject({ ok: true, user_data: 'test' })
+    })
+
+    it.each([
+      { platform: 'darwin', args: ['-user-data-dir=/tmp/mine'], expected: '/tmp/mine' },
+      { platform: 'linux', args: ['--User-Data-Dir=/tmp/mine'], expected: undefined },
+      { platform: 'win32', args: ['/User-Data-Dir=C:\\mine'], expected: 'C:\\mine' },
+      { platform: 'win32', args: undefined, expected: undefined },
+    ] as const)(
+      'reports a $platform launch with args $args as $expected',
+      async ({ platform, args, expected }) => {
+        const { dispatcher } = setup({ platform })
+        const res = await dispatcher.dispatch('electron_launch', { main: '/abs/main.js', args })
+        expect(res).toMatchObject(
+          expected === undefined
+            ? { ok: true, user_data: 'app' }
+            : { ok: true, user_data: 'custom', user_data_path: expected },
+        )
+        if (expected === undefined) expect(res).not.toHaveProperty('user_data_path')
+      },
+    )
   })
 
   it('removes the session and returns BAD_ARGUMENT when waitForSelector is invalid', async () => {

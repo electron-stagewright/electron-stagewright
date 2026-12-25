@@ -21,6 +21,10 @@ import type { ConsoleEntry } from '../src/transports/index.js'
 import { runWalk } from '../src/tools/snapshot/inject.js'
 import { FakeCdpServer, type FakeSocket, type Json } from './helpers/fake-cdp.js'
 
+const TEST_PROFILE_ARG = expect.stringMatching(
+  /^--user-data-dir=.+[\\/]stagewright[\\/][0-9a-f]{12}$/,
+) as unknown as string
+
 const BROWSER_WS = 'ws://127.0.0.1:9222/devtools/browser/b1'
 const PAGE_T1_WS = 'ws://127.0.0.1:9222/devtools/page/T1'
 const PAGE_T2_WS = 'ws://127.0.0.1:9222/devtools/page/T2'
@@ -229,6 +233,7 @@ describe('CDPTransport.launch', () => {
         '--remote-debugging-address=127.0.0.1',
         '--remote-debugging-port=9333',
         '--use-mock-keychain',
+        TEST_PROFILE_ARG,
         '--app-mode=test',
       ],
       options: {
@@ -266,7 +271,7 @@ describe('CDPTransport.launch', () => {
       {
         options: { executablePath: '/opt/App/app' },
         expectedStoreArg: '--password-store=basic',
-        expectedLaunchSwitches: ['--password-store=basic'],
+        expectedLaunchSwitches: ['--password-store=basic', TEST_PROFILE_ARG],
       },
       {
         options: {
