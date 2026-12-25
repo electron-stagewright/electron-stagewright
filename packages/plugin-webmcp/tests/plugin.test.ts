@@ -22,6 +22,7 @@ import packageJson from '../package.json' with { type: 'json' }
 import webmcpPlugin from '../src/index.js'
 import {
   boundInvokeResult,
+  boundListedTools,
   boundToolDescriptor,
   buildInvokeToolBody,
   buildListToolsBody,
@@ -100,6 +101,7 @@ function makeRendererEvaluator(options: MockModelContextOptions = {}) {
       Number,
       String,
       Boolean,
+      TextEncoder,
     })
     const fn = runInContext(`(function(arg) { ${body} })`, sandbox) as (
       input: unknown,
@@ -1454,6 +1456,129 @@ describe('webmcp plugin — traversal budgets', () => {
     }
   })
 
+  it.each(boundaries)('charges empty containers their brackets and commas in $name', async (b) => {
+    let reads = 0
+    const value = new Proxy(
+      Array.from({ length: ENTRIES }, () => ({})),
+      {
+        get(target, key, receiver) {
+          reads += 1
+          return Reflect.get(target, key, receiver) as unknown
+        },
+      },
+    )
+    expect(await b.run(value)).toMatchObject(b.expected as object)
+    // `{},` is three characters, and an array loop reads both the length and the item.
+    expect(reads).toBeLessThanOrEqual((2 * b.limit) / 3 + 100)
+  })
+
+  it('stops copying schemas once the listing is full, keeping what the server would keep', async () => {
+    let copied = 0
+    const text = ['plain', '\u00e9\u65e5', '\ud83d\ude00', '"\\\n\u0001']
+    const tools = Array.from({ length: MAX_TOOLS }, (_, i) => {
+      const inputSchema = {
+        type: 'object',
+        description: text[i % text.length]?.repeat(1_500),
+        enum: Array.from({ length: 12_000 }, () => ({})),
+      }
+      return {
+        name: `tool_${i}`,
+        frame_url: null,
+        description: '',
+        annotations: {},
+        get inputSchema() {
+          copied += 1
+          return inputSchema
+        },
+      }
+    })
+    const kept = capListedTools(boundListedTools(tools)).map((tool) => tool.name)
+    expect(kept.length).toBeGreaterThan(1)
+
+    copied = 0
+    const listed = (await makeRendererEvaluator({ tools: () => tools })(
+      'renderer',
+      buildListToolsBody(),
+      {},
+    )) as { readonly tools: readonly { readonly name: string }[] }
+    expect(listed).toMatchObject({ total: MAX_TOOLS, truncated: true })
+    expect(listed.tools.map((tool) => tool.name)).toEqual(kept)
+    expect(copied).toBe(kept.length + 1)
+    expect(Buffer.byteLength(JSON.stringify(listed.tools), 'utf8')).toBeLessThanOrEqual(
+      MAX_LIST_RESPONSE_BYTES,
+    )
+  })
+
+  it('bounds the server work for a whole listing that a patched page sends in full', () => {
+    const listing = (inputSchema: unknown) => {
+      let bounded = 0
+      const tools = Array.from({ length: MAX_TOOLS }, (_, i) => ({
+        // The descriptor reads `name` once.
+        get name() {
+          bounded += 1
+          return `tool_${i}`
+        },
+        inputSchema,
+      })) as unknown as WebMcpToolDescriptor[]
+      return { kept: capListedTools(boundListedTools(tools)), bounded: () => bounded }
+    }
+    const fits = listing({ description: 'd'.repeat(60_000) })
+    expect(fits.kept).toHaveLength(6)
+    expect(fits.bounded()).toBe(7)
+
+    const oversized = listing({ description: 'd'.repeat(70_000) })
+    expect(oversized.kept.every((tool) => tool.inputSchema === SCHEMA_TOO_LARGE)).toBe(true)
+    expect(oversized.bounded()).toBe(7)
+  })
+
+  it('reads no schema when a name matches several tools', async () => {
+    let copied = 0
+    const server = await open(
+      new FakeSession({
+        evaluate: makeRendererEvaluator({
+          tools: () =>
+            Array.from({ length: 30 }, () => ({
+              name: 'twin',
+              get inputSchema() {
+                copied += 1
+                return { type: 'object' }
+              },
+            })),
+        }),
+      }),
+    )
+    const sid = await launch(server)
+    for (const tool of ['webmcp_invoke', 'webmcp_expect_tool']) {
+      const res = (await server.dispatcher.dispatch(tool, {
+        sessionId: sid,
+        name: 'twin',
+      })) as unknown as { readonly details: { readonly candidates: readonly unknown[] } }
+      expect(res, tool).toMatchObject({ ok: false, code: 'webmcp.TOOL_AMBIGUOUS' })
+      expect(res.details.candidates).toHaveLength(20)
+    }
+    expect(
+      await server.dispatcher.dispatch('webmcp_expect_tool', {
+        sessionId: sid,
+        name: 'twin',
+        exists: false,
+      }),
+    ).toMatchObject({ details: { actual: { exists: true, count: 30 } } })
+    expect(copied).toBe(0)
+  })
+
+  it('returns the whole JSON text of a result that grows when serialized again', async () => {
+    const text = `[${Array.from({ length: 6_000 }, () => '1e20').join(',')}]`
+    const server = await open(
+      new FakeSession({
+        evaluate: makeRendererEvaluator({ tools: () => [{ name: 'grow', execute: () => text }] }),
+      }),
+    )
+    const sid = await launch(server)
+    expect(
+      await server.dispatcher.dispatch('webmcp_invoke', { sessionId: sid, name: 'grow' }),
+    ).toMatchObject({ ok: true, result: text, truncated: false })
+  })
+
   it('counts undefined-valued keys against the result budget', () => {
     let reads = 0
     const target: Record<string, undefined> = {}
@@ -1483,14 +1608,29 @@ describe('webmcp plugin — traversal budgets', () => {
     description: 'd'.repeat(bytes - '{"type":"object","description":""}'.length),
   })
 
-  it('accepts a schema at exactly the byte limit and rejects the next byte', async () => {
-    const atLimit = schemaOf(64_000)
+  /** The same, with every kind of node the budget charges. */
+  const mixedSchemaOf = (bytes: number) => {
+    const leaves = [{}, [], { a: 1, b: [true, false, null] }, -1.5e300, 1e21, 'x', '']
+    const schema = { enum: Array.from({ length: 1_000 }, () => leaves).flat(), description: '' }
+    schema.description = 'd'.repeat(bytes - JSON.stringify(schema).length)
+    return schema
+  }
+
+  it.each([
+    ['plain', schemaOf],
+    ['mixed', mixedSchemaOf],
+  ])('accepts a %s schema at the byte limit and rejects the next byte', async (_label, build) => {
+    const atLimit = build(64_000)
     expect(Buffer.byteLength(JSON.stringify(atLimit), 'utf8')).toBe(MAX_SCHEMA_BYTES)
-    const overLimit = schemaOf(64_001)
+    const overLimit = build(64_001)
     // Short enough in characters, too long in UTF-8 bytes.
     const multiByte = { type: 'object', description: '\u00e9'.repeat(40_000) }
 
-    expect(validateToolArgs(atLimit, {})).toEqual({ ok: true })
+    // Under `default`, so the schema's own `enum` does not judge the arguments.
+    expect(validateToolArgs({ default: atLimit }, {})).toMatchObject({ kind: 'invalid_schema' })
+    expect(validateToolArgs({ default: build(64_000 - '{"default":}'.length) }, {})).toEqual({
+      ok: true,
+    })
     expect(boundToolDescriptor({ inputSchema: atLimit }).inputSchema).toEqual(atLimit)
     for (const schema of [overLimit, multiByte]) {
       expect(validateToolArgs(schema, {})).toMatchObject({ ok: false, kind: 'invalid_schema' })
@@ -1711,6 +1851,30 @@ describe('webmcp plugin — traversal budgets', () => {
       details: { cause: 'M'.repeat(MAX_TEXT_CHARS) },
     })
   })
+
+  it('never repeats an unknown unavailable reason or a non-numeric total from the page', async () => {
+    const long = 'R'.repeat(MAX_TEXT_CHARS + 1)
+    let answer: Record<string, unknown> = { kind: 'unavailable', reason: long }
+    const server = await open(new FakeSession({ evaluate: async () => answer }))
+    const sid = await launch(server)
+    expect(await server.dispatcher.dispatch('webmcp_list', { sessionId: sid })).toMatchObject({
+      ok: false,
+      code: 'webmcp.UNAVAILABLE',
+      details: { reason: 'not_exposed' },
+    })
+
+    answer = { kind: 'ok', total: long, tools: [{ name: 'x' }] }
+    const res = await server.dispatcher.dispatch('webmcp_expect_tool', {
+      sessionId: sid,
+      name: 'x',
+      exists: false,
+    })
+    expect(res).toMatchObject({
+      code: 'webmcp.EXPECTATION_FAILED',
+      details: { actual: { exists: true, count: 1 } },
+    })
+    expect(JSON.stringify(res)).not.toContain('RRRR')
+  })
 })
 
 describe('webmcp plugin — registration scan cap', () => {
@@ -1803,17 +1967,21 @@ describe('webmcp plugin — registration scan cap', () => {
       error: expect.stringContaining('first 10000'),
       details: { scan_truncated: true },
     })
-    expect(
-      await server.dispatcher.dispatch('webmcp_expect_tool', {
+    for (const exists of [false, true]) {
+      const unsure = await server.dispatcher.dispatch('webmcp_expect_tool', {
         sessionId: sid,
         name: 'missing',
-        exists: false,
-      }),
-    ).toMatchObject({
-      ok: false,
-      code: 'webmcp.EXPECTATION_FAILED',
-      details: { actual: { exists: 'unknown', scan_truncated: true } },
-    })
+        exists,
+      })
+      expect(unsure, String(exists)).toMatchObject({
+        ok: false,
+        code: 'webmcp.EXPECTATION_FAILED',
+        details: {
+          actual: { exists: 'unknown', scan_truncated: true },
+          mismatches: [expect.stringContaining('may be among')],
+        },
+      })
+    }
   })
 
   it('does not run a tool when the page grows past the cap before the invoke', async () => {

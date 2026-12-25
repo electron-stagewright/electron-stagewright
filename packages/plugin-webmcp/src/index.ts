@@ -34,6 +34,7 @@ import {
   MAX_TOOLS,
   UNTRUSTED_CONTENT_WARNING,
   boundInvokeResult,
+  boundListedTools,
   boundOptionalText,
   boundToolDescriptor,
   buildInvokeToolBody,
@@ -144,12 +145,9 @@ interface CallMeta {
   readonly session_id?: string
 }
 
-function unavailableError(
-  reason: 'not_exposed' | 'security_error',
-  rawMessage: unknown,
-  meta: CallMeta,
-): ToolResult {
+function unavailableError(rawReason: unknown, rawMessage: unknown, meta: CallMeta): ToolResult {
   const message = boundOptionalText(rawMessage, MAX_TEXT_CHARS)
+  const reason = rawReason === 'security_error' ? 'security_error' : 'not_exposed'
   if (reason === 'security_error') {
     return makePluginError('webmcp.UNAVAILABLE', {
       ...meta,
@@ -419,7 +417,7 @@ export function createWebMcpPlugin(): StagewrightPlugin {
       if (listed.kind === 'unavailable') {
         return unavailableError(listed.reason, listed.message, meta)
       }
-      const capped = capListedTools(listed.tools.slice(0, MAX_TOOLS).map(boundToolDescriptor))
+      const capped = capListedTools(boundListedTools(listed.tools))
       const count = Math.max(positiveCount(listed.total), listed.tools.length)
       const omitted = count - capped.length
       const scanTruncated = listed.scan_truncated === true
@@ -697,12 +695,13 @@ export function createWebMcpPlugin(): StagewrightPlugin {
             meta,
           )
         }
+        const count = Math.max(positiveCount(lookup.total), lookup.tools.length)
         return makePluginError('webmcp.EXPECTATION_FAILED', {
           ...meta,
-          message: `Expected WebMCP tool ${JSON.stringify(args.name)} not to exist, but found ${lookup.total} registration(s).`,
+          message: `Expected WebMCP tool ${JSON.stringify(args.name)} not to exist, but found ${count} registration(s).`,
           details: {
             expected: { name: args.name, exists: false },
-            actual: { exists: true, count: lookup.total },
+            actual: { exists: true, count },
             mismatches: [`Tool ${JSON.stringify(args.name)} is registered.`],
           },
         })
@@ -711,13 +710,18 @@ export function createWebMcpPlugin(): StagewrightPlugin {
       const rawTool = lookup.tools[0]
       if (lookup.total === 0 || rawTool === undefined) {
         const scope = notFoundScope(lookup)
+        const capped = lookup.scan_truncated === true
         return makePluginError('webmcp.EXPECTATION_FAILED', {
           ...meta,
           message: `Expected WebMCP tool ${JSON.stringify(args.name)} to be registered, but it was not found.${scope.suffix}`,
           details: {
             expected: { name: args.name, exists: true },
-            actual: { exists: false, ...scope.details },
-            mismatches: [`Tool ${JSON.stringify(args.name)} is not registered.`],
+            actual: { exists: capped ? 'unknown' : false, ...scope.details },
+            mismatches: [
+              capped
+                ? `Tool ${JSON.stringify(args.name)} may be among the registrations that were not read.`
+                : `Tool ${JSON.stringify(args.name)} is not registered.`,
+            ],
           },
           next_actions: ['webmcp_list'],
         })
