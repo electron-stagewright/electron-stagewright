@@ -219,7 +219,8 @@ plugins share the server's grants.
 **It does not limit:**
 
 - the launched app, or any other child the server starts (helper programs, plugin children);
-- symlinks, which Node follows out of granted folders. Keep `--app-root`, which resolves them;
+- symlinks, which Node follows out of granted folders. Keep `--app-root`, which resolves them and
+  refuses a path that ends outside. `--screenshot-dir` alone does not;
 - which hosts are reached: `--allow-net` is all or nothing.
 
 `--allow-child-process` can bypass the model. Node prints a warning on stderr for that flag and for
@@ -246,11 +247,20 @@ node --permission \
   --screenshot-dir /abs/sw-artifacts
 ```
 
+On Linux, add these two flags as well. Playwright looks for both paths while it loads, and stops if
+Node refuses the check. They grant only those paths, which do not need to exist:
+
+```bash
+  --allow-fs-read=/proc/sys/fs/binfmt_misc/WSLInterop \
+  --allow-fs-read=/run/WSL \
+```
+
 Then launch with `args: ["--user-data-dir=/abs/my-app/.sw-profile"]`. Always pass a
 `--user-data-dir` inside the app root, on a folder with read and write grants.
 
-**Attach profile.** Tighter, with no child processes. The artifact grants are only for screenshots;
-tools that start a helper program also need `--allow-child-process`:
+**Attach profile.** Tighter, with no child processes. The artifact grants are only for screenshots,
+and `--app-root` keeps every path a tool receives inside that folder. Tools that start a helper
+program also need `--allow-child-process`:
 
 ```bash
 node --permission \
@@ -259,6 +269,7 @@ node --permission \
   --allow-fs-write=/abs/sw-artifacts \
   --allow-net \
   /abs/tools/node_modules/@electron-stagewright/core/dist/cli.js \
+  --app-root /abs/sw-artifacts \
   --screenshot-dir /abs/sw-artifacts
 ```
 
@@ -271,10 +282,14 @@ When you choose the grants:
 - Do not grant two sibling folders where one name starts the other (`app` and `app-artifacts`): Node
   then denies the shorter folder itself.
 
-A refused operation returns `HOST_PERMISSION_DENIED`, and `details.missing_flags` names the flags to
-add. A denial while the app starts can arrive as `LAUNCH_FAILED` with the flag in its message.
-`electron_set_files` and `electron_drop_file` report `FILE_NOT_FOUND` for files outside the grants. A
-`runtime_fallback` note about a denied read above the app root is harmless.
+A refused operation returns `HOST_PERMISSION_DENIED`. `details.missing_flags` names the flags to add
+when the server lacks a whole capability, such as `--allow-net`, or a file that Playwright needs to
+load. For any other refused path, `details.permission` and `details.resource` say what Node blocked:
+use a path inside the grants, or add a grant only if you expected that path. If a refused launch names
+no `resource`, check `TMPDIR`: Playwright writes its working files there. A denial inside the
+transport can also arrive as `LAUNCH_FAILED` with the flag in its message. `electron_doctor` adds a
+`node_permission` check when the network or child-process grant is absent. A `runtime_fallback` note
+about a denied read above the app root is harmless.
 
 ## Generated evidence resources
 

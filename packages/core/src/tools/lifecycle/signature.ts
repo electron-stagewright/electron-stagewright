@@ -20,6 +20,8 @@
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 
+import { isNodePermissionDenied } from '../../runtime/node-permission.js'
+
 const execFileAsync = promisify(execFile)
 
 /** Outcome of a signature check. */
@@ -30,7 +32,7 @@ export type SignatureStatus =
   | 'unsigned'
   /** The platform has no signature verifier wired (everything but macOS today). */
   | 'unsupported'
-  /** There was nothing to check (e.g. no executable path was available). */
+  /** Nothing was checked (e.g. no executable path, or Node's permission model refused `codesign`). */
   | 'unknown'
 
 /** Result of {@link inspectSignature}. */
@@ -83,6 +85,9 @@ export async function inspectSignature(
     await verify('codesign', ['-v', '--verbose=2', targetPath])
     return { status: 'signed' }
   } catch (err) {
+    if (isNodePermissionDenied(err)) {
+      return { status: 'unknown', detail: `codesign was not run. ${err.message}` }
+    }
     const stderr = (err as { readonly stderr?: unknown }).stderr
     const detail = typeof stderr === 'string' && stderr.trim() !== '' ? stderr.trim() : undefined
     return { status: 'unsigned', ...(detail !== undefined ? { detail } : {}) }

@@ -28,11 +28,43 @@ const SCOPE_FLAGS = { child: '--allow-child-process', net: '--allow-net' } as co
 // Audit mode denies nothing, yet `permission.has()` answers false. Read before the flags are stripped.
 const AUDIT_ONLY = process.execArgv.includes('--permission-audit')
 
+/** The error Node's permission model raises. */
+type NodePermissionDenial = Error & { readonly permission?: string; readonly resource?: string }
+
 /** Whether Node's permission model raised `err`. The operating system's EACCES/EPERM do not count. */
-export function isNodePermissionDenied(
-  err: unknown,
-): err is Error & { readonly permission?: string; readonly resource?: string } {
+export function isNodePermissionDenied(err: unknown): err is NodePermissionDenial {
   return err instanceof Error && 'code' in err && err.code === 'ERR_ACCESS_DENIED'
+}
+
+/**
+ * Describe a denial as `HOST_PERMISSION_DENIED`. `missing_flags` names a filesystem grant only when
+ * `serverNeedsPath` is set: any other refused path may come from the caller, and must not be offered.
+ */
+export function hostPermissionDenied(
+  err: NodePermissionDenial,
+  opts: { readonly operation?: string; readonly serverNeedsPath?: boolean } = {},
+): StagewrightError {
+  const resource = err.resource ?? ''
+  // Node's message always names the flag; socket denials carry no `permission`.
+  const flag = /--allow-[a-z-]+/.exec(err.message)?.[0]
+  let missing = flag
+  if (flag?.startsWith('--allow-fs-') === true) {
+    missing = opts.serverNeedsPath === true && resource !== '' ? `${flag}=${resource}` : undefined
+  }
+  return new StagewrightError(
+    'HOST_PERMISSION_DENIED',
+    `${opts.operation !== undefined ? `${opts.operation}: ` : ''}${err.message}${resource !== '' ? ` Refused: ${resource}` : ''}`,
+    {
+      permission: err.permission ?? null,
+      resource: err.resource ?? null,
+      ...(missing !== undefined ? { missing_flags: [missing] } : {}),
+    },
+  )
+}
+
+/** For a `catch` that reads any failure as "missing": a denial says nothing about that. */
+export function rethrowNodePermissionDenied(err: unknown): void {
+  if (isNodePermissionDenied(err)) throw err
 }
 
 /** Remove the permission flags from `execArgv` in place, keeping every other argument. */
@@ -63,7 +95,7 @@ export function assertNodePermissions(
   if (missing.length === 0) return
   throw new StagewrightError(
     'HOST_PERMISSION_DENIED',
-    `The server runs under node --permission without ${missing.join(' and ')}, which this tool needs.`,
+    `The server runs under node --permission without ${missing.join(' and ')}.`,
     { missing_flags: missing },
   )
 }

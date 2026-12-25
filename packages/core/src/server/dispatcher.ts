@@ -48,7 +48,7 @@ import {
 import { StagewrightError } from '../errors/registry.js'
 import { FIRST_PARTY_PLUGIN_PACKAGES } from '../plugins/resolve.js'
 import { runWithSessionContext } from '../errors/session-context.js'
-import { isNodePermissionDenied } from '../runtime/node-permission.js'
+import { hostPermissionDenied, isNodePermissionDenied } from '../runtime/node-permission.js'
 import type { ArtifactStore } from '../resources/artifacts.js'
 import { toolResponseJsonSchema } from '../tools/output-schema.js'
 import { compareMcpToolNames, type ToolProfile } from '../tools/profiles.js'
@@ -1159,15 +1159,8 @@ export class Dispatcher {
   }
 
   /** Map a thrown value to an error envelope. */
-  #mapThrown(err: unknown, startedAt: number): ErrorResponse {
-    if (isNodePermissionDenied(err)) {
-      return makeError('HOST_PERMISSION_DENIED', {
-        message: err.message,
-        startedAt,
-        now: this.#now,
-        details: { permission: err.permission ?? null, resource: err.resource ?? null },
-      })
-    }
+  #mapThrown(thrown: unknown, startedAt: number): ErrorResponse {
+    const err = isNodePermissionDenied(thrown) ? hostPermissionDenied(thrown) : thrown
     const message = err instanceof Error ? err.message : String(err)
     const internal = !(err instanceof StagewrightError) || err.code === 'INTERNAL_ERROR'
     const navigated = internal && isRendererNavigation(err)

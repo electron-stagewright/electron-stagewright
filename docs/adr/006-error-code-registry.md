@@ -461,7 +461,9 @@ same date.
 Node's permission model (`node --permission`) and Node refuses an operation. Two sources produce it:
 
 - the dispatcher maps a thrown `ERR_ACCESS_DENIED`, which previously surfaced as `INTERNAL_ERROR`.
-  `details` carries Node's `permission` and `resource`;
+  `details` carries Node's `permission` and `resource`, plus `missing_flags` when a whole capability
+  is absent. A refused path is not offered as a grant, because the caller may have chosen it; the
+  exception is a file Playwright needs to load;
 - `electron_launch`, `electron_attach`, `electron_inject` and `electron_discover_running` check the
   child-process and network grants they need before starting. `details.missing_flags` lists the
   absent flags.

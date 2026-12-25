@@ -17,6 +17,7 @@ import path from 'node:path'
 import { runDoctorChecks, type DoctorReport } from './doctor.js'
 import { inspectDefaultElectron } from './runtime/default-electron.js'
 import { detectAppEntry, type DetectedAppEntry } from './runtime/detect-app-entry.js'
+import { rethrowNodePermissionDenied } from './runtime/node-permission.js'
 import {
   resolveProjectElectron,
   type ProjectElectronResolution,
@@ -676,7 +677,8 @@ export async function runInit(options: InitOptions, deps: InitDeps = {}): Promis
   let rootStats
   try {
     rootStats = await stat(options.appRoot)
-  } catch {
+  } catch (err) {
+    rethrowNodePermissionDenied(err)
     throw new CliUsageError(`--app-root directory does not exist: ${options.appRoot}`)
   }
   if (!rootStats.isDirectory()) {

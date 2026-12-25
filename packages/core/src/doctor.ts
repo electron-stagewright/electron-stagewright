@@ -9,11 +9,13 @@ import { constants } from 'node:fs'
 import { createRequire } from 'node:module'
 import { dirname, join } from 'node:path'
 
+import { StagewrightError } from './errors/registry.js'
 import {
   INSTALL_ELECTRON_REMEDY,
   NPX_PREFIX_REMEDY,
   inspectDefaultElectron,
 } from './runtime/default-electron.js'
+import { assertNodePermissions, isNodePermissionDenied } from './runtime/node-permission.js'
 import {
   ELECTRON_MIN_FOR_PLAYWRIGHT_166,
   PLAYWRIGHT_ELECTRON_32_FLOOR,
@@ -48,6 +50,7 @@ export interface DoctorCheck {
     | 'eval_policy'
     | 'project_runtime'
     | 'server_config'
+    | 'node_permission'
   readonly status: 'pass' | 'fail' | 'skip' | 'warn'
   readonly message: string
   readonly hint?: string
@@ -318,6 +321,14 @@ async function packageCheck(
       message: `${name} is resolvable by the server process.`,
     }
   } catch (cause) {
+    if (isNodePermissionDenied(cause)) {
+      return {
+        id: name,
+        status: 'fail',
+        message: `${name} could not be checked: ${cause.message} Refused: ${cause.resource ?? 'unknown path'}`,
+        hint: `Grant the server read access to the folder that holds ${name}, then restart it.`,
+      }
+    }
     const remedy =
       name === 'playwright'
         ? 'Add --package playwright@<version> to the npx command that starts the server, or install it beside core.'
@@ -742,6 +753,22 @@ async function inspectProjectRuntime(
   }
 }
 
+/** Reported only when `node --permission` withholds a grant that sessions need. */
+function nodePermissionChecks(): DoctorCheck[] {
+  try {
+    assertNodePermissions(['child', 'net'])
+    return []
+  } catch (err) {
+    if (!(err instanceof StagewrightError)) throw err
+    const { message, details = {} } = err
+    // Attach profiles omit child processes on purpose, so only a missing network grant fails.
+    const status = String(details['missing_flags']).includes('--allow-net') ? 'fail' : 'warn'
+    const hint =
+      'electron_launch needs both --allow-child-process and --allow-net; attach, inject and discovery need only --allow-net. The operator must restart the server to add them.'
+    return [{ id: 'node_permission', status, message, hint, details }]
+  }
+}
+
 // Run all preflights in stable output order.
 export async function runDoctorChecks(
   opts: DoctorOptions,
@@ -789,6 +816,7 @@ export async function runDoctorChecks(
           },
         ]
       : []),
+    ...nodePermissionChecks(),
   ]
   return {
     ok: checks.every((check) => check.status !== 'fail'),

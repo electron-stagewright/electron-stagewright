@@ -24,6 +24,7 @@
 
 import { type ErrorResponse, type SimilarRef, makeError } from '../errors/envelope.js'
 import { type ErrorCode, StagewrightError } from '../errors/registry.js'
+import { rethrowNodePermissionDenied } from '../runtime/node-permission.js'
 import { untilAborted } from '../server/snapshot-store.js'
 import type { Snapshot } from '../snapshot/index.js'
 import { refFromSelector } from '../snapshot/resolve-target.js'
@@ -327,6 +328,8 @@ export async function handleTargetFailure(
     readonly nameHint?: string | undefined
   },
 ): Promise<ErrorResponse> {
+  // The dispatcher maps a denial; every rule below is about the page.
+  rethrowNodePermissionDenied(err)
   const code = classifyTargetError(err)
   const message = shorten(err instanceof Error ? err.message : String(err))
   if (code === 'SELECTOR_NO_MATCH' || code === 'REF_NOT_FOUND') {

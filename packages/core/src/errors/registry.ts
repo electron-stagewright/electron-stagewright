@@ -97,7 +97,7 @@ export const ERROR_CODES = {
   HOST_PERMISSION_DENIED: {
     http: 403,
     retryable: false,
-    hint: "Node --permission refused this. Use a path inside the server's grants. If details.missing_flags is set, the operator must restart the server with those flags.",
+    hint: "Node --permission refused this. If details.missing_flags is set, the operator must restart the server with those flags; otherwise use a path inside the server's grants.",
   },
   FILE_NOT_FOUND: {
     http: 404,
