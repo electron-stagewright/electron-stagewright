@@ -67,6 +67,8 @@ export const POINTER_STEADY_MS = 1_000
 export const POINTER_RELEASE_MS = 5_000
 /** Wait for the frame to say what a press landed on. */
 export const PRESS_SEEN_MS = 2_000
+/** Least wait for a hidden box to switch after the press, even when `timeoutMs` ran out. */
+export const SWITCH_MIN_MS = 250
 /** Alignments tried in turn to get a target out from under a fixed panel. */
 export const SCROLL_BLOCKS: readonly ScrollBlock[] = ['center', 'end', 'start']
 

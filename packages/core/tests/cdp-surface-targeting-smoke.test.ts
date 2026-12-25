@@ -103,7 +103,8 @@ describe('CDP renderer surface targeting (real Electron)', () => {
 
       const launched = (await dispatcher.dispatch('electron_launch', {
         executablePath: electronPath,
-        args: [FIXTURE_MAIN],
+        // A window that others cover draws no frames, and then the browser answers no mouse input.
+        args: [FIXTURE_MAIN, '--disable-backgrounding-occluded-windows'],
         timeoutMs: 30_000,
       })) as SuccessResponse & {
         readonly session_id: string
@@ -286,6 +287,40 @@ describe('CDP renderer surface targeting (real Electron)', () => {
           ).toMatchObject({ ok: true })
           await expect.poll(clicks, { message: `sliding ${frame.url}` }).toEqual(['iconButton'])
         }
+
+        // The widget drawn over the box takes the click and sets its state a moment later.
+        await session.evaluate(
+          'renderer',
+          `document.body.insertAdjacentHTML('beforeend', arg);
+           document.getElementById('skin').onclick = () => setTimeout(() => {
+             document.getElementById('late').checked = true;
+           }, 60);
+           return true;`,
+          `<div style="position:relative;width:60px;height:24px">
+             <input id="late" type="checkbox" style="position:absolute;inset:0;opacity:0">
+             <span id="skin" style="position:absolute;inset:0;background:#ccc"></span></div>`,
+        )
+        await session.setChecked('#late', true, { timeoutMs: 30_000 })
+        expect(
+          await session.evaluate('renderer', 'return document.getElementById("late").checked'),
+          frame.url,
+        ).toBe(true)
+
+        // The page takes the click for itself and lets no other listener see any of it.
+        await session.evaluate(
+          'renderer',
+          `window.quiet = new AbortController();
+           for (const type of ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click']) {
+             window.addEventListener(type, (e) => {
+               e.stopImmediatePropagation();
+               if (type === 'click') clicks.push(e.target.id);
+             }, { capture: true, signal: quiet.signal });
+           }
+           return true;`,
+        )
+        await session.click('#cancelled')
+        await expect.poll(clicks, { message: `quiet ${frame.url}` }).toEqual(['cancelled'])
+        await session.evaluate('renderer', 'quiet.abort(); return true;')
       }
       await activate(host)
 

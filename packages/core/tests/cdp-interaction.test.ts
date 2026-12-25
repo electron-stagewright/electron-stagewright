@@ -18,6 +18,7 @@ import {
   parseKeyChord,
   POINT_AFTER_MOVE_BODY,
   PRESS_SEEN_BODY,
+  PRESSED_STATE_BODY,
   RESOLVE_POINT_BODY,
   SELECT_OPTION_BODY,
   type HitTestResult,
@@ -142,6 +143,15 @@ function setup(point: PointOverrides = {}, platform: NodeJS.Platform = 'linux') 
       .map((f) => String(f.params?.['expression']))
       .filter((expr) => expr.includes("return { status: 'ok', x: point.x"))
   return { server, transport, inputEvents, keyEvents, resolveCalls }
+}
+
+/** Action ids in the renderer calls that contain `text`. */
+function resolveIds(server: FakeCdpServer, text: string): readonly string[] {
+  return server
+    .sentTo('page/T1', 'Runtime.evaluate')
+    .map((f) => String(f.params?.['expression']))
+    .filter((expr) => expr.includes(text))
+    .flatMap((expr) => /"id":"([^"]+)"/.exec(expr)?.[1] ?? [])
 }
 
 describe('parseKeyChord', () => {
@@ -442,6 +452,21 @@ describe('CDP covered pointer targets', () => {
     expect(inputEvents().map((e) => e['type'])).toEqual(['mouseMoved'])
   })
 
+  // A record left armed would take the next press at that point for a miss, and stop it.
+  it.each<[string, PointOverrides, (session: Session) => Promise<void>]>([
+    ['refused', { hitsAfterMove: [COVERED] }, (s) => s.click('#pay', { timeoutMs: 0 })],
+    ['not needed', { checked: [false, true] }, (s) => s.setChecked('#pay', true)],
+  ])('disarms the record of a press that is %s', async (_name, point, act) => {
+    const { server, transport, inputEvents } = setup(point)
+    const session = await transport.attach({ port: 9222 })
+    await act(session).catch(() => {})
+
+    const armed = resolveIds(server, '"press":true')
+    expect(armed.length).toBeGreaterThan(0)
+    await expect.poll(() => resolveIds(server, 'pressed: action.pressed')).toContain(armed.at(-1))
+    expect(inputEvents().map((e) => e['type'])).toEqual(['mouseMoved'])
+  })
+
   it('waits until the target stays in place, then presses there', async () => {
     const { transport, inputEvents } = setup({ xs: [10, 60, 90, 90] })
     const session = await transport.attach({ port: 9222 })
@@ -546,20 +571,59 @@ describe('CDP covered pointer targets', () => {
     })
   })
 
-  it('checks the box again only when something else took the click for it', async () => {
+  it('waits for the box to switch only when something else took the click for it', async () => {
     const proxy: HitTestResult = { hit: 'target', proxy: true }
-    const act = async (checked: readonly boolean[], hit: HitTestResult) => {
-      const { transport } = setup({ checked, hits: [hit], hitsAfterMove: [hit] })
+    const act = async (checked: readonly boolean[], hit: HitTestResult, opts = {}) => {
+      const { transport, inputEvents } = setup({ checked, hits: [hit], hitsAfterMove: [hit] })
       const session = await transport.attach({ port: 9222 })
-      return session.setChecked('#agree', true)
+      const done = session.setChecked('#agree', true, opts)
+      return { done, presses: () => inputEvents().filter((e) => e['type'] === 'mousePressed') }
     }
-    await expect(act([false, false, true], proxy)).resolves.toBeUndefined()
-    await expect(act([false], ON_TARGET)).resolves.toBeUndefined()
-    await expect(act([false], proxy)).rejects.toMatchObject({ code: 'POINTER_UNCONFIRMED' })
+    // The page can switch it in a later task.
+    for (const states of [
+      [false, false, true],
+      [false, false, false, false, true],
+    ]) {
+      const { done, presses } = await act(states, proxy)
+      await expect(done).resolves.toBeUndefined()
+      expect(presses()).toHaveLength(1)
+    }
+    await expect((await act([false], ON_TARGET)).done).resolves.toBeUndefined()
+
+    const failure = { code: 'POINTER_UNCONFIRMED', details: { outcome: 'incomplete' } }
+    const never = await act([false], proxy, { timeoutMs: 0 })
+    await expect(never.done).rejects.toMatchObject(failure)
+    expect(never.presses()).toHaveLength(1)
+  })
+
+  it('stops waiting for the box when the request is cancelled', async () => {
+    const proxy: HitTestResult = { hit: 'target', proxy: true }
+    const { transport, inputEvents } = setup({
+      checked: [false],
+      hits: [proxy],
+      hitsAfterMove: [proxy],
+    })
+    const session = await transport.attach({ port: 9222 })
+    const abort = new AbortController()
+    // Without the signal this would outlast the test.
+    const done = session.setChecked('#agree', true, { timeoutMs: 60_000, signal: abort.signal })
+    await expect.poll(() => inputEvents().at(-1)?.['type']).toBe('mouseReleased')
+    abort.abort()
+    await expect(done).rejects.toMatchObject({ code: 'POINTER_UNCONFIRMED' })
+  })
+
+  it('does not press for a forced click whose element is gone after the move', async () => {
+    const { transport, inputEvents } = setup({ hitsAfterMove: [null] })
+    const session = await transport.attach({ port: 9222 })
+
+    await expect(session.click('#go', { force: true })).rejects.toMatchObject({
+      code: 'SELECTOR_NO_MATCH',
+    })
+    expect(inputEvents().map((e) => e['type'])).toEqual(['mouseMoved'])
   })
 
   it('reports a press that landed on something else as not retryable', async () => {
-    const { transport, inputEvents } = setup({ pressed: { pressed: 'button#delete' } })
+    const { server, transport, inputEvents } = setup({ pressed: { pressed: 'button#delete' } })
     const session = await transport.attach({ port: 9222 })
     const failure = {
       code: 'POINTER_UNCONFIRMED',
@@ -569,6 +633,11 @@ describe('CDP covered pointer targets', () => {
     await expect(session.click('#pay')).rejects.toMatchObject(failure)
     await expect(session.dragTo('#pay', '#drop')).rejects.toMatchObject(failure)
     expect(inputEvents().at(-1)?.['type']).toBe('mouseReleased')
+    // The page must not get the release of a drag that missed; then the record has to go.
+    const id = resolveIds(server, '"held":true').at(-1)
+    await expect
+      .poll(() => resolveIds(server, 'pressed: action.pressed').filter((x) => x === id))
+      .toHaveLength(2)
     // A page can hide the press, so seeing nothing proves nothing in a window's own document.
     const quiet = setup({ pressed: {} })
     await expect(
@@ -659,14 +728,32 @@ function page(html: string, rects: Record<string, readonly DOMRect[]> = {}) {
         : matches.call(this, selector)
     } as typeof matches
   }
-  const pressSeen = (id: string) => run<PressSeen | null>(PRESS_SEEN_BODY, { id })
+  const pressSeen = (id: string, how: Json = {}) =>
+    run<PressSeen | null>(PRESS_SEEN_BODY, { id, ...how })
+  const pressedState = (selector: string, id: string) =>
+    run<{ readonly checked: boolean } | null>(PRESSED_STATE_BODY, { selector, id })
   /** Fire mouse events, which bubble as the browser's own do. */
   const fire = (on: Element, ...types: readonly string[]) => {
     for (const type of types) {
-      on.dispatchEvent(new dom.window.MouseEvent(type, { bubbles: true, composed: true }))
+      const at = { clientX: 50, clientY: 10 }
+      on.dispatchEvent(
+        new dom.window.MouseEvent(type, { ...at, bubbles: true, cancelable: true, composed: true }),
+      )
     }
   }
-  return { dom, document, stack, get, resolve, afterMove, hover, pressSeen, fire, points }
+  return {
+    dom,
+    document,
+    stack,
+    get,
+    resolve,
+    afterMove,
+    hover,
+    pressSeen,
+    pressedState,
+    fire,
+    points,
+  }
 }
 
 function rect(left: number, top: number, width: number, height: number): DOMRect {
@@ -939,6 +1026,24 @@ describe('CDP pointer position in the renderer', () => {
     }
   })
 
+  it('has arrived on an element drawn again under the pointer', async () => {
+    const { document, stack, get, hover, resolve, afterMove } = page(
+      '<p id="w"><button id="t">Go</button></p><b id="other"></b>',
+    )
+    stack(document, [get('#t')])
+    for (const [over, arrived] of [
+      ['#w', true],
+      ['#other', false],
+    ] as const) {
+      await resolve('#t', { id: over })
+      get('#w').innerHTML = '<button id="t">Go</button>'
+      stack(document, [get('#t')])
+      // The browser reports it at the next frame.
+      hover(get(over))
+      expect(await afterMove('#t', { id: over })).toMatchObject({ arrived })
+    }
+  })
+
   it('finds the pointer over the area of an image map', async () => {
     const { document, stack, get, hover, afterMove } = page('<img id="t"><map><area></map>')
     stack(document, [get('#t')], get('area'))
@@ -969,12 +1074,10 @@ describe('CDP pointer position in the renderer', () => {
     await resolve('#t', { id: 'a', press: true })
     const early = afterMove('#t', { id: 'a', wait: true })
     // Somewhere else, as the user's own mouse would be: not the move to check.
-    fire(get('#t'), 'mousemove')
+    get('#t').dispatchEvent(new dom.window.MouseEvent('mousemove', { bubbles: true }))
     await new Promise((done) => setTimeout(done, 20))
     get('#t').addEventListener('mousemove', () => stack(document, [get('#tip')]))
-    get('#t').dispatchEvent(
-      new dom.window.MouseEvent('mousemove', { bubbles: true, clientX: 50, clientY: 10 }),
-    )
+    fire(get('#t'), 'mousemove')
     const covered = { arrived: true, hit: { hit: 'covered', by: 'b#tip' } }
     expect(await early).toMatchObject(covered)
 
@@ -1002,49 +1105,233 @@ describe('CDP pointer position in the renderer', () => {
 })
 
 describe('CDP target replaced while the pointer acts on it', () => {
-  const REF = '[data-sw-ref="7"]'
+  const REF = '[data-sw-ref="1"]'
+  const names = ['Alice', 'Bob', 'Carol']
+  const row = (name: string, more = '') =>
+    `<li data-row="${name}"><b>${name}</b><button class="del${more}" id="${name}" data-testid="del">Delete</button></li>`
+  /** Rows whose buttons read the same; only the first page has refs. */
+  const list = (rows = names, more = '') => rows.map((name) => row(name, more)).join('')
+  const withRefs = (html: string) => {
+    let ref = 0
+    return html.replaceAll('<button', () => `<button data-sw-ref="${++ref}"`)
+  }
 
-  it.each([
-    ['its button', '<button data-sw-ref="7">Buy</button>', '<button id="top">Buy</button>'],
-    [
-      'an icon inside a button that stays',
-      '<button><svg data-sw-ref="7"></svg></button>',
-      '<button><b id="top"></b></button>',
-    ],
-    [
-      'the label around its checkbox',
-      '<label><input type="checkbox" data-sw-ref="7"><i></i></label>',
-      '<label><input type="checkbox"><i id="top"></i></label>',
-    ],
-  ])('finds the target again after a hover replaced %s', async (_name, before, after) => {
-    const { document, stack, get, resolve, afterMove } = page(`<div id="w">${before}</div>`)
-    stack(document, [get(REF)])
-    expect((await resolve(REF, { id: 'a' })).hit).toEqual({ hit: 'target' })
+  /** Resolve once, let the page change by itself or because of the hover, then look again. */
+  const act = async (
+    html: string,
+    selector: string,
+    change: (w: Element) => void,
+    byHover = false,
+  ) => {
+    const { document, stack, get, resolve, afterMove, fire } = page(`<ul id="w">${html}</ul>`)
+    stack(document, [get(selector)])
+    await resolve(selector, { id: 'a' })
+    if (byHover) fire(get(selector), 'pointerover')
+    change(get('#w'))
+    // Whatever is there now is at the same point.
+    stack(document, Array.from(get('#w').querySelectorAll('button, [role=button]')).slice(0, 1))
+    const { hit } = await afterMove(selector, { id: 'a' })
+    const { status } = await resolve(selector, { id: 'a' })
+    return hit === null && status === 'no-match' ? 'gone' : status
+  }
+  const KEPT = 'ok'
 
-    const button = get('#w').querySelector('button')
-    if (button !== null && before.includes('svg')) button.innerHTML = '<b id="top"></b>'
-    else get('#w').innerHTML = after
-    stack(document, [get('#top')])
+  const selectors = [REF, '#Alice', '.del', '[data-testid="del"]', 'li:first-child button']
+  /** Reuse the elements for the next row, as lists without keys do. */
+  const shift = (w: Element) => {
+    const items = Array.from(w.children)
+    items.forEach((item, i) => {
+      const next = items[i + 1]?.querySelector('b')?.textContent
+      if (next !== undefined) (item.querySelector('b') as Element).textContent = next ?? ''
+    })
+    items.at(-1)?.remove()
+  }
 
-    expect((await afterMove(REF, { id: 'a' })).hit).toEqual({ hit: 'target' })
-    expect(await resolve(REF, { id: 'a' })).toMatchObject({ status: 'ok' })
-    expect(await resolve(REF, { id: 'b' })).toMatchObject({ status: 'no-match' })
+  it.each(
+    selectors.flatMap((selector) => [
+      [selector, 'removed', (w: Element) => w.firstElementChild?.remove()] as const,
+      [
+        selector,
+        'left out of a new list',
+        (w: Element) => {
+          w.innerHTML = list(['Bob', 'Carol'])
+        },
+      ] as const,
+      [
+        selector,
+        'left out while another one is added',
+        (w: Element) => {
+          w.innerHTML = list(['Bob', 'Carol', 'Dave'])
+        },
+      ] as const,
+      [selector, 'overwritten with the next one', shift] as const,
+    ]),
+  )('does not take the next row for %s when the row is %s', async (selector, _how, change) => {
+    expect(await act(withRefs(list()), selector, change)).toBe('gone')
+    expect(await act(withRefs(list()), selector, change, true)).toBe('gone')
   })
 
-  it.each([
-    ['another kind of element is there now', '<a id="top"></a>', false],
-    ['it was covered before', '<button id="top"></button>', true],
-  ])('gives up when %s', async (_name, after, covered) => {
-    const { document, stack, get, resolve } = page(
-      '<div id="w"><button data-sw-ref="7"></button></div><b id="cover"></b>',
-    )
-    stack(document, [get(covered ? '#cover' : REF)])
-    await resolve(REF, { id: 'a' })
-    get('#w').innerHTML = after
-    stack(document, [get('#top')])
-    expect(await resolve(REF, { id: 'a' })).toMatchObject({ status: 'no-match' })
+  it.each<[string, string, string, string]>([
+    ['another button', '<button>Next</button>', '<button>Pay</button>', '#w button'],
+    ['another button, by ref', '<button>Next</button>', '<button>Pay</button>', REF],
+    [
+      'another icon',
+      '<button class="trash"></button>',
+      '<button class="pay"></button>',
+      '#w button',
+    ],
+    [
+      'another icon of the same message',
+      '<p>Mail<button class="trash"></button></p>',
+      '<p>Mail<button class="pay"></button></p>',
+      REF,
+    ],
+    [
+      'the same label in another message',
+      '<p>Mail deleted<button>Undo</button></p>',
+      '<p>Card charged<button>Undo</button></p>',
+      REF,
+    ],
+    [
+      'one of several equal rows',
+      '<p><button></button></p><p><button></button></p>',
+      '<p><button></button></p><p><button></button></p>',
+      REF,
+    ],
+    [
+      'the card around it',
+      '<div role="button"><button aria-label="Close"></button></div>',
+      '<div role="button"></div>',
+      REF,
+    ],
+    [
+      'the label it was next to',
+      '<button>Tag <b data-sw-ref="9">x</b></button>',
+      '<button>Tag </button>',
+      '[data-sw-ref="9"]',
+    ],
+    [
+      'another link',
+      '<a href="/1"><button>Go</button></a>',
+      '<a href="/2"><button>Go</button></a>',
+      REF,
+    ],
+    ['a record written over it', '<button id="t">Ann</button>', '<button>Zed</button>', '#t'],
+  ])('does not take %s for the target', async (_name, before, after, selector) => {
+    const change = (w: Element) => {
+      w.innerHTML = after
+    }
+    expect(await act(withRefs(before), selector, change)).toBe('gone')
+    expect(await act(withRefs(before), selector, change, true)).toBe('gone')
+  })
+
+  it('does not take what was there before, or was written over the target, for the target', async () => {
+    const equal = '<p><button></button></p>'.repeat(2)
+    const oneLess = (w: Element) => {
+      w.innerHTML = '<p><button></button></p>'
+    }
+    expect(await act(withRefs(equal), REF, (w) => w.firstChild?.remove(), true)).toBe('gone')
+    expect(await act(withRefs(equal), REF, oneLess, true)).toBe('gone')
+    const rename = (w: Element) => {
+      ;(w.firstElementChild as Element).id = 'u'
+    }
+    expect(await act('<button id="t"></button>', '#t', rename, true)).toBe('gone')
+  })
+
+  it('takes an equal copy for a ref only after our own hover', async () => {
+    const redraw = (w: Element) => {
+      w.innerHTML = `${list(names, ' hover')}<li>tip</li>`
+    }
+    expect(await act(withRefs(list()), REF, redraw, true)).toBe(KEPT)
+    expect(await act(withRefs(list()), REF, redraw)).toBe('gone')
+    const one = (w: Element) => w.firstElementChild?.replaceWith(shapeOf(w, row('Alice')))
+    expect(await act(withRefs(list()), REF, one, true)).toBe(KEPT)
+  })
+
+  it.each(selectors.slice(1).concat('[data-row="Alice"] button'))(
+    'follows %s through a list that keeps redrawing itself',
+    async (selector) => {
+      const redraw = (w: Element) => {
+        w.innerHTML = list().replaceAll('</b>', ' 5 s ago</b>')
+      }
+      expect(await act(list(), selector, redraw)).toBe(KEPT)
+      expect(await act(list(), selector, redraw, true)).toBe(KEPT)
+    },
+  )
+
+  it.each<[string, string, string, (w: Element) => void]>([
+    [
+      'its text changes',
+      withRefs('<button>Like 5</button><button>Like 9</button>'),
+      REF,
+      (w) => (w.querySelector('button') as Element).append('0'),
+    ],
+    [
+      'its hover drops the class it was found by',
+      '<button class="idle">Go</button>',
+      '.idle',
+      (w) => w.querySelector('button')?.classList.remove('idle'),
+    ],
+    [
+      'an update draws it again',
+      '<button class="go">Go</button>',
+      '.go',
+      (w) => {
+        w.innerHTML = '<i>tip</i><button class="go on">Go</button>'
+      },
+    ],
+    [
+      'a row is added above it',
+      list(),
+      '.del',
+      (w) => w.insertAdjacentHTML('afterbegin', row('Zoe')),
+    ],
+    [
+      'an update rewrites the text of a button with a test id',
+      '<button data-testid="buy">Buy</button>',
+      '[data-testid="buy"]',
+      (w) => {
+        w.innerHTML = '<i>In stock</i><button data-testid="buy">Buy now</button>'
+      },
+    ],
+  ])('stays on the element when %s', async (_name, html, selector, change) => {
+    expect(await act(html, selector, change)).toBe(KEPT)
+    expect(await act(html, selector, change, true)).toBe(KEPT)
+  })
+
+  it('takes the button for its icon when a hover swaps the icon', async () => {
+    const icon = '<button>Save<svg data-sw-ref="1"></svg></button>'
+    const swap = (w: Element) => {
+      ;(w.querySelector('svg') as Element).outerHTML = '<svg><path d="M0 0"/></svg>'
+    }
+    expect(await act(icon, REF, swap, true)).toBe(KEPT)
+    expect(await act(icon, REF, swap)).toBe('gone')
+    // The row, or a named part of the button, went away instead.
+    const next = (w: Element) => {
+      ;(w.querySelector('button') as Element).innerHTML = 'Open<svg></svg>'
+    }
+    expect(await act(`${icon}<button>Open</button>`, REF, next, true)).toBe('gone')
+    const tag = '<button>Tag <b data-sw-ref="1">x</b></button>'
+    expect(await act(tag, REF, (w) => w.querySelector('b')?.remove(), true)).toBe('gone')
+  })
+
+  it('gives a hover whose element went away with it as done, and no other', async () => {
+    for (const byHover of [true, false]) {
+      const { document, stack, get, resolve, afterMove, fire } = page('<b id="t"></b>')
+      stack(document, [get('#t')])
+      await resolve('#t', { id: 'a' })
+      if (byHover) fire(get('#t'), 'pointerover')
+      get('#t').remove()
+      expect(await afterMove('#t', { id: 'a' })).toEqual({ arrived: byHover, hit: null })
+    }
   })
 })
+
+function shapeOf(within: Element, html: string): Element {
+  const template = within.ownerDocument.createElement('template')
+  template.innerHTML = html
+  return template.content.firstElementChild as Element
+}
 
 describe('CDP press recorded in the renderer', () => {
   const html =
@@ -1092,17 +1379,145 @@ describe('CDP press recorded in the renderer', () => {
   })
 
   // A detached link is its own root node, with the host of its URL in "host".
-  it.each(['<button id="t"></button>', '<a id="t" href="https://a.test/"></a>'])(
+  it.each(['<button id="t">Go</button>', '<a id="t" href="https://a.test/">Go</a>'])(
     'accepts the press on the node that replaced %s',
     async (target) => {
       const { document, stack, get, fire, afterMove, pressSeen } = page(`<p id="w">${target}</p>`)
       stack(document, [get('#t')])
       await afterMove('#t', { id: 'a', press: true })
-      get('#w').innerHTML = target.replace('id="t"', 'id="new"')
-      fire(get('#new'), 'pointerdown')
+      get('#w').innerHTML = target
+      fire(get('#t'), 'pointerdown')
       expect(await pressSeen('a')).toEqual({ pressed: true })
     },
   )
+
+  it('keeps the press from what took the place of the target', async () => {
+    const { dom, document, stack, get, fire, afterMove, pressSeen } = page(
+      '<ul id="w"><li><button id="a">Delete</button></li><li><button id="b">Delete</button></li></ul>',
+    )
+    const heard: string[] = []
+    const types = ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click']
+    for (const type of types) get('#b').addEventListener(type, () => heard.push(type))
+    stack(document, [get('#a')])
+    await afterMove('#a', { id: 'x', press: true })
+    get('#a').parentElement?.remove()
+
+    fire(get('#b'), ...types)
+    expect(heard).toEqual([])
+    // Another press, by the user for example, is not ours to stop.
+    get('#b').dispatchEvent(new dom.window.MouseEvent('click', { clientX: 5, bubbles: true }))
+    expect(heard).toEqual(['click'])
+    expect(await pressSeen('x')).toEqual({ pressed: 'button#b' })
+    fire(get('#b'), 'click')
+    expect(heard).toEqual(['click', 'click'])
+  })
+
+  it('keeps the press from the next row written into the target', async () => {
+    const { document, stack, get, fire, afterMove, pressSeen } = page(
+      '<ul><li><b>Ann</b><button id="t">Delete</button></li><li><b>Bob</b><button>Delete</button></li></ul>',
+    )
+    stack(document, [get('#t')])
+    await afterMove('#t', { id: 'a', press: true })
+    get('b').textContent = 'Bob'
+    fire(get('#t'), 'pointerdown')
+    expect(await pressSeen('a')).toEqual({ pressed: 'button#t' })
+  })
+
+  it('keeps the second press of a double click from what took the place of the target', async () => {
+    const { document, stack, get, fire, afterMove, pressSeen } = page(
+      '<ul id="w"><li><button id="a">Open</button></li><li><button id="b">Open</button></li></ul>',
+    )
+    const heard: string[] = []
+    const types = ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click']
+    for (const type of [...types, 'dblclick']) {
+      get('#w').addEventListener(type, (event) =>
+        heard.push(`${(event.target as Element).id} ${type}`),
+      )
+    }
+    stack(document, [get('#a')])
+    await afterMove('#a', { id: 'x', press: true })
+
+    fire(get('#a'), ...types)
+    expect(heard).toEqual(types.map((type) => `a ${type}`))
+    get('#a').parentElement?.remove()
+    fire(get('#b'), ...types, 'dblclick')
+    expect(heard).toHaveLength(types.length)
+    expect(await pressSeen('x')).toEqual({ pressed: 'button#b' })
+  })
+
+  it('takes a target that a press moved from under the button for pressed', async () => {
+    const { document, stack, get, fire, afterMove, pressSeen } = page(
+      '<button id="a">Menu</button><b id="menu"></b>',
+    )
+    stack(document, [get('#a')])
+    await afterMove('#a', { id: 'x', press: true })
+    fire(get('#a'), 'pointerdown')
+    fire(get('#menu'), 'mousedown', 'pointerup', 'mouseup', 'click')
+    expect(await pressSeen('x')).toEqual({ pressed: true })
+  })
+
+  it('believes the real press over one that the page made up', async () => {
+    const { dom, document, stack, get, fire, afterMove, pressSeen } = page(html)
+    dom.window.addEventListener(
+      'pointerdown',
+      () => document.body.dispatchEvent(new dom.window.MouseEvent('mousedown', { bubbles: true })),
+      true,
+    )
+    stack(document, [get('#t')])
+    await afterMove('#t', { id: 'a', press: true })
+    fire(get('#t'), 'pointerdown', 'mousedown', 'pointerup', 'mouseup')
+    expect(await pressSeen('a')).toEqual({ pressed: true })
+  })
+
+  it('keeps a missed press from the page until the button of a drag is up', async () => {
+    const { document, stack, get, fire, afterMove, pressSeen } = page(
+      '<p><button id="a">One</button></p><p><button id="b">Two</button></p>',
+    )
+    const heard: string[] = []
+    for (const type of ['mousedown', 'mouseup', 'click']) {
+      get('#b').addEventListener(type, () => heard.push(type))
+    }
+    stack(document, [get('#a')])
+    await afterMove('#a', { id: 'x', press: true })
+    get('#a').parentElement?.remove()
+
+    fire(get('#b'), 'mousedown')
+    expect(await pressSeen('x', { held: true })).toEqual({ pressed: 'button#b' })
+    fire(get('#b'), 'mouseup', 'click')
+    expect(heard).toEqual([])
+    await pressSeen('x')
+    fire(get('#b'), 'click')
+    expect(heard).toEqual(['click'])
+  })
+
+  it('counts a press that the page hid from every listener', async () => {
+    const { dom, document, stack, get, afterMove, pressSeen } = page(html)
+    let mousedowns = 3
+    Object.assign(dom.window.performance, { eventCounts: { get: () => mousedowns } })
+    stack(document, [get('#t')])
+    await afterMove('#t', { id: 'a', press: true })
+    expect((await pressSeen('a'))?.pressed).toBeUndefined()
+
+    await afterMove('#t', { id: 'b', press: true })
+    mousedowns++
+    expect(await pressSeen('b')).toEqual({ pressed: true })
+  })
+
+  it('reads the state of the box that was pressed, not of the next one', async () => {
+    const { document, stack, get, afterMove, pressSeen, pressedState } = page(
+      '<ul><li>A<input class="box" type="checkbox"></li><li>B<input class="box" type="checkbox"></li></ul>',
+    )
+    const box = get('.box') as HTMLInputElement
+    stack(document, [box])
+    await afterMove('.box', { id: 'a', press: true })
+    await pressSeen('a', { keep: true })
+    expect(await pressedState('.box', 'a')).toEqual({ checked: false })
+    box.checked = true
+    expect(await pressedState('.box', 'a')).toEqual({ checked: true })
+    box.parentElement?.remove()
+    expect(await pressedState('.box', 'a')).toBeNull()
+    expect(await pressedState('.box', 'unknown')).toBeNull()
+  })
 
   it('keeps a bounded number of actions', async () => {
     const { document, stack, get, fire, afterMove, pressSeen } = page(html)

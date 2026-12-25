@@ -298,40 +298,135 @@ const __swHitTest = (el, x, y) => {
 `
 
 /**
- * Renderer helpers: what the action `arg.id` last saw of its element. `__swFind` also finds the
- * element a re-render just put in its place, which a snapshot ref no longer matches.
+ * Renderer helpers that keep the action `arg.id` on the element its first read found: a list that
+ * lost a row moves the next, similar one to the same point.
  */
 const POINTER_ACTION_FN = `
 const __swActions = (window[Symbol.for('stagewright.pointerActions')] ??= new Map());
-const __swSame = (node, other) =>
-  node.localName === other.localName &&
-  ['type', 'role'].every((name) => node.getAttribute(name) === other.getAttribute(name));
-// The surviving button or link, or the same kind of element under the nearest surviving ancestor.
-const __swStandIn = ({ el, target, parents }, hits) => {
-  if (target !== el && target.isConnected) return target;
-  const root = parents.find((node) => node.isConnected);
-  const nodes = root ? Array.from(root.querySelectorAll('*')) : [];
-  return nodes.find((node) => __swSame(node, el) && hits(node)) || null;
+const __swAll = (node) => [node, ...node.querySelectorAll('*')];
+// What a user reads on an element; null for more text than a row has.
+const __swName = (node) => {
+  const text = node.textContent;
+  if (text.length > 5000) return null;
+  const labels = [node, ...node.querySelectorAll('[aria-label], [title], [alt]')].flatMap((item) =>
+    ['aria-label', 'title', 'alt'].map((name) => item.getAttribute(name) || ''),
+  );
+  return [text, ...labels].join(' ').replace(/\\s+/g, ' ').trim();
 };
+const __swKey = (el) =>
+  JSON.stringify([el.getAttribute('id'), el.getAttribute('data-testid'), __swName(el)]);
+// What a hover changes on the same control.
+const __swVolatile =
+  /^(class|style|tabindex|data-state|data-sw-ref|aria-(controls|current|describedby|expanded|owns|pressed|selected))$/;
+// The other element is the same one drawn again: same tags and text, attributes at most added.
+const __swAlike = (node, other) => {
+  const all = __swAll(node);
+  const others = __swAll(other);
+  const same = (item, twin) =>
+    item.localName === twin.localName &&
+    Array.from(item.attributes).every(
+      ({ name, value }) => __swVolatile.test(name) || twin.getAttribute(name) === value,
+    );
+  // Classes can be all that tells two icons apart.
+  const icon = __swName(node) === '';
+  return (
+    all.length === others.length &&
+    node.textContent === other.textContent &&
+    all.every((item, i) => same(item, others[i])) &&
+    (!icon ||
+      all.every((item, i) =>
+        Array.from(item.classList).every((name) => others[i].classList.contains(name)),
+      ))
+  );
+};
+const __swUp = (node) => {
+  const { parentNode } = node;
+  return parentNode && parentNode.nodeType === 11 ? parentNode.host : parentNode;
+};
+// The element and each ancestor, with the elements next to it and their names.
+const __swLevels = (el) => {
+  const levels = [];
+  let named = true;
+  for (let node = el; node && node.parentNode; node = __swUp(node)) {
+    const others = Array.from(node.parentNode.children);
+    const index = others.indexOf(node);
+    others.splice(index, 1);
+    const name = named ? __swName(node) : null;
+    named = name !== null;
+    // The rows close by are the ones that can move up; a long list would take too long to read.
+    const near = others.slice(Math.max(0, index - 50), index + 50);
+    const names = named ? near.map(__swName) : [];
+    levels.push({ node, parent: node.parentNode, others, name, names });
+  }
+  return levels;
+};
+// A list that lost a row can write the next one into the same elements.
+const __swShifted = (levels, el) => {
+  let node = el;
+  return levels.some(({ name, names }) => {
+    const now = node && node.localName && names.length > 0 && __swName(node);
+    node = node && __swUp(node);
+    return now && now !== name && names.includes(now);
+  });
+};
+// The one equal copy that a hover put where the element was.
+const __swCopy = ({ el, levels }) => {
+  const top = levels.findIndex(({ parent }) => parent.isConnected);
+  if (top < 0 || !levels[top].node.contains(el)) return null;
+  const { node, parent, others } = levels[top];
+  const copies = Array.from(parent.children).filter(
+    (other) => !others.includes(other) && __swAlike(node, other),
+  );
+  // Nothing says which of several equal rows is which.
+  const twin = (level) =>
+    level.others.some((other) => !other.isConnected && __swAlike(level.node, other));
+  if (copies.length !== 1 || levels.slice(0, top + 1).some(twin)) return null;
+  const found = __swAll(copies[0])[__swAll(node).indexOf(el)];
+  return __swAlike(el, found) ? found : null;
+};
+const __swIconButton = ({ el, button }) =>
+  button && button !== el && button.isConnected && __swName(el) === '' ? button : null;
 const __swFind = () => {
-  const el = __swQueryTarget(String(arg.selector));
+  const found = __swQueryTarget(String(arg.selector));
   const last = __swActions.get(arg.id);
-  if (el || !last || !last.onTarget) return el;
-  return __swStandIn(last, (node) => __swHitTest(node, last.x, last.y).hit === 'target');
+  if (!last) return found;
+  const { el, levels } = last;
+  if (el.isConnected) {
+    const same = found === el || __swKey(el) === last.key;
+    return same && !__swShifted(levels, el) ? el : null;
+  }
+  // A hover often swaps the icon of a button; the button is the control.
+  const at = levels.findIndex(({ node }) => node === __swIconButton(last));
+  if (last.hovered && at > 0) {
+    const { node } = levels[at];
+    return __swShifted(levels.slice(at), node) ? null : node;
+  }
+  // A ref is lost with its element. Only our own hover excuses that.
+  if (!found) return last.hovered ? __swCopy(last) : null;
+  const above = [];
+  for (let node = found; node; node = __swUp(node)) above.push(node);
+  const id = (name) => el.getAttribute(name) && el.getAttribute(name) === found.getAttribute(name);
+  if (levels.some(({ others }) => others.some((other) => above.includes(other)))) {
+    return id('id') ? found : null;
+  }
+  const same = id('id') || id('data-testid') || __swAlike(el, found);
+  return same && !__swShifted(levels, found) ? found : null;
 };
-const __swTrack = (el, x, y, hit) => {
+const __swSeen = (el) => ({
+  el,
+  button: el.closest('button, a'),
+  key: __swKey(el),
+  levels: __swLevels(el),
+});
+const __swTrack = (el, x, y) => {
   if (!arg.id) return null;
   const old = __swActions.get(arg.id);
   if (old) {
     old.stop.abort();
     old.settle(null);
   }
-  const target = __swClickTarget(el);
-  const parents = [];
-  for (let node = target; (node = node.parentNode || __swHost(node)); ) parents.push(node);
   const stop = new AbortController();
-  const onTarget = hit.hit === 'target';
-  const action = { el, target, parents, x, y, onTarget, stop, check: __swCheck };
+  const action = { ...__swSeen(el), x, y, stop, check: __swCheck, hovered: old && old.hovered };
   action.checked = new Promise((resolve) => { action.settle = resolve; });
   __swActions.set(arg.id, action);
   if (__swActions.size > 8) {
@@ -343,26 +438,48 @@ const __swTrack = (el, x, y, hit) => {
 };
 const __swListen = (action, types, run) => {
   for (const type of types) {
-    window.addEventListener(type, run, { capture: true, passive: true, signal: action.stop.signal });
+    window.addEventListener(type, run, { capture: true, signal: action.stop.signal });
   }
 };
+// Mouse events cut the fractions of a point.
+const __swNear = ({ x, y }, event) =>
+  Math.max(Math.abs(event.clientX - x), Math.abs(event.clientY - y)) <= 1;
 const __swRecordPress = (action, wanted) => {
-  const { el } = action;
+  const { el, levels } = action;
   const hosts = [];
   for (let host = el; (host = __swHost(host)); ) hosts.push(host);
-  __swListen(action, ['pointerdown', 'mousedown', 'pointerup', 'mouseup'], (event) => {
-    // The first press decides; a release counts only when the page hid the press.
-    if (action.pressed === true || (event.type.endsWith('up') && action.pressed)) return;
+  const counts = performance.eventCounts;
+  const presses = () => (counts ? counts.get('mousedown') : 0);
+  const before = presses();
+  // A page can keep every event from us, but not the browser's own count of them.
+  action.hidden = () => presses() > before;
+  const judge = (event) => {
     const path = event.composedPath();
     const on = path[0];
-    const lands = (node) => __swJudge(node, on).hit === 'target';
-    action.pressed =
-      wanted.some((node) => path.includes(node)) ||
-      hosts.includes(on) ||
-      !on.localName ||
-      lands(el) ||
-      (!el.isConnected && __swStandIn(action, lands) !== null) ||
-      __swDescribe(on);
+    if (wanted.some((node) => path.includes(node)) && !__swShifted(levels, el)) return true;
+    const now = __swFind();
+    const own = now && (hosts.includes(on) || !on.localName || __swJudge(now, on).hit === 'target');
+    return own || __swDescribe(on);
+  };
+  let landed = false;
+  let missed = false;
+  __swListen(action, ['pointerdown', 'mousedown', 'pointerup', 'mouseup'], (event) => {
+    // A release counts only when the page hid the press.
+    if (!landed && !missed && !(event.type.endsWith('up') && action.pressed)) {
+      action.pressed = judge(event);
+      landed = action.pressed === true;
+    }
+    if (event.type !== 'mouseup') return;
+    // The next press of a double click is judged on its own.
+    landed = false;
+    missed = typeof action.pressed === 'string';
+  });
+  const after = ['click', 'dblclick', 'auxclick', 'contextmenu'];
+  __swListen(action, ['pointerdown', 'mousedown', 'pointerup', 'mouseup', ...after], (event) => {
+    if (typeof action.pressed !== 'string' || !__swNear(action, event)) return;
+    // The page changed after the last check: keep our press from whatever is there now.
+    event.preventDefault();
+    event.stopImmediatePropagation();
   });
 };
 const __swCheck = (press) => {
@@ -371,15 +488,16 @@ const __swCheck = (press) => {
   const { x, y } = last;
   const moved = arg.watchMove !== true || last.moved === true;
   const el = __swFind();
-  if (el === null) return { arrived: moved && document.querySelector(':hover') !== null, hit: null };
+  if (el === null) return { arrived: moved && last.hovered === true, hit: null };
   const at = __swElementAt(el, x, y);
   const hit = __swHitTest(el, x, y);
   // An image map hovers its area, which only elementFromPoint returns.
   const area = at && at.getRootNode().elementFromPoint(x, y);
   // Page listeners cannot hide :hover, but it is stale in an out-of-process frame: see "moved".
-  const hovered = [el, __swClickTarget(el), at, area].some(
-    (node) => node && node.matches(':hover'),
-  );
+  const over = [el, __swClickTarget(el), at, area];
+  // An element drawn again is not hovered until the next frame; what it was drawn into still is.
+  if (el !== last.el) over.push(last.levels.find(({ parent }) => parent.isConnected).parent);
+  const hovered = over.some((node) => node && node.matches && node.matches(':hover'));
   const result = {
     arrived: moved && hovered,
     nested: __swIsFrame(at),
@@ -388,9 +506,10 @@ const __swCheck = (press) => {
   };
   last.settle(result);
   if (press) {
-    const next = __swTrack(el, x, y, hit);
-    next.result = result;
-    __swRecordPress(next, [el, at, area]);
+    last.stop.abort();
+    if (el !== last.el) Object.assign(last, __swSeen(el));
+    Object.assign(last, { stop: new AbortController(), result });
+    __swRecordPress(last, [el, at, area]);
   }
   return result;
 };
@@ -451,12 +570,13 @@ for (const next of visible ? points : []) {
   }
   if (hit.hit === 'target') break;
 }
-const action = __swTrack(el, point.x, point.y, hit);
+const action = __swTrack(el, point.x, point.y);
 if (action) {
-  __swListen(action, ['pointermove', 'mousemove'], (event) => {
+  __swListen(action, ['pointerover', 'pointermove', 'mousemove'], (event) => {
+    action.hovered ||= el.isConnected;
+    if (event.type === 'pointerover') return;
     action.moved = true;
-    const off = Math.hypot(event.clientX - point.x, event.clientY - point.y);
-    if (event.type !== 'mousemove' || off > 1 || action.channel) return;
+    if (event.type !== 'mousemove' || !__swNear(point, event) || action.channel) return;
     // Check in the task after the page's own handlers; a page cannot stop this clock.
     action.channel = new MessageChannel();
     action.channel.port1.onmessage = () => {
@@ -497,14 +617,24 @@ export interface PressSeen {
   readonly pressed?: true | string
 }
 
-/** Renderer body: what the press armed by {@link POINT_AFTER_MOVE_BODY} landed on. */
+/**
+ * Renderer body: what the press armed by {@link POINT_AFTER_MOVE_BODY} landed on. `arg.keep` leaves
+ * the action for {@link PRESSED_STATE_BODY}; `arg.held` blocks a missed press until the button is up.
+ */
 export const PRESS_SEEN_BODY = `
 const actions = window[Symbol.for('stagewright.pointerActions')];
 const action = actions && actions.get(arg.id);
 if (!action) return null;
+if (arg.held === true && typeof action.pressed === 'string') return { pressed: action.pressed };
 action.stop.abort();
-actions.delete(arg.id);
-return { pressed: action.pressed };
+if (arg.keep !== true) actions.delete(arg.id);
+return { pressed: action.pressed ?? (action.hidden && action.hidden() ? true : undefined) };
+`
+
+/** Renderer body: checkbox state of the element that was pressed, or null when it is gone. */
+export const PRESSED_STATE_BODY = `${TARGET_RESOLVER_FN}${HIT_TEST_FN}${POINTER_ACTION_FN}
+const el = __swActions.has(arg.id) ? __swFind() : null;
+return el && { checked: el.checked === true };
 `
 
 /**

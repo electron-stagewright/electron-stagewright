@@ -24,6 +24,7 @@ import {
   FRAME_COVER_FN,
   POINT_AFTER_MOVE_BODY,
   PRESS_SEEN_BODY,
+  PRESSED_STATE_BODY,
   RESOLVE_POINT_BODY,
   SELECT_OPTION_BODY,
   VIEWPORT_CENTER_BODY,
@@ -89,6 +90,7 @@ import {
   RECONNECT_BACKOFF_MS,
   RECONNECT_BUDGET_MS,
   SCROLL_BLOCKS,
+  SWITCH_MIN_MS,
   STOP_GRACEFUL_BUDGET_MS,
   TRANSPORT_ID,
   afterPress,
@@ -2011,11 +2013,33 @@ export class CdpSession implements TransportSession {
     opts: InteractionOptions,
     press: boolean,
   ): Promise<ResolvedTarget> {
+    const id = randomUUID()
+    try {
+      const target = await this.#reachTarget(renderer, selector, opts, press, id)
+      if (press) opts.signal?.throwIfAborted()
+      return target
+    } catch (err) {
+      if (press) this.#forgetPress(renderer, id)
+      throw err
+    }
+  }
+
+  /** Disarm the record of a press that is not sent, or it would judge a later one. */
+  #forgetPress(renderer: ActiveRenderer, id: string | undefined): void {
+    if (id !== undefined) void this.#pressResult(renderer, PRESS_SEEN_BODY, { id })
+  }
+
+  async #reachTarget(
+    renderer: ActiveRenderer,
+    selector: string,
+    opts: InteractionOptions,
+    press: boolean,
+    id: string,
+  ): Promise<ResolvedTarget> {
     const force = opts.force === true
     const watchMove = renderer.conn !== renderer.input
     // The browser may still be updating a frame's position after a layout change.
     const settleAttempts = renderer.isRoot ? 1 : POINTER_SETTLE_ATTEMPTS
-    const id = randomUUID()
     const budget = opts.timeoutMs ?? POINTER_WAIT_MS
     const deadline = Date.now() + budget
     const steadyBy = Date.now() + Math.min(POINTER_STEADY_MS, budget / 2)
@@ -2067,7 +2091,8 @@ export class CdpSession implements TransportSession {
           : late.catch(() => null))
         if (after === null) return point
         const { nested = false, checked } = after
-        if (force) return { ...point, checked }
+        if (force && after.hit !== null) return { ...point, checked }
+        if (force) throw statusToError('no-match', selector)
         // Nothing in an out-of-process frame tells that the pointer went on into a nested one.
         const unseen = watchMove && nested
         arrived =
@@ -2189,7 +2214,6 @@ export class CdpSession implements TransportSession {
     target: ResolvedTarget,
     opts: ClickOptions,
   ): Promise<boolean> {
-    opts.signal?.throwIfAborted()
     const { conn, x, y } = target
     const button = opts.button ?? 'left'
     const clickCount = opts.clickCount ?? 1
@@ -2223,21 +2247,33 @@ export class CdpSession implements TransportSession {
     return true
   }
 
+  /** Ask the frame about a press that was sent; null when it does not answer. */
+  async #pressResult<T>(
+    { conn, contextId }: ActiveRenderer,
+    body: string,
+    arg: unknown,
+  ): Promise<T | null> {
+    return evaluateExpression<T | null>(conn, body, arg, {
+      timeoutMs: PRESS_SEEN_MS,
+      ...(contextId !== undefined ? { contextId } : {}),
+    }).catch(() => null)
+  }
+
   /** Throw when the press is known to have landed elsewhere, or a frame saw nothing of it. */
   async #confirmPress(
     renderer: ActiveRenderer,
     selector: string,
-    { action, nested }: ResolvedTarget,
+    { action, nested, hit }: ResolvedTarget,
+    held = false,
   ): Promise<void> {
     if (action === undefined) return
-    const { conn, contextId } = renderer
+    const keep = hit.hit === 'target' && hit.proxy === true
     // Without an answer the press navigated, closed or hung the page, so it did land.
-    const seen = await evaluateExpression<PressSeen | null>(
-      conn,
-      PRESS_SEEN_BODY,
-      { id: action },
-      { timeoutMs: PRESS_SEEN_MS, ...(contextId !== undefined ? { contextId } : {}) },
-    ).catch(() => null)
+    const seen = await this.#pressResult<PressSeen>(renderer, PRESS_SEEN_BODY, {
+      id: action,
+      keep,
+      held,
+    })
     if (seen === null || seen.pressed === true) return
     if (seen.pressed !== undefined) {
       throw pointerUnconfirmed(renderer, selector, 'elsewhere', { received_by: seen.pressed })
@@ -2309,19 +2345,40 @@ export class CdpSession implements TransportSession {
     opts: InteractionOptions = {},
   ): Promise<void> {
     await this.#ensureConnected()
+    const deadline = Date.now() + (opts.timeoutMs ?? POINTER_WAIT_MS)
     const renderer = await this.#activeRenderer()
     // Already in the requested state — a real click would TOGGLE it wrong.
     if ((await this.#isChecked(renderer, selector, opts)) === checked) return
     const target = await this.#movePointer(renderer, selector, opts, true)
     // The page can load the state while the pointer waits for a cover to leave.
-    if (target.checked === checked) return
+    if (target.checked === checked) return this.#forgetPress(renderer, target.action)
     const answered = await this.#pressAt(renderer, selector, target, opts)
-    // What takes the clicks for a hidden box may not switch it. A box that is gone did react.
-    const switched =
-      target.hit.hit !== 'target' ||
-      target.hit.proxy !== true ||
-      (await this.#isChecked(renderer, selector, opts).catch(() => checked)) === checked
-    if (!answered || !switched) throw pointerUnconfirmed(renderer, selector, 'incomplete')
+    if (!answered || !(await this.#switched(renderer, target, checked, opts, deadline))) {
+      throw pointerUnconfirmed(renderer, selector, 'incomplete')
+    }
+  }
+
+  /** What takes the clicks for a hidden box may not switch it, or only a moment later. */
+  async #switched(
+    renderer: ActiveRenderer,
+    { action, hit }: ResolvedTarget,
+    checked: boolean,
+    { signal }: InteractionOptions,
+    deadline: number,
+  ): Promise<boolean> {
+    if (hit.hit !== 'target' || hit.proxy !== true) return true
+    const until = Math.max(deadline, Date.now() + SWITCH_MIN_MS)
+    for (;;) {
+      const state = await this.#pressResult<{ readonly checked: boolean }>(
+        renderer,
+        PRESSED_STATE_BODY,
+        { id: action },
+      )
+      // A box or page that is gone did react.
+      if (state === null || state.checked === checked) return true
+      if (Date.now() >= until || signal?.aborted === true) return false
+      await delay(POINTER_POLL_MS)
+    }
   }
 
   async #isChecked(
@@ -2410,7 +2467,6 @@ export class CdpSession implements TransportSession {
     await this.#ensureConnected()
     const renderer = await this.#activeRenderer()
     const from = await this.#movePointer(renderer, source, opts, true)
-    opts.signal?.throwIfAborted()
     const sent = !from.conn.closed
     try {
       await from.conn.send('Input.dispatchMouseEvent', {
@@ -2420,7 +2476,7 @@ export class CdpSession implements TransportSession {
         button: 'left',
         clickCount: 1,
       })
-      await this.#confirmPress(renderer, source, from)
+      await this.#confirmPress(renderer, source, from, true)
       // Not checked for a cover: a drag preview or shield is often on top of the drop target.
       const to = await this.#pointIn(await this.#activeRenderer(), target, opts)
       await to.conn.send('Input.dispatchMouseEvent', {
@@ -2452,6 +2508,7 @@ export class CdpSession implements TransportSession {
       } catch {
         // Releasing on a target that just died is best-effort.
       }
+      this.#forgetPress(renderer, from.action)
       throw afterPress(renderer, source, err)
     }
   }

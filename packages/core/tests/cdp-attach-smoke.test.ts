@@ -58,7 +58,9 @@ afterAll(() => {
 /** Spawn the fixture with a random debugging port and resolve the advertised ws URL. */
 async function spawnWithCdp(): Promise<{ readonly cdpUrl: string; readonly proc: ChildProcess }> {
   const electronPath = (await import('electron')).default as unknown as string
-  const proc = spawn(electronPath, [FIXTURE_MAIN, '--remote-debugging-port=0'], {
+  // A window that others cover draws no frames, and then the browser answers no mouse input.
+  const flags = ['--remote-debugging-port=0', '--disable-backgrounding-occluded-windows']
+  const proc = spawn(electronPath, [FIXTURE_MAIN, ...flags], {
     stdio: ['ignore', 'ignore', 'pipe'],
   })
   child = proc
@@ -691,6 +693,23 @@ describe('CDP attach smoke (real Electron)', () => {
           await clicks()
           await expect(session.click(selector, { timeoutMs: 5_000 }), html).resolves.toBeUndefined()
           expect((await clicks())[0], html).toBe(ids)
+        }
+
+        // The hover removes the row, so the next one moves under the pointer and matches too.
+        for (const selector of ['[data-sw-ref="901"]', '.del', 'li:first-child button']) {
+          await stage('<b id="away" style="position:fixed;right:0;bottom:0">x</b>')
+          await session.hover('#away')
+          await stage(
+            `<ul><li id="ann">Ann <button class="del" data-sw-ref="901">Delete</button></li>
+               <li id="bob">Bob <button class="del" data-sw-ref="902">Delete</button></li></ul>`,
+            `document.querySelector('#ann button').onmouseover = () =>
+               document.querySelector('#ann').remove()`,
+          )
+          expect(
+            await dispatcher.dispatch('electron_click', { sessionId, selector, timeoutMs: 1_000 }),
+            selector,
+          ).toMatchObject({ ok: false, code: 'SELECTOR_NO_MATCH' })
+          expect(await clicks(), selector).toEqual([])
         }
       } finally {
         await sessions.disposeAll().catch(() => {})

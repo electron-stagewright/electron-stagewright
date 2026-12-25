@@ -171,7 +171,8 @@ loopback `host`) or a full loopback `cdpUrl`. Three notes:
   keyboard input are synthesised through the protocol, so there is no Playwright-style
   auto-wait for a hidden or disabled element. Pointer actions do wait for a moving target to stop, and
   up to `timeoutMs` for whatever is on top of it to go away; then they fail with
-  `POINTER_NOT_DELIVERED` and name it in `details.covered_by`. `POINTER_UNCONFIRMED` means that the
+  `POINTER_NOT_DELIVERED` and name it in `details.covered_by`. A target that the app removes meanwhile
+  is `SELECTOR_NO_MATCH`, even when the next row now matches the selector. `POINTER_UNCONFIRMED` means that the
   button was already pressed: look at the page before repeating the action. On macOS, key chords carry Chromium's editing commands, so `Meta+A`, `Meta+C`/`V`/`X`, `Meta+Z`,
   `Alt+Backspace` and the other standard text-editing shortcuts behave as they do in the app. That
   includes the native bindings for plain `Home`/`End` (scroll the document) and `Control+` letter

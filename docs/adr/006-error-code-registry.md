@@ -330,15 +330,32 @@ its text, value or label. A click point that stays outside the viewport is `ELEM
   wait is bounded by one second or half of `timeoutMs`, whichever is shorter; a target that never
   stops is then pressed where it is.
 - What the press landed on is recorded in the frame and read afterwards. A press that is known to
-  have missed fails with `POINTER_UNCONFIRMED` (below), never with a retryable code. Nothing seen in
-  a frame is a failure; nothing seen in a window's own document is not, because a page can hide its
-  events, and neither is a frame that no longer answers, because the click may have closed it.
+  have missed fails with `POINTER_UNCONFIRMED` (below), never with a retryable code. A page can hide
+  its events from every listener, so the browser's own count of mouse presses is asked too. Nothing
+  seen in a frame by either is a failure; nothing seen in a window's own document is not, and neither
+  is a frame that no longer answers, because the click may have closed it.
+- A press that arrives at something else is also stopped in the page: the default action and the
+  listeners of the element that got it do not run, nor do those of the release and the click that
+  follow. Only a `window` capture listener added before the action still sees it. This covers the
+  document of the target, not a cover in the document around a frame. The second press of a double
+  click is judged on its own, so a first click that puts something else at that point is reported.
 - The check after the move runs in the page as soon as the move arrives, and the press follows about
   half a millisecond later than it would without a check. A layer that the page opens over the target
   within a few milliseconds of the hover can get the press in that time: `elsewhere`, not `ok`.
-- When a hover re-renders the target, its snapshot ref is gone. The enclosing button or link that
-  stayed, or an element of the same kind that receives the pointer at that point under the nearest
-  ancestor that stayed, takes its place for the rest of the action.
+- An action stays on the element it found first. A list that loses a row moves the next one under the
+  pointer, and a selector or a position then matches the neighbour, so an element that is gone is
+  `SELECTOR_NO_MATCH` before the press. Another element takes its place only as the same control
+  drawn again:
+  - for a selector that still matches, a new element with the same `id` or `data-testid`, or with the
+    same tags, text and attributes. State such as classes and `aria-expanded` may differ;
+  - for a snapshot ref, which is lost with its element, only after the action's own hover: the one
+    equal copy at that place, or the enclosing button or link when just its icon was swapped;
+  - never a neighbour that was already there, unless it has the same `id`, nor an element that now
+    shows a neighbour's text.
+
+  Several equal rows, or a copy with another text, cannot be told apart and are refused. A single
+  element replaced by one that is equal in every one of these ways is taken for the same.
+
 - Code editors, comboboxes and styled checkboxes hide their real field or draw over it. A hit on the
   small widget around such a field counts, unless it is on a link, button, other field, dialog or
   fixed element inside that widget.
@@ -346,6 +363,9 @@ its text, value or label. A click point that stays outside the viewport is `ELEM
   `:hover` after the pointer leaves, so there a new move event is required as well. When a nested frame is at the click point its own window gets the events, so
   the documents around the frame are asked for what is on top of it instead.
 - `setChecked` reads the state again right before the press and does not press when it already matches.
+  When the widget drawn over a box takes the click, the box can change a moment later, so its state
+  is awaited for up to `timeoutMs`, and for 250 ms at least, before `incomplete`. An app that puts
+  another box in its place did react.
 - The drop side of `dragTo` stays unchecked: a drag preview or a drag shield is often on top of it.
 - Text that is `pointer-events: none` leaves its clicks to the container, and pressing that container
   is accepted, unlike in Playwright: scripts rely on it for a label inside a tab or a row. Other parts
