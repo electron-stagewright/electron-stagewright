@@ -62,9 +62,12 @@ describe('electron_type_into_editor replace', () => {
   })
 
   it('reports TYPE_NO_EFFECT when empty replacement does not change a non-empty editor', async () => {
-    const signatures = ['before text', 'before text']
+    const options: unknown[] = []
     const { dispatcher, session } = setup({
-      evaluate: async () => signatures.shift() ?? 'before text',
+      evaluate: async (_target, _body, _arg, opts) => {
+        options.push(opts)
+        return 'before text'
+      },
     })
     const res = (await dispatcher.dispatch('electron_type_into_editor', {
       selector: '.view-lines',
@@ -74,6 +77,7 @@ describe('electron_type_into_editor replace', () => {
 
     expect(res.ok).toBe(false)
     expect(res.code).toBe('TYPE_NO_EFFECT')
+    expect(options).toEqual([{ realTimers: true }, { realTimers: true }])
     expect(session.interactions.map((i) => i.method)).toEqual(['click', 'press', 'press'])
   })
 

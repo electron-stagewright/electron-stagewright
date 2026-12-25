@@ -6,6 +6,7 @@
  */
 
 import { StagewrightError } from '../../errors/registry.js'
+import { untilAborted } from '../../server/snapshot-store.js'
 import type { TransportSession } from '../../transports/index.js'
 import { isRendererNavigation } from '../../transports/navigation.js'
 import { sleep } from '../wait/sleep.js'
@@ -29,8 +30,8 @@ export const MAX_READY_TIMEOUT_MS = 60_000
  * Renderer-evaluable, self-bounded poll: resolve as soon as the document has finished its
  * initial parse AND its body contains meaningful rendered content (not just an empty app
  * root container), or `{ ready: false }` once the `arg.timeoutMs` budget elapses. Runs
- * inside the transport's `(async () => { … })()` wrapper, so `await` / `return` work and
- * Date.now/setTimeout are the renderer's.
+ * inside the transport's `(async () => { … })()` wrapper, so `await` / `return` work, on the
+ * renderer's real Date.now/setTimeout even while the page clock is frozen.
  */
 const RENDERER_READY_BODY = `
 const deadline = Date.now() + (typeof arg.timeoutMs === 'number' ? arg.timeoutMs : 0);
@@ -91,6 +92,32 @@ while (frames.count < 2 && Date.now() < deadline) await new Promise(function (r)
 return { painted: frames.count >= 2 };
 `
 
+/** Grace past the renderer's own budget, so an instantaneous check still works on a busy page. */
+const READY_ANSWER_GRACE_MS = 2000
+
+/**
+ * Await a renderer evaluation for at most `ms` of Node time, for a page whose timers cannot end it
+ * (an app with its own fake ones). An abort ends the wait at once.
+ */
+async function settleWithin<T>(
+  evaluation: Promise<T>,
+  ms: number,
+  signal: AbortSignal | undefined,
+): Promise<{ readonly expired: true } | { readonly expired: false; readonly value: T }> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const settled = Promise.race([
+    evaluation.then((value) => ({ expired: false as const, value })),
+    new Promise<{ readonly expired: true }>((resolve) => {
+      timer = setTimeout(() => resolve({ expired: true }), ms)
+    }),
+  ])
+  try {
+    return await untilAborted(settled, signal)
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
 /**
  * Best-effort wait for the first painted frames, in short slices within a bounded share of the
  * remaining budget so cancel stays responsive. Only an abort escapes; a probe error never changes
@@ -107,17 +134,20 @@ async function awaitFrames(
   try {
     for (;;) {
       signal?.throwIfAborted()
-      const sliceMs = Math.min(FRAME_SLICE_MS, frameDeadline - Date.now())
-      if (sliceMs <= 0) return
-      const frames = await session.evaluate<{ painted?: boolean }>(
-        'renderer',
-        RENDERER_FRAME_BODY,
-        {
-          timeoutMs: sliceMs,
-        },
+      const leftMs = frameDeadline - Date.now()
+      if (leftMs <= 0) return
+      const frames = await settleWithin(
+        session.evaluate<{ painted?: boolean }>(
+          'renderer',
+          RENDERER_FRAME_BODY,
+          { timeoutMs: Math.min(FRAME_SLICE_MS, leftMs) },
+          { realTimers: true },
+        ),
+        leftMs,
+        signal,
       )
       // Only an explicit `painted: false` keeps waiting.
-      if (frames?.painted !== false) return
+      if (frames.expired || frames.value?.painted !== false) return
     }
   } catch {
     signal?.throwIfAborted()
@@ -143,10 +173,17 @@ export async function awaitRendererReady(
     signal?.throwIfAborted()
     const remainingMs = Math.max(0, deadline - Date.now())
     try {
-      const result = await session.evaluate<{ ready?: boolean }>('renderer', RENDERER_READY_BODY, {
-        timeoutMs: remainingMs,
-      })
-      if (result?.ready !== true) return false
+      const result = await settleWithin(
+        session.evaluate<{ ready?: boolean }>(
+          'renderer',
+          RENDERER_READY_BODY,
+          { timeoutMs: remainingMs },
+          { realTimers: true },
+        ),
+        remainingMs + READY_ANSWER_GRACE_MS,
+        signal,
+      )
+      if (result.expired || result.value?.ready !== true) return false
       // Chromium paints nothing before its first frame, and click actionability waits on frames.
       await awaitFrames(session, deadline, signal)
       return true

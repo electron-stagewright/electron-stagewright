@@ -366,9 +366,12 @@ export function makeScreenshotTool(deps: ScreenshotToolDeps = {}): AnyToolDefini
       const waitFrame = async (): Promise<void> => {
         if (!awaitFrame) return
         ctx.signal?.throwIfAborted()
-        const painted = await managed.session.evaluate<unknown>('renderer', NEXT_FRAMES_BODY, {
-          timeoutMs: FRAME_WAIT_TIMEOUT_MS,
-        })
+        const painted = await managed.session.evaluate<unknown>(
+          'renderer',
+          NEXT_FRAMES_BODY,
+          { timeoutMs: FRAME_WAIT_TIMEOUT_MS },
+          { realTimers: true },
+        )
         frameWaited = painted === true
       }
       if (args.settleMs !== undefined && args.settleMs > 0) await sleep(args.settleMs, ctx.signal)

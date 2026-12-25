@@ -224,6 +224,21 @@ describe('electron_wait_for_selector', () => {
     expect((poll?.arg as { state?: string } | undefined)?.state).toBe('attached')
   })
 
+  it.each([
+    ['a selector', { selector: '#go' }],
+    ['a ref', { ref: 2 }],
+  ])('polls %s on real timers', async (_name, target) => {
+    const polls: unknown[] = []
+    const { dispatcher } = setup({
+      evaluate: async (_target, body, _arg, opts) => {
+        if (body.includes('setTimeout')) polls.push(opts)
+        return { satisfied: true, state: 'visible' }
+      },
+    })
+    await dispatcher.dispatch('electron_wait_for_selector', target)
+    expect(polls).toEqual([{ realTimers: true }])
+  })
+
   it('returns WAIT_TIMEOUT (retryable) when never satisfied', async () => {
     const { dispatcher } = setup({
       evaluate: capturing({ satisfied: false, state: 'visible' }).evaluate,

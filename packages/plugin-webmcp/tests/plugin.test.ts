@@ -1013,7 +1013,7 @@ describe('webmcp plugin — review hardening', () => {
     const session: FakeSession = new FakeSession({
       surfaces: [surface('host', true), surface('child', false)],
       evaluate: async (target, body, arg, opts) => {
-        pins.push(opts)
+        pins.push(opts?.expectedSurfaceId)
         const result = await renderer(target, body, arg)
         if ((arg as Record<string, unknown>)['includeCanonicalSchema'] === true) {
           await session.activateSurface('child')
@@ -1033,7 +1033,7 @@ describe('webmcp plugin — review hardening', () => {
     expect(execute).not.toHaveBeenCalled()
     // No call carries a pin the transport would silently ignore.
     expect(pins.length).toBeGreaterThan(0)
-    expect(pins.every((opts) => opts === undefined)).toBe(true)
+    expect(pins.every((pin) => pin === undefined)).toBe(true)
   })
 
   it.each(['SURFACE_CLOSED', 'SURFACE_NOT_FOUND', 'SURFACE_UNSUPPORTED'] as const)(

@@ -84,6 +84,15 @@ operator-loaded plugin. It is not a secret surface, so there is no redaction con
 - **Honest capability.** `canControlClock: true` means the whole seam works; a transport that cannot
   satisfy it declares `false` rather than advertising methods that reject at runtime.
 
+## Status Update — 2026-12-25: Stagewright's waits use real time
+
+Freezing the clock also froze Stagewright's own renderer waits, which then hung until the dispatch
+timeout. They now run on the originals Playwright keeps in `globalThis.__pwClock` (see `realTimers` in
+ADR-003). That object is a Playwright internal and has been renamed before (`builtin` to `builtins`), so
+`installClock` checks for it and rejects with `TRANSPORT_UNSUPPORTED` when it is missing. The trade-off
+is deliberate: a future Playwright that renames it again loses clock control until this project adapts,
+instead of hanging every wait.
+
 ## Related decisions
 
 - ADR-003 (transport abstraction) — the `canControlClock` capability this consumes; amended with a

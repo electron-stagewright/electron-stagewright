@@ -693,3 +693,14 @@ means `false`, so a consumer never trusts a pin to a transport written before th
 would ignore it. The injector reports `false`, declares `supportsSurfaceTargeting: false` and has
 no renderer evaluation, so a pinned renderer call still fails with `TRANSPORT_UNSUPPORTED`. Every transport rejects the option on
 main-process evaluation with `BAD_ARGUMENT`. The first consumer is the WebMCP plugin (ADR-035).
+
+## Status Update — 2026-12-25: real timers for waiting renderer bodies
+
+`EvaluateOptions` gains a second field, `realTimers`. A renderer body that waits on a timer, an
+animation frame or `Date` never ends while the page clock is frozen, so its own time limit never
+arrives either. With `realTimers: true` the transport runs the body with the page's real timers and
+`Date` in scope. The option is opt-in: without it a body sees the page clock, which is what user code
+(`electron_eval_renderer`) and existing plugins need. Every Stagewright body that waits sets it, and a
+new one must too. Playwright implements it from the originals `page.clock` keeps (see ADR-017). CDP
+ignores it, because `canControlClock` is `false` there and the clock cannot be frozen, and the injector
+has no renderer evaluation.

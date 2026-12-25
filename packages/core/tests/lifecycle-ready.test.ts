@@ -1,7 +1,7 @@
 import { JSDOM } from 'jsdom'
-import { describe, expect, it } from 'vite-plus/test'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test'
 
-import type { TransportSession } from '../src/transports/index.js'
+import type { EvaluateOptions, TransportSession } from '../src/transports/index.js'
 import { awaitRendererReady } from '../src/tools/lifecycle/ready.js'
 
 type FrameCallback = () => void
@@ -137,4 +137,100 @@ describe('awaitRendererReady first frame', () => {
     await expect(awaitRendererReady(session, 0)).resolves.toBe(true)
     expect(frames).toHaveLength(0)
   })
+})
+
+describe('awaitRendererReady against a page that stops answering', () => {
+  beforeEach(() => {
+    vi.useFakeTimers()
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  type Probe = 'ready' | 'frames'
+  const never = (): Promise<never> => new Promise(() => undefined)
+
+  /** Session that answers each probe with `answers[probe]`, recording the probes and their options. */
+  function scripted(answers: Record<Probe, () => Promise<unknown>>) {
+    const probes: Probe[] = []
+    const options: (EvaluateOptions | undefined)[] = []
+    const session = {
+      evaluate: (_target: string, body: string, _arg: unknown, opts?: EvaluateOptions) => {
+        const probe = body.includes('requestAnimationFrame') ? 'frames' : 'ready'
+        probes.push(probe)
+        options.push(opts)
+        return answers[probe]()
+      },
+    } as unknown as TransportSession
+    return { session, probes, options }
+  }
+
+  it('runs both probes on real timers', async () => {
+    const { session, probes, options } = scripted({
+      ready: async () => ({ ready: true }),
+      frames: async () => ({ painted: true }),
+    })
+    await expect(awaitRendererReady(session, 1000)).resolves.toBe(true)
+    expect(probes).toEqual(['ready', 'frames'])
+    expect(options).toEqual([{ realTimers: true }, { realTimers: true }])
+  })
+
+  it('reports not ready, without probing frames, when the ready probe never answers', async () => {
+    const { session, probes } = scripted({ ready: never, frames: never })
+    const ready = awaitRendererReady(session, 1000)
+    await vi.advanceTimersByTimeAsync(3000)
+    await expect(ready).resolves.toBe(false)
+    expect(probes).toEqual(['ready'])
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('keeps ready when the frame probe never answers, leaving half the budget', async () => {
+    const { session } = scripted({ ready: async () => ({ ready: true }), frames: never })
+    const ready = awaitRendererReady(session, 1000)
+    await vi.advanceTimersByTimeAsync(500)
+    await expect(ready).resolves.toBe(true)
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('still retries a probe interrupted by a navigation', async () => {
+    let attempts = 0
+    const { session } = scripted({
+      ready: async () => {
+        attempts += 1
+        if (attempts === 1) throw new Error('page.evaluate: Execution context was destroyed')
+        return { ready: true }
+      },
+      frames: async () => ({ painted: true }),
+    })
+    const ready = awaitRendererReady(session, 1000)
+    await vi.advanceTimersByTimeAsync(50)
+    await expect(ready).resolves.toBe(true)
+    expect(attempts).toBe(2)
+  })
+
+  it.each(['ready', 'frames'] as const)(
+    'cancels at once while the %s probe is pending, ignoring its late failure',
+    async (pending) => {
+      let failLate = (_error: Error): void => undefined
+      const stuck = (): Promise<never> =>
+        new Promise((_resolve, reject) => {
+          failLate = reject
+        })
+      const { session } = scripted({
+        ready: async () => ({ ready: true }),
+        frames: stuck,
+        ...(pending === 'ready' ? { ready: stuck } : {}),
+      })
+      const controller = new AbortController()
+      const ready = awaitRendererReady(session, 60_000, controller.signal)
+      const cancelled = expect(ready).rejects.toThrow('stop')
+      await vi.advanceTimersByTimeAsync(10)
+      controller.abort(new Error('stop'))
+      await cancelled
+      expect(vi.getTimerCount()).toBe(0)
+      // Vitest fails the run on an unhandled rejection.
+      failLate(new Error('late'))
+      await vi.advanceTimersByTimeAsync(0)
+    },
+  )
 })
