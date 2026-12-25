@@ -52,7 +52,10 @@ const PINNED = /^\s*(?:- )?uses: [A-Za-z0-9][\w-]*\/[\w./-]+@[0-9a-f]{40} # v\d+
 const DOWNLOAD =
   /\b(?:curl|wget|iwr|irm|Invoke-WebRequest|Invoke-RestMethod|gh release download)\b/i
 const OUTPUT_FILE = /\s(?:-[a-z]*o|--output|-OutFile)[ =]+["']?([^\s"'-][^\s"']*)/i
+const PIPE = /(?<!\|)\|(?!\|)/
 const CHECKSUM = 'sha256sum --check --strict'
+/** An `||` fallback other than a final failing `exit`. */
+const IGNORED_FAILURE = /\|\|(?!\s*exit(?: [1-9])?\s*$)/
 
 /** Normalize line endings and blank out comment lines, keeping line numbers. */
 function clean(text: string): string {
@@ -70,6 +73,7 @@ function unpinnedUses(text: string): readonly string[] {
 /** Downloads whose next mention of the saved file is not a checksum that can fail the step. */
 function unverifiedDownloads(text: string): readonly string[] {
   return clean(text)
+    .replace(/^([ \t]*(?:- )?)name:.*$/gm, '$1')
     .replace(/\\\n\s*/g, ' ')
     .split(/^\s*- /m)
     .flatMap((step) => {
@@ -77,9 +81,9 @@ function unverifiedDownloads(text: string): readonly string[] {
       return commands.filter((command, index) => {
         if (!DOWNLOAD.test(command)) return false
         const file = OUTPUT_FILE.exec(command)?.[1]
-        if (file === undefined) return true
+        if (file === undefined || PIPE.test(command)) return true
         const nextUse = commands.slice(index + 1).find((later) => later.includes(file))
-        return nextUse === undefined || !nextUse.includes(CHECKSUM) || nextUse.includes('||')
+        return nextUse === undefined || !nextUse.includes(CHECKSUM) || IGNORED_FAILURE.test(nextUse)
       })
     })
     .map((command) => command.trim())
@@ -315,6 +319,14 @@ describe('workflow supply-chain guard', () => {
       `- run: |\n    curl -fsSLo a.tgz https://x.test/a\n    echo "digest  a.tgz" | ${CHECKSUM} || true`,
     ],
     [
+      'a checksum whose failure exits with success',
+      `- run: |\n    curl -fsSLo a.tgz https://x.test/a\n    echo "digest  a.tgz" | ${CHECKSUM} || exit 0`,
+    ],
+    [
+      'a pipe on the command that saves the file',
+      `- run: |\n    curl -fsSLo a.tgz https://x.test/a | sh a.tgz\n    echo "digest  a.tgz" | ${CHECKSUM}`,
+    ],
+    [
       'a checksum of only the other download',
       `- run: |\n    curl -fsSLo a.tgz https://x.test/a\n    curl -fsSLo b.sh https://x.test/b\n    echo "digest  a.tgz" | ${CHECKSUM}\n    sh b.sh`,
     ],
@@ -331,10 +343,11 @@ describe('workflow supply-chain guard', () => {
     expect(
       unverifiedDownloads(
         [
-          '- run: |',
+          '- name: Download a with curl',
+          '  run: |',
           '    curl -fsSL -o a.tgz \\',
           '      https://x.test/a.tgz || exit 1',
-          `    echo "digest  a.tgz" | ${CHECKSUM}`,
+          `    echo "digest  a.tgz" | ${CHECKSUM} || exit 1`,
           '    tar -xzf a.tgz',
         ].join('\r\n'),
       ),

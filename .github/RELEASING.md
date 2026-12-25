@@ -180,7 +180,8 @@ history-expands a bare `!`. A never-published package cannot get a trusted publi
 so publish its first version manually (step 4 above) and then configure trust. Until a package's
 trusted publisher is in place, the workflow's publish step fails on it with a masked `npm error code
 E404` (`could not be found or you do not have permission`) on the `PUT` — configure it, then dispatch
-`release.yml` with `packages=all` and `publish=true` from the Actions tab and approve the environment.
+`release.yml` with `packages=all` and `publish=true` from the Actions tab, and approve the environment
+if it has required reviewers.
 
 See also [CONTRIBUTING.md](./CONTRIBUTING.md) for the development workflow and
 [GOVERNANCE.md](./GOVERNANCE.md) for who can cut a release.

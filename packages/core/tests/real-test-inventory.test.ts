@@ -208,7 +208,7 @@ describe('reviewed real-runtime inventory', () => {
     }
   })
 
-  it('verifies the Electron zip against the installed package, never against the cache', async () => {
+  it('verifies the Electron zip against the installed package, not a sums file beside it', async () => {
     const zipName = 'electron-v45.7.0-linux-x64.zip'
     const forged = Buffer.from('forged-electron-zip')
     const forgedHash = createHash('sha256').update(forged).digest('hex')

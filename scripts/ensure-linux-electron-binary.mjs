@@ -22,7 +22,7 @@ function normalizeVersion(version) {
   return version.trim().replace(/^v/, '')
 }
 
-/** Read the digest from the electron npm package, not from beside the zip or a restorable cache. */
+/** Read the digest from the installed electron npm package, not from a sums file beside the zip. */
 async function expectedZipSha256(electronDir, zipName) {
   const checksums = JSON.parse(await readFile(path.join(electronDir, 'checksums.json'), 'utf8'))
   const digest = checksums[zipName]
