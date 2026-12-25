@@ -1070,6 +1070,8 @@ describe('electron_launch waitForUrl and waitForSelector', () => {
       })
       const { dispatcher } = setup({
         transport: new FakeTransport({ session }),
+        // The switches above are the ones a macOS launch adds.
+        platform: 'darwin',
         ...(appRoot !== undefined ? { appRoot } : {}),
       })
       return dispatcher.dispatch('electron_launch', {
@@ -1190,9 +1192,13 @@ describe('electron_launch waitForUrl and waitForSelector', () => {
           args: [key, `--user-data-dir=${path.resolve('sw-custom')}`],
         })
         expect(res).toMatchObject({ user_data: 'app', user_data_path: own })
-        const { user_data_warning } = res as unknown as { user_data_warning: string }
-        expect(user_data_warning.includes('test key')).toBe(testKey)
-        expect(user_data_warning.includes('credentialStore: "system"')).toBe(testKey)
+        expect(res).toHaveProperty(
+          'user_data_warning',
+          'The app opened this folder instead of the one it was given' +
+            (testKey
+              ? ', with a test key. If it holds real data, stop the app and relaunch with credentialStore: "system" and no test-key switch in args.'
+              : '. If it holds real data, stop the app: this session can change it.'),
+        )
       },
     )
 
