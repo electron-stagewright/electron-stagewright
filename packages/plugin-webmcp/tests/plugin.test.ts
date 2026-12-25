@@ -424,6 +424,7 @@ describe('webmcp plugin — hardened server-side Ajv validation', () => {
       [{ $ref: '#/%62' }, 'percent-encoded $ref ("#/%62")'],
       [{ $id: 'https://example.test/x' }, 'nested $id'],
       [{ $dynamicRef: '#/b' }, '$dynamicRef'],
+      [{ $ref: '#/' }, 'root, or percent-encoded $ref ("#/")'],
     ] as const) {
       expect(validateToolArgs(schema(target), { id: 1 })).toEqual({
         ok: false,
@@ -432,6 +433,41 @@ describe('webmcp plugin — hardened server-side Ajv validation', () => {
       })
     }
     expect(validateToolArgs(schema({ $ref: '#/b' }), { id: 1 })).toEqual({ ok: true })
+  })
+
+  it('never lets a nested $id change which target a $ref reaches', () => {
+    const passesThrough = {
+      allOf: [{ $ref: '#/x/n/y' }],
+      x: {
+        n: {
+          $id: 'https://example.test/n',
+          y: { allOf: [{ $ref: '#/b' }] },
+          b: { required: ['id'] },
+        },
+      },
+      b: {},
+    }
+    expect(validateToolArgs(passesThrough, { id: 1 })).toEqual({
+      ok: false,
+      kind: 'invalid_schema',
+      message: expect.stringContaining('passes through a nested $id (#/x/n/y)'),
+    })
+    const aliased = {
+      $id: 'https://example.test/root',
+      allOf: [{ $ref: '#/b' }],
+      b: { required: ['id'] },
+      x: { $id: 'https://example.test/root#/b' },
+    }
+    expect(validateToolArgs(aliased, {})).toMatchObject({ kind: 'invalid_args' })
+    const property = {
+      properties: {
+        $id: { type: 'string' },
+        a: { type: 'string' },
+        b: { $ref: '#/properties/a' },
+      },
+    }
+    expect(validateToolArgs(property, { b: 'x' })).toEqual({ ok: true })
+    expect(validateToolArgs(property, { b: 1 })).toMatchObject({ kind: 'invalid_args' })
   })
 
   it('accepts overlapping and repeated $ref targets', () => {
@@ -452,24 +488,27 @@ describe('webmcp plugin — hardened server-side Ajv validation', () => {
     expect(validateToolArgs(repeated, {})).toEqual({ ok: true })
   })
 
-  it('copies the code of a $ref target into its references only when the target is small', () => {
+  it('inlines $ref targets only while their text, summed over every reference, is small', () => {
     const compile = vi.spyOn(Ajv2020.prototype, 'compile')
-    const generatedFor = (size: number): string => {
-      const properties = Object.fromEntries(
-        Array.from({ length: size }, (_, i) => [`marker${i}`, { type: 'number' }]),
-      )
+    const markerCopies = (shared: Record<string, unknown>, references: number): number => {
       const schema = {
-        allOf: Array.from({ length: 100 }, () => ({ $ref: '#/$defs/shared' })),
-        $defs: { shared: { properties } },
+        allOf: Array.from({ length: references }, () => ({ $ref: '#/$defs/shared' })),
+        $defs: { shared: { properties: { marker: { type: 'number' } }, ...shared } },
       }
-      expect(validateToolArgs(schema, { marker0: 'x' })).toMatchObject({ kind: 'invalid_args' })
-      return String(compile.mock.results.at(-1)?.value)
+      expect(validateToolArgs(schema, { marker: 'x' })).toMatchObject({ kind: 'invalid_args' })
+      return String(compile.mock.results.at(-1)?.value).split('/marker').length - 1
     }
+    const names = Array.from({ length: 199 }, (_, i) => `k${i}`)
     try {
-      expect(generatedFor(5)).toContain('marker0')
-      const large = generatedFor(100)
-      expect(large).toContain('function validate')
-      expect(large).not.toContain('marker0')
+      expect(markerCopies({}, 100)).toBeGreaterThanOrEqual(100)
+      expect(markerCopies({ required: names }, 1)).toBeGreaterThanOrEqual(1)
+      // Few keywords but much text: a long property name, and long `required` and `enum` lists.
+      const heavy = [
+        { properties: { marker: { type: 'number' }, ['a'.repeat(1_000)]: { type: 'string' } } },
+        { required: names },
+        { enum: names },
+      ]
+      for (const shared of heavy) expect(markerCopies(shared, 100)).toBe(0)
     } finally {
       compile.mockRestore()
     }

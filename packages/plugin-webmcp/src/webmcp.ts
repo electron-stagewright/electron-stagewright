@@ -32,7 +32,15 @@ export const MAX_SCHEMA_BYTES = 64_000
 export const MAX_SCHEMA_DEPTH = 32
 /** Maximum number of local `$ref` expansions permitted during schema verification. */
 export const MAX_REF_EXPANSIONS = 128
-/** Longest time compiling a page schema and checking args against it may block the server. */
+/**
+ * Most JSON text, summed over all `$ref` expansions, whose code Ajv may copy into each reference.
+ * Past it every target compiles once, but then Ajv copies its error list on each failing call.
+ */
+export const MAX_INLINED_REF_CHARS = 16_000
+/**
+ * Deadline for compiling a page schema and checking args against it. It interrupts Ajv and the
+ * code it generates, but not the engine while it parses that code: only its size bounds that step.
+ */
 export const VALIDATION_DEADLINE_MS = 1_000
 /** Maximum character length returned from a WebMCP tool invocation (bounded inside renderer). */
 export const MAX_RESULT_CHARS = 32_000
@@ -210,9 +218,6 @@ const SHARED_AJV_OPTIONS: Options = {
   allErrors: true,
   validateFormats: false,
   multipleOfPrecision: 9,
-  // Largest `$ref` target to inline, in keywords. The code of a larger one would be generated for
-  // every reference; calling a small one makes Ajv copy its whole error list on each failure.
-  inlineRefs: 100,
   code: {
     regExp: DISALLOW_REGEX_ENGINE,
   },
@@ -311,10 +316,10 @@ function cloneBounded(
 }
 
 /**
- * Local pointer whose characters Ajv resolves exactly as {@link resolveJsonPointer} does:
- * percent-escapes are excluded because Ajv decodes them and the verifier would not.
+ * Local pointer that Ajv resolves exactly as {@link resolveJsonPointer} does: percent-escapes are
+ * excluded because Ajv decodes them, and `#/` because Ajv reads it as the root.
  */
-const LOCAL_REF_RE = /^#(?:\/[A-Za-z0-9\-._~!$&'()*+,;=:@]*)+$/
+const LOCAL_REF_RE = /^#(?!\/$)(?:\/[A-Za-z0-9\-._~!$&'()*+,;=:@]*)+$/
 
 /** Why one schema node uses a reference form that Ajv and {@link verifyRefGraph} read differently. */
 function unsupportedRefForm(node: Record<string, unknown>, isRoot: boolean): string | undefined {
@@ -379,7 +384,10 @@ function inspectSchemaRefs(node: unknown, isRoot = true): string | undefined {
   return undefined
 }
 
-/** Resolve an RFC 6901 local JSON Pointer (`#/...`) against the cloned root schema. */
+/**
+ * Resolve an RFC 6901 local JSON Pointer (`#/...`) against the cloned root schema. Undefined also
+ * when it passes through a nested `$id`, from which Ajv would resolve the target's own references.
+ */
 function resolveJsonPointer(root: Record<string, unknown>, pointer: string): unknown {
   const segments = pointer
     .slice(2)
@@ -393,6 +401,8 @@ function resolveJsonPointer(root: Record<string, unknown>, pointer: string): unk
       current = current[index]
     } else if (isPlainObject(current)) {
       if (!Object.prototype.hasOwnProperty.call(current, segment)) return undefined
+      // Only a string: a `properties` map may declare a property named `$id`.
+      if (current !== root && typeof current['$id'] === 'string') return undefined
       current = current[segment]
     } else {
       return undefined
@@ -401,9 +411,16 @@ function resolveJsonPointer(root: Record<string, unknown>, pointer: string): unk
   return current
 }
 
-/** Verify reachable local `$ref` graph is acyclic, resolvable, and bounded against exponential blowup. */
-function verifyRefGraph(root: Record<string, unknown>): string | undefined {
+/**
+ * Verify reachable local `$ref` graph is acyclic, resolvable, and bounded against exponential
+ * blowup. `inlineRefs` tells whether its expanded text is small enough to inline.
+ */
+function verifyRefGraph(root: Record<string, unknown>): {
+  readonly error: string | undefined
+  readonly inlineRefs: boolean
+} {
   let expansions = 0
+  let expandedChars = 0
 
   function walk(node: unknown, activeRefs: Set<string>): string | undefined {
     if (!isPlainObject(node)) return undefined
@@ -422,8 +439,9 @@ function verifyRefGraph(root: Record<string, unknown>): string | undefined {
       }
       const target = resolveJsonPointer(root, pointer)
       if (target === undefined) {
-        return `Tool inputSchema contains an unresolved local $ref (${pointer}).`
+        return `Tool inputSchema contains an unresolved local $ref, or one that passes through a nested $id (${pointer}).`
       }
+      if (expandedChars <= MAX_INLINED_REF_CHARS) expandedChars += JSON.stringify(target).length
       activeRefs.add(pointer)
       const err = walk(target, activeRefs)
       activeRefs.delete(pointer)
@@ -471,7 +489,8 @@ function verifyRefGraph(root: Record<string, unknown>): string | undefined {
     return undefined
   }
 
-  return walk(root, new Set())
+  const error = walk(root, new Set())
+  return { error, inlineRefs: expandedChars <= MAX_INLINED_REF_CHARS }
 }
 
 function formatAjvIssues(errors: readonly ErrorObject[] | null | undefined): WebMcpArgIssue[] {
@@ -566,8 +585,12 @@ export function validateToolArgs(
     // Strip $schema after dialect selection so both http:// and https:// URIs compile cleanly.
     delete schema['$schema']
   }
+  // Only `#/...` references are allowed, so the root `$id` is not needed. With it, a nested `$id`
+  // of the form `<root $id>#/x` would replace the target of `#/x` for Ajv.
+  delete schema['$id']
 
-  const refError = inspectSchemaRefs(schema) ?? verifyRefGraph(schema)
+  const refGraph = verifyRefGraph(schema)
+  const refError = inspectSchemaRefs(schema) ?? refGraph.error
   if (refError !== undefined) {
     return { ok: false, kind: 'invalid_schema', message: refError }
   }
@@ -577,8 +600,8 @@ export function validateToolArgs(
   try {
     runWithDeadline(() => {
       // Fresh Ajv instance per validation avoids $id registry collisions across calls.
-      const ajv =
-        dialect === 'draft-07' ? new Ajv(SHARED_AJV_OPTIONS) : new Ajv2020(SHARED_AJV_OPTIONS)
+      const options = { ...SHARED_AJV_OPTIONS, inlineRefs: refGraph.inlineRefs }
+      const ajv = dialect === 'draft-07' ? new Ajv(options) : new Ajv2020(options)
       // Drop `pattern` so ordinary schemas validate structurally without running untrusted regexes,
       // while keeping `patternProperties` registered so `code.regExp` rejects it fail-closed.
       ajv.removeKeyword('pattern')
