@@ -10,6 +10,10 @@
  * @module
  */
 
+import { win32 } from 'node:path'
+
+import { lastSwitchValue, stockElectronApp } from '@electron-stagewright/core'
+
 import { SECURE_DEFAULT_REDACT, type TraceCallRecord } from './recorder.js'
 import {
   detectedMainOf,
@@ -102,6 +106,7 @@ interface CodegenContext {
   readonly runtimeEnvVars: Map<string, RuntimeEnvBinding>
   /** Launch targets that use the testing store, in order; each app gets its own test profile. */
   readonly testProfileTargets: string[]
+  usesProfileArg: boolean
   lastLaunchedSession: SessionVars | undefined
   usesExpect: boolean
   usesElectron: boolean
@@ -231,6 +236,13 @@ function stringExprOf(value: unknown, ctx: CodegenContext): string | undefined {
   }
   if (typeof value === 'string') return jsString(value)
   return undefined
+}
+
+/** Best static reading of a string argument: its literal, or the default of its parameter. */
+function staticTextOf(value: unknown, ctx: CodegenContext): string {
+  const param = paramNameOf(value)
+  const known = param === undefined ? value : ctx.declaredParams[param]?.default
+  return typeof known === 'string' ? known : (stringExprOf(value, ctx) ?? '')
 }
 
 function nonEmptyStringExprOf(value: unknown, ctx: CodegenContext): string | undefined {
@@ -867,20 +879,40 @@ function translateLaunchStep(
       )
     }
   }
-  // Core defaults to the testing store and a test profile, and Chromium lets a later caller switch win.
+  const callerArgs: unknown = args['args'] === undefined ? [] : args['args']
+  if (!Array.isArray(callerArgs)) return skipped('has an invalid args array')
+  const texts = callerArgs.map((item) => staticTextOf(item, ctx))
   const store = args['credentialStore'] ?? 'testing'
   if (store === 'testing' || store === 'system') handled.add('credentialStore')
-  if (store !== 'system') {
-    const target = launchArgs[0] ?? stringExprOf(args['executablePath'], ctx) ?? ''
+  // Core also isolates a launch whose own args carry a test key, whatever the store.
+  const testKey =
+    store !== 'system' ||
+    lastSwitchValue(texts, 'use-mock-keychain', 'darwin') !== undefined ||
+    lastSwitchValue(texts, 'password-store', 'linux') === 'basic'
+  if (testKey) {
+    // Placed first, because Chromium lets a later caller switch win.
+    const executable = staticTextOf(args['executablePath'], ctx)
+    const app = launchArgs.length === 0 ? stockElectronApp(executable, texts) : undefined
+    const target =
+      app === undefined
+        ? (launchArgs[0] ?? executable)
+        : `${executable}\0${win32.resolve(staticTextOf(args['cwd'], ctx), app)}`
     let index = ctx.testProfileTargets.indexOf(target)
     if (index === -1) index = ctx.testProfileTargets.push(target) - 1
     launchArgs.push(`...testingStore("user-data-${index + 1}")`)
   }
-  if (args['args'] !== undefined) {
-    if (!Array.isArray(args['args'])) return skipped('has an invalid args array')
-    for (const item of args['args']) {
-      const expr = stringExprOf(item, ctx)
-      if (expr === undefined) return skipped('has an invalid args element')
+  const cwdExpr = stringExprOf(args['cwd'], ctx)
+  for (const [i, item] of callerArgs.entries()) {
+    const expr = stringExprOf(item, ctx)
+    if (expr === undefined) return skipped('has an invalid args element')
+    // A parameter can name a folder at runtime, so it is checked there too.
+    const mayNameFolder =
+      paramNameOf(item) !== undefined ||
+      lastSwitchValue([texts[i] ?? ''], 'user-data-dir', 'linux') !== undefined
+    if (testKey && mayNameFolder) {
+      ctx.usesProfileArg = true
+      launchArgs.push(`profileArg(${[expr, ...(cwdExpr ? [cwdExpr] : [])].join(', ')})`)
+    } else {
       launchArgs.push(expr)
     }
   }
@@ -1575,6 +1607,7 @@ function forkContext(ctx: CodegenContext): CodegenContext {
     paramEnvs: new Map(ctx.paramEnvs),
     usedEnvVars: new Set(ctx.usedEnvVars),
     runtimeEnvVars: new Map(ctx.runtimeEnvVars),
+    testProfileTargets: [...ctx.testProfileTargets],
   }
 }
 
@@ -1608,6 +1641,7 @@ export function renderPlaywrightSpec(
     usedEnvVars: new Set(),
     runtimeEnvVars: new Map(),
     testProfileTargets: [],
+    usesProfileArg: false,
     lastLaunchedSession: undefined,
     usesExpect: false,
     usesElectron: false,
@@ -1687,6 +1721,18 @@ export function renderPlaywrightSpec(
       '}',
     )
   }
+  if (ctx.usesProfileArg) {
+    preambleLines.push(
+      '// Electron silently opens the real profile when it cannot create the folder, so fail first.',
+      "const profileArg = (arg: string, cwd = ''): string => {",
+      '  const folder = /^[\\t-\\r ]*--?user-data-dir(?:=(.*?))?[\\t-\\r ]*$/s.exec(arg)',
+      "  if (folder === null || process.platform === 'win32') return arg",
+      "  if (!folder[1]) throw new Error('--user-data-dir needs a value')",
+      '  mkdirSync(resolve(cwd, folder[1]), { recursive: true, mode: 0o700 })',
+      '  return arg',
+      '}',
+    )
+  }
 
   const sessionDecls: string[] = []
   const cleanupLines: string[] = []
@@ -1703,6 +1749,9 @@ export function renderPlaywrightSpec(
   }
 
   const out: string[] = [
+    ...(ctx.usesProfileArg
+      ? ["import { mkdirSync } from 'node:fs'", "import { resolve } from 'node:path'"]
+      : []),
     `import { ${imports.join(', ')} } from ${jsString(importFrom)}`,
     '',
     `test(${jsString(testName)}, async () => {`,

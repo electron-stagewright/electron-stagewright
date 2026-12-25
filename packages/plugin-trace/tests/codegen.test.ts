@@ -1,5 +1,6 @@
 import { execFile } from 'node:child_process'
-import { mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
+import { mkdirSync } from 'node:fs'
+import { mkdtemp, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { createRequire, stripTypeScriptTypes } from 'node:module'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
@@ -954,6 +955,18 @@ describe('Playwright codegen argument accounting, env safety, and window/visibil
     const specFile = path.join(dir, 'generated.spec.ts')
     const tsconfigFile = path.join(dir, 'tsconfig.json')
     await writeFile(specFile, result.code, 'utf8')
+    const withFolder = renderPlaywrightSpec(
+      makeSpec([
+        {
+          tool: 'electron_launch',
+          args: { main: '/app/main.js', args: ['--user-data-dir=/tmp/x'] },
+          expect: { ok: true },
+        },
+      ]),
+      { importFrom: PLAYWRIGHT_TEST_DTS },
+    )
+    expect(withFolder.code).toContain('profileArg("--user-data-dir=/tmp/x")')
+    await writeFile(path.join(dir, 'folder.spec.ts'), withFolder.code, 'utf8')
     await writeFile(
       tsconfigFile,
       JSON.stringify({
@@ -967,7 +980,7 @@ describe('Playwright codegen argument accounting, env safety, and window/visibil
           typeRoots: [path.join(REPO_ROOT, 'node_modules', '@types')],
           types: ['node'],
         },
-        include: ['generated.spec.ts'],
+        include: ['*.spec.ts'],
       }),
       'utf8',
     )
@@ -1410,6 +1423,7 @@ describe('Playwright codegen argument accounting, env safety, and window/visibil
   async function launchEnvs(
     code: string,
     env: Record<string, string>,
+    platform = 'linux',
   ): Promise<Record<string, string>[]> {
     const launches: Record<string, string>[] = []
     const electron = {
@@ -1419,14 +1433,16 @@ describe('Playwright codegen argument accounting, env safety, and window/visibil
       },
     }
     let body = async () => {}
-    const script = stripTypeScriptTypes(code.replace(/^import .*\n/, ''))
+    const script = stripTypeScriptTypes(code.replace(/^import .*\n/gm, ''))
     // oxlint-disable-next-line typescript/no-implied-eval
-    new Function('electron', 'test', 'process', script)(
+    new Function('electron', 'test', 'process', 'mkdirSync', 'resolve', script)(
       electron,
       Object.assign((_title: string, run: () => Promise<void>) => (body = run), {
         info: () => ({ outputPath: (name: string) => `/out/${name}` }),
       }),
-      { env, platform: 'linux' },
+      { env, platform },
+      mkdirSync,
+      path.resolve,
     )
     await body()
     return launches
@@ -1605,6 +1621,82 @@ describe('Playwright codegen argument accounting, env safety, and window/visibil
 
     const again = renderPlaywrightSpec(makeSpec([launchWith({}), launchWith({ args: ['--x'] })]))
     expect(again.code.match(/testingStore\("user-data-1"\)/g)).toHaveLength(2)
+  })
+
+  it('gives a recorded test key a test profile under the system store too', () => {
+    const launchArgsOf = (args: string[], params?: Record<string, unknown>) => {
+      const step = launchWith({
+        credentialStore: 'system',
+        args: params === undefined ? args : [{ $param: 'key' }],
+      })
+      return renderPlaywrightSpec(
+        params === undefined ? makeSpec([step]) : withParams(params, [step]),
+      ).code
+    }
+    const isolated = 'args: ["/app/main.js", ...testingStore("user-data-1"), '
+    for (const key of ['--use-mock-keychain', ' -use-mock-keychain', '--password-store=basic']) {
+      expect(launchArgsOf([key])).toContain(isolated)
+      expect(launchArgsOf([], { key: { type: 'string', default: key } })).toContain(isolated)
+    }
+    for (const args of [['--password-store=gnome-libsecret'], ['--', '--use-mock-keychain']]) {
+      expect(launchArgsOf(args)).not.toContain('testingStore')
+    }
+  })
+
+  it('numbers one test profile per app that a stock Electron binary runs', () => {
+    const profiles = (launches: Record<string, unknown>[]) =>
+      [
+        ...renderPlaywrightSpec(
+          makeSpec(launches.map((args) => launchWith({ main: undefined, ...args }))),
+        ).code.matchAll(/testingStore\("user-data-(\d)"\)/g),
+      ].map(([, index]) => index)
+    const stock = { executablePath: '/dist/Electron' }
+    expect(
+      profiles([
+        { ...stock, args: ['/apps/one'] },
+        { ...stock, args: ['-r', '/h.js', '/apps/two'] },
+        { ...stock, args: ['.'], cwd: '/apps/one' },
+      ]),
+    ).toEqual(['1', '2', '1'])
+    const packaged = { executablePath: '/opt/app' }
+    expect(
+      profiles([
+        { ...packaged, args: ['one'] },
+        { ...packaged, args: ['two'] },
+      ]),
+    ).toEqual(['1', '1'])
+  })
+
+  it.each([
+    ['a literal', (value: string) => ({ item: value, params: {} })],
+    [
+      'a parameter',
+      (value: string) => ({
+        item: { $param: 'dir' },
+        params: { dir: { type: 'string', default: value } },
+      }),
+    ],
+  ])('creates the recorded profile folder before launching, from %s', async (_label, make) => {
+    const dir = await makeTempDir()
+    await writeFile(path.join(dir, 'file'), '')
+    const run = async (folder: string, platform = 'linux') => {
+      const { item, params } = make(`--user-data-dir${folder}`)
+      const { code } = renderPlaywrightSpec(
+        withParams(params, [launchWith({ cwd: dir, args: [item] })]),
+      )
+      return launchEnvs(code, {}, platform)
+    }
+    await run(`=${path.join(dir, 'a', 'b')} `)
+    await run('=relative')
+    expect((await stat(path.join(dir, 'a', 'b'))).isDirectory()).toBe(true)
+    expect((await stat(path.join(dir, 'relative'))).isDirectory()).toBe(true)
+
+    const blocked = `=${path.join(dir, 'file', 'sub')}`
+    await expect(run(blocked)).rejects.toThrow(/ENOTDIR|ENOENT|EEXIST/)
+    await expect(run('=')).rejects.toThrow('--user-data-dir needs a value')
+    await expect(run('')).rejects.toThrow('--user-data-dir needs a value')
+    // No test key on Windows, so nothing to protect.
+    expect(await run(blocked, 'win32')).toHaveLength(1)
   })
 
   it('detects redacted placeholder leaves recursively inside arrays and nested args', () => {
