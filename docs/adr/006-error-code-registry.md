@@ -342,26 +342,33 @@ its text, value or label. A click point that stays outside the viewport is `ELEM
 - The check after the move runs in the page as soon as the move arrives, and the press follows about
   half a millisecond later than it would without a check. A layer that the page opens over the target
   within a few milliseconds of the hover can get the press in that time: `elsewhere`, not `ok`.
-- An action stays on the element it found first. A list that loses a row moves the next one under the
-  pointer, and a selector or a position then matches the neighbour, so an element that is gone is
-  `SELECTOR_NO_MATCH` before the press. Another element takes its place only as the same control
-  drawn again:
-  - for a selector that still matches, a new element with the same `id` or `data-testid`, or with the
-    same tags, text and attributes. State such as classes and `aria-expanded` may differ;
-  - for a snapshot ref, which is lost with its element, only after the action's own hover: the one
-    equal copy at that place, or the enclosing button or link when just its icon was swapped;
-  - never a neighbour that was already there, unless it has the same `id`, nor an element that now
-    shows a neighbour's text.
+- An action stays on the element it found first. While that element is in the page it is the target,
+  whatever its text, attributes or neighbours become: hovering and clicking change those all the time.
+  A list that loses a row moves the next one under the pointer, and a selector or a position then
+  matches the neighbour, so an element that is gone is `SELECTOR_NO_MATCH` before the press. Two
+  cases need more than that:
+  - The page draws the element again. The new one is the target when it takes the same place among
+    its siblings, no sibling of its kind was added or removed, and it still has every word it had, in
+    the same order, or the same `id`. A hover or a selection adds a button or a mark to a row; another
+    row lacks words. For an icon without a name, the attributes that draw it count as its words. A
+    selector must still match the new element; a snapshot ref is lost with the old one. When only the
+    icon in a button was swapped, the button is the target.
+  - The page reuses the element for another row. This is `SELECTOR_NO_MATCH` when the number of rows
+    changed and the element now reads as the row next to it did. When the action's own scroll made a
+    list hand its rows to other elements, the action follows the row to the element now in its place.
 
-  Several equal rows, or a copy with another text, cannot be told apart and are refused. A single
-  element replaced by one that is equal in every one of these ways is taken for the same.
+  What looks the same in all of this cannot be told apart: a row that the page swaps
+  for an equal one, or an element that it reuses for another row while the number of rows stays the same.
 
+- Some lists ignore the pointer while they scroll, so their container would get the click. After its
+  own scroll, an action waits up to 300 ms for the list to take the pointer again.
 - Code editors, comboboxes and styled checkboxes hide their real field or draw over it. A hit on the
   small widget around such a field counts, unless it is on a link, button, other field, dialog or
   fixed element inside that widget.
 - In a frame, `:hover` tells where the browser put the pointer. An out-of-process frame keeps a stale
-  `:hover` after the pointer leaves, so there a new move event is required as well. When a nested frame is at the click point its own window gets the events, so
-  the documents around the frame are asked for what is on top of it instead.
+  `:hover` after the pointer leaves, so there a new move event is required as well. When a nested
+  frame is at the click point its own window gets the events, so the documents around the frame are
+  asked for what is on top of it instead.
 - `setChecked` reads the state again right before the press and does not press when it already matches.
   When the widget drawn over a box takes the click, the box can change a moment later, so its state
   is awaited for up to `timeoutMs`, and for 250 ms at least, before `incomplete`. An app that puts
@@ -377,7 +384,8 @@ its text, value or label. A click point that stays outside the viewport is `ELEM
   disabled elements are not awaited, and a small target in a frame scaled by CSS `transform` or
   `zoom` is refused, because the frame offset does not account for the scale.
 - Looser than Playwright: labels count in both directions, an element that never stops moving is
-  pressed after the bound, and the pointer moves onto a cover at first, so a tooltip that closes when its trigger is left does not block.
+  pressed after the bound, and the pointer moves onto a cover at first, so a tooltip that closes when
+  its trigger is left does not block.
 
 Launched (Playwright) sessions keep reporting a covered element as `ELEMENT_NOT_VISIBLE`.
 

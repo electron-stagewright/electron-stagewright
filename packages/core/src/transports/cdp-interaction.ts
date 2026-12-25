@@ -157,8 +157,11 @@ function parseChord(chord: string): ParsedKey {
 
 /** What receives the pointer at a point, relative to the wanted element. */
 export type HitTestResult =
-  /** `proxy`: a part of the widget around the element takes the clicks for it. */
-  | { readonly hit: 'target'; readonly proxy?: boolean }
+  /**
+   * `proxy`: a part of the widget around the element takes the clicks for it. `muted`: the element
+   * ignores the pointer, and its container gets the click.
+   */
+  | { readonly hit: 'target'; readonly proxy?: boolean; readonly muted?: boolean }
   | { readonly hit: 'outside' }
   | { readonly hit: 'covered'; readonly by: string }
 
@@ -265,11 +268,11 @@ const __swJudge = (el, hit) => {
   const slotted = Array.from(target.querySelectorAll('slot'), (slot) =>
     slot.assignedElements({ flatten: true }),
   ).flat();
+  if (hit === receiver && receiver !== target) return { hit: 'target', muted: true };
   const above = [];
   for (let node = hit; node; node = __swFlatParent(node)) {
     if (
       node === target ||
-      hit === receiver ||
       slotted.includes(node) ||
       (node.localName === 'label' &&
         node.control === target &&
@@ -298,126 +301,133 @@ const __swHitTest = (el, x, y) => {
 `
 
 /**
- * Renderer helpers that keep the action `arg.id` on the element its first read found: a list that
- * lost a row moves the next, similar one to the same point.
+ * Renderer helpers that keep the action `arg.id` on the element its first read found. An element that
+ * is still there is the target whatever it says now; another one takes its place only as the same
+ * control drawn again.
  */
 const POINTER_ACTION_FN = `
 const __swActions = (window[Symbol.for('stagewright.pointerActions')] ??= new Map());
+const __swIsRef = /^\\[data-sw-ref=/.test(arg.selector);
+const __swIconControl =
+  'button, a, [role=button], [role=link], [role=radio], [role=checkbox], [role=switch], [role=tab]';
 const __swAll = (node) => [node, ...node.querySelectorAll('*')];
-// What a user reads on an element; null for more text than a row has.
-const __swName = (node) => {
-  const text = node.textContent;
-  if (text.length > 5000) return null;
-  const labels = [node, ...node.querySelectorAll('[aria-label], [title], [alt]')].flatMap((item) =>
-    ['aria-label', 'title', 'alt'].map((name) => item.getAttribute(name) || ''),
-  );
-  return [text, ...labels].join(' ').replace(/\\s+/g, ' ').trim();
-};
-const __swKey = (el) =>
-  JSON.stringify([el.getAttribute('id'), el.getAttribute('data-testid'), __swName(el)]);
-// What a hover changes on the same control.
-const __swVolatile =
-  /^(class|style|tabindex|data-state|data-sw-ref|aria-(controls|current|describedby|expanded|owns|pressed|selected))$/;
-// The other element is the same one drawn again: same tags and text, attributes at most added.
-const __swAlike = (node, other) => {
-  const all = __swAll(node);
-  const others = __swAll(other);
-  const same = (item, twin) =>
-    item.localName === twin.localName &&
-    Array.from(item.attributes).every(
-      ({ name, value }) => __swVolatile.test(name) || twin.getAttribute(name) === value,
-    );
-  // Classes can be all that tells two icons apart.
-  const icon = __swName(node) === '';
-  return (
-    all.length === others.length &&
-    node.textContent === other.textContent &&
-    all.every((item, i) => same(item, others[i])) &&
-    (!icon ||
-      all.every((item, i) =>
-        Array.from(item.classList).every((name) => others[i].classList.contains(name)),
-      ))
-  );
-};
 const __swUp = (node) => {
   const { parentNode } = node;
   return parentNode && parentNode.nodeType === 11 ? parentNode.host : parentNode;
 };
-// The element and each ancestor, with the elements next to it and their names.
-const __swLevels = (el) => {
-  const levels = [];
-  let named = true;
-  for (let node = el; node && node.parentNode; node = __swUp(node)) {
-    const others = Array.from(node.parentNode.children);
-    const index = others.indexOf(node);
-    others.splice(index, 1);
-    const name = named ? __swName(node) : null;
-    named = name !== null;
-    // The rows close by are the ones that can move up; a long list would take too long to read.
-    const near = others.slice(Math.max(0, index - 50), index + 50);
-    const names = named ? near.map(__swName) : [];
-    levels.push({ node, parent: node.parentNode, others, name, names });
+// What an element says; for a nameless icon, what draws it.
+const __swWords = (node) => {
+  const split = (parts) => parts.join(' ').split(/\\s+/).filter(Boolean);
+  const read = (names) =>
+    __swAll(node).flatMap((item) => names.map((name) => item.getAttribute(name) || ''));
+  const texts = [];
+  const walker = document.createTreeWalker(node, NodeFilter.SHOW_TEXT);
+  while (walker.nextNode()) texts.push(walker.currentNode.data);
+  const words = split([...texts, ...read(['aria-label', 'title', 'alt'])]);
+  const named = words.length > 0;
+  const drawn = named ? ['href'] : ['href', 'class', 'src', 'd', 'name', 'value'];
+  return { named, words: [...words, ...split(read(drawn))] };
+};
+const __swSays = (node) => node.textContent || __swWords(node).words.join(' ');
+// A hover or a selection adds words to a row; a row that lost one is another row.
+const __swGrown = (node, other) => {
+  const old = __swWords(node);
+  const now = __swWords(other);
+  let kept = 0;
+  for (const word of now.words) if (word === old.words[kept]) kept++;
+  return old.named === now.named && kept === old.words.length;
+};
+// The element that a redraw put in the place of the pinned one. A list that lost or gained a row, or
+// moved an old one there, is no redraw.
+const __swRedrawn = ({ el, control, levels }, found) => {
+  const { node, parent, children } = levels.find((level) => level.parent.isConnected) || {};
+  if (!node) return null;
+  // Hovers swap the icon of a button; the button is the control. In a card, an icon that only went
+  // away can be a button of its own.
+  if (control && control.isConnected && !__swWords(el).named) {
+    if (control.matches('button, a') || parent.children.length === children.length) return control;
   }
-  return levels;
+  const peers = (list) => Array.from(list).filter((item) => item.localName === node.localName);
+  const old = peers(children);
+  const now = peers(parent.children);
+  const to = old.length === now.length ? now[old.indexOf(node)] : null;
+  if (!to || old.includes(to)) return null;
+  const id = el.getAttribute('id');
+  let twin = id && __swAll(to).find((item) => item.getAttribute('id') === id);
+  if (!twin && __swGrown(node, to)) {
+    const alike = (root) =>
+      __swAll(root).filter((item) => item.localName === el.localName && __swGrown(el, item));
+    const before = alike(node);
+    const after = alike(to);
+    twin = el === node ? to : before.length === after.length && after[before.indexOf(el)];
+  }
+  if (!twin) return null;
+  // A ref is lost with its element; a selector must still agree.
+  return found === twin || (!found && __swIsRef) ? twin : null;
 };
-// A list that lost a row can write the next one into the same elements.
-const __swShifted = (levels, el) => {
-  let node = el;
-  return levels.some(({ name, names }) => {
-    const now = node && node.localName && names.length > 0 && __swName(node);
-    node = node && __swUp(node);
-    return now && now !== name && names.includes(now);
+// A list without keys lost or gained a row and wrote the one beside it into these elements.
+const __swShifted = ({ levels }) =>
+  levels.some(({ node, parent, children, says, beside }) => {
+    if (says === null || parent.children.length === children.length) return false;
+    const now = __swSays(node);
+    return now !== says && beside.includes(now);
   });
+// Our own scroll can make a list hand its rows to other elements: follow the row, not the element.
+const __swScrolledRow = ({ el, x, y, scrolled, levels }, found) => {
+  // By its box: a list can ignore the pointer while it scrolls.
+  const isThere = (node) => {
+    const { left, right, top, bottom } = node.getBoundingClientRect();
+    return x >= left && x <= right && y >= top && y <= bottom;
+  };
+  if (!scrolled || isThere(el)) return el;
+  for (const [depth, { node, children, says }] of levels.entries()) {
+    const row = children.find((other) => other !== node && isThere(other));
+    if (!row) continue;
+    if (says === null || row.localName !== node.localName) return el;
+    const same = __swSays(row) === says;
+    // The rows moved, and the element with them.
+    if (__swSays(node) === says && !same) return el;
+    if (row.contains(found)) return found;
+    if (!(same || __swSays(row).includes(says)) || !(__swIsRef || found === el)) return null;
+    const twin = levels.slice(0, depth).reduceRight((at, { parent, index }) => {
+      const within = at && (parent.nodeType === 11 ? at.shadowRoot : at);
+      return within && within.children[index];
+    }, row);
+    return twin && twin.localName === el.localName ? twin : null;
+  }
+  return el;
 };
-// The one equal copy that a hover put where the element was.
-const __swCopy = ({ el, levels }) => {
-  const top = levels.findIndex(({ parent }) => parent.isConnected);
-  if (top < 0 || !levels[top].node.contains(el)) return null;
-  const { node, parent, others } = levels[top];
-  const copies = Array.from(parent.children).filter(
-    (other) => !others.includes(other) && __swAlike(node, other),
-  );
-  // Nothing says which of several equal rows is which.
-  const twin = (level) =>
-    level.others.some((other) => !other.isConnected && __swAlike(level.node, other));
-  if (copies.length !== 1 || levels.slice(0, top + 1).some(twin)) return null;
-  const found = __swAll(copies[0])[__swAll(node).indexOf(el)];
-  return __swAlike(el, found) ? found : null;
-};
-const __swIconButton = ({ el, button }) =>
-  button && button !== el && button.isConnected && __swName(el) === '' ? button : null;
 const __swFind = () => {
   const found = __swQueryTarget(String(arg.selector));
   const last = __swActions.get(arg.id);
   if (!last) return found;
-  const { el, levels } = last;
-  if (el.isConnected) {
-    const same = found === el || __swKey(el) === last.key;
-    return same && !__swShifted(levels, el) ? el : null;
-  }
-  // A hover often swaps the icon of a button; the button is the control.
-  const at = levels.findIndex(({ node }) => node === __swIconButton(last));
-  if (last.hovered && at > 0) {
-    const { node } = levels[at];
-    return __swShifted(levels.slice(at), node) ? null : node;
-  }
-  // A ref is lost with its element. Only our own hover excuses that.
-  if (!found) return last.hovered ? __swCopy(last) : null;
-  const above = [];
-  for (let node = found; node; node = __swUp(node)) above.push(node);
-  const id = (name) => el.getAttribute(name) && el.getAttribute(name) === found.getAttribute(name);
-  if (levels.some(({ others }) => others.some((other) => above.includes(other)))) {
-    return id('id') ? found : null;
-  }
-  const same = id('id') || id('data-testid') || __swAlike(el, found);
-  return same && !__swShifted(levels, found) ? found : null;
+  const { el } = last;
+  if (__swShifted(last)) return null;
+  const now = __swScrolledRow(last, found);
+  return now !== el || el.isConnected ? now : __swRedrawn(last, found);
 };
-const __swSeen = (el) => ({
-  el,
-  button: el.closest('button, a'),
-  key: __swKey(el),
-  levels: __swLevels(el),
-});
+const __swSeen = (el) => {
+  const levels = [];
+  let short = true;
+  for (let node = el; node && node.parentNode; node = __swUp(node)) {
+    const children = Array.from(node.parentNode.children);
+    const index = children.indexOf(node);
+    // Rows are short; reading whole pages would delay the press.
+    const read = (other) =>
+      short &&
+      other &&
+      other.localName === node.localName &&
+      other.getElementsByTagName('*').length <= 200 &&
+      other.textContent.length <= 2000
+        ? __swSays(other)
+        : null;
+    const says = read(node);
+    short = says !== null;
+    const beside = [read(children[index - 1]), read(children[index + 1])];
+    levels.push({ node, parent: node.parentNode, children, index, says, beside });
+  }
+  return { el, control: el.closest(__swIconControl), levels };
+};
 const __swTrack = (el, x, y) => {
   if (!arg.id) return null;
   const old = __swActions.get(arg.id);
@@ -426,7 +436,8 @@ const __swTrack = (el, x, y) => {
     old.settle(null);
   }
   const stop = new AbortController();
-  const action = { ...__swSeen(el), x, y, stop, check: __swCheck, hovered: old && old.hovered };
+  const { hovered, scrolled } = old || {};
+  const action = { ...__swSeen(el), x, y, stop, check: __swCheck, hovered, scrolled };
   action.checked = new Promise((resolve) => { action.settle = resolve; });
   __swActions.set(arg.id, action);
   if (__swActions.size > 8) {
@@ -445,7 +456,7 @@ const __swListen = (action, types, run) => {
 const __swNear = ({ x, y }, event) =>
   Math.max(Math.abs(event.clientX - x), Math.abs(event.clientY - y)) <= 1;
 const __swRecordPress = (action, wanted) => {
-  const { el, levels } = action;
+  const { el } = action;
   const hosts = [];
   for (let host = el; (host = __swHost(host)); ) hosts.push(host);
   const counts = performance.eventCounts;
@@ -456,7 +467,7 @@ const __swRecordPress = (action, wanted) => {
   const judge = (event) => {
     const path = event.composedPath();
     const on = path[0];
-    if (wanted.some((node) => path.includes(node)) && !__swShifted(levels, el)) return true;
+    if (wanted.some((node) => path.includes(node))) return true;
     const now = __swFind();
     const own = now && (hosts.includes(on) || !on.localName || __swJudge(now, on).hit === 'target');
     return own || __swDescribe(on);
@@ -517,12 +528,14 @@ const __swCheck = (press) => {
 
 /** Result of {@link RESOLVE_POINT_BODY}. */
 export interface ResolvedPoint {
-  readonly status: 'ok' | 'no-match' | 'bad-selector'
+  readonly status: 'ok' | 'no-match' | 'gone' | 'bad-selector'
   readonly x?: number
   readonly y?: number
   readonly visible?: boolean
   readonly disabled?: boolean
   readonly hit?: HitTestResult
+  /** The action scrolled the element into view. */
+  readonly scrolled?: boolean
   /** Time of the rendered frame the point belongs to; page code cannot freeze this clock. */
   readonly frame?: number | null
 }
@@ -540,7 +553,8 @@ try {
 } catch {
   return { status: 'bad-selector' };
 }
-if (el === null) return { status: 'no-match' };
+if (el === null) return { status: __swActions.has(arg.id) ? 'gone' : 'no-match' };
+const before = el.getBoundingClientRect();
 if (typeof el.scrollIntoView === 'function') {
   try {
     el.scrollIntoView({ block: arg.block || 'center', inline: 'center', behavior: 'instant' });
@@ -572,6 +586,7 @@ for (const next of visible ? points : []) {
 }
 const action = __swTrack(el, point.x, point.y);
 if (action) {
+  action.scrolled ||= rect.x !== before.x || rect.y !== before.y;
   __swListen(action, ['pointerover', 'pointermove', 'mousemove'], (event) => {
     action.hovered ||= el.isConnected;
     if (event.type === 'pointerover') return;
@@ -587,7 +602,8 @@ if (action) {
   });
 }
 const frame = document.timeline ? document.timeline.currentTime : null;
-return { status: 'ok', x: point.x, y: point.y, visible, disabled, hit, frame };
+const scrolled = !!action && action.scrolled === true;
+return { status: 'ok', x: point.x, y: point.y, visible, disabled, hit, scrolled, frame };
 `
 
 /** Result of {@link POINT_AFTER_MOVE_BODY}. */
@@ -741,6 +757,13 @@ export function statusToError(status: string, selector: string): StagewrightErro
     return new StagewrightError('SELECTOR_NO_MATCH', `"${selector}" matched no element.`, {
       selector,
     })
+  }
+  if (status === 'gone') {
+    return new StagewrightError(
+      'SELECTOR_NO_MATCH',
+      `"${selector}" went away or was replaced while the pointer moved to it. Nothing was pressed.`,
+      { selector },
+    )
   }
   if (status === 'disabled') {
     return new StagewrightError('ELEMENT_DISABLED', `"${selector}" is disabled.`, { selector })

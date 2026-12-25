@@ -63,6 +63,8 @@ export const POINTER_POLL_MS = 50
 export const POINTER_STEADY_GAP_MS = 32
 /** Longest wait for a target to stop moving; one that never stops is pressed where it is. */
 export const POINTER_STEADY_MS = 1_000
+/** Wait, after our own scroll, for a list that ignores the pointer while it scrolls. */
+export const POINTER_UNMUTE_MS = 300
 /** Wait for the release after a press the page never answered. */
 export const POINTER_RELEASE_MS = 5_000
 /** Wait for the frame to say what a press landed on. */
@@ -381,6 +383,8 @@ export interface ResolvedTarget {
   /** The same point in the frame's own viewport, for hit tests inside it. */
   readonly local: { readonly x: number; readonly y: number }
   readonly hit: HitTestResult
+  /** The action scrolled the element into view. */
+  readonly scrolled: boolean
   readonly owners: readonly FrameOwner[]
   /** Time of the rendered frame the point was read in; null when unknown. */
   readonly frame: number | null

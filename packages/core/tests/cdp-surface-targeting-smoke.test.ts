@@ -24,6 +24,7 @@ import {
   switchSurfaceTool,
 } from '../src/tools/lifecycle/index.js'
 import { snapshotTool } from '../src/tools/snapshot/index.js'
+import { expectListClicks } from './helpers/pointer-scenarios.js'
 
 const RUN_E2E = process.env['STAGEWRIGHT_E2E'] === '1'
 const FIXTURE_MAIN = path.join(
@@ -321,6 +322,8 @@ describe('CDP renderer surface targeting (real Electron)', () => {
         await session.click('#cancelled')
         await expect.poll(clicks, { message: `quiet ${frame.url}` }).toEqual(['cancelled'])
         await session.evaluate('renderer', 'quiet.abort(); return true;')
+
+        await expectListClicks(session, frame.url ?? 'frame')
       }
       await activate(host)
 

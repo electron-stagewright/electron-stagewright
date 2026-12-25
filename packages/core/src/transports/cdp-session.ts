@@ -83,6 +83,7 @@ import {
   POINTER_SETTLE_ATTEMPTS,
   POINTER_STEADY_GAP_MS,
   POINTER_STEADY_MS,
+  POINTER_UNMUTE_MS,
   POINTER_WAIT_MS,
   PRESS_SEEN_MS,
   PROCESS_REAP_BUDGET_MS,
@@ -1998,6 +1999,7 @@ export class CdpSession implements TransportSession {
       y: local.y + offset.y,
       local,
       hit: point.hit ?? { hit: 'target' },
+      scrolled: point.scrolled === true,
       frame: point.frame ?? null,
       owners: offset.owners,
     }
@@ -2043,6 +2045,7 @@ export class CdpSession implements TransportSession {
     const budget = opts.timeoutMs ?? POINTER_WAIT_MS
     const deadline = Date.now() + budget
     const steadyBy = Date.now() + Math.min(POINTER_STEADY_MS, budget / 2)
+    const unmuteBy = Date.now() + Math.min(POINTER_UNMUTE_MS, budget / 2)
     let last: ResolvedTarget | undefined
     let refusal: PointerRefusal | undefined
     for (let attempt = 1, scrolls = 0; ;) {
@@ -2060,7 +2063,9 @@ export class CdpSession implements TransportSession {
         last !== undefined &&
         Math.hypot(x - last.x, y - last.y) < 0.5 &&
         (point.frame === null || point.frame !== last.frame)
-      const steady = force || still || (last !== undefined && Date.now() >= steadyBy)
+      const muted = point.scrolled && point.hit.hit === 'target' && point.hit.muted === true
+      const settled = still && !(muted && Date.now() < unmuteBy)
+      const steady = force || settled || (last !== undefined && Date.now() >= steadyBy)
       last = point
       if (!steady) {
         await delay(POINTER_STEADY_GAP_MS)
@@ -2092,7 +2097,7 @@ export class CdpSession implements TransportSession {
         if (after === null) return point
         const { nested = false, checked } = after
         if (force && after.hit !== null) return { ...point, checked }
-        if (force) throw statusToError('no-match', selector)
+        if (force) throw statusToError('gone', selector)
         // Nothing in an out-of-process frame tells that the pointer went on into a nested one.
         const unseen = watchMove && nested
         arrived =
@@ -2129,7 +2134,7 @@ export class CdpSession implements TransportSession {
     attempts: number,
   ): Promise<StagewrightError> {
     // Its own hover handler removed the element.
-    if (hit === null) return statusToError('no-match', selector)
+    if (hit === null) return statusToError('gone', selector)
     if (hit.hit === 'outside') {
       return new StagewrightError(
         'ELEMENT_NOT_VISIBLE',
@@ -2240,6 +2245,7 @@ export class CdpSession implements TransportSession {
       )
       // The page handles input in order, so an answered release covers a slow press too.
       if (release === null && (press === null || isLostReply(press))) continue
+      this.#forgetPress(renderer, target.action)
       if (press === null && open && i === clickCount && isLostReply(release)) return false
       throw afterPress(renderer, selector, press ?? release)
     }
@@ -2353,7 +2359,7 @@ export class CdpSession implements TransportSession {
     // The page can load the state while the pointer waits for a cover to leave.
     if (target.checked === checked) return this.#forgetPress(renderer, target.action)
     const answered = await this.#pressAt(renderer, selector, target, opts)
-    if (!answered || !(await this.#switched(renderer, target, checked, opts, deadline))) {
+    if (!answered || !(await this.#switched(renderer, selector, target, checked, opts, deadline))) {
       throw pointerUnconfirmed(renderer, selector, 'incomplete')
     }
   }
@@ -2361,6 +2367,7 @@ export class CdpSession implements TransportSession {
   /** What takes the clicks for a hidden box may not switch it, or only a moment later. */
   async #switched(
     renderer: ActiveRenderer,
+    selector: string,
     { action, hit }: ResolvedTarget,
     checked: boolean,
     { signal }: InteractionOptions,
@@ -2372,7 +2379,7 @@ export class CdpSession implements TransportSession {
       const state = await this.#pressResult<{ readonly checked: boolean }>(
         renderer,
         PRESSED_STATE_BODY,
-        { id: action },
+        { selector, id: action },
       )
       // A box or page that is gone did react.
       if (state === null || state.checked === checked) return true

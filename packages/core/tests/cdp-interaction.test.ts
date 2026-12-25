@@ -43,6 +43,8 @@ interface PointOverrides {
   readonly checked?: readonly boolean[]
   /** Horizontal click points answer in order; the last one repeats. */
   readonly xs?: readonly number[]
+  /** The action scrolled the page to reach the point. */
+  readonly scrolled?: boolean
   /** Times of the rendered frames the points belong to; the last one repeats. */
   readonly frames?: readonly number[]
   /** The check that runs as the move arrives; null when the page never hears the move. */
@@ -90,6 +92,7 @@ function setup(point: PointOverrides = {}, platform: NodeJS.Platform = 'linux') 
             visible: point.visible ?? true,
             disabled: point.disabled ?? false,
             hit: nextHit(),
+            scrolled: point.scrolled ?? false,
             frame: nextFrame(),
           },
         },
@@ -492,6 +495,25 @@ describe('CDP covered pointer targets', () => {
     expect(inputEvents().map((e) => e['x'])).toEqual([90, 90, 90])
   })
 
+  it('waits for a list that ignores the pointer while our own scroll moves it', async () => {
+    const muted: HitTestResult = { hit: 'target', muted: true }
+    for (const [scrolled, hits, reads] of [
+      [true, [muted, muted, muted, ON_TARGET], 4],
+      [false, [muted], 2],
+    ] as const) {
+      const { transport, inputEvents, resolveCalls } = setup({ scrolled, hits })
+      const session = await transport.attach({ port: 9222 })
+      await session.click('#row')
+      expect(resolveCalls()).toHaveLength(reads)
+      expect(inputEvents().filter((e) => e['type'] === 'mousePressed')).toHaveLength(1)
+    }
+    // It may ignore the pointer for good.
+    const { transport, inputEvents } = setup({ scrolled: true, hits: [muted] })
+    const session = await transport.attach({ port: 9222 })
+    await session.click('#row', { timeoutMs: 200 })
+    expect(inputEvents().at(-1)?.['type']).toBe('mouseReleased')
+  })
+
   it('decides on the check that ran as the move arrived', async () => {
     const early = { arrived: true, hit: COVERED }
     const { transport, inputEvents } = setup({ early })
@@ -569,6 +591,17 @@ describe('CDP covered pointer targets', () => {
     await expect(session.setChecked('#agree', true)).rejects.toMatchObject({
       code: 'POINTER_UNCONFIRMED',
     })
+  })
+
+  it.each([1, 2])('leaves no record of a lost release, for %i clicks', async (clickCount) => {
+    const { server, transport } = setup()
+    const session = await transport.attach({ port: 9222 })
+    hangOn(server, 'mouseReleased')
+
+    await session.click('#slow', { clickCount }).catch(() => {})
+    const [armed] = resolveIds(server, "return { status: 'ok', x: point.x")
+    // A record left behind would take the next click for its own, and stop it.
+    expect(resolveIds(server, 'pressed: action.pressed')).toEqual([armed])
   })
 
   it('waits for the box to switch only when something else took the click for it', async () => {
@@ -770,14 +803,22 @@ describe('CDP hit test in the renderer', () => {
     ['the control of a label', '<label id="t" for="top"></label><input id="top">'],
     ['the button around it', '<button id="top"><i id="t"></i></button>'],
     ['the link role around it', '<div role="link" id="top"><i id="t"></i></div>'],
-    [
-      'the container of text that ignores the pointer',
-      '<div role="tab" id="top"><p style="pointer-events:none"><i id="t"></i></p></div>',
-    ],
   ])('accepts %s at the click point', async (_name, html) => {
     const { document, stack, get, resolve } = page(html)
     stack(document, [get('#top')])
     expect((await resolve('#t')).hit).toEqual({ hit: 'target' })
+  })
+
+  it('accepts the container of text that ignores the pointer, and says so', async () => {
+    const { dom, document, stack, get, resolve } = page(
+      '<div role="tab" id="top"><p style="pointer-events:none"><i id="t"></i></p></div>',
+      { t: [rect(0, 40, 100, 20)] },
+    )
+    stack(document, [get('#top')])
+    const muted = { hit: 'target', muted: true }
+    expect(await resolve('#t', { id: 'a' })).toMatchObject({ hit: muted, scrolled: false })
+    dom.window.Element.prototype.scrollIntoView = () => stack(document, [get('#t')])
+    expect((await resolve('#t', { id: 'a' })).hit).toEqual({ hit: 'target' })
   })
 
   const TALL = { w: [rect(0, 0, 400, 300)] }
@@ -1132,7 +1173,7 @@ describe('CDP target replaced while the pointer acts on it', () => {
     stack(document, Array.from(get('#w').querySelectorAll('button, [role=button]')).slice(0, 1))
     const { hit } = await afterMove(selector, { id: 'a' })
     const { status } = await resolve(selector, { id: 'a' })
-    return hit === null && status === 'no-match' ? 'gone' : status
+    return hit === null && status === 'gone' ? 'gone' : status
   }
   const KEPT = 'ok'
 
@@ -1193,12 +1234,6 @@ describe('CDP target replaced while the pointer acts on it', () => {
       REF,
     ],
     [
-      'one of several equal rows',
-      '<p><button></button></p><p><button></button></p>',
-      '<p><button></button></p><p><button></button></p>',
-      REF,
-    ],
-    [
       'the card around it',
       '<div role="button"><button aria-label="Close"></button></div>',
       '<div role="button"></div>',
@@ -1216,7 +1251,21 @@ describe('CDP target replaced while the pointer acts on it', () => {
       '<a href="/2"><button>Go</button></a>',
       REF,
     ],
-    ['a record written over it', '<button id="t">Ann</button>', '<button>Zed</button>', '#t'],
+    ['a record drawn over it', '<button id="t">Ann</button>', '<button>Zed</button>', '#t'],
+    ['another count', '<button>Like 5</button>', '<button>Like 6</button>', REF],
+    ['a label for its icon', '<button></button>', '<button>Pay</button>', REF],
+    [
+      'one of two that read the same now',
+      '<p>Mail <button>Open</button></p>',
+      '<p>Mail <button>Open</button><button>Open</button></p>',
+      REF,
+    ],
+    [
+      'an equal row that its selector does not name',
+      '<p data-id="1"><button>Open</button></p>',
+      '<p data-id="2"><button>Open</button></p>',
+      '[data-id="1"] button',
+    ],
   ])('does not take %s for the target', async (_name, before, after, selector) => {
     const change = (w: Element) => {
       w.innerHTML = after
@@ -1225,27 +1274,52 @@ describe('CDP target replaced while the pointer acts on it', () => {
     expect(await act(withRefs(before), selector, change, true)).toBe('gone')
   })
 
-  it('does not take what was there before, or was written over the target, for the target', async () => {
-    const equal = '<p><button></button></p>'.repeat(2)
-    const oneLess = (w: Element) => {
-      w.innerHTML = '<p><button></button></p>'
+  it('does not take one of several equal rows when the list lost or gained one', async () => {
+    const icons = (count: number) => '<p><button></button></p>'.repeat(count)
+    const redraw = (count: number) => (w: Element) => {
+      w.innerHTML = icons(count)
     }
-    expect(await act(withRefs(equal), REF, (w) => w.firstChild?.remove(), true)).toBe('gone')
-    expect(await act(withRefs(equal), REF, oneLess, true)).toBe('gone')
-    const rename = (w: Element) => {
-      ;(w.firstElementChild as Element).id = 'u'
+    expect(await act(withRefs(icons(2)), REF, (w) => w.firstChild?.remove(), true)).toBe('gone')
+    expect(await act(withRefs(icons(2)), REF, redraw(1), true)).toBe('gone')
+    expect(await act(withRefs(icons(2)), REF, redraw(3), true)).toBe('gone')
+    expect(await act(withRefs(icons(2)), REF, redraw(2), true)).toBe(KEPT)
+    // Another row was added after the next one moved up.
+    const refill = (w: Element) => {
+      w.firstChild?.remove()
+      w.insertAdjacentHTML('beforeend', icons(1))
     }
-    expect(await act('<button id="t"></button>', '#t', rename, true)).toBe('gone')
+    expect(await act(withRefs(icons(2)), REF, refill)).toBe('gone')
   })
 
-  it('takes an equal copy for a ref only after our own hover', async () => {
-    const redraw = (w: Element) => {
-      w.innerHTML = `${list(names, ' hover')}<li>tip</li>`
+  it('does not take the next picture written into its place', async () => {
+    const cell = (src: string) => `<button><img src="${src}"></button>`
+    const next = (w: Element) => {
+      ;(w.querySelector('img') as Element).setAttribute('src', 'b.png')
+      w.lastElementChild?.remove()
     }
-    expect(await act(withRefs(list()), REF, redraw, true)).toBe(KEPT)
-    expect(await act(withRefs(list()), REF, redraw)).toBe('gone')
-    const one = (w: Element) => w.firstElementChild?.replaceWith(shapeOf(w, row('Alice')))
-    expect(await act(withRefs(list()), REF, one, true)).toBe(KEPT)
+    expect(await act(withRefs(cell('a.png') + cell('b.png')), REF, next)).toBe('gone')
+  })
+
+  it.each<[string, (html: string) => string]>([
+    ['the same', (html) => html],
+    ['with a class and a tip', (html) => `${html.replaceAll('"del"', '"del on"')}<i>tip</i>`],
+    ['with a button that the hover shows', (html) => html.replace('</b>', '</b><i>Edit</i>')],
+    [
+      'with a mark',
+      (html) => html.replace('<b>', '<svg></svg><b>').replace('<li', '<li aria-selected="true"'),
+    ],
+  ])('follows a row by ref when the list is drawn again %s', async (_name, change) => {
+    const plain = list().replaceAll(/ id="[^"]*"/g, '')
+    const redraw = (w: Element) => {
+      w.innerHTML = change(plain)
+    }
+    const one = (w: Element) => {
+      w.firstElementChild?.replaceWith(shapeOf(w, change(row('Alice')).replace(/<i>tip.*/, '')))
+    }
+    for (const byHover of [true, false]) {
+      expect(await act(withRefs(plain), REF, redraw, byHover)).toBe(KEPT)
+      expect(await act(withRefs(plain), REF, one, byHover)).toBe(KEPT)
+    }
   })
 
   it.each(selectors.slice(1).concat('[data-row="Alice"] button'))(
@@ -1281,6 +1355,41 @@ describe('CDP target replaced while the pointer acts on it', () => {
       },
     ],
     [
+      'its text becomes that of the next one',
+      withRefs('<button>Show</button><button>Hide</button>'),
+      REF,
+      (w) => (w.querySelector('button') as Element).replaceChildren('Hide'),
+    ],
+    [
+      'it loses the id it was found by',
+      '<button id="t">Go</button>',
+      '#t',
+      (w) => (w.firstElementChild as Element).removeAttribute('id'),
+    ],
+    [
+      'its text changes while another one is added',
+      withRefs('<button>Like 5</button><button>Like 9</button>'),
+      REF,
+      (w) => {
+        ;(w.querySelector('button') as Element).textContent = 'Like 6'
+        w.insertAdjacentHTML('beforeend', '<button>Like 1</button>')
+      },
+    ],
+    [
+      'an equal one next to it goes away',
+      withRefs('<button>Open</button><button>Open</button>'),
+      REF,
+      (w) => w.lastElementChild?.remove(),
+    ],
+    [
+      'an update rewrites the text of a button with an id',
+      '<button id="buy">Buy (5)</button>',
+      '#buy',
+      (w) => {
+        w.innerHTML = '<button id="buy">Buy (4)</button>'
+      },
+    ],
+    [
       'a row is added above it',
       list(),
       '.del',
@@ -1305,14 +1414,212 @@ describe('CDP target replaced while the pointer acts on it', () => {
       ;(w.querySelector('svg') as Element).outerHTML = '<svg><path d="M0 0"/></svg>'
     }
     expect(await act(icon, REF, swap, true)).toBe(KEPT)
-    expect(await act(icon, REF, swap)).toBe('gone')
+    const text = (w: Element) => (w.querySelector('svg') as Element).replaceWith('d')
+    expect(await act(icon, REF, text)).toBe(KEPT)
+    const card = '<p role="button"><svg data-sw-ref="1"></svg></p>'
+    expect(await act(card, REF, (w) => w.querySelector('svg')?.remove())).toBe('gone')
+    const star = '<b role="radio"><svg data-sw-ref="1" class="off"></svg></b>'
+    expect(await act(star, REF, swap)).toBe(KEPT)
+    expect(await act(star.replace('radio', 'row'), REF, swap)).toBe('gone')
     // The row, or a named part of the button, went away instead.
     const next = (w: Element) => {
       ;(w.querySelector('button') as Element).innerHTML = 'Open<svg></svg>'
+      w.lastElementChild?.remove()
     }
     expect(await act(`${icon}<button>Open</button>`, REF, next, true)).toBe('gone')
     const tag = '<button>Tag <b data-sw-ref="1">x</b></button>'
     expect(await act(tag, REF, (w) => w.querySelector('b')?.remove(), true)).toBe('gone')
+  })
+
+  it.each(['ref', 'selector'])(
+    'stays on a row by %s when the hover moves its button from the last row to this one',
+    async (by) => {
+      // The button that a hover shows makes the next row read as this one did.
+      const chat = (id: string, more = '') => `<li data-id="${id}">New chat${more}</li>`
+      const { document, stack, get, resolve, afterMove, fire, pressSeen } = page(
+        `<ul>${chat('a', '<button>Delete</button>')}${chat('b')}${chat('c')}</ul>`,
+      )
+      get('[data-id="b"]').setAttribute('data-sw-ref', '1')
+      const selector = by === 'ref' ? REF : '[data-id="b"]'
+      const target = get(selector)
+      stack(document, [target])
+      await resolve(selector, { id: 'a', press: true })
+      fire(target, 'pointerover')
+      target.append(get('button'))
+      expect(await afterMove(selector, { id: 'a', press: true })).toMatchObject({
+        hit: { hit: 'target' },
+      })
+      fire(target, 'pointerdown', 'mousedown')
+      expect(await pressSeen('a')).toEqual({ pressed: true })
+      expect((await resolve(selector, { id: 'a' })).status).toBe('ok')
+    },
+  )
+
+  describe('in a list that hands its rows to other elements when it scrolls', () => {
+    /** Four rows of 20 px; scrolling the target to the middle moves everything up by one row. */
+    const scroll = async (
+      selector: string,
+      text: (item: number) => string,
+      {
+        rewrites = true,
+        more = '',
+        lead = '',
+        inner = '',
+        late = false,
+        scrolls = 20,
+        slide = undefined as number | undefined,
+        added = false,
+        by = 1,
+      } = {},
+    ) => {
+      const top = (slot: number, offset: number) => [rect(0, slot * 20 - offset, 100, 20)]
+      const rects: Record<string, readonly DOMRect[]> = {}
+      const slots = [0, 1, 2, 3]
+      const loaded = page(
+        `<div id="list">${slots.map((n) => `<div id="s${n}" data-i="${n}">${text(n)}</div>`).join('')}</div>`,
+        rects,
+      )
+      const { dom, document, get, resolve } = loaded
+      slots.forEach((n) => (rects[`s${n}`] = top(n, 0)))
+      get(`#s2 ${inner}`).setAttribute('data-sw-ref', '1')
+      let scrolled = false
+      // What is in a row is where the row is.
+      const box = dom.window.Element.prototype.getBoundingClientRect
+      dom.window.Element.prototype.getBoundingClientRect = function (this: Element) {
+        return this.isConnected ? box.call(this.closest('[id]') ?? this) : rect(0, 0, 0, 0)
+      }
+      dom.window.Element.prototype.scrollIntoView = () => {
+        if (scrolled) return
+        scrolled = true
+        slots.forEach((n) => (rects[`s${n}`] = top(n, scrolls)))
+      }
+      const at = (_x: number, y: number) =>
+        slots
+          .map((n) => get(`#s${n}`))
+          .filter((row) => {
+            const { top: above, bottom } = row.getBoundingClientRect()
+            return y >= above && y < bottom
+          })
+          .map((row) => row.querySelector('button') ?? row)
+      document.elementsFromPoint = at
+      document.elementFromPoint = (x, y) => at(x, y)[0] ?? null
+      await resolve(selector, { id: 'a' })
+      if (late) await resolve(selector, { id: 'a' })
+      // The first element is out of view now, so the list writes its next rows from there.
+      if (rewrites) {
+        slots.forEach((n) => {
+          get(`#s${n}`).setAttribute('data-i', String(n + by))
+          get(`#s${n}`).innerHTML = lead + text(n + by) + more
+          rects[`s${n}`] = top(n + 1, 20)
+        })
+      }
+      if (added) get('#list').insertAdjacentHTML('afterbegin', '<div>Zoe</div>')
+      if (slide !== undefined) slots.forEach((n) => (rects[`s${n}`] = top(n, slide)))
+      const { status, y } = await resolve(selector, { id: 'a' })
+      return status === 'ok'
+        ? at(0, y ?? 0)[0]
+            ?.closest('[data-i]')
+            ?.getAttribute('data-i')
+        : status
+    }
+
+    it.each([
+      ['different', (item: number) => `Item ${item}`],
+      ['equal', () => 'Untitled'],
+      ['no', (item: number) => `<img src="${item}.png">`],
+    ])('follows the row, by selector and by ref, among rows with %s text', async (_name, text) => {
+      expect(await scroll('[data-i="2"]', text)).toBe('2')
+      expect(await scroll(REF, text)).toBe('2')
+      expect(await scroll(REF, text, { rewrites: false })).toBe('2')
+    })
+
+    it('follows the row that a positional selector named', async () => {
+      const text = (item: number) => `Item ${item}`
+      expect(await scroll('#list > :nth-child(3)', text)).toBe('2')
+      expect(await scroll('#list > :nth-child(3)', text, { late: true })).toBe('2')
+    })
+
+    it('stays on the element when the list itself moves', async () => {
+      const still = { rewrites: false, scrolls: 0, slide: 20 }
+      expect(await scroll(REF, () => 'Untitled', still)).toBe('2')
+      expect(await scroll(REF, (item) => `Item ${item}`, { ...still, scrolls: 10 })).toBe('2')
+    })
+
+    it('stays on the element when a row is added above it', async () => {
+      const above = { rewrites: false, scrolls: 10, slide: -10, added: true }
+      expect(await scroll('#list > :nth-child(3)', (item) => `Item ${item}`, above)).toBe('2')
+    })
+
+    it('does not take a row that the selector no longer names', async () => {
+      expect(await scroll('[data-i="2"]', () => 'Untitled', { by: 5 })).toBe('gone')
+    })
+
+    it('stays on an element that something now covers, or that moves away under a header', async () => {
+      const at20 = [rect(0, 20, 100, 20)]
+      const rects = { t: [rect(0, 40, 100, 20)], c: at20, h: at20 }
+      const { dom, document, stack, get, resolve } = page(
+        '<div id="t" data-sw-ref="1">5</div><div id="c">5</div><h1 id="h"></h1>',
+        rects,
+      )
+      dom.window.Element.prototype.scrollIntoView = () => (rects.t = [rect(0, 20, 100, 20)])
+      stack(document, [get('#t')])
+      expect(await resolve(REF, { id: 'a' })).toMatchObject({ scrolled: true })
+      stack(document, [get('#c')])
+      const covered = { status: 'ok', hit: { hit: 'covered', by: 'div#c' } }
+      expect(await resolve(REF, { id: 'a' })).toMatchObject(covered)
+
+      stack(document, [get('h1')])
+      rects.t = [rect(0, 60, 100, 20)]
+      rects.c = [rect(0, 80, 100, 20)]
+      get('#t').textContent = '6'
+      expect(await resolve(REF, { id: 'a' })).toMatchObject({ status: 'ok' })
+    })
+
+    it('finds the button again inside the shadow root of the other row', async () => {
+      const rects = { a: [rect(0, 40, 100, 20)], other: [rect(0, 0, 100, 20)] }
+      const { dom, document, stack, resolve } = page(
+        '<x-row></x-row><x-row id="other"></x-row>',
+        rects,
+      )
+      dom.window.Element.prototype.scrollIntoView = () => (rects.a = [rect(0, 20, 100, 20)])
+      const [first, second] = Array.from(document.querySelectorAll('x-row')) as [Element, Element]
+      for (const [row, id] of [
+        [first, 'a'],
+        [second, 'b'],
+      ] as const) {
+        const root = row.attachShadow({ mode: 'open' })
+        root.innerHTML = `<b></b><button id="${id}">Open</button>`
+        stack(root, [root.querySelector('button') as Element])
+        row.innerHTML = '<b></b><button>Light</button>'
+      }
+      first.shadowRoot?.querySelector('button')?.setAttribute('data-sw-ref', '1')
+      stack(document, [first])
+      await resolve(REF, { id: 'a' })
+      dom.window.Element.prototype.scrollIntoView = () => {}
+      rects.a = [rect(0, 80, 100, 20)]
+      rects.other = [rect(0, 20, 100, 20)]
+      stack(document, [second])
+      expect(await resolve(REF, { id: 'a' })).toMatchObject({ y: 10, hit: { hit: 'target' } })
+    })
+
+    it('does not take another part of the row for the button', async () => {
+      const text = (item: number) => `<b>Item ${item}</b><button>Delete</button>`
+      expect(await scroll(REF, text, { inner: 'button', lead: '<i></i>' })).toBe('gone')
+    })
+
+    it('follows the button of a row that is drawn again as it is handed over', async () => {
+      const text = (item: number) => `<b>Item ${item}</b><button>Delete</button>`
+      expect(await scroll('[data-i="2"] button', text)).toBe('2')
+      expect(await scroll(REF, text, { inner: 'button' })).toBe('2')
+      expect(await scroll(REF, () => '<button>Delete</button>', { inner: 'button' })).toBe('2')
+    })
+
+    it('follows a row that shows a button under the resting pointer, or says it is gone', async () => {
+      const text = (item: number) => `Item ${item}`
+      expect(await scroll(REF, text, { more: ' Delete' })).toBe('2')
+      let draws = 0
+      expect(await scroll(REF, () => `Draw ${draws++}`)).toBe('gone')
+    })
   })
 
   it('gives a hover whose element went away with it as done, and no other', async () => {
@@ -1412,15 +1719,33 @@ describe('CDP press recorded in the renderer', () => {
     expect(heard).toEqual(['click', 'click'])
   })
 
-  it('keeps the press from the next row written into the target', async () => {
+  it.each<[string, (el: Element) => void]>([
+    ['its text becomes that of the next one', (el) => (el.textContent = '1')],
+    ['it is marked', (el) => el.insertAdjacentHTML('beforeend', '<i>*</i>')],
+    [
+      'it is drawn again with a mark',
+      (el) => (el.outerHTML = '<button class="on" data-on="true"><i>v</i>0</button>'),
+    ],
+    [
+      'its panel closes and it reads as the next one',
+      (el) => {
+        el.textContent = '1'
+        el.parentElement?.lastElementChild?.remove()
+      },
+    ],
+  ])('delivers both presses of a double click when %s', async (_name, change) => {
     const { document, stack, get, fire, afterMove, pressSeen } = page(
-      '<ul><li><b>Ann</b><button id="t">Delete</button></li><li><b>Bob</b><button>Delete</button></li></ul>',
+      '<div id="w"><button>0</button><button>1</button><p>panel</p></div>',
     )
-    stack(document, [get('#t')])
-    await afterMove('#t', { id: 'a', press: true })
-    get('b').textContent = 'Bob'
-    fire(get('#t'), 'pointerdown')
-    expect(await pressSeen('a')).toEqual({ pressed: 'button#t' })
+    const heard: string[] = []
+    get('#w').addEventListener('mousedown', () => heard.push('down'))
+    stack(document, [get('button')])
+    await afterMove('button', { id: 'a', press: true })
+    fire(get('button'), 'pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click')
+    change(get('button'))
+    fire(get('button'), 'pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click')
+    expect(heard).toEqual(['down', 'down'])
+    expect(await pressSeen('a')).toEqual({ pressed: true })
   })
 
   it('keeps the second press of a double click from what took the place of the target', async () => {

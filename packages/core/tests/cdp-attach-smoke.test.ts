@@ -40,6 +40,7 @@ import { EVAL_TOOLS } from '../src/tools/eval/index.js'
 import { detachTool, infoTool, launchTool, stopTool } from '../src/tools/lifecycle/index.js'
 import { findTool, snapshotTool } from '../src/tools/snapshot/index.js'
 import { waitForSelectorTool } from '../src/tools/wait/index.js'
+import { expectListClicks } from './helpers/pointer-scenarios.js'
 
 const RUN_E2E = process.env['STAGEWRIGHT_E2E'] === '1'
 const FIXTURE_MAIN = path.join(
@@ -711,6 +712,8 @@ describe('CDP attach smoke (real Electron)', () => {
           ).toMatchObject({ ok: false, code: 'SELECTOR_NO_MATCH' })
           expect(await clicks(), selector).toEqual([])
         }
+
+        await expectListClicks(session, 'the root page')
       } finally {
         await sessions.disposeAll().catch(() => {})
         if (proc.exitCode === null) proc.kill('SIGKILL')
