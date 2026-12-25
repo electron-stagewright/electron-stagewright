@@ -11,27 +11,13 @@ import { homedir } from 'node:os'
 import { basename, isAbsolute, join, resolve } from 'node:path'
 
 import { StagewrightError } from '../errors/registry.js'
+import { lastSwitchValue } from './launch-args.js'
 import type { LaunchOptions } from './types.js'
 
 /** True when `args` carries `--name` or `--name=value` anywhere. */
 export function hasSwitch(args: readonly string[], name: string): boolean {
   const prefix = `--${name}`
   return args.some((arg) => arg === prefix || arg.startsWith(`${prefix}=`))
-}
-
-/**
- * Value Chromium uses on POSIX for `name`: ASCII whitespace is trimmed, one or two dashes count, names
- * are case-sensitive, `--` ends the switches and the last one wins. `''` when it has no value.
- */
-export function lastSwitchValue(args: readonly string[], name: string): string | undefined {
-  let value: string | undefined
-  for (const arg of args) {
-    const trimmed = arg.replace(/^[\t-\r ]+/, '').replace(/[\t-\r ]+$/, '')
-    if (trimmed === '--') break
-    const [, key, rest] = /^--?([^=]*)(?:=(.*))?$/s.exec(trimmed) ?? []
-    if (key === name) value = rest ?? ''
-  }
-  return value
 }
 
 /** `path` with symlinks resolved, or as given when it does not exist. */
@@ -96,17 +82,17 @@ export function credentialStoreSetup(
   const args: string[] = []
   let testKey = false
   if (platform === 'darwin') {
-    const requested = lastSwitchValue(callerArgs, 'use-mock-keychain') !== undefined
+    const requested = lastSwitchValue(callerArgs, 'use-mock-keychain', platform) !== undefined
     if (testing && !requested) args.push('--use-mock-keychain')
     testKey = testing || requested
   } else if (platform === 'linux') {
-    const requested = lastSwitchValue(callerArgs, 'password-store')
+    const requested = lastSwitchValue(callerArgs, 'password-store', platform)
     if (testing && requested === undefined) args.push('--password-store=basic')
     testKey = requested === undefined ? testing : requested === 'basic'
   }
   if (!testKey) return { args }
 
-  const callerDir = lastSwitchValue(callerArgs, 'user-data-dir')
+  const callerDir = lastSwitchValue(callerArgs, 'user-data-dir', platform)
   if (callerDir === '') {
     throw new StagewrightError(
       'BAD_ARGUMENT',

@@ -136,7 +136,7 @@ export class PlaywrightElectronTransport implements ITransport {
       )
     }
     if (opts.args !== undefined) {
-      const deniedArgs = findDeniedLaunchArgs(opts.args)
+      const deniedArgs = findDeniedLaunchArgs(opts.args, this.platform)
       if (deniedArgs.length > 0) {
         throw new StagewrightError(
           'BAD_ARGUMENT',

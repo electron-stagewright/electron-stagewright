@@ -9,12 +9,9 @@ import { join, sep } from 'node:path'
 
 import { afterAll, describe, expect, it, vi } from 'vite-plus/test'
 
-import {
-  ensureProfileDir,
-  lastSwitchValue,
-  testProfileDir,
-} from '../src/transports/credential-store.js'
+import { ensureProfileDir, testProfileDir } from '../src/transports/credential-store.js'
 import { CDPTransport, PlaywrightElectronTransport } from '../src/transports/index.js'
+import { lastSwitchValue } from '../src/transports/launch-args.js'
 import type { LaunchOptions } from '../src/transports/index.js'
 
 const TEST_PROFILE = /[\\/]stagewright[\\/][0-9a-f]{12}$/
@@ -290,9 +287,9 @@ describe('ensureProfileDir', () => {
 
 describe('lastSwitchValue', () => {
   it('tells an absent switch from one without a value', () => {
-    expect(lastSwitchValue(['--other=1'], 'name')).toBeUndefined()
-    expect(lastSwitchValue(['--name'], 'name')).toBe('')
-    expect(lastSwitchValue(['--name=a=b', '--name=c'], 'name')).toBe('c')
-    expect(lastSwitchValue(['name=1', '---name=2', '-'], 'name')).toBeUndefined()
+    expect(lastSwitchValue(['--other=1'], 'name', 'linux')).toBeUndefined()
+    expect(lastSwitchValue(['--name'], 'name', 'linux')).toBe('')
+    expect(lastSwitchValue(['--name=a=b', '--name=c'], 'name', 'linux')).toBe('c')
+    expect(lastSwitchValue(['name=1', '---name=2', '-'], 'name', 'linux')).toBeUndefined()
   })
 })

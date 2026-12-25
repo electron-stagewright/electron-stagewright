@@ -664,6 +664,21 @@ describe('electron_launch', () => {
     expect(escaped.code).toBe('BAD_ARGUMENT')
     expect(confined.transport.launchCount).toBe(0)
 
+    for (const edge of ['\u0085', '\u00a0', '\u2003', '\u3000', '\ufeff']) {
+      for (const args of [
+        [`--${edge}`, `--user-data-dir=${path.join(root, '..', 'outside-profile')}`],
+        [`${edge}--`, '--renderer-cmd-prefix=/x'],
+        [`--user-data-dir=${edge}${path.join(root, 'profile')}`],
+      ]) {
+        const res = await confined.dispatcher.dispatch('electron_launch', {
+          main: path.join(root, 'main.js'),
+          args,
+        })
+        expect(res).toMatchObject({ ok: false, code: 'BAD_ARGUMENT' })
+      }
+    }
+    expect(confined.transport.launchCount).toBe(0)
+
     const inside = await confined.dispatcher.dispatch('electron_launch', {
       main: path.join(root, 'main.js'),
       args: [`--user-data-dir=${path.join(root, 'profile')}`],

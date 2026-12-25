@@ -32,11 +32,11 @@ import {
   inspectElectronLaunchFuses,
   type ElectronLaunchFuseInspection,
 } from '../../runtime/electron-fuses.js'
-import { lastSwitchValue } from '../../transports/credential-store.js'
 import {
   extractUserDataDirArgs,
   findDeniedEnvKeys,
   findDeniedLaunchArgs,
+  lastSwitchValue,
 } from '../../transports/launch-args.js'
 import {
   assertCapability,
@@ -254,12 +254,9 @@ async function reportUserData(
   canProbe: boolean,
   signal?: AbortSignal,
 ): Promise<UserDataReport> {
-  const testDir = lastSwitchValue(session.launchSwitches ?? [], 'user-data-dir')
+  const testDir = lastSwitchValue(session.launchSwitches ?? [], 'user-data-dir', platform)
   if (testDir === undefined) {
-    const custom =
-      platform === 'win32'
-        ? extractUserDataDirArgs(callerArgs, platform).at(-1)
-        : lastSwitchValue(callerArgs, 'user-data-dir')
+    const custom = lastSwitchValue(callerArgs, 'user-data-dir', platform)
     return custom !== undefined && custom !== ''
       ? { user_data: 'custom', user_data_path: custom }
       : { user_data: 'app' }
@@ -431,7 +428,7 @@ export function makeLaunchTool(deps: LaunchToolDeps = {}): AnyToolDefinition {
           }
         }
         if (args.args !== undefined) {
-          const deniedArgs = findDeniedLaunchArgs(args.args)
+          const deniedArgs = findDeniedLaunchArgs(args.args, platform)
           if (deniedArgs.length > 0) {
             return makeError('BAD_ARGUMENT', {
               ...meta,
@@ -440,7 +437,7 @@ export function makeLaunchTool(deps: LaunchToolDeps = {}): AnyToolDefinition {
             })
           }
           if (ctx.appRoot !== undefined) {
-            for (const dirValue of extractUserDataDirArgs(args.args)) {
+            for (const dirValue of extractUserDataDirArgs(args.args, platform)) {
               if (
                 dirValue === '' ||
                 !isAbsolute(dirValue) ||
