@@ -22,17 +22,14 @@ function normalizeVersion(version) {
   return version.trim().replace(/^v/, '')
 }
 
-/** Parse Electron's SHASUMS256.txt and return the lowercase 64-hex SHA-256 for `filename`. */
-export function parseSha256Sums(content, filename) {
-  for (const rawLine of content.split(/\r?\n/)) {
-    const line = rawLine.trim()
-    if (line === '') continue
-    const match = /^([0-9a-fA-F]{64})\s+\*?(.+)$/.exec(line)
-    if (match?.[1] !== undefined && match[2]?.trim() === filename) {
-      return match[1].toLowerCase()
-    }
+/** Read the digest from the installed electron npm package, not from a sums file beside the zip. */
+async function expectedZipSha256(electronDir, zipName) {
+  const checksums = JSON.parse(await readFile(path.join(electronDir, 'checksums.json'), 'utf8'))
+  const digest = checksums[zipName]
+  if (typeof digest !== 'string' || !/^[0-9a-f]{64}$/i.test(digest)) {
+    throw new Error(`The installed electron package has no SHA-256 for ${zipName}`)
   }
-  throw new Error(`SHASUMS256.txt did not contain a checksum for ${filename}`)
+  return digest
 }
 
 /** Compute a file's SHA-256 hex digest and compare it with `expectedHex`. */
@@ -157,7 +154,8 @@ async function downloadToTemp(url, temporaryPath) {
   throw lastError
 }
 
-async function ensureLinuxElectronBinary(rootDir, rawVersion) {
+/** Install the Linux x64 binary for `rawVersion` unless a valid one is already extracted. */
+export async function ensureLinuxElectronBinary(rootDir, rawVersion, opts = {}) {
   const version = normalizeVersion(rawVersion)
   if (version === '') throw new Error('Missing --version for ensure command')
   const coreReq = createRequire(path.join(rootDir, 'packages/core/package.json'))
@@ -168,23 +166,10 @@ async function ensureLinuxElectronBinary(rootDir, rawVersion) {
   } else {
     const zipName = `electron-v${version}-linux-x64.zip`
     const releaseBase = `https://github.com/electron/electron/releases/download/v${version}`
-    const cacheDir = path.join(homedir(), '.cache', 'electron')
+    const cacheDir = opts.cacheDir ?? path.join(homedir(), '.cache', 'electron')
     const cacheZip = path.join(cacheDir, zipName)
-    const cacheSums = path.join(cacheDir, `SHASUMS256-v${version}.txt`)
+    const expectedSha256 = await expectedZipSha256(electronDir, zipName)
     await mkdir(cacheDir, { recursive: true })
-
-    let sumsContent
-    try {
-      sumsContent = await readFile(cacheSums, 'utf8')
-      parseSha256Sums(sumsContent, zipName)
-    } catch {
-      const tmpSums = `${cacheSums}.partial-${process.pid}`
-      await downloadToTemp(`${releaseBase}/SHASUMS256.txt`, tmpSums)
-      sumsContent = await readFile(tmpSums, 'utf8')
-      parseSha256Sums(sumsContent, zipName)
-      await rename(tmpSums, cacheSums)
-    }
-    const expectedSha256 = parseSha256Sums(sumsContent, zipName)
 
     let cacheValid = false
     try {
@@ -208,7 +193,7 @@ async function ensureLinuxElectronBinary(rootDir, rawVersion) {
       }
       await rename(tmpZip, cacheZip)
     } else {
-      console.error(`Verified cached ${zipName} against SHASUMS256.txt.`)
+      console.error(`Verified cached ${zipName} against the electron package checksums.`)
     }
 
     const distDir = path.join(electronDir, 'dist')

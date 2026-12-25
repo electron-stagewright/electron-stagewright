@@ -27,7 +27,8 @@ jobs:
       statuses: write
       checks: read
       id-token: write
-    uses: centinela-dev/centinela/.github/workflows/reusable-centinela.yml@v1
+    # Partial pin: this workflow still runs centinela-dev/centinela@v1, a movable tag, until upstream pins it.
+    uses: centinela-dev/centinela/.github/workflows/reusable-centinela.yml@726aeb0e58873d47d7e6d0013e3f3597b7e2bd42 # v1.16.1
     secrets: inherit
     with:
       cloud-url: https://centinela-cloud.johnny4young.dev

@@ -1,4 +1,3 @@
-export function parseSha256Sums(content: string, filename: string): string
 export function verifyFileSha256(filePath: string, expectedHex: string): Promise<boolean>
 export function isExtractedBinaryValid(
   electronDir: string,
@@ -12,3 +11,8 @@ export function resolveWorkspaceElectron(
   readonly dir: string
   readonly packages: readonly string[]
 }>
+export function ensureLinuxElectronBinary(
+  rootDir: string,
+  rawVersion: string,
+  opts?: { readonly cacheDir?: string },
+): Promise<void>
