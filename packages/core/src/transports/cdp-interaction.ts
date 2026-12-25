@@ -6,8 +6,9 @@
  *   element's centre, resolved (plus scrolled into view) by a renderer eval
  *   with a LIGHT actionability check: missing → `SELECTOR_NO_MATCH`,
  *   zero-size/hidden → `ELEMENT_NOT_VISIBLE` (retryable), disabled →
- *   `ELEMENT_DISABLED`; `force` bypasses the visibility/disabled checks the
- *   way Playwright's force does.
+ *   `ELEMENT_DISABLED`, something else at the click point →
+ *   `POINTER_NOT_DELIVERED` once `timeoutMs` runs out; `force` bypasses these
+ *   checks the way Playwright's force does.
  * - **Keyboard input** goes through `Input.dispatchKeyEvent` with a deliberately
  *   compact chord parser (modifiers + named keys + single characters). An
  *   unmapped key is an explicit `BAD_ARGUMENT`, never a silent no-op.
@@ -15,9 +16,9 @@
  *   that use the native value setter and fire `input`/`change`, since their
  *   semantic is "set state", not "synthesise hardware events".
  *
- * Known deviations from the Playwright transport, by design: no auto-waiting
- * actionability retry (a not-yet-visible element fails retryably instead of
- * being awaited), and `typeText` emits keyDown/keyUp per character without
+ * Known deviations from the Playwright transport, by design: only a covered or
+ * off-viewport click point is awaited (a not-yet-visible element fails
+ * retryably at once), and `typeText` emits keyDown/keyUp per character without
  * OS-level key repeat semantics.
  *
  * @module
@@ -154,6 +155,94 @@ function parseChord(chord: string): ParsedKey {
   )
 }
 
+/** What receives the pointer at a point, relative to the wanted element. */
+export type HitTestResult =
+  /** `frame`: a nested frame is at the point, so its window gets the events and no probe is armed. */
+  | { readonly hit: 'target'; readonly frame?: boolean }
+  | { readonly hit: 'outside' }
+  | { readonly hit: 'covered'; readonly by: string }
+
+/** Vertical alignment {@link RESOLVE_POINT_BODY} scrolls the element to. */
+export type ScrollBlock = 'center' | 'end' | 'start'
+
+/**
+ * Renderer helpers: `__swHitTest(el, x, y)` follows Playwright's hit-target rule (descendants and
+ * the enclosing button or link count) and also accepts an associated label.
+ */
+const HIT_TEST_FN = `
+const __swFlatParent = (node) =>
+  node.assignedSlot || node.parentElement || node.getRootNode().host || null;
+const __swIsFrame = (node) =>
+  ['iframe', 'webview', 'object', 'embed', 'frame'].includes(node.localName);
+// getAttribute, because a form control named "id" shadows form.id.
+const __swDescribe = (node) => {
+  const attr = (name) => (node.getAttribute(name) || '').replace(/\\s+/g, ' ').trim();
+  const id = attr('id');
+  const role = attr('role');
+  const label = attr('aria-label').slice(0, 40);
+  const classes = attr('class').split(' ').filter(Boolean).slice(0, 2);
+  return (
+    node.localName +
+    (id ? '#' + id : '') +
+    classes.map((name) => '.' + name).join('') +
+    (role ? '[role=' + role + ']' : '') +
+    (label ? ' "' + label + '"' : '')
+  ).slice(0, 80);
+};
+// elementsFromPoint misses display:contents and puts a shadow host above its slotted text.
+const __swTopmost = (root, x, y, hosts) => {
+  const stack = root.elementsFromPoint(x, y);
+  const single = root.elementFromPoint(x, y);
+  const parent = single && (single.parentElement || single.getRootNode().host || null);
+  if (single && parent === stack[0] && getComputedStyle(single).display === 'contents') return single;
+  if (single && stack[1] === single && hosts.includes(stack[0])) return single;
+  return stack[0] || null;
+};
+const __swHitTest = (el, x, y) => {
+  const field = el.matches('input, textarea, select') || el.isContentEditable;
+  const target = (!field && el.closest('button, a, [role="button"], [role="link"]')) || el;
+  const roots = [];
+  for (let root = target.getRootNode(); root; root = root.host ? root.host.getRootNode() : null) {
+    roots.unshift(root);
+  }
+  let hit = null;
+  for (let i = 0; i < roots.length; i++) {
+    // Outer hosts only: adding inner ones refuses text slotted through two shadow roots.
+    const hosts = roots.slice(0, i + 1).map((root) => root.host);
+    const inner = __swTopmost(roots[i], x, y, hosts);
+    if (!inner) break;
+    hit = inner;
+    if (i + 1 < roots.length && inner !== roots[i + 1].host) break;
+  }
+  if (!hit) return { hit: 'outside' };
+  // A closed root hides assignedSlot from its slotted children.
+  const slotted = Array.from(target.querySelectorAll('slot'), (slot) =>
+    slot.assignedElements({ flatten: true }),
+  ).flat();
+  const above = [];
+  for (let node = hit; node; node = __swFlatParent(node)) {
+    if (
+      node === target ||
+      slotted.includes(node) ||
+      (node.localName === 'label' && node.control === target) ||
+      (target.localName === 'label' && target.control === node)
+    ) {
+      return { hit: 'target', frame: __swIsFrame(hit) };
+    }
+    above.push(node);
+  }
+  const own = new Set();
+  for (let node = target; node; node = __swFlatParent(node)) own.add(node);
+  let top = hit;
+  for (const node of above) {
+    if (own.has(node)) break;
+    top = node;
+  }
+  const by = __swDescribe(hit) + (top === hit ? '' : ' in ' + __swDescribe(top));
+  return { hit: 'covered', by: by.slice(0, 120) };
+};
+`
+
 /** Result of {@link RESOLVE_POINT_BODY}. */
 export interface ResolvedPoint {
   readonly status: 'ok' | 'no-match' | 'bad-selector'
@@ -161,14 +250,16 @@ export interface ResolvedPoint {
   readonly y?: number
   readonly visible?: boolean
   readonly disabled?: boolean
+  /** Present when `arg.hitTest` is set and the element is visible. */
+  readonly hit?: HitTestResult
 }
 
 /**
- * Renderer body: resolve a selector to its centre point with a light
- * actionability snapshot (visible + disabled), scrolling it into view first
- * so the synthesized pointer event lands inside the viewport.
+ * Renderer body: resolve a selector to its click point with a light
+ * actionability snapshot (visible + disabled + what is at the point), scrolling
+ * it into view first so the synthesized pointer event lands inside the viewport.
  */
-export const RESOLVE_POINT_BODY = `${TARGET_RESOLVER_FN}
+export const RESOLVE_POINT_BODY = `${TARGET_RESOLVER_FN}${HIT_TEST_FN}
 let el = null;
 try {
   el = __swQueryTarget(String(arg.selector));
@@ -177,37 +268,65 @@ try {
 }
 if (el === null) return { status: 'no-match' };
 if (typeof el.scrollIntoView === 'function') {
-  try { el.scrollIntoView({ block: 'center', inline: 'center' }); } catch {}
+  try {
+    el.scrollIntoView({ block: arg.block || 'center', inline: 'center', behavior: 'instant' });
+  } catch {}
 }
 const rect = el.getBoundingClientRect();
 const style = window.getComputedStyle(el);
 const visible =
   rect.width > 0 && rect.height > 0 && style.visibility !== 'hidden' && style.display !== 'none';
 const disabled = el.disabled === true || el.getAttribute('aria-disabled') === 'true';
+// The first box in the viewport: a wrapped link's bounding box can be centred outside the link.
+// Its own centre is kept when visible, so an oversized clipped layer keeps its usual point.
+const boxes = Array.from(el.getClientRects(), (r) => {
+  const left = Math.max(r.left, 0);
+  const top = Math.max(r.top, 0);
+  const width = Math.min(r.right, innerWidth) - left;
+  const height = Math.min(r.bottom, innerHeight) - top;
+  if (!(width > 0 && height > 0 && width * height > 0.99)) return null;
+  const cx = r.left + r.width / 2;
+  const cy = r.top + r.height / 2;
+  const inside = cx >= 0 && cy >= 0 && cx < innerWidth && cy < innerHeight;
+  return inside ? { x: cx, y: cy } : { x: left + width / 2, y: top + height / 2 };
+});
+const { x, y } =
+  boxes.find(Boolean) || { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
+const hit = arg.hitTest === true && visible ? __swHitTest(el, x, y) : undefined;
 if (arg.probe === true) {
   const key = Symbol.for('stagewright.pointerProbe');
   if (window[key]) window[key].dispose();
-  const state = { moved: false, down: false };
-  const hits = (e) =>
-    typeof e.composedPath === 'function' ? e.composedPath().includes(el) : el.contains(e.target);
-  const onMove = (e) => { if (hits(e)) state.moved = true; };
-  const onDown = (e) => { if (hits(e)) state.down = true; };
-  window.addEventListener('mousemove', onMove, true);
-  window.addEventListener('mousedown', onDown, true);
-  state.dispose = () => {
-    window.removeEventListener('mousemove', onMove, true);
-    window.removeEventListener('mousedown', onDown, true);
-    if (window[key] === state) delete window[key];
-  };
-  window[key] = state;
+  if (!disabled && hit !== undefined && hit.hit === 'target' && !hit.frame) {
+    const state = { moved: false, down: false };
+    const hits = (e) => {
+      // The page may have re-rendered the element after the move.
+      const live = el.isConnected ? el : __swQueryTarget(String(arg.selector));
+      return live !== null && __swHitTest(live, e.clientX, e.clientY).hit === 'target';
+    };
+    // Pointer events come first and keep fractional coordinates; the mouse event counts only when
+    // the page hid them. Cancelling pointerdown suppresses mousedown.
+    const first = {};
+    const watch = (key) => (e) => {
+      first[key] ??= e.type;
+      if (first[key] === e.type && hits(e)) state[key] = true;
+    };
+    const onMove = watch('moved');
+    const onDown = watch('down');
+    const listeners = [
+      ['pointermove', onMove],
+      ['mousemove', onMove],
+      ['pointerdown', onDown],
+      ['mousedown', onDown],
+    ];
+    for (const [type, listener] of listeners) window.addEventListener(type, listener, true);
+    state.dispose = () => {
+      for (const [type, listener] of listeners) window.removeEventListener(type, listener, true);
+      if (window[key] === state) delete window[key];
+    };
+    window[key] = state;
+  }
 }
-return {
-  status: 'ok',
-  x: rect.x + rect.width / 2,
-  y: rect.y + rect.height / 2,
-  visible,
-  disabled,
-};
+return { status: 'ok', x, y, visible, disabled, hit };
 `
 
 /** What the pointer probe armed by {@link RESOLVE_POINT_BODY} has seen land on its element. */
@@ -225,18 +344,28 @@ if (arg.dispose === true) state.dispose();
 return seen;
 `
 
-/**
- * Renderer body: resolve after the next rendered frame, bounded so a hidden window that never
- * runs animation frames cannot stall the caller.
- */
-export const NEXT_FRAME_BODY = `
-return new Promise((resolve) => {
-  const timer = setTimeout(() => resolve(false), 100);
-  requestAnimationFrame(() => requestAnimationFrame(() => {
-    clearTimeout(timer);
-    resolve(true);
-  }));
-});
+/** Result of {@link POINT_AFTER_MOVE_BODY}. */
+export interface PointAfterMove {
+  /** The pointer is over this document, not over something its parent put on top of the frame. */
+  readonly entered: boolean
+  /** Null when the element is gone. */
+  readonly hit: HitTestResult | null
+}
+
+/** Renderer body: hit-test `arg.x`/`arg.y` again after the move, without scrolling. */
+export const POINT_AFTER_MOVE_BODY = `${TARGET_RESOLVER_FN}${HIT_TEST_FN}
+const el = __swQueryTarget(String(arg.selector));
+return {
+  entered: document.querySelector(':hover') !== null,
+  hit: el === null ? null : __swHitTest(el, arg.x, arg.y),
+};
+`
+
+/** Renderer body: describe what covers a frame at `arg.x`/`arg.y`; null when the frame is on top. */
+export const FRAME_COVER_BODY = `${HIT_TEST_FN}
+const hit = document.elementFromPoint(arg.x, arg.y);
+if (hit === null || __swIsFrame(hit)) return null;
+return __swDescribe(hit);
 `
 
 /** Renderer body: focus a selector (focus tolerates offscreen/hidden elements). */

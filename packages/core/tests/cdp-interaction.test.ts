@@ -2,6 +2,7 @@
  * Unit tests for the CDP interaction surface — Input.dispatch* synthesis over
  * the fake CDP endpoint. Covers the chord parser, pointer events at the
  * eval-resolved centre, the light actionability checks (and force bypass),
+ * the wait for a covered element to receive the pointer,
  * value-setting bodies, DOM.setFileInputFiles, drag, and wheel scrolling.
  *
  * The real-renderer behaviour is covered by the gated `cdp-attach-smoke`.
@@ -11,7 +12,18 @@ import { JSDOM } from 'jsdom'
 import { describe, expect, it } from 'vite-plus/test'
 
 import { CDPTransport, type FetchJson } from '../src/transports/cdp.js'
-import { parseKeyChord, SELECT_OPTION_BODY } from '../src/transports/cdp-interaction.js'
+import {
+  FRAME_COVER_BODY,
+  parseKeyChord,
+  POINT_AFTER_MOVE_BODY,
+  POINTER_PROBE_BODY,
+  RESOLVE_POINT_BODY,
+  SELECT_OPTION_BODY,
+  type HitTestResult,
+  type PointAfterMove,
+  type PointerProbeState,
+  type ResolvedPoint,
+} from '../src/transports/cdp-interaction.js'
 import { FakeCdpServer, type Json } from './helpers/fake-cdp.js'
 
 const BROWSER_WS = 'ws://127.0.0.1:9222/devtools/browser/b1'
@@ -21,10 +33,25 @@ interface PointOverrides {
   readonly status?: string
   readonly visible?: boolean
   readonly disabled?: boolean
+  /** Hit tests answer in order; the last one repeats. */
+  readonly hits?: readonly HitTestResult[]
+  /** The hit test repeated after the move; null when the element is gone by then. */
+  readonly hitsAfterMove?: readonly (HitTestResult | null)[]
+}
+
+const ON_TARGET: HitTestResult = { hit: 'target' }
+const COVERED: HitTestResult = { hit: 'covered', by: 'div#backdrop' }
+
+/** Answer with each value in turn, then keep repeating the last one. */
+function inOrder<T>(values: readonly T[]): () => T {
+  let index = 0
+  return () => values[Math.min(index++, values.length - 1)] as T
 }
 
 function setup(point: PointOverrides = {}, platform: NodeJS.Platform = 'linux') {
   const server = new FakeCdpServer()
+  const nextHit = inOrder(point.hits ?? [ON_TARGET])
+  const nextHitAfterMove = inOrder(point.hitsAfterMove ?? [ON_TARGET])
   const fetchJson: FetchJson = async (url) => {
     if (url.endsWith('/json/version')) return { webSocketDebuggerUrl: BROWSER_WS }
     if (url.endsWith('/json/list')) {
@@ -47,9 +74,13 @@ function setup(point: PointOverrides = {}, platform: NodeJS.Platform = 'linux') 
             y: 40,
             visible: point.visible ?? true,
             disabled: point.disabled ?? false,
+            ...(expr.includes('"hitTest":true') ? { hit: nextHit() } : {}),
           },
         },
       }
+    }
+    if (expr.includes('entered:')) {
+      return { result: { value: { entered: true, hit: nextHitAfterMove() } } }
     }
     if (expr.includes('el.focus();') && expr.includes("return { status: 'ok' };")) {
       return { result: { value: { status: point.status ?? 'ok' } } }
@@ -84,7 +115,12 @@ function setup(point: PointOverrides = {}, platform: NodeJS.Platform = 'linux') 
     server.sentTo('page/T1', 'Input.dispatchMouseEvent').map((f) => f.params as Json)
   const keyEvents = () =>
     server.sentTo('page/T1', 'Input.dispatchKeyEvent').map((f) => f.params as Json)
-  return { server, transport, inputEvents, keyEvents }
+  const resolveCalls = () =>
+    server
+      .sentTo('page/T1', 'Runtime.evaluate')
+      .map((f) => String(f.params?.['expression']))
+      .filter((expr) => expr.includes('scrollIntoView({ block'))
+  return { server, transport, inputEvents, keyEvents, resolveCalls }
 }
 
 describe('parseKeyChord', () => {
@@ -201,7 +237,17 @@ describe('CDP pointer interaction', () => {
       const expr = typeof params?.['expression'] === 'string' ? params['expression'] : ''
       if (expr.includes('#gone')) return { result: { value: { status: 'no-match' } } }
       return {
-        result: { value: { status: 'ok', x: 100, y: 40, visible: true, disabled: false } },
+        result: {
+          value: {
+            status: 'ok',
+            x: 100,
+            y: 40,
+            visible: true,
+            disabled: false,
+            hit: ON_TARGET,
+            entered: true,
+          },
+        },
       }
     })
     const session = await transport.attach({ port: 9222 })
@@ -226,6 +272,367 @@ describe('CDP pointer interaction', () => {
     await session.scroll({ dy: 480 })
 
     expect(inputEvents()).toEqual([{ type: 'mouseWheel', x: 400, y: 300, deltaX: 0, deltaY: 480 }])
+  })
+})
+
+describe('CDP covered pointer targets', () => {
+  type Session = Awaited<ReturnType<CDPTransport['attach']>>
+  const now = { timeoutMs: 0 }
+
+  it.each<[string, (session: Session) => Promise<void>]>([
+    ['click', (session) => session.click('#pay', now)],
+    ['right click', (session) => session.click('#pay', { ...now, button: 'right' })],
+    ['double click', (session) => session.click('#pay', { ...now, clickCount: 2 })],
+    ['hover', (session) => session.hover('#pay', now)],
+    ['drag source', (session) => session.dragTo('#pay', '#drop', now)],
+    ['setChecked', (session) => session.setChecked('#pay', true, now)],
+  ])('refuses a covered %s without pressing and names the cover', async (_name, act) => {
+    const { transport, inputEvents } = setup({ hits: [COVERED] })
+    const session = await transport.attach({ port: 9222 })
+
+    await expect(act(session)).rejects.toMatchObject({
+      code: 'POINTER_NOT_DELIVERED',
+      message: '"#pay" does not receive the pointer at its click point: div#backdrop does.',
+      details: { selector: '#pay', attempts: 1, covered_by: 'div#backdrop' },
+    })
+    expect(inputEvents().map((e) => e['type'])).not.toContain('mousePressed')
+  })
+
+  it('waits for the cover to leave, moving onto it once and pressing once', async () => {
+    const { transport, inputEvents, resolveCalls } = setup({ hits: [COVERED, COVERED, ON_TARGET] })
+    const session = await transport.attach({ port: 9222 })
+
+    await session.click('#pay', { timeoutMs: 30_000 })
+
+    expect(resolveCalls()).toHaveLength(3)
+    // The first move leaves whatever trigger keeps a tooltip open over the target.
+    expect(inputEvents().map((e) => e['type'])).toEqual([
+      'mouseMoved',
+      'mouseMoved',
+      'mousePressed',
+      'mouseReleased',
+    ])
+  })
+
+  it('tries other scroll alignments, then stays centred', async () => {
+    const { transport, resolveCalls } = setup({
+      hits: [COVERED, COVERED, COVERED, COVERED, ON_TARGET],
+    })
+    const session = await transport.attach({ port: 9222 })
+
+    await session.click('#pay', { timeoutMs: 30_000 })
+
+    expect(resolveCalls().map((expr) => /"block":"(\w+)"/.exec(expr)?.[1])).toEqual([
+      'center',
+      'end',
+      'start',
+      'center',
+      'center',
+    ])
+  })
+
+  it('refuses to press, but accepts a hover, when the move opens something over the target', async () => {
+    const { transport, inputEvents } = setup({ hitsAfterMove: [COVERED] })
+    const session = await transport.attach({ port: 9222 })
+
+    await expect(session.click('#pay', now)).rejects.toMatchObject({
+      code: 'POINTER_NOT_DELIVERED',
+      details: { covered_by: 'div#backdrop' },
+    })
+    expect(inputEvents().map((e) => e['type'])).not.toContain('mousePressed')
+    await expect(session.hover('#pay', now)).resolves.toBeUndefined()
+  })
+
+  it('reports SELECTOR_NO_MATCH when the move removed the target', async () => {
+    const { transport, inputEvents } = setup({ hitsAfterMove: [null] })
+    const session = await transport.attach({ port: 9222 })
+
+    await expect(session.click('#pay', now)).rejects.toMatchObject({ code: 'SELECTOR_NO_MATCH' })
+    expect(inputEvents().map((e) => e['type'])).not.toContain('mousePressed')
+  })
+
+  it('reports a point outside the viewport as ELEMENT_NOT_VISIBLE without moving', async () => {
+    const { transport, inputEvents } = setup({ hits: [{ hit: 'outside' }] })
+    const session = await transport.attach({ port: 9222 })
+
+    await expect(session.click('#pay', now)).rejects.toMatchObject({ code: 'ELEMENT_NOT_VISIBLE' })
+    expect(inputEvents()).toEqual([])
+  })
+
+  it('sends a forced click without hit testing', async () => {
+    const { transport, inputEvents, resolveCalls } = setup({ hits: [COVERED] })
+    const session = await transport.attach({ port: 9222 })
+
+    await session.click('#pay', { force: true })
+
+    expect(inputEvents().map((e) => e['type'])).toContain('mousePressed')
+    expect(resolveCalls()[0]).toContain('"hitTest":false')
+  })
+
+  it('fails at once on a disabled target even when it is covered', async () => {
+    const { transport, resolveCalls } = setup({ disabled: true, hits: [COVERED] })
+    const session = await transport.attach({ port: 9222 })
+
+    await expect(session.click('#pay', { timeoutMs: 30_000 })).rejects.toMatchObject({
+      code: 'ELEMENT_DISABLED',
+    })
+    expect(resolveCalls()).toHaveLength(1)
+  })
+
+  it.each<
+    [string, readonly HitTestResult[], (session: Session, signal: AbortSignal) => Promise<void>]
+  >([
+    ['waiting click', [COVERED, ON_TARGET], (s, signal) => s.click('#pay', { signal })],
+    ['ready click', [ON_TARGET], (s, signal) => s.click('#pay', { signal })],
+    ['ready drag', [ON_TARGET], (s, signal) => s.dragTo('#pay', '#drop', { signal })],
+  ])('stops a cancelled %s before pressing', async (_name, hits, act) => {
+    const controller = new AbortController()
+    const { server, transport, inputEvents } = setup({ hits })
+    const session = await transport.attach({ port: 9222 })
+    server.respond('Input.dispatchMouseEvent', () => {
+      controller.abort()
+      return {}
+    })
+
+    await expect(act(session, controller.signal)).rejects.toMatchObject({ name: 'AbortError' })
+    expect(inputEvents().map((e) => e['type'])).toEqual(['mouseMoved'])
+  })
+})
+
+/** Load `html` with a stubbed layout: every element is 100x20 at the origin unless `rects` says so. */
+function page(html: string, rects: Record<string, readonly DOMRect[]> = {}) {
+  const dom = new JSDOM(`<!doctype html><body>${html}</body>`, { runScripts: 'outside-only' })
+  const { document, Element } = dom.window
+  const rectsOf = (el: Element) => rects[el.id] ?? [rect(0, 0, 100, 20)]
+  Element.prototype.getClientRects = function (this: Element) {
+    return rectsOf(this) as unknown as DOMRectList
+  }
+  Element.prototype.getBoundingClientRect = function (this: Element) {
+    const all = rectsOf(this)
+    const left = Math.min(...all.map((r) => r.left))
+    const top = Math.min(...all.map((r) => r.top))
+    return rect(
+      left,
+      top,
+      Math.max(...all.map((r) => r.right)) - left,
+      Math.max(...all.map((r) => r.bottom)) - top,
+    )
+  }
+  const points: (readonly [number, number])[] = []
+  /** Set what a document or shadow root finds at every point, topmost first. */
+  const stack = (root: Document | ShadowRoot, els: readonly Element[], single = els[0]) => {
+    root.elementsFromPoint = (x: number, y: number) => {
+      points.push([x, y])
+      return [...els]
+    }
+    root.elementFromPoint = () => single ?? null
+  }
+  const get = (selector: string): Element => {
+    const found = document.querySelector(selector)
+    if (found === null) throw new Error(`no ${selector}`)
+    return found
+  }
+  const run = <T>(body: string, arg: unknown) =>
+    (dom.window.eval(`(async (arg) => { ${body} })`) as (a: unknown) => Promise<T>)(arg)
+  const resolve = (selector: string, how: Json = {}) =>
+    run<ResolvedPoint>(RESOLVE_POINT_BODY, { selector, hitTest: true, ...how })
+  const probe = () => run<PointerProbeState | null>(POINTER_PROBE_BODY, { dispose: false })
+  return { dom, document, stack, get, run, resolve, probe, points }
+}
+
+function rect(left: number, top: number, width: number, height: number): DOMRect {
+  const right = left + width
+  const bottom = top + height
+  return { x: left, y: top, left, top, width, height, right, bottom } as DOMRect
+}
+
+describe('CDP hit test in the renderer', () => {
+  it.each([
+    ['a child', '<button id="t"><i id="top"></i></button>'],
+    ['its label', '<label id="top"><input id="t" type="checkbox"></label>'],
+    ['a child of its label', '<label for="t"><i id="top"></i></label><input id="t">'],
+    ['the control of a label', '<label id="t" for="top"></label><input id="top">'],
+    ['the button around it', '<button id="top"><i id="t"></i></button>'],
+    ['the link role around it', '<div role="link" id="top"><i id="t"></i></div>'],
+  ])('accepts %s at the click point', async (_name, html) => {
+    const { document, stack, get, resolve } = page(html)
+    stack(document, [get('#top')])
+    expect((await resolve('#t')).hit).toMatchObject({ hit: 'target', frame: false })
+  })
+
+  it.each([
+    [
+      'a sibling',
+      '<b id="top" class="veil dark x"></b><button id="t"></button>',
+      'b#top.veil.dark',
+    ],
+    [
+      'the child of a modal',
+      '<div id="m" role="dialog" aria-label="Confirm"><p id="top"></p></div><button id="t"></button>',
+      'p#top in div#m[role=dialog] "Confirm"',
+    ],
+    ['its own container', '<div id="top"><i id="t"></i></div>', 'div#top'],
+    [
+      'the button around a field',
+      '<div role="button" id="top"><input id="t"></div>',
+      'div#top[role=button]',
+    ],
+    [
+      'a form with a control named id',
+      '<form id="top"><input name="id"></form><button id="t"></button>',
+      'form#top',
+    ],
+  ])('refuses %s and describes it', async (_name, html, by) => {
+    const { document, stack, get, resolve } = page(html)
+    stack(document, [get('#top')])
+    expect((await resolve('#t')).hit).toEqual({ hit: 'covered', by })
+  })
+
+  it('caps the description and leaves text and values out', async () => {
+    const long = 'x'.repeat(200)
+    const { document, stack, get, resolve } = page(
+      `<div class="${long}"><input id="${long}" aria-label="${long}" value="secret"></div>
+       <div id="wrap" aria-label="${long}"><p class="top">private</p></div><button id="t"></button>`,
+    )
+    stack(document, [get('.top')])
+    expect((await resolve('#t')).hit).toEqual({
+      hit: 'covered',
+      by: `p.top in div#wrap "${'x'.repeat(40)}"`,
+    })
+    stack(document, [get('input')])
+    const { hit } = await resolve('#t')
+    const by = hit?.hit === 'covered' ? hit.by : ''
+    expect(by).toHaveLength(120)
+    expect(by).not.toContain('secret')
+  })
+
+  it('reports nothing at the point as outside', async () => {
+    const { document, stack, resolve } = page('<button id="t"></button>')
+    stack(document, [])
+    expect((await resolve('#t')).hit).toEqual({ hit: 'outside' })
+  })
+
+  it.each(['open', 'closed'] as const)('looks inside a registered %s shadow root', async (mode) => {
+    const { dom, document, stack, get, resolve } = page('<x-a></x-a><b id="cover"></b>')
+    const root = get('x-a').attachShadow({ mode })
+    root.innerHTML = '<button data-sw-ref="7"><slot></slot></button><i></i>'
+    Object.assign(dom.window, { __stagewright_closedShadowRoots: [root] })
+    const button = root.querySelector('button') as Element
+    const byRef = async () => (await resolve('[data-sw-ref="7"]')).hit
+
+    stack(document, [get('x-a')])
+    stack(root, [button])
+    expect(await byRef()).toMatchObject({ hit: 'target' })
+    // The browser lists the host first when slotted text is at the point.
+    stack(root, [get('x-a'), button], button)
+    expect(await byRef()).toMatchObject({ hit: 'target' })
+    stack(root, [root.querySelector('i') as Element])
+    expect(await byRef()).toMatchObject({ hit: 'covered', by: 'i' })
+    stack(document, [get('#cover')])
+    expect(await byRef()).toMatchObject({ hit: 'covered', by: 'b#cover' })
+
+    // A slotted element is hit in the document, outside the root that holds the button.
+    get('x-a').innerHTML = '<em><u></u></em>'
+    stack(document, [get('u')])
+    expect(await byRef()).toMatchObject({ hit: 'target' })
+  })
+
+  it('accepts text slotted through two shadow roots', async () => {
+    const { document, stack, get, resolve } = page('<x-a>text</x-a>')
+    const outer = get('x-a').attachShadow({ mode: 'open' })
+    outer.innerHTML = '<x-b><slot></slot></x-b>'
+    const middle = outer.querySelector('x-b') as Element
+    const inner = middle.attachShadow({ mode: 'open' })
+    inner.innerHTML = '<button data-sw-ref="7"><slot></slot></button>'
+    const button = inner.querySelector('button') as Element
+
+    stack(document, [get('x-a')])
+    stack(outer, [get('x-a'), middle], middle)
+    stack(inner, [get('x-a'), button], button)
+
+    expect((await resolve('[data-sw-ref="7"]')).hit).toMatchObject({ hit: 'target' })
+  })
+
+  it.each([
+    ['a wrapped link', [rect(400, 0, 40, 20), rect(0, 20, 60, 20)], [420, 10]],
+    ['a box below the fold', [rect(0, 5000, 40, 20), rect(0, 20, 60, 20)], [30, 30]],
+    ['a box taller than the viewport', [rect(0, 100, 10, 3000)], [5, 434]],
+    ['an oversized layer centred in view', [rect(-1000, -1000, 2400, 2400)], [200, 200]],
+    ['no box in view', [rect(-500, 0, 100, 20)], [-450, 10]],
+  ])('picks the click point of %s', async (_name, boxes, [x, y]) => {
+    const { document, stack, get, resolve, points } = page('<a id="t"></a>', { t: boxes })
+    stack(document, [get('#t')])
+    expect(await resolve('#t')).toMatchObject({ status: 'ok', x, y })
+    expect(points).toEqual([[x, y]])
+  })
+
+  it('hit-tests again after the move without scrolling, on the element now matching', async () => {
+    const { document, stack, get, run } = page('<button id="t"></button>')
+    const again = () => run<PointAfterMove>(POINT_AFTER_MOVE_BODY, { selector: '#t', x: 1, y: 1 })
+    get('#t').replaceWith(get('#t').cloneNode(true))
+    stack(document, [get('#t')])
+    expect((await again()).hit).toMatchObject({ hit: 'target' })
+    get('#t').remove()
+    expect((await again()).hit).toBeNull()
+  })
+
+  it('names what covers a frame, but not the frame itself', async () => {
+    const { document, stack, get, run } = page('<iframe id="f"></iframe><dialog id="d"></dialog>')
+    const cover = () => run<string | null>(FRAME_COVER_BODY, { x: 1, y: 1 })
+    stack(document, [get('#f')])
+    expect(await cover()).toBeNull()
+    stack(document, [get('#d'), get('#f')])
+    expect(await cover()).toBe('dialog#d')
+  })
+})
+
+describe('CDP pointer probe in the renderer', () => {
+  const armed = async (html = '<button id="t"></button>') => {
+    const p = page(html)
+    p.stack(p.document, [p.get('#t')])
+    await p.resolve('#t', { probe: true })
+    const fire = (type: string) => p.get('#t').dispatchEvent(new p.dom.window.MouseEvent(type))
+    return { ...p, fire }
+  }
+
+  it.each(['pointer', 'mouse'])('sees a move and a press from %s events alone', async (kind) => {
+    const { fire, probe } = await armed()
+    expect(await probe()).toEqual({ moved: false, down: false })
+    fire(`${kind}move`)
+    expect(await probe()).toEqual({ moved: true, down: false })
+    fire(`${kind}down`)
+    expect(await probe()).toEqual({ moved: true, down: true })
+  })
+
+  it('lets the pointer event decide over its rounded mouse event', async () => {
+    const { document, stack, get, fire, probe } = await armed(
+      '<button id="t"></button><b id="cover"></b>',
+    )
+    stack(document, [get('#cover')])
+    fire('pointermove')
+    stack(document, [get('#t')])
+    fire('mousemove')
+    expect(await probe()).toMatchObject({ moved: false })
+  })
+
+  it('follows an element the page re-rendered after the move', async () => {
+    const { document, stack, get, fire, probe } = await armed()
+    get('#t').replaceWith(get('#t').cloneNode(true))
+    stack(document, [get('#t')])
+    fire('pointerdown')
+    expect(await probe()).toMatchObject({ down: true })
+  })
+
+  it.each([
+    ['covered', '<button id="t"></button><b id="top"></b>'],
+    ['disabled', '<button id="t" disabled><i id="top"></i></button>'],
+    ['over a nested frame', '<div id="t"><iframe id="top"></iframe></div>'],
+    ['over an embedded document', '<div id="t"><object id="top"></object></div>'],
+  ])('leaves no probe armed for a target that is %s', async (_name, html) => {
+    const { document, stack, get, resolve, probe } = await armed(html)
+    stack(document, [get('#top')])
+    await resolve('#t', { probe: true })
+    expect(await probe()).toBeNull()
   })
 })
 

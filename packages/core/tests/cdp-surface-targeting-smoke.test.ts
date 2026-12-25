@@ -2,7 +2,7 @@
  * Real Electron proof for CDP renderer-surface targeting (ADR-029). Launches the ADR-022 surface
  * fixture as an executable-only app over CDP and verifies parent-first discovery, honest kinds,
  * ref-based clicks inside an in-process nested frame, an OOPIF nested in another OOPIF and a
- * webview guest, ref isolation between surfaces, detach recovery and clean stop.
+ * webview guest, clicks on covered and awkward frame targets, ref isolation between surfaces, detach recovery and clean stop.
  */
 
 import path from 'node:path'
@@ -181,6 +181,81 @@ describe('CDP renderer surface targeting (real Electron)', () => {
         ref: nestedSameRef,
       })) as ErrorResponse
       expect(crossSurface.ok).toBe(false)
+
+      const activate = (surface: Surface) =>
+        dispatcher.dispatch('electron_switch_surface', { sessionId, surfaceId: surface.id })
+      const targets = `
+        <button id="iconButton"><i id="icon" style="pointer-events:none">icon</i></button>
+        <label id="styled" style="position:relative;display:block;width:90px;height:20px">
+          <input id="box" type="checkbox" style="position:absolute;opacity:0">
+          <span style="position:absolute;inset:0;background:#ccc"></span></label>
+        <div id="holder" style="width:120px;height:60px"><iframe style="border:0;width:120px;height:60px"
+          srcdoc="<script>onclick = () => parent.clicks.push('holder')</script>"></iframe></div>
+        <button id="cancelled" onpointerdown="event.preventDefault()">Cancels pointerdown</button>
+        <button id="rerendered">Re-rendered</button>`
+      const wanted = [
+        ['#icon', 'iconButton'],
+        ['#box', 'box'],
+        ['#holder', 'holder'],
+        ['#cancelled', 'cancelled'],
+        ['#rerendered', 'rerendered'],
+      ] as const
+      for (const frame of [sameFrame, crossFrame]) {
+        await activate(frame)
+        await session.evaluate(
+          'renderer',
+          `window.clicks = [];
+           document.body.insertAdjacentHTML('beforeend', arg);
+           for (const id of ['iconButton', 'box']) {
+             document.getElementById(id).onclick = () => clicks.push(id);
+           }
+           document.body.addEventListener('click', (e) => {
+             if (['cancelled', 'rerendered'].includes(e.target.id)) clicks.push(e.target.id);
+           });
+           const old = document.getElementById('rerendered');
+           const swap = () => { if (old.isConnected) old.replaceWith(old.cloneNode(true)); };
+           old.addEventListener('mousemove', () => setTimeout(swap, 0));
+           return true;`,
+          targets,
+        )
+        const clicks = () =>
+          session.evaluate<readonly string[]>('renderer', 'return clicks.splice(0);')
+
+        // A dialog of the host page over the frame: only the host document can see it.
+        await activate(host)
+        await session.evaluate(
+          'renderer',
+          `document.body.insertAdjacentHTML('beforeend',
+             '<div id="cover" style="position:fixed;inset:0"></div>'); return true;`,
+        )
+        await activate(frame)
+        for (const [selector] of wanted) {
+          expect(
+            await dispatcher.dispatch('electron_click', { sessionId, selector, timeoutMs: 100 }),
+            `${selector} in ${frame.url}`,
+          ).toMatchObject({
+            ok: false,
+            code: 'POINTER_NOT_DELIVERED',
+            details: { covered_by: 'div#cover' },
+          })
+        }
+        expect(await clicks()).toEqual([])
+        await activate(host)
+        await session.evaluate(
+          'renderer',
+          'document.querySelector("#cover").remove(); return true;',
+        )
+
+        await activate(frame)
+        for (const [selector, id] of wanted) {
+          expect(
+            await dispatcher.dispatch('electron_click', { sessionId, selector }),
+            `${selector} in ${frame.url}`,
+          ).toMatchObject({ ok: true })
+          await expect.poll(clicks, { message: `${selector} in ${frame.url}` }).toEqual([id])
+        }
+      }
+      await activate(host)
 
       await session.evaluate(
         'renderer',

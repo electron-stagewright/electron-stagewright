@@ -11,6 +11,7 @@ import process from 'node:process'
 
 import { StagewrightError } from '../errors/registry.js'
 import type { CdpConnection, WebSocketFactory } from './cdp-connection.js'
+import type { HitTestResult, ScrollBlock } from './cdp-interaction.js'
 import { applyResponse, type CdpResponse, type InflightRequest } from './cdp-network.js'
 import type {
   NetworkStub,
@@ -52,8 +53,14 @@ export const FRAME_CONTEXT_WAIT_MS = 2_000
 export const FRAME_CONTEXT_POLL_MS = 50
 /** Upper bound on frame boundaries walked to an input root; guards a malformed parent chain. */
 export const MAX_FRAME_DEPTH = 64
-/** Frames waited for an out-of-process frame's pointer move to land before giving up. */
+/** Least number of tries for a pointer move to land in an out-of-process frame. */
 export const POINTER_SETTLE_ATTEMPTS = 10
+/** Wait for a covered element to receive the pointer when the caller gives no `timeoutMs`. */
+export const POINTER_WAIT_MS = 5_000
+/** Delay between two tries at reaching a pointer target. */
+export const POINTER_POLL_MS = 50
+/** Alignments tried in turn to get a target out from under a fixed panel. */
+export const SCROLL_BLOCKS: readonly ScrollBlock[] = ['center', 'end', 'start']
 
 /** Fetches and JSON-parses an HTTP discovery endpoint, bounded. Injectable seam. */
 export type FetchJson = (url: string, timeoutMs: number) => Promise<unknown>
@@ -355,7 +362,18 @@ export interface ActiveRenderer {
   readonly targets: readonly CdpTargetInfo[]
 }
 
-/** A pointer moved onto an element; `probed` when its delivery into the frame is checked. */
+/** An element's click point, and what receives the pointer there. */
+export interface ResolvedTarget {
+  readonly conn: CdpConnection
+  /** Window coordinates, for `Input.dispatch*`. */
+  readonly x: number
+  readonly y: number
+  /** The same point in the frame's own viewport, for hit tests inside it. */
+  readonly local: { readonly x: number; readonly y: number }
+  readonly hit: HitTestResult | undefined
+}
+
+/** A pointer moved onto an element; `probed` when a press must be confirmed inside its frame. */
 export interface PointerTarget {
   readonly conn: CdpConnection
   readonly x: number
@@ -368,11 +386,20 @@ export function pointerNotDelivered(
   renderer: ActiveRenderer,
   selector: string,
   attempts: number,
+  coveredBy?: string,
 ): StagewrightError {
   return new StagewrightError(
     'POINTER_NOT_DELIVERED',
-    `The pointer did not reach "${selector}" in surface "${renderer.record.id}"; it landed on another element or frame.`,
-    { selector, surface_id: renderer.record.id, attempts },
+    // The element named can be the target's own container, so never say "covered".
+    coveredBy !== undefined
+      ? `"${selector}" does not receive the pointer at its click point: ${coveredBy} does.`
+      : `The pointer did not reach "${selector}" in surface "${renderer.record.id}"; it landed on another element or frame.`,
+    {
+      selector,
+      surface_id: renderer.record.id,
+      attempts,
+      ...(coveredBy !== undefined ? { covered_by: coveredBy } : {}),
+    },
   )
 }
 

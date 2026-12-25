@@ -38,7 +38,7 @@ Attach to a running Electron app exposing a loopback CDP endpoint (port + option
 
 **Check or uncheck a checkbox**
 
-Check a checkbox/radio (checked: true, default) or uncheck a checkbox (checked: false); no-op if already in that state (radios cannot be unchecked). Options: force, timeoutMs. Returns: { ok, session_id, target, checked }. Errors: REF_NOT_FOUND / SELECTOR_NO_MATCH (similar_refs), ELEMENT_NOT_VISIBLE (retryable), ELEMENT_DISABLED, NOT_RUNNING, BAD_ARGUMENT.
+Check a checkbox/radio (checked: true, default) or uncheck a checkbox (checked: false); no-op if already in that state (radios cannot be unchecked). Options: force, timeoutMs. Returns: { ok, session_id, target, checked }. Errors: REF_NOT_FOUND / SELECTOR_NO_MATCH (similar_refs), ELEMENT_NOT_VISIBLE (retryable), ELEMENT_DISABLED, POINTER_NOT_DELIVERED (over CDP, retryable), NOT_RUNNING, BAD_ARGUMENT.
 
 - Operation: `command`
 
@@ -47,7 +47,7 @@ Check a checkbox/radio (checked: true, default) or uncheck a checkbox (checked: 
 | `ref` | integer | no | Element ref from a snapshot (resolves to [data-sw-ref="N"]). Provide ref OR selector. |
 | `selector` | string | no | CSS selector. Provide ref OR selector, not both. |
 | `checked` | boolean | no | Target state: true to check (default), false to uncheck a checkbox. |
-| `force` | boolean | no | Bypass actionability checks (visibility/enabled/stable). Default false. |
+| `force` | boolean | no | Bypass actionability checks (visibility/enabled/stable/receives pointer). Default false. |
 | `timeoutMs` | integer | no | Actionability budget in ms (default 5000, clamped to 30000). |
 | `sessionId` | string | no | Target session id. Omit when a single session is running. |
 
@@ -55,7 +55,7 @@ Check a checkbox/radio (checked: true, default) or uncheck a checkbox (checked: 
 
 **Click an element**
 
-Click the element identified by ref (from a snapshot) or selector. Options: button (left|right|middle, default left), clickCount (2 = double-click), force (bypass actionability), timeoutMs. Returns: { ok, session_id, target }. Errors: REF_NOT_FOUND / SELECTOR_NO_MATCH (no such element — re-snapshot; not retryable, carries similar_refs), ELEMENT_NOT_VISIBLE (retryable), ELEMENT_DISABLED (not retryable), POINTER_NOT_DELIVERED (the click landed on another element or frame; retryable), NOT_RUNNING, BAD_ARGUMENT (ref+selector both/neither).
+Click the element identified by ref (from a snapshot) or selector. Options: button (left|right|middle, default left), clickCount (2 = double-click), force (bypass actionability), timeoutMs. Returns: { ok, session_id, target }. Errors: REF_NOT_FOUND / SELECTOR_NO_MATCH (no such element — re-snapshot; not retryable, carries similar_refs), ELEMENT_NOT_VISIBLE (retryable), ELEMENT_DISABLED (not retryable), POINTER_NOT_DELIVERED (over CDP: something else is on top, named in covered_by, or received the click; retryable), NOT_RUNNING, BAD_ARGUMENT (ref+selector both/neither).
 
 - Operation: `command`
 
@@ -65,7 +65,7 @@ Click the element identified by ref (from a snapshot) or selector. Options: butt
 | `selector` | string | no | CSS selector. Provide ref OR selector, not both. |
 | `button` | string | no | Mouse button. Default left. |
 | `clickCount` | integer | no | Number of clicks (2 for a double-click). Default 1. |
-| `force` | boolean | no | Bypass actionability checks (visibility/enabled/stable). Default false. |
+| `force` | boolean | no | Bypass actionability checks (visibility/enabled/stable/receives pointer). Default false. |
 | `timeoutMs` | integer | no | Actionability budget in ms (default 5000, clamped to 30000). |
 | `sessionId` | string | no | Target session id. Omit when a single session is running. |
 
@@ -85,7 +85,7 @@ Disconnect from an attached or injected app without stopping it. Launch-owned se
 
 **Drag one element onto another**
 
-Drag the source element (ref or selector) onto the target element (targetRef or targetSelector), using the real mouse API. Options: force, timeoutMs. Returns: { ok, session_id, source, target }. Errors: SELECTOR_NO_MATCH / REF_NOT_FOUND (carries similar_refs), ELEMENT_NOT_VISIBLE (retryable), POINTER_NOT_DELIVERED (retryable), NOT_RUNNING, BAD_ARGUMENT (a side missing or both ref+selector given).
+Drag the source element (ref or selector) onto the target element (targetRef or targetSelector), using the real mouse API. Options: force, timeoutMs. Returns: { ok, session_id, source, target }. Errors: SELECTOR_NO_MATCH / REF_NOT_FOUND (carries similar_refs), ELEMENT_NOT_VISIBLE (retryable), POINTER_NOT_DELIVERED (over CDP: something else is on top of the source; retryable), NOT_RUNNING, BAD_ARGUMENT (a side missing or both ref+selector given).
 
 - Operation: `command`
 
@@ -95,7 +95,7 @@ Drag the source element (ref or selector) onto the target element (targetRef or 
 | `selector` | string | no | CSS selector. Provide ref OR selector, not both. |
 | `targetRef` | integer | no | Drop-target ref. Provide targetRef OR targetSelector. |
 | `targetSelector` | string | no | Drop-target CSS/text selector. Provide targetRef OR targetSelector. |
-| `force` | boolean | no | Bypass actionability checks (visibility/enabled/stable). Default false. |
+| `force` | boolean | no | Bypass actionability checks (visibility/enabled/stable/receives pointer). Default false. |
 | `timeoutMs` | integer | no | Actionability budget in ms (default 5000, clamped to 30000). |
 | `sessionId` | string | no | Target session id. Omit when a single session is running. |
 
@@ -120,7 +120,7 @@ Simulate dropping OS files onto the element identified by ref or selector. Web D
 
 **Hover an element**
 
-Hover the element identified by ref or selector (e.g. to reveal a tooltip or menu). Options: force, timeoutMs. Returns: { ok, session_id, target }. Errors: REF_NOT_FOUND / SELECTOR_NO_MATCH (carries similar_refs), ELEMENT_NOT_VISIBLE (retryable), POINTER_NOT_DELIVERED (retryable), NOT_RUNNING, BAD_ARGUMENT.
+Hover the element identified by ref or selector (e.g. to reveal a tooltip or menu). Options: force, timeoutMs. Returns: { ok, session_id, target }. Errors: REF_NOT_FOUND / SELECTOR_NO_MATCH (carries similar_refs), ELEMENT_NOT_VISIBLE (retryable), POINTER_NOT_DELIVERED (over CDP: something else is on top; retryable), NOT_RUNNING, BAD_ARGUMENT.
 
 - Operation: `command`
 
@@ -128,7 +128,7 @@ Hover the element identified by ref or selector (e.g. to reveal a tooltip or men
 | --- | --- | --- | --- |
 | `ref` | integer | no | Element ref from a snapshot (resolves to [data-sw-ref="N"]). Provide ref OR selector. |
 | `selector` | string | no | CSS selector. Provide ref OR selector, not both. |
-| `force` | boolean | no | Bypass actionability checks (visibility/enabled/stable). Default false. |
+| `force` | boolean | no | Bypass actionability checks (visibility/enabled/stable/receives pointer). Default false. |
 | `timeoutMs` | integer | no | Actionability budget in ms (default 5000, clamped to 30000). |
 | `sessionId` | string | no | Target session id. Omit when a single session is running. |
 
@@ -159,7 +159,7 @@ Press one key/chord (`key`, e.g. 'Enter', 'Control+A') or an ordered list (`keys
 | `selector` | string | no | CSS selector. Provide ref OR selector, not both. |
 | `key` | string | no | Single key or chord, e.g. 'Enter' or 'Control+A'. Mutually exclusive with keys. |
 | `keys` | string[] | no | Ordered keys/chords to press. Mutually exclusive with key. |
-| `force` | boolean | no | Bypass actionability checks (visibility/enabled/stable). Default false. |
+| `force` | boolean | no | Bypass actionability checks (visibility/enabled/stable/receives pointer). Default false. |
 | `timeoutMs` | integer | no | Actionability budget in ms (default 5000, clamped to 30000). |
 | `waitForFocusMs` | integer | no | No target: wait up to this many ms for an editable element to take focus. |
 | `requireEditable` | boolean | no | Fail with NO_FOCUSED_EDITABLE unless keys go to an editable element. |
@@ -178,7 +178,7 @@ Type real per-character keystrokes into ref/selector or the active element. For 
 | `ref` | integer | no | Element ref from a snapshot (resolves to [data-sw-ref="N"]). Provide ref OR selector. |
 | `selector` | string | no | CSS selector. Provide ref OR selector, not both. |
 | `text` | string | yes | The text to type, character by character. |
-| `force` | boolean | no | Bypass actionability checks (visibility/enabled/stable). Default false. |
+| `force` | boolean | no | Bypass actionability checks (visibility/enabled/stable/receives pointer). Default false. |
 | `timeoutMs` | integer | no | Actionability budget in ms (default 5000, clamped to 30000). |
 | `waitForFocusMs` | integer | no | No target: wait up to this many ms for an editable element to take focus. |
 | `requireEditable` | boolean | no | Fail with NO_FOCUSED_EDITABLE unless keys go to an editable element. |
@@ -288,7 +288,7 @@ Select option(s) by value in the <select> identified by ref or selector. Options
 | `ref` | integer | no | Element ref from a snapshot (resolves to [data-sw-ref="N"]). Provide ref OR selector. |
 | `selector` | string | no | CSS selector. Provide ref OR selector, not both. |
 | `values` | string[] | yes | Option values to select. |
-| `force` | boolean | no | Bypass actionability checks (visibility/enabled/stable). Default false. |
+| `force` | boolean | no | Bypass actionability checks (visibility/enabled/stable/receives pointer). Default false. |
 | `timeoutMs` | integer | no | Actionability budget in ms (default 5000, clamped to 30000). |
 | `sessionId` | string | no | Target session id. Omit when a single session is running. |
 
@@ -379,7 +379,7 @@ Set the value of an input/textarea (ref or selector; pass text: "" to clear). Fo
 | `ref` | integer | no | Element ref from a snapshot (resolves to [data-sw-ref="N"]). Provide ref OR selector. |
 | `selector` | string | no | CSS selector. Provide ref OR selector, not both. |
 | `text` | string | yes | Text to set as the element value; pass "" to clear. |
-| `force` | boolean | no | Bypass actionability checks (visibility/enabled/stable). Default false. |
+| `force` | boolean | no | Bypass actionability checks (visibility/enabled/stable/receives pointer). Default false. |
 | `timeoutMs` | integer | no | Actionability budget in ms (default 5000, clamped to 30000). |
 | `sessionId` | string | no | Target session id. Omit when a single session is running. |
 
@@ -387,7 +387,7 @@ Set the value of an input/textarea (ref or selector; pass text: "" to clear). Fo
 
 **Type into a code editor**
 
-Click a code editor content area (ref/selector, e.g. ".monaco-editor .view-lines") and type real keystrokes into the focused editor (Monaco/EditContext, CodeMirror, contenteditable). Pass replace: true to select-all before typing (or clear when text is ""). Caveat: real keystrokes trigger editor auto-pairing of quotes/brackets, so type pairing-safe fragments or pass replace: true with full text. Returns: { ok, session_id, target, typed, replaced }. Errors: REF_NOT_FOUND / SELECTOR_NO_MATCH (similar_refs), ELEMENT_NOT_VISIBLE (retryable), TYPE_NO_EFFECT, NOT_RUNNING, BAD_ARGUMENT.
+Click a code editor content area (ref/selector, e.g. ".monaco-editor .view-lines") and type real keystrokes into the focused editor (Monaco/EditContext, CodeMirror, contenteditable). Pass replace: true to select-all before typing (or clear when text is ""). Caveat: real keystrokes trigger editor auto-pairing of quotes/brackets, so type pairing-safe fragments or pass replace: true with full text. Returns: { ok, session_id, target, typed, replaced }. Errors: REF_NOT_FOUND / SELECTOR_NO_MATCH (similar_refs), ELEMENT_NOT_VISIBLE (retryable), POINTER_NOT_DELIVERED (over CDP, retryable), TYPE_NO_EFFECT, NOT_RUNNING, BAD_ARGUMENT.
 
 - Operation: `command`
 

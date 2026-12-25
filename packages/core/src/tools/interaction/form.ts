@@ -105,7 +105,7 @@ export const checkTool: AnyToolDefinition = defineTool({
     'no-op if already in that state (radios cannot be unchecked). Options: force, timeoutMs.',
     'Returns: { ok, session_id, target, checked }.',
     'Errors: REF_NOT_FOUND / SELECTOR_NO_MATCH (similar_refs), ELEMENT_NOT_VISIBLE (retryable),',
-    'ELEMENT_DISABLED, NOT_RUNNING, BAD_ARGUMENT.',
+    'ELEMENT_DISABLED, POINTER_NOT_DELIVERED (over CDP, retryable), NOT_RUNNING, BAD_ARGUMENT.',
   ].join(' '),
   inputSchema: z.object({
     ref: refField,

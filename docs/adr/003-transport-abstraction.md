@@ -182,7 +182,7 @@ Adding a capability flag is a backwards-incompatible change to `TransportCapabil
 
 `TransportSession` gains nine methods, all operating on the active/default window with real user input: `click`, `fill`, `hover`, `press`, `selectOption`, `setChecked`, `setInputFiles`, `dragTo`, and `scroll`. Three option types support them:
 
-- `InteractionOptions { force?, timeoutMs? }` — common actionability controls. The Playwright transport maps these onto its action options as `{ force, timeout }`, omitting absent keys (required under `exactOptionalPropertyTypes`).
+- `InteractionOptions { force?, timeoutMs?, signal? }` — common actionability controls. The Playwright transport maps the first two onto its action options as `{ force, timeout }`, omitting absent keys (required under `exactOptionalPropertyTypes`). `signal`, added 2026-12-25, cancels the CDP transport's wait before anything is pressed; Playwright ignores it.
 - `PressOptions extends InteractionOptions { selector? }` — `press` focuses `selector` first when given, otherwise presses against the active keyboard.
 - `ScrollOptions { selector?, dx?, dy?, timeoutMs? }` — `scroll` centres `selector` into view when given, otherwise dispatches a wheel delta.
 

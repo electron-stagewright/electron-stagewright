@@ -321,7 +321,8 @@ export const typeIntoEditorTool: AnyToolDefinition = defineTool({
     'to select-all before typing (or clear when text is ""). Caveat: real keystrokes trigger editor',
     'auto-pairing of quotes/brackets, so type pairing-safe fragments or pass replace: true with full text.',
     'Returns: { ok, session_id, target, typed, replaced }. Errors: REF_NOT_FOUND / SELECTOR_NO_MATCH',
-    '(similar_refs), ELEMENT_NOT_VISIBLE (retryable), TYPE_NO_EFFECT, NOT_RUNNING, BAD_ARGUMENT.',
+    '(similar_refs), ELEMENT_NOT_VISIBLE (retryable), POINTER_NOT_DELIVERED (over CDP, retryable),',
+    'TYPE_NO_EFFECT, NOT_RUNNING, BAD_ARGUMENT.',
   ].join(' '),
   inputSchema: z.object({
     ref: refField,

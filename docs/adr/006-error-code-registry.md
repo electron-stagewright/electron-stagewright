@@ -313,8 +313,35 @@ reaches the element, and the press must land on it. Added one code to the regist
   retry, or pass `force` to skip the delivery check. Raised by `click`, `hover`, and the source side
   of `dragTo` when the probe saw the pointer land elsewhere (`details.selector`,
   `details.surface_id`, `details.attempts`). A probe that disappears because the frame navigated
-  cannot be checked and never fails the action. Root surfaces and in-process frames are unaffected,
-  since their hit testing is synchronous.
+  cannot be checked and never fails the action.
+
+**Extended 2026-12-25: covered targets on every surface.** Synchronous hit testing rules out late
+routing, but not another element on top: a click on a button under a modal backdrop reached the
+backdrop and still reported success. Unless `force` is set, `click`, `setChecked`, `hover` and the
+source side of `dragTo` now need the element to receive the pointer at its click point, on root
+surfaces and in frames alike. The rule is Playwright's (a descendant or the enclosing button or link
+counts) plus an associated label. A covered element, or one whose click point is outside the
+viewport, is retried for up to `timeoutMs`; a hidden or disabled one still fails at once.
+`details.covered_by` describes the element on top by tag, id, up to two classes, role and
+`aria-label`, never by its text or value. A click point that stays outside the viewport is
+`ELEMENT_NOT_VISIBLE`.
+
+- Nothing is checked after a press on root surfaces and in-process frames. The click may close or
+  navigate the page, and a retryable error for a click that did land would make an agent press twice.
+  Out-of-process frames keep their check, and a probe that cannot be read there is not a failure. A
+  cover that appears between the last check and the press is therefore not reported.
+- The drop side of `dragTo` stays unchecked: a drag preview or a drag shield is often on top of it.
+- A target centred on a nested frame inside an out-of-process frame is checked only against its own
+  document and the window's, since the nested frame receives the events.
+- Refused from now on, as in Playwright: an element that is itself `pointer-events: none` outside a
+  button or link, and one whose own `clip-path` hides its centre. The event always went to the
+  container.
+- Still stricter than Playwright: a `display: contents` element is `ELEMENT_NOT_VISIBLE`, and hidden
+  or disabled elements are not awaited.
+- Looser than Playwright: labels count in both directions, a moving element is accepted, and the
+  pointer moves onto a cover at first, so a tooltip that closes when its trigger is left does not block.
+
+Launched (Playwright) sessions keep reporting a covered element as `ELEMENT_NOT_VISIBLE`.
 
 ## Status Update (2026-10-15) — added `ELECTRON_RUNTIME_MISSING`
 

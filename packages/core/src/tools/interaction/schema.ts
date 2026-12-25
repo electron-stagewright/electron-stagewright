@@ -20,7 +20,9 @@ export { sessionIdField, refField, selectorField } from '../schema.js'
 export const forceField = z
   .boolean()
   .optional()
-  .describe('Bypass actionability checks (visibility/enabled/stable). Default false.')
+  .describe(
+    'Bypass actionability checks (visibility/enabled/stable/receives pointer). Default false.',
+  )
 
 /** Bounded actionability budget in milliseconds. */
 export const timeoutField = z

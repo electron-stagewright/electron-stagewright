@@ -163,7 +163,7 @@ export const ERROR_CODES = {
   POINTER_NOT_DELIVERED: {
     http: 409,
     retryable: true,
-    hint: 'The pointer landed on another element or frame, so the action did not reach the target; take a fresh snapshot and retry, or pass force to skip the delivery check.',
+    hint: 'Something else is on top of the target or received the pointer. Close or wait for what is on top (details.covered_by, when present), take a fresh snapshot and retry. force presses whatever is on top: pass it, where the tool offers it, only when that is intended.',
     defaultNextActions: ['electron_snapshot({ format: "text" })'],
   },
   NO_FOCUSED_EDITABLE: {
