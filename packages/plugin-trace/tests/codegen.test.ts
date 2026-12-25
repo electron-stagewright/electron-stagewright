@@ -1,5 +1,6 @@
 import { execFile } from 'node:child_process'
-import { mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
+import { mkdirSync, type MakeDirectoryOptions } from 'node:fs'
+import { mkdtemp, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { createRequire, stripTypeScriptTypes } from 'node:module'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
@@ -10,6 +11,7 @@ import { createServer, DEFAULT_TOOLS, NOOP_LOGGER } from '@electron-stagewright/
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test'
 import type { z } from 'zod'
 
+import { credentialStoreSetup, testProfileDir } from '../../core/src/transports/credential-store.js'
 import { parseReplayCliArgs, REPLAY_EXIT_CODES, runReplayCli } from '../src/cli.js'
 import { emitPlaywrightSpec, renderPlaywrightSpec } from '../src/codegen.js'
 import tracePlugin from '../src/index.js'
@@ -128,7 +130,7 @@ describe('renderPlaywrightSpec', () => {
     )
     expect(result.code).toContain('test("login flow", async () => {')
     expect(result.code).toContain(
-      'app = await electron.launch({ args: ["/app/dist/main.js", ...testingStore, "--no-sandbox"], cwd: "/app" })',
+      'app = await electron.launch({ args: ["/app/dist/main.js", ...profiledArgs("user-data-1", ["--no-sandbox"], { cwd: "/app" })], cwd: "/app" })',
     )
     expect(result.code).toContain('page = await app.firstWindow()')
     expect(result.code).toContain('await page.locator("#email").fill("dev@example.com")')
@@ -202,7 +204,7 @@ describe('renderPlaywrightSpec', () => {
     expect(result.partialSteps).toBe(1)
     expect(result.commentedSteps).toBe(0)
     expect(result.code).toContain(
-      'app2 = await electron.launch({ args: ["/b/main.js", ...testingStore] })',
+      'app2 = await electron.launch({ args: ["/b/main.js", ...profiledArgs("user-data-2")] })',
     )
     expect(result.code).toContain('TODO: replace snapshot ref 7 with a stable locator')
     expect(result.code).toContain('page.locator("[data-sw-ref=\\"7\\"]").click()')
@@ -954,6 +956,25 @@ describe('Playwright codegen argument accounting, env safety, and window/visibil
     const specFile = path.join(dir, 'generated.spec.ts')
     const tsconfigFile = path.join(dir, 'tsconfig.json')
     await writeFile(specFile, result.code, 'utf8')
+    const withFolder = renderPlaywrightSpec(
+      makeSpec([
+        {
+          tool: 'electron_launch',
+          args: {
+            main: '/app/main.js',
+            cwd: '/app',
+            credentialStore: 'system',
+            args: ['--user-data-dir=/tmp/x'],
+          },
+          expect: { ok: true },
+        },
+      ]),
+      { importFrom: PLAYWRIGHT_TEST_DTS },
+    )
+    expect(withFolder.code).toContain(
+      '...profiledArgs("user-data-1", ["--user-data-dir=/tmp/x"], { cwd: "/app", store: "system" })',
+    )
+    await writeFile(path.join(dir, 'folder.spec.ts'), withFolder.code, 'utf8')
     await writeFile(
       tsconfigFile,
       JSON.stringify({
@@ -967,7 +988,7 @@ describe('Playwright codegen argument accounting, env safety, and window/visibil
           typeRoots: [path.join(REPO_ROOT, 'node_modules', '@types')],
           types: ['node'],
         },
-        include: ['generated.spec.ts'],
+        include: ['*.spec.ts'],
       }),
       'utf8',
     )
@@ -1406,29 +1427,38 @@ describe('Playwright codegen argument accounting, env safety, and window/visibil
     }
   })
 
-  /** Run an exported spec against a stub Electron and return the env each launch received. */
-  async function launchEnvs(
+  /** Run an exported spec against a stub Electron and return the args and env of each launch. */
+  async function runSpec(
     code: string,
     env: Record<string, string>,
-  ): Promise<Record<string, string>[]> {
-    const launches: Record<string, string>[] = []
+    platform: NodeJS.Platform = 'linux',
+    makeFolder: (folder: string, options: MakeDirectoryOptions) => unknown = () => {},
+  ): Promise<{ args: string[]; env: Record<string, string> }[]> {
+    const launches: { args: string[]; env: Record<string, string> }[] = []
     const electron = {
-      launch: async (options: { env?: Record<string, string> }) => {
-        launches.push(options.env ?? env)
+      launch: async (options: { args?: string[]; env?: Record<string, string> }) => {
+        launches.push({ args: options.args ?? [], env: options.env ?? env })
         return { close: async () => {} }
       },
     }
     let body = async () => {}
-    const script = stripTypeScriptTypes(code.replace(/^import .*\n/, ''))
+    const script = stripTypeScriptTypes(code.replace(/^import .*\n/gm, ''))
     // oxlint-disable-next-line typescript/no-implied-eval
-    new Function('electron', 'test', 'process', script)(
+    new Function('electron', 'test', 'process', 'mkdirSync', 'resolve', script)(
       electron,
-      (_title: string, run: () => Promise<void>) => (body = run),
-      { env, platform: 'linux' },
+      Object.assign((_title: string, run: () => Promise<void>) => (body = run), {
+        info: () => ({ outputPath: (name: string) => path.resolve('/out', name) }),
+      }),
+      { env, platform },
+      makeFolder,
+      path.resolve,
     )
     await body()
     return launches
   }
+
+  const launchEnvs = async (code: string, env: Record<string, string>) =>
+    (await runSpec(code, env)).map((launch) => launch.env)
 
   it('never takes the runner HOME for a recorded one', async () => {
     const { code } = renderPlaywrightSpec(
@@ -1592,9 +1622,167 @@ describe('Playwright codegen argument accounting, env safety, and window/visibil
   it('launches with the testing credential store unless the recording chose the system one', () => {
     const code = (args: Record<string, unknown>) =>
       renderPlaywrightSpec(makeSpec([launchWith(args)])).code
-    expect(code({ args: ['--x'] })).toContain('args: ["/app/main.js", ...testingStore, "--x"]')
+    expect(code({ args: ['--x'] })).toContain(
+      'args: ["/app/main.js", ...profiledArgs("user-data-1", ["--x"])]',
+    )
     expect(code({ credentialStore: 'testing' })).toBe(code({}))
-    expect(code({ credentialStore: 'system' })).not.toContain('testingStore')
+    expect(code({ credentialStore: 'system' })).not.toContain('profiledArgs')
+
+    const again = renderPlaywrightSpec(makeSpec([launchWith({}), launchWith({ args: ['--x'] })]))
+    expect(again.code.match(/profiledArgs\("user-data-1"/g)).toHaveLength(2)
+  })
+
+  const KEY_ARGS = [
+    [],
+    ['--use-mock-keychain'],
+    [' -use-mock-keychain=x\n'],
+    ['--Use-Mock-Keychain'],
+    ['--password-store'],
+    ['--password-store=basic'],
+    ['--password-store=gnome-libsecret'],
+    ['--password-store=basic', '-password-store=kwallet'],
+    ['--password-store=kwallet', '\t--password-store=basic '],
+  ]
+  const FOLDER_ARGS = [
+    [],
+    ['--user-data-dir=/real'],
+    ['\t-user-data-dir=rel/a=b '],
+    ['--User-Data-Dir=/real', '\u00a0--user-data-dir=/real', '---user-data-dir=/real'],
+    ['--user-data-dir'],
+    ['--user-data-dir=', '--user-data-dir=/real'],
+    ['--user-data-dir=/real', '--user-data-dir='],
+  ]
+  const SEPARATED: ((keys: string[], folders: string[]) => string[])[] = [
+    (keys, folders) => [...keys, ...folders],
+    (keys, folders) => ['--', ...keys, ...folders],
+    (keys, folders) => [...keys, ' -- ', ...folders],
+    (keys, folders) => [...folders, '--', ...keys],
+  ]
+  const CALLER_ARGS = KEY_ARGS.flatMap((keys) =>
+    FOLDER_ARGS.flatMap((folders) => SEPARATED.map((join) => join(keys, folders))),
+  )
+
+  describe.each(['darwin', 'linux', 'win32'] as const)('on %s', (platform) => {
+    describe.each([undefined, 'testing', 'system'] as const)('with credentialStore %s', (store) => {
+      it.each([
+        ['literals', undefined],
+        ['parameters without a default', { type: 'string' }],
+        ['parameters whose default is overridden', { type: 'string', default: '--x' }],
+      ])('launches an export exactly as core does, from %s', async (_label, parameter) => {
+        const cwd = path.resolve('/work')
+        const setup = store === undefined ? {} : { credentialStore: store }
+        for (const args of CALLER_ARGS) {
+          const env: Record<string, string> = {}
+          const parameters: Record<string, unknown> = {}
+          const recorded = args.map((arg, i) => {
+            if (parameter === undefined) return arg
+            parameters[`a${i}`] = parameter
+            env[`STAGEWRIGHT_PARAM_A${i}`] = arg
+            return { $param: `a${i}` }
+          })
+          const { code } = renderPlaywrightSpec(
+            withParams(parameters, [launchWith({ cwd, ...setup, args: recorded })]),
+          )
+          const folders: string[] = []
+          const exported = runSpec(code, env, platform, (folder) => folders.push(folder))
+
+          const launch = { appPath: '/app/main.js', cwd, args, ...setup }
+          const ownFolder = testProfileDir(launch, platform)
+          const exportedFolder = path.resolve('/out/user-data-1')
+          let core: ReturnType<typeof credentialStoreSetup> | undefined
+          try {
+            core = credentialStoreSetup(launch, platform)
+          } catch {
+            // Core refuses an empty folder; the export must refuse it too.
+          }
+          const label = JSON.stringify(args)
+          if (core === undefined) {
+            await expect(exported, label).rejects.toThrow('--user-data-dir needs a value')
+            expect(folders, label).toEqual([])
+            continue
+          }
+          const added = core.args.map((arg) => arg.replace(ownFolder, () => exportedFolder))
+          expect((await exported)[0]?.args, label).toEqual(['/app/main.js', ...added, ...args])
+          expect(folders, label).toEqual(
+            core.profileDir === undefined
+              ? []
+              : [core.profileDir === ownFolder ? exportedFolder : core.profileDir],
+          )
+        }
+      })
+    })
+  })
+
+  it('decides from the store a parameter selects at runtime', async () => {
+    const args = ['--user-data-dir=/real']
+    const { code, partialSteps } = renderPlaywrightSpec(
+      withParams({ store: { type: 'string', default: 'testing' } }, [
+        launchWith({ credentialStore: { $param: 'store' }, args }),
+      ]),
+    )
+    expect(partialSteps).toBe(0)
+    const launchArgs = async (env: Record<string, string>) => (await runSpec(code, env))[0]?.args
+    expect(await launchArgs({ STAGEWRIGHT_PARAM_STORE: 'system' })).toEqual([
+      '/app/main.js',
+      ...args,
+    ])
+    expect(await launchArgs({})).toEqual(['/app/main.js', '--password-store=basic', ...args])
+  })
+
+  it('numbers one test profile per app that a stock Electron binary runs', () => {
+    const profiles = (launches: Record<string, unknown>[]) =>
+      [
+        ...renderPlaywrightSpec(
+          makeSpec(launches.map((args) => launchWith({ main: undefined, ...args }))),
+        ).code.matchAll(/profiledArgs\("user-data-(\d)"/g),
+      ].map(([, index]) => index)
+    const stock = { executablePath: '/dist/Electron' }
+    expect(
+      profiles([
+        { ...stock, args: ['/apps/one'] },
+        { ...stock, args: ['-r', '/h.js', '/apps/two'] },
+        { ...stock, args: ['.'], cwd: '/apps/one' },
+      ]),
+    ).toEqual(['1', '2', '1'])
+    const packaged = { executablePath: '/opt/app' }
+    expect(
+      profiles([
+        { ...packaged, args: ['one'] },
+        { ...packaged, args: ['two'] },
+      ]),
+    ).toEqual(['1', '1'])
+  })
+
+  it.each([
+    ['a literal', (value: string) => ({ item: value, params: {} })],
+    [
+      'a parameter',
+      (value: string) => ({
+        item: { $param: 'dir' },
+        params: { dir: { type: 'string', default: value } },
+      }),
+    ],
+  ])('creates the recorded profile folder before launching, from %s', async (_label, make) => {
+    const dir = await makeTempDir()
+    await writeFile(path.join(dir, 'file'), '')
+    const run = async (folder: string, platform?: NodeJS.Platform) => {
+      const { item, params } = make(`--user-data-dir${folder}`)
+      const { code } = renderPlaywrightSpec(
+        withParams(params, [launchWith({ cwd: dir, args: [item] })]),
+      )
+      return runSpec(code, {}, platform, mkdirSync)
+    }
+    await run(`=${path.join(dir, 'a', 'b')} `)
+    await run('=relative')
+    expect((await stat(path.join(dir, 'a', 'b'))).isDirectory()).toBe(true)
+    expect((await stat(path.join(dir, 'relative'))).isDirectory()).toBe(true)
+
+    const blocked = `=${path.join(dir, 'file', 'sub')}`
+    await expect(run(blocked)).rejects.toThrow(/ENOTDIR|ENOENT|EEXIST/)
+    await expect(run('=')).rejects.toThrow('--user-data-dir needs a value')
+    await expect(run('')).rejects.toThrow('--user-data-dir needs a value')
+    // No test key on Windows, so nothing to protect.
+    expect(await run(blocked, 'win32')).toHaveLength(1)
   })
 
   it('detects redacted placeholder leaves recursively inside arrays and nested args', () => {
@@ -1846,7 +2034,7 @@ describe('Playwright codegen argument accounting, env safety, and window/visibil
       '// Run from the project root so the relative entry path resolves.',
     )
     expect(fromTrace.code).toContain(
-      'app = await electron.launch({ args: ["dist/main.js", ...testingStore, "--no-sandbox"] })',
+      'app = await electron.launch({ args: ["dist/main.js", ...profiledArgs("user-data-1", ["--no-sandbox"])] })',
     )
 
     const promotedSpec: ReplaySpec = {
@@ -1872,7 +2060,7 @@ describe('Playwright codegen argument accounting, env safety, and window/visibil
     expect(fromSpec.partialSteps).toBe(0)
     expect(fromSpec.commentedSteps).toBe(0)
     expect(fromSpec.code).toContain(
-      'app = await electron.launch({ args: ["dist/main.js", ...testingStore] })',
+      'app = await electron.launch({ args: ["dist/main.js", ...profiledArgs("user-data-1")] })',
     )
     expect(fromSpec.code).toContain(
       '// Run from the project root so the relative entry path resolves.',
@@ -1895,7 +2083,7 @@ describe('Playwright codegen argument accounting, env safety, and window/visibil
     expect(withCwd.translatedSteps).toBe(0)
     expect(withCwd.partialSteps).toBe(1)
     expect(withCwd.code).toContain(
-      'app = await electron.launch({ args: ["dist/main.js", ...testingStore], cwd: "/other/dir" })',
+      'app = await electron.launch({ args: ["dist/main.js", ...profiledArgs("user-data-1")], cwd: "/other/dir" })',
     )
     expect(withCwd.code).toContain('TODO:')
     expect(withCwd.code).toContain('cwd')
@@ -1915,7 +2103,9 @@ describe('Playwright codegen argument accounting, env safety, and window/visibil
     expect(legacy.partialSteps).toBe(1)
     expect(legacy.commentedSteps).toBe(0)
     expect(legacy.code).toContain('electron_launch had no recorded main or executablePath')
-    expect(legacy.code).toContain('app = await electron.launch({ args: [...testingStore] })')
+    expect(legacy.code).toContain(
+      'app = await electron.launch({ args: [...profiledArgs("user-data-1")] })',
+    )
 
     // An explicit first main, even a relative one, says nothing about a later empty launch.
     for (const main of ['/abs/first/main.js', 'other/main.js']) {
@@ -1939,9 +2129,11 @@ describe('Playwright codegen argument accounting, env safety, and window/visibil
       expect(mixed.translatedSteps).toBe(1)
       expect(mixed.partialSteps).toBe(1)
       expect(mixed.code).toContain(
-        `app = await electron.launch({ args: ["${main}", ...testingStore] })`,
+        `app = await electron.launch({ args: ["${main}", ...profiledArgs("user-data-1")] })`,
       )
-      expect(mixed.code).toContain('app2 = await electron.launch({ args: [...testingStore] })')
+      expect(mixed.code).toContain(
+        'app2 = await electron.launch({ args: [...profiledArgs("user-data-2")] })',
+      )
       expect(mixed.code).toContain('electron_launch had no recorded main or executablePath')
     }
 
@@ -1965,7 +2157,9 @@ describe('Playwright codegen argument accounting, env safety, and window/visibil
       recordedLaunch(2, {}, true, 'dist/main.js'),
     ])
     expect(retried.translatedSteps).toBe(1)
-    expect(retried.code).toContain('electron.launch({ args: ["dist/main.js", ...testingStore] })')
+    expect(retried.code).toContain(
+      'electron.launch({ args: ["dist/main.js", ...profiledArgs("user-data-1")] })',
+    )
 
     const disagreeing = emitPlaywrightSpec([
       recordedLaunch(1, {}, true, 'dist/a.js'),
@@ -1996,10 +2190,10 @@ describe('Playwright codegen argument accounting, env safety, and window/visibil
     expect(prioritized.translatedSteps).toBe(2)
     expect(prioritized.partialSteps).toBe(0)
     expect(prioritized.code).toContain(
-      'app = await electron.launch({ args: ["/explicit/main.js", ...testingStore] })',
+      'app = await electron.launch({ args: ["/explicit/main.js", ...profiledArgs("user-data-1")] })',
     )
     expect(prioritized.code).toContain(
-      'app2 = await electron.launch({ args: [...testingStore], executablePath: "/Applications/MyApp.app/Contents/MacOS/MyApp" })',
+      'app2 = await electron.launch({ args: [...profiledArgs("user-data-2")], executablePath: "/Applications/MyApp.app/Contents/MacOS/MyApp" })',
     )
     expect(prioritized.code).not.toContain('dist/detected.js')
   })

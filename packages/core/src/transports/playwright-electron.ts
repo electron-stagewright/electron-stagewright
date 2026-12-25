@@ -38,6 +38,11 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import { StagewrightError } from '../errors/registry.js'
+import {
+  credentialStoreSetup,
+  ensureProfileDir,
+  type EnsureProfileDir,
+} from './credential-store.js'
 import { findDeniedEnvKeys, findDeniedLaunchArgs } from './launch-args.js'
 import { buildInstrumentationShim } from './native-instrumentation.js'
 import type { PWElectron, PWElectronApp, PWPage } from './playwright-electron-api.js'
@@ -49,6 +54,7 @@ import {
   removeShimDir,
 } from './pw-helpers.js'
 import {
+  assertLaunchTarget,
   buildPlaywrightLaunchOptions,
   playwrightLaunchSwitches,
   electronRuntimeMissing,
@@ -86,6 +92,7 @@ export class PlaywrightElectronTransport implements ITransport {
   private readonly platform: NodeJS.Platform
   private readonly killTree: KillProcessTree
   private readonly spawnsRealProcesses: boolean
+  private readonly ensureProfileDir: EnsureProfileDir
 
   constructor(opts: PlaywrightElectronTransportOptions = {}) {
     this.loadElectron = opts.loadElectron ?? loadPlaywrightElectron
@@ -95,6 +102,8 @@ export class PlaywrightElectronTransport implements ITransport {
     // An injected loader yields a fake app whose pid must never reach a real kill.
     this.killTree =
       opts.killProcessTree ?? (this.spawnsRealProcesses ? killProcessTree : noProcessTree)
+    this.ensureProfileDir =
+      opts.ensureProfileDir ?? (this.spawnsRealProcesses ? ensureProfileDir : async () => {})
   }
 
   public readonly capabilities: TransportCapabilities = {
@@ -127,7 +136,7 @@ export class PlaywrightElectronTransport implements ITransport {
       )
     }
     if (opts.args !== undefined) {
-      const deniedArgs = findDeniedLaunchArgs(opts.args)
+      const deniedArgs = findDeniedLaunchArgs(opts.args, this.platform)
       if (deniedArgs.length > 0) {
         throw new StagewrightError(
           'BAD_ARGUMENT',
@@ -146,6 +155,9 @@ export class PlaywrightElectronTransport implements ITransport {
         )
       }
     }
+    assertLaunchTarget(opts)
+    const store = credentialStoreSetup(opts, this.platform)
+    if (store.profileDir !== undefined) await this.ensureProfileDir(store.profileDir)
     const electron = await this.loadElectron()
     // Launch-time native instrumentation (ADR-020): when opted in (and we own the main entry), launch a
     // generated shim main that installs the Tray hook before the app's real main, so a startup-created
@@ -170,7 +182,7 @@ export class PlaywrightElectronTransport implements ITransport {
         )
       }
     }
-    const launchOpts = buildPlaywrightLaunchOptions(effectiveOpts, this.platform)
+    const launchOpts = buildPlaywrightLaunchOptions(effectiveOpts, this.platform, store.args)
     // One budget covers both phases; Playwright would otherwise grant timeoutMs to each.
     const deadline = opts.timeoutMs !== undefined ? Date.now() + opts.timeoutMs : undefined
     let app: PWElectronApp
@@ -223,7 +235,7 @@ export class PlaywrightElectronTransport implements ITransport {
       {
         instrumented: shimDir !== undefined,
         ...(shimDir !== undefined ? { shimDir } : {}),
-        launchSwitches: playwrightLaunchSwitches(opts, this.platform),
+        launchSwitches: playwrightLaunchSwitches(opts, this.platform, store.args),
       },
       this.killTree,
     )

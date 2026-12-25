@@ -19,6 +19,7 @@ import {
   extractUserDataDirArgs,
   findDeniedEnvKeys,
   findDeniedLaunchArgs,
+  lastSwitchValue,
 } from '../src/transports/launch-args.js'
 
 const created: string[] = []
@@ -124,6 +125,60 @@ describe('launch-args and env security policy', () => {
     expect(extractUserDataDirArgs([' --user-data-dir=/tmp/p '])).toEqual(['/tmp/p'])
     expect(extractUserDataDirArgs(['--user-data-dir', '/tmp/p'])).toEqual([''])
     expect(extractUserDataDirArgs(['--', '--user-data-dir=/outside'])).toEqual([])
+  })
+
+  const platforms = ['darwin', 'linux', 'win32'] as const
+  const edges = ['\u0085', '\u00a0', '\u1680', '\u180e', '\u2003', '\u2028', '\u3000', '\ufeff']
+
+  it.each(platforms)('ends the switches on %s only at a plain --', (platform) => {
+    const switches = ['--user-data-dir=/outside', '--renderer-cmd-prefix=/x']
+    for (const edge of edges) {
+      for (const lookalike of [`--${edge}`, `${edge}--`, ` ${edge}-- `]) {
+        const args = [lookalike, ...switches]
+        expect(findDeniedLaunchArgs(args, platform)).toEqual(['--renderer-cmd-prefix=/x'])
+        expect(extractUserDataDirArgs(args, platform)).toEqual(['/outside'])
+        expect(lastSwitchValue(args, 'user-data-dir', platform)).toBe('/outside')
+      }
+    }
+    for (const end of ['--', ' -- ', '\t--\r\n']) {
+      expect(findDeniedLaunchArgs([end, ...switches], platform)).toEqual([])
+      expect(extractUserDataDirArgs([end, ...switches], platform)).toEqual([])
+      expect(lastSwitchValue([end, ...switches], 'user-data-dir', platform)).toBeUndefined()
+    }
+  })
+
+  it.each(platforms)('refuses a denied switch on %s behind any whitespace', (platform) => {
+    const prefixes = platform === 'win32' ? ['--', '-', '/'] : ['--', '-']
+    for (const edge of ['', ' ', '\t', '\v', ...edges]) {
+      for (const prefix of prefixes) {
+        const denied = [`${edge}${prefix}no-sandbox`, `${prefix}no-sandbox${edge}`]
+        expect(findDeniedLaunchArgs(denied, platform)).toEqual(denied)
+        expect(extractUserDataDirArgs([`${edge}${prefix}user-data-dir=/x`], platform)).toHaveLength(
+          1,
+        )
+      }
+    }
+  })
+
+  it.each(platforms)('checks on %s every folder that a launch could use', (platform) => {
+    const names = ['user-data-dir', 'User-Data-Dir', 'user_data_dir']
+    for (const edge of ['', ' ', ...edges]) {
+      for (const prefix of ['--', '-', '/']) {
+        for (const name of names) {
+          for (const value of ['/x', `${edge}/x`, `/x${edge}`]) {
+            const args = ['--user-data-dir=/first', `${edge}${prefix}${name}=${value}`]
+            const used = lastSwitchValue(args, 'user-data-dir', platform)
+            expect(extractUserDataDirArgs(args, platform)).toContain(used)
+          }
+        }
+      }
+    }
+  })
+
+  it('reads the folder without trimming what Chromium keeps', () => {
+    expect(extractUserDataDirArgs(['--user-data-dir= /x '], 'linux')).toEqual([' /x'])
+    expect(extractUserDataDirArgs(['--user-data-dir=/x\u00a0'], 'linux')).toEqual(['/x\u00a0'])
+    expect(extractUserDataDirArgs(['--user-data-dir=C:\\x\u00a0'], 'win32')).toEqual(['C:\\x'])
   })
 
   it('blocks dangerous env keys/prefixes while permitting NODE_ENV', () => {

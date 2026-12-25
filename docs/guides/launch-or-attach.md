@@ -89,6 +89,36 @@ Every launch, development or packaged, defaults to `"credentialStore": "testing"
   before any `--`;
 - Windows receives no credential-store switch.
 
+A macOS or Linux launch with a test key also gets a **test profile**, because an app that opens its
+own profile with the wrong key can lose its saved logins for good. Stagewright passes
+`--user-data-dir=<app data>/stagewright/<id>`, where `<app data>` is `~/Library/Application Support`
+or `$XDG_CONFIG_HOME` (`~/.config`) and `<id>` depends on the app's path. An app therefore starts
+signed out and empty on its first automated launch, and later launches find what it saved. The
+response names the profile in `user_data`, and in `user_data_path` the folder that the app reported
+(for `"unverified"`, the folder it was given):
+
+| `user_data`    | Folder                                                                        |
+| -------------- | ----------------------------------------------------------------------------- |
+| `"test"`       | the app's test profile, confirmed by the app                                  |
+| `"custom"`     | the `--user-data-dir` in `args`, confirmed by the app                         |
+| `"app"`        | the app's own profile, or another folder that it chose itself                 |
+| `"unverified"` | the app was given `user_data_path`, but Stagewright could not confirm its use |
+
+- **Clean profile:** pass `args: ["--user-data-dir=<new folder>"]`. With a test key it must be a
+  folder for tests, never a copy of real data.
+- **The app's own profile and key:** pass `credentialStore: "system"`.
+- **Parallel launches** of one app share its test profile. If the app holds a single-instance lock,
+  give each launch its own `--user-data-dir`.
+- **Scripts that reset the app's own folder** no longer reset the automated session. Let them reset a
+  `--user-data-dir` of their own.
+- Stagewright never deletes a test profile; delete old ones by hand.
+- If the folder cannot be created, the launch fails instead of using the app's own profile.
+
+An app that sets a fixed `userData` or `sessionData` path in code ignores the switch. A `main` launch
+then returns `user_data: "app"` with a `user_data_warning`, but only after the app has started. An
+`executablePath` launch cannot ask the app, so it returns `"unverified"`. Use
+`credentialStore: "system"` for such an app from its first launch.
+
 This default is for reliable automation, not security verification. A mock macOS keychain or
 Linux basic store does **not** prove genuine OS-backed `safeStorage` sealing. Use
 `"credentialStore": "system"` when that behavior is part of the assertion; the launch can then

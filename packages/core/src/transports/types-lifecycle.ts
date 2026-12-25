@@ -23,10 +23,9 @@ export interface LaunchOptions {
   /** Maximum time to wait for the first window to appear. */
   readonly timeoutMs?: number
   /**
-   * Credential-store policy for executable-only packaged launches. `testing` (the default) avoids
-   * blocking OS credential prompts by adding `--use-mock-keychain` on macOS or
-   * `--password-store=basic` on Linux. `system` adds neither switch so genuine `safeStorage`
-   * behavior can be verified.
+   * `testing` (the default) keeps a launch off the OS credential store and, unless `args` names a
+   * `--user-data-dir`, out of the app's own profile. `system` adds no switch, so the app uses its own
+   * profile and genuine `safeStorage`.
    */
   readonly credentialStore?: 'testing' | 'system'
   /**

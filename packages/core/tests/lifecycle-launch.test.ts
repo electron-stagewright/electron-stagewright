@@ -21,6 +21,7 @@ import { diagnoseLaunchError } from '../src/tools/lifecycle/diagnose.js'
 import { makeLaunchTool, MAX_LAUNCH_TIMEOUT_MS } from '../src/tools/lifecycle/launch.js'
 import { MAX_READY_TIMEOUT_MS } from '../src/tools/lifecycle/ready.js'
 import type { LaunchOptions, WindowDescriptor } from '../src/transports/index.js'
+import { fullCapabilities } from '../../testkit/src/capabilities.js'
 import { FakeSession, FakeTransport } from './helpers/fake-transport.js'
 
 const WIN: WindowDescriptor = {
@@ -46,6 +47,7 @@ function setup(
     inspectElectronFuses?: (
       executablePath: string,
     ) => Promise<ElectronLaunchFuseInspection | undefined>
+    platform?: NodeJS.Platform
   } = {},
 ) {
   const sessions = new SessionManager()
@@ -73,6 +75,7 @@ function setup(
       ...(opts.inspectElectronFuses !== undefined
         ? { inspectElectronFuses: opts.inspectElectronFuses }
         : {}),
+      ...(opts.platform !== undefined ? { platform: opts.platform } : {}),
     }),
   )
   return { sessions, transport, packagedTransport, dispatcher }
@@ -662,6 +665,21 @@ describe('electron_launch', () => {
     expect(escaped.code).toBe('BAD_ARGUMENT')
     expect(confined.transport.launchCount).toBe(0)
 
+    for (const edge of ['\u0085', '\u00a0', '\u2003', '\u3000', '\ufeff']) {
+      for (const args of [
+        [`--${edge}`, `--user-data-dir=${path.join(root, '..', 'outside-profile')}`],
+        [`${edge}--`, '--renderer-cmd-prefix=/x'],
+        [`--user-data-dir=${edge}${path.join(root, 'profile')}`],
+      ]) {
+        const res = await confined.dispatcher.dispatch('electron_launch', {
+          main: path.join(root, 'main.js'),
+          args,
+        })
+        expect(res).toMatchObject({ ok: false, code: 'BAD_ARGUMENT' })
+      }
+    }
+    expect(confined.transport.launchCount).toBe(0)
+
     const inside = await confined.dispatcher.dispatch('electron_launch', {
       main: path.join(root, 'main.js'),
       args: [`--user-data-dir=${path.join(root, 'profile')}`],
@@ -1031,6 +1049,177 @@ describe('electron_launch waitForUrl and waitForSelector', () => {
     expect(res._meta.session_id).toBe('spa-timeout')
     // The launched session stays registered so the agent can inspect it instead of relaunching.
     expect(sessions.has('spa-timeout')).toBe(true)
+  })
+
+  describe('user data report', () => {
+    const appData = path.resolve('sw-app-data')
+    const testDir = path.join(appData, 'stagewright', '0123456789ab')
+    const launchWith = async (
+      userData: () => Promise<unknown>,
+      args: Record<string, unknown> = {},
+      appRoot?: string,
+    ) => {
+      const session = new FakeSession({
+        id: 'profiled',
+        windows: [WIN],
+        launchSwitches: ['--use-mock-keychain', `--user-data-dir=${testDir}`],
+        evaluate: async (target, body) => {
+          if (target === 'main') return userData()
+          return body.includes('hasMeaningfulText') ? { ready: true } : { satisfied: false }
+        },
+      })
+      const { dispatcher } = setup({
+        transport: new FakeTransport({ session }),
+        // The switches above are the ones a macOS launch adds.
+        platform: 'darwin',
+        ...(appRoot !== undefined ? { appRoot } : {}),
+      })
+      return dispatcher.dispatch('electron_launch', {
+        main: path.join(appRoot ?? path.resolve('/abs'), 'main.js'),
+        ...args,
+      })
+    }
+
+    it('names the test profile the transport added, also under --app-root', async () => {
+      const report = { ok: true, user_data: 'test', user_data_path: testDir }
+      const inside = async () => [testDir, testDir]
+      const res = await launchWith(inside)
+      expect(res).toMatchObject(report)
+      expect(res).not.toHaveProperty('user_data_warning')
+      expect(await launchWith(inside, {}, path.resolve('sw-app-root'))).toMatchObject(report)
+    })
+
+    it('names the profile when the launch ends in WAIT_TIMEOUT', async () => {
+      const res = await launchWith(async () => [testDir, testDir], {
+        waitForSelector: '#inbox',
+        readyTimeoutMs: 50,
+      })
+      expect(res).toMatchObject({
+        code: 'WAIT_TIMEOUT',
+        details: { user_data: 'test', user_data_path: testDir },
+      })
+    })
+
+    it.each([
+      ['userData', [path.join(appData, 'My App'), path.join(appData, 'My App')]],
+      ['sessionData only', [testDir, path.join(appData, 'My App')]],
+    ])('warns when the app fixes its own %s', async (_label, actual) => {
+      const res = await launchWith(async () => actual)
+      expect(res).toMatchObject({
+        ok: true,
+        user_data: 'app',
+        user_data_path: path.join(appData, 'My App'),
+        user_data_warning: expect.stringContaining('credentialStore: "system"'),
+      })
+    })
+
+    it('accepts an app that derives a sibling of the test profile', async () => {
+      const res = await launchWith(async () => [`${testDir}-dev`, `${testDir}-dev`])
+      expect(res).toMatchObject({ ok: true, user_data: 'test', user_data_path: `${testDir}-dev` })
+      expect(res).not.toHaveProperty('user_data_warning')
+    })
+
+    it.each([
+      ['rejects', () => Promise.reject(new Error('main process busy'))],
+      ['returns something else', async () => [null, 7]],
+      ['never answers', () => new Promise(() => {})],
+    ])('still launches when the folder probe %s', async (_label, probe) => {
+      const res = await launchWith(probe)
+      expect(res).toMatchObject({ ok: true, user_data: 'unverified', user_data_path: testDir })
+    })
+
+    it('does not claim a profile that a packaged launch cannot check', async () => {
+      const { dispatcher } = setup({
+        packagedTransport: new FakeTransport({
+          id: 'cdp',
+          capabilities: fullCapabilities({ supportsMainEval: false }),
+          session: new FakeSession({
+            id: 'packaged',
+            transport: 'cdp',
+            windows: [WIN],
+            launchSwitches: [`--user-data-dir=${testDir}`],
+          }),
+        }),
+      })
+      const res = await dispatcher.dispatch('electron_launch', {
+        executablePath: path.resolve('/opt/app'),
+      })
+      expect(res).toMatchObject({ ok: true, user_data: 'unverified', user_data_path: testDir })
+    })
+
+    it.each([
+      ['inside it', ['mine/dev', 'mine/session'], 'custom', 'mine/dev', false],
+      ['beside it', ['mine-real', 'mine'], 'app', 'mine-real', true],
+      ['unknown', [null, 'mine'], 'unverified', 'mine', false],
+    ])('checks a caller folder when the app is %s', async (_label, dirs, user_data, dir, warns) => {
+      const cwd = path.resolve('sw-custom')
+      const session = new FakeSession({
+        id: 'custom',
+        windows: [WIN],
+        evaluate: async (target) =>
+          target === 'main'
+            ? dirs.map((dir) => (dir === null ? null : path.join(cwd, dir)))
+            : { ready: true },
+      })
+      const { dispatcher } = setup({ transport: new FakeTransport({ session }) })
+      const res = await dispatcher.dispatch('electron_launch', {
+        main: path.resolve('/abs/main.js'),
+        cwd,
+        args: ['--user-data-dir=mine'],
+      })
+      expect(res).toMatchObject({ ok: true, user_data, user_data_path: path.join(cwd, dir) })
+      expect('user_data_warning' in res).toBe(warns)
+    })
+
+    it.each([
+      { platform: 'darwin', store: 'testing', key: '--x', testKey: true },
+      { platform: 'darwin', store: 'system', key: '--password-store=basic', testKey: false },
+      { platform: 'linux', store: 'system', key: '--password-store=basic', testKey: true },
+      { platform: 'win32', store: 'testing', key: '--password-store=basic', testKey: false },
+    ] as const)(
+      'mentions a test key only when the launch used one: $platform, $store, $key',
+      async ({ platform, store, key, testKey }) => {
+        const own = path.resolve('sw-own')
+        const session = new FakeSession({
+          id: 'overridden',
+          windows: [WIN],
+          evaluate: async (target) => (target === 'main' ? [own, own] : { ready: true }),
+        })
+        const { dispatcher } = setup({ transport: new FakeTransport({ session }), platform })
+        const res = await dispatcher.dispatch('electron_launch', {
+          main: path.resolve('/abs/main.js'),
+          credentialStore: store,
+          args: [key, `--user-data-dir=${path.resolve('sw-custom')}`],
+        })
+        expect(res).toMatchObject({ user_data: 'app', user_data_path: own })
+        expect(res).toHaveProperty(
+          'user_data_warning',
+          'The app opened this folder instead of the one it was given' +
+            (testKey
+              ? ', with a test key. If it holds real data, stop the app and relaunch with credentialStore: "system" and no test-key switch in args.'
+              : '. If it holds real data, stop the app: this session can change it.'),
+        )
+      },
+    )
+
+    it.each([
+      { platform: 'darwin', args: ['-user-data-dir=/tmp/mine'], expected: '/tmp/mine' },
+      { platform: 'linux', args: ['--User-Data-Dir=/tmp/mine'], expected: undefined },
+      { platform: 'win32', args: ['/User-Data-Dir=C:\\mine'], expected: 'C:\\mine' },
+      { platform: 'win32', args: undefined, expected: undefined },
+    ] as const)(
+      'reports a $platform launch with args $args as $expected',
+      async ({ platform, args, expected }) => {
+        const { dispatcher } = setup({ platform })
+        const res = await dispatcher.dispatch('electron_launch', { main: '/abs/main.js', args })
+        expect(res).toMatchObject(
+          expected === undefined
+            ? { ok: true, user_data: 'app' }
+            : { ok: true, user_data: 'unverified', user_data_path: path.resolve(expected) },
+        )
+        if (expected === undefined) expect(res).not.toHaveProperty('user_data_path')
+      },
+    )
   })
 
   it('removes the session and returns BAD_ARGUMENT when waitForSelector is invalid', async () => {
