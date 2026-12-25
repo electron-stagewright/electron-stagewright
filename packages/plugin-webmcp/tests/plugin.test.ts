@@ -66,12 +66,26 @@ interface MockModelContextOptions {
   readonly window?: unknown
   /** Simulate a page whose timers never fire (patched or a paused fake clock). */
   readonly stallTimers?: boolean
+  /** Simulate a page that replaced the global `AbortController`. */
+  readonly abortController?: new () => unknown
+}
+
+/** Chromium throws on a `signal` that is not a native AbortSignal, before the tool runs. */
+function assertNativeSignal(opts?: MockInvokeOptions): void {
+  if (opts?.signal !== undefined && !(opts.signal instanceof AbortSignal)) {
+    throw new TypeError("member signal is not of type 'AbortSignal'.")
+  }
 }
 
 function makeRendererEvaluator(options: MockModelContextOptions = {}) {
   const expose = options.exposeModelContext ?? true
   return async (_target: 'main' | 'renderer', body: string, arg?: unknown): Promise<unknown> => {
-    const doc: Record<string, unknown> = {}
+    const doc: Record<string, unknown> = {
+      createTextNode: () => ({
+        addEventListener: (_type: string, _listener: unknown, opts?: MockInvokeOptions) =>
+          assertNativeSignal(opts),
+      }),
+    }
     if (options.throwOnRead !== undefined) {
       Object.defineProperty(doc, 'modelContext', {
         configurable: true,
@@ -87,14 +101,17 @@ function makeRendererEvaluator(options: MockModelContextOptions = {}) {
           tool: MockRegisteredTool,
           callArgs: unknown,
           opts?: MockInvokeOptions,
-        ) => executeTool(tool, callArgs, opts)
+        ) => {
+          assertNativeSignal(opts)
+          return executeTool(tool, callArgs, opts)
+        }
       }
       doc['modelContext'] = mc
     }
     const sandbox = createContext({
       document: doc,
       ...(options.window !== undefined ? { window: options.window } : {}),
-      AbortController,
+      AbortController: options.abortController ?? AbortController,
       setTimeout: options.stallTimers === true ? () => 0 : setTimeout,
       clearTimeout,
       Promise,
@@ -654,6 +671,27 @@ describe('webmcp plugin — invocation, ambiguity, TOCTOU, timeout, cancellation
       expect(signals[0]?.aborted).toBe(true)
     },
   )
+
+  it('runs the tool once, without a signal, when the page replaced AbortController', async () => {
+    const executeTool = vi.fn((..._call: unknown[]) => ({ done: true }))
+    const server = await open(
+      new FakeSession({
+        evaluate: makeRendererEvaluator({
+          tools: () => [{ name: 'save' }],
+          executeTool,
+          abortController: class {
+            readonly signal = { aborted: false, addEventListener: () => {} }
+          },
+        }),
+      }),
+    )
+    const sid = await launch(server)
+
+    expect(
+      await server.dispatcher.dispatch('webmcp_invoke', { sessionId: sid, name: 'save' }),
+    ).toMatchObject({ ok: true, result: { done: true } })
+    expect(executeTool.mock.calls).toEqual([[{ name: 'save' }, {}, undefined]])
+  })
 
   it('bounds oversized results, rejects circular results, and maps context destruction on invoke', async () => {
     const server = await open(

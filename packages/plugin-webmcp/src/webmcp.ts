@@ -995,7 +995,14 @@ ${RENDERER_SHARED_HELPERS}
       return target.execute(req.args ?? {}, options);
     }
     if (typeof probe.mc.executeTool === 'function') {
-      return probe.mc.executeTool(target, req.args ?? {}, options);
+      let nativeOptions = options;
+      try {
+        // Throws like executeTool if the page replaced AbortController, but before the tool can run.
+        document.createTextNode('').addEventListener('abort', () => {}, options);
+      } catch {
+        nativeOptions = undefined;
+      }
+      return probe.mc.executeTool(target, req.args ?? {}, nativeOptions);
     }
     throw new Error('Active WebMCP tool exposes neither tool.execute nor document.modelContext.executeTool.');
   });

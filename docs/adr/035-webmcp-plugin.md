@@ -25,7 +25,7 @@ Empirical verification against Electron 45.7.0 (Chromium 156.0.8078.129) and the
    - Only `electron_snapshot` enables `detectWebMcp: true`, strips `webmcp_available` before writing to `SnapshotStore` (preserving `SnapshotJsonSchema` with `additionalProperties: false` per ADR-005), and echoes `webmcp_available: true` in the response envelope only when present. Other `runWalk` callers (`find`, `count`, `target`) never see extra properties.
 3. **Dual-API renderer adapter over fixed bodies:**
    - Use fixed renderer bodies over `session.evaluate('renderer', ...)` (requiring `supportsRendererEval`, not `--allow-eval`, per ADR-014).
-   - Detect via `document.modelContext.getTools` and invoke by preferring `tool.execute(args, { signal })` with fallback to `document.modelContext.executeTool(tool, args, { signal })`, the only path Electron 45 offers.
+   - Detect via `document.modelContext.getTools` and invoke by preferring `tool.execute(args, { signal })` with fallback to `document.modelContext.executeTool(tool, args, { signal })`, the only path Electron 45 offers. That call accepts only a native `AbortSignal`, so the signal is left out on a page whose `AbortController` is not native.
    - Filter by exact tool name before applying the 200-tool response cap so `webmcp_invoke` and `webmcp_expect_tool` remain accurate on pages registering >200 tools.
 4. **Active-surface policy without global mutation (ADR-022 §3):**
    - Never call `activateSurface` implicitly. If `surfaceId` is supplied and differs from the active surface, fail closed with `webmcp.SURFACE_NOT_ACTIVE`.

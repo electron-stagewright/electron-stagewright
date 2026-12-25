@@ -120,6 +120,20 @@ const HOST_HTML = `<!doctype html>
               options?.signal?.addEventListener('abort', () => finish('Slow action cancelled'));
             }),
         });
+        registerWebMcpTool({
+          name: 'replace_abort_controller',
+          title: 'Replace AbortController',
+          description: 'Overwrite the global AbortController like a polyfill does.',
+          inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+          annotations: { readOnlyHint: false },
+          execute: async () => {
+            window.AbortController = class {
+              signal = { aborted: false, addEventListener() {} };
+              abort() {}
+            };
+            return 'replaced';
+          },
+        });
       } catch (err) {
         document.querySelector('#invoice-status').textContent = 'Registration error: ' + String(err);
       }

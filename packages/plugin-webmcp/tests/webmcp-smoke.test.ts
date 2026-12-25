@@ -71,7 +71,7 @@ async function launchFixture(args: readonly string[] = []) {
 
 describe('webmcp plugin (real Electron)', () => {
   it.skipIf(!RUN_E2E)(
-    'detects webmcp_available in snapshot, lists tools, validates contracts, rejects invalid args, invokes real DOM mutation, and cancels a timed-out tool',
+    'detects webmcp_available in snapshot, lists tools, validates contracts, rejects invalid args, invokes real DOM mutation, cancels a timed-out tool, and still runs tools once the page replaced AbortController',
     async () => {
       const { server, sessionId, host } = await launchFixture(['--enable-blink-features=WebMCP'])
 
@@ -176,6 +176,21 @@ describe('webmcp plugin (real Electron)', () => {
           timeoutMs: 10_000,
         }),
       ).resolves.toMatchObject({ ok: true })
+
+      await expect(
+        server.dispatcher.dispatch('webmcp_invoke', {
+          sessionId,
+          name: 'replace_abort_controller',
+        }),
+      ).resolves.toMatchObject({ ok: true, result: 'replaced' })
+      // Chromium refuses the page's non-native signal; `inv-2` proves the tool ran exactly once.
+      await expect(
+        server.dispatcher.dispatch('webmcp_invoke', {
+          sessionId,
+          name: 'create_invoice',
+          args: { customer: 'Globex', amount: 7 },
+        }),
+      ).resolves.toMatchObject({ ok: true, result: { id: 'inv-2', customer: 'Globex' } })
     },
     60_000,
   )
