@@ -207,6 +207,98 @@ Failed attach/inject initialization releases connections without quitting the ex
 launch initialization still stops the process Stagewright owns. Explicit stop and force-kill
 operations retain their documented behavior.
 
+## Running under Node's permission model
+
+You can start the server with `node --permission` to limit what its own process can reach. This is
+optional. Node describes the model as a seat belt, not as a security boundary against malicious
+code, and the trust boundary on this page does not change.
+
+**It limits** direct file, network and child-process access by the server process. In-process
+plugins share the server's grants.
+
+**It does not limit:**
+
+- the launched app, or any other child the server starts (helper programs, plugin children);
+- symlinks, which Node follows out of granted folders. Keep `--app-root`: for the core tool paths
+  listed below, it resolves links and refuses a path that ends outside. `--screenshot-dir` alone does
+  not;
+- which hosts are reached: `--allow-net` is all or nothing.
+
+`--app-root` confines launch paths, `--user-data-dir`, the files given to `electron_set_files` and
+`electron_drop_file`, and `electron_screenshot` output (which may also go to `--screenshot-dir`). It
+does not confine every path a plugin tool receives: `trace_start` output, for example, is not checked.
+Load only the plugins you need.
+
+`--allow-child-process` can bypass the model. Node prints a warning on stderr for that flag and for
+`--allow-net`.
+
+Pass the flags on the command line, before the path to the installed `cli.js`. `NODE_OPTIONS` is not
+supported, and neither is `npx --node-options`, which sets it. Repeat `--allow-fs-read` and
+`--allow-fs-write` once per folder. In these profiles `/abs/tools` is the folder that holds
+`node_modules`, `/abs/my-app` is the project under test and `/abs/sw-artifacts` receives screenshots.
+
+**Launch profile.** Also set `TMPDIR` (on Windows, `TEMP` and `TMP`) to `/abs/sw-artifacts`:
+
+```bash
+node --permission \
+  --allow-fs-read=/abs/tools \
+  --allow-fs-read=/abs/my-app \
+  --allow-fs-read=/abs/sw-artifacts \
+  --allow-fs-write=/abs/sw-artifacts \
+  --allow-fs-write=/abs/my-app/.sw-profile \
+  --allow-child-process \
+  --allow-net \
+  /abs/tools/node_modules/@electron-stagewright/core/dist/cli.js \
+  --app-root /abs/my-app \
+  --screenshot-dir /abs/sw-artifacts
+```
+
+On Linux, add these two flags as well. Playwright looks for both paths while it loads, and stops if
+Node refuses the check. They grant only those paths, which do not need to exist:
+
+```bash
+  --allow-fs-read=/proc/sys/fs/binfmt_misc/WSLInterop \
+  --allow-fs-read=/run/WSL \
+```
+
+Then launch with `args: ["--user-data-dir=/abs/my-app/.sw-profile"]`. Always pass a
+`--user-data-dir` inside the app root, on a folder with read and write grants.
+
+**Attach profile.** Tighter, with no child processes. The artifact grants are only for screenshots,
+and `--app-root` keeps the core tool paths listed above inside that folder. Tools that start a helper
+program also need `--allow-child-process`:
+
+```bash
+node --permission \
+  --allow-fs-read=/abs/tools \
+  --allow-fs-read=/abs/sw-artifacts \
+  --allow-fs-write=/abs/sw-artifacts \
+  --allow-net \
+  /abs/tools/node_modules/@electron-stagewright/core/dist/cli.js \
+  --app-root /abs/sw-artifacts \
+  --screenshot-dir /abs/sw-artifacts
+```
+
+When you choose the grants:
+
+- Create every granted folder before you start the server. A grant on a missing folder covers only
+  that exact path, not its children; otherwise write `<folder>/*`.
+- Use real paths in grants, flags, `TMPDIR` and tool arguments. On macOS, `/var` is `/private/var`.
+- Grant read together with write.
+- Do not grant two sibling folders where one name starts the other (`app` and `app-artifacts`): Node
+  then denies the shorter folder itself.
+
+An operation refused in a core tool returns `HOST_PERMISSION_DENIED`; a plugin can report it under
+its own error code. `details.missing_flags` names the flags to add when the server lacks a whole
+capability, such as `--allow-net`, or a file that Playwright needs to load. For any other refused
+path, `details.permission` and `details.resource` say what Node blocked: use a path inside the
+grants, or add a grant only if you expected that path. If a refused launch names no `resource`,
+check `TMPDIR`: Playwright writes its working files there. A denial inside the transport can also
+arrive as `LAUNCH_FAILED` with the flag in its message. `electron_doctor` adds a `node_permission`
+check when the network or child-process grant is absent, and fails `app_root` or `screenshot_dir`
+when the grants do not cover that folder. A `runtime_fallback` note about a denied read above the
+app root is harmless.
+
 ## Generated evidence resources
 
 Portable screenshot and trace links are scoped to the connected server instance. The resource

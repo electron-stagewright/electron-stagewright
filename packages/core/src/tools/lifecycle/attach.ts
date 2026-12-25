@@ -12,6 +12,7 @@
 import { z } from 'zod'
 
 import { makeError, makeSuccess } from '../../errors/envelope.js'
+import { assertNodePermissions } from '../../runtime/node-permission.js'
 import { withProgressPhases } from '../../server/progress.js'
 import { type AttachOptions, type InjectOptions, isLoopbackCdpUrl } from '../../transports/index.js'
 import { type AnyToolDefinition, defineTool } from '../types.js'
@@ -64,6 +65,7 @@ export const attachTool: AnyToolDefinition = defineTool({
           now: ctx.now,
         })
       }
+      assertNodePermissions(['net'])
       const transport = ctx.transports.requireCapability('canAttach')
       const opts: AttachOptions = {
         ...(args.port !== undefined ? { port: args.port } : {}),
@@ -113,6 +115,7 @@ export const injectTool: AnyToolDefinition = defineTool({
   operationType: 'command',
   handler: async (args, ctx) =>
     withProgressPhases({ reporter: ctx.progress }, async (phase) => {
+      assertNodePermissions(['net'])
       const transport = ctx.transports.requireCapability('canInject')
       const opts: InjectOptions = {
         pid: args.pid,

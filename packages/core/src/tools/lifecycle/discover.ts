@@ -24,6 +24,7 @@ import { z } from 'zod'
 
 import { makeSuccess } from '../../errors/envelope.js'
 import { StagewrightError } from '../../errors/registry.js'
+import { assertNodePermissions } from '../../runtime/node-permission.js'
 import { withProgressPhases } from '../../server/progress.js'
 import { type AnyToolDefinition, defineTool } from '../types.js'
 
@@ -245,6 +246,7 @@ export function makeDiscoverTool(deps: DiscoverToolDeps = {}): AnyToolDefinition
     operationType: 'query',
     handler: async (args, ctx) =>
       withProgressPhases({ reporter: ctx.progress }, async (phase) => {
+        assertNodePermissions(['net'])
         phase('Scanning loopback CDP endpoints')
         const result = await discover({
           ...(args.ports !== undefined ? { ports: args.ports } : {}),

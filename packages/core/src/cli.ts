@@ -76,6 +76,7 @@ import {
 import { runDoctorChecks } from './doctor.js'
 import { StagewrightError } from './errors/registry.js'
 import { formatInitHelp, formatInitReport, parseInitArgs, runInit } from './init.js'
+import { stripPermissionFlags } from './runtime/node-permission.js'
 import type { EvalPolicy } from './server/eval-policy.js'
 import {
   CliUsageError,
@@ -518,6 +519,8 @@ async function main(): Promise<void> {
       throw err
     }
   }
+  // Node would hand the server's own restrictions to Electron, which rejects them or runs the app under them.
+  if (process.permission !== undefined) stripPermissionFlags(process.execArgv)
   if (options.command === 'call') {
     const rawCallArgs = options.callArgs ?? []
     const wantsJson = rawCallArgs.includes('--json')

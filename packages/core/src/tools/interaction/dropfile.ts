@@ -24,6 +24,7 @@ import { z } from 'zod'
 
 import { TARGET_RESOLVER_FN } from '../../snapshot/resolve-target.js'
 import { StagewrightError } from '../../errors/registry.js'
+import { rethrowNodePermissionDenied } from '../../runtime/node-permission.js'
 import { assertPathsWithinAppRoot } from '../app-root.js'
 import { type AnyToolDefinition, defineTool } from '../types.js'
 import { refField, selectorField, sessionIdField, timeoutField } from './schema.js'
@@ -84,7 +85,8 @@ function validateDropPaths(paths: readonly string[]): void {
     let stat
     try {
       stat = statSync(filePath)
-    } catch {
+    } catch (err) {
+      rethrowNodePermissionDenied(err)
       throw new StagewrightError('FILE_NOT_FOUND', `File not found: ${filePath}`, {
         path: filePath,
       })

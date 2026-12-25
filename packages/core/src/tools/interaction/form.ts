@@ -16,6 +16,7 @@ import path from 'node:path'
 import { z } from 'zod'
 
 import { StagewrightError } from '../../errors/registry.js'
+import { rethrowNodePermissionDenied } from '../../runtime/node-permission.js'
 import { assertPathsWithinAppRoot } from '../app-root.js'
 import { type AnyToolDefinition, defineTool } from '../types.js'
 import { refField, selectorField, sessionIdField, forceField, timeoutField } from './schema.js'
@@ -50,7 +51,8 @@ function validateFilePaths(paths: readonly string[]): void {
     let stat
     try {
       stat = statSync(filePath)
-    } catch {
+    } catch (err) {
+      rethrowNodePermissionDenied(err)
       throw new StagewrightError('FILE_NOT_FOUND', `File not found: ${filePath}`, {
         path: filePath,
       })

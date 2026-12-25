@@ -285,6 +285,31 @@ describe('Dispatcher dispatch', () => {
     expect((res as ErrorResponse).error).toBe('no app here')
   })
 
+  it('maps a Node permission-model denial to HOST_PERMISSION_DENIED', async () => {
+    const d = newDispatcher()
+    d.register(
+      defineTool({
+        name: 'test_throw_denied',
+        description: 'x',
+        inputSchema: z.object({}),
+        operationType: 'query',
+        handler: async () => {
+          throw Object.assign(new Error('Access to this API has been restricted.'), {
+            code: 'ERR_ACCESS_DENIED',
+            permission: 'FileSystemRead',
+            resource: '/outside/main.js',
+          })
+        },
+      }),
+    )
+    expect(await d.dispatch('test_throw_denied', {})).toMatchObject({
+      ok: false,
+      code: 'HOST_PERMISSION_DENIED',
+      retryable: false,
+      details: { permission: 'FileSystemRead', resource: '/outside/main.js' },
+    })
+  })
+
   it('maps an unexpected throw to INTERNAL_ERROR', async () => {
     const d = newDispatcher()
     d.register(

@@ -15,6 +15,7 @@ import path from 'node:path'
 import { z } from 'zod'
 
 import { makeError, makeSuccess } from '../../errors/envelope.js'
+import { rethrowNodePermissionDenied } from '../../runtime/node-permission.js'
 import type {
   ScreenshotOptions,
   TransportSession,
@@ -474,7 +475,10 @@ export function makeScreenshotTool(deps: ScreenshotToolDeps = {}): AnyToolDefini
         args.path !== undefined &&
         (await access(outPath).then(
           () => true,
-          () => false,
+          (err: unknown) => {
+            rethrowNodePermissionDenied(err)
+            return false
+          },
         ))
       const outDir = path.dirname(outPath)
       await mkdir(outDir, { recursive: true })
