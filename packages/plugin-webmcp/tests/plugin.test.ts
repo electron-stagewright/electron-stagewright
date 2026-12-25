@@ -16,6 +16,7 @@ import {
   type TransportCapabilities,
 } from '@electron-stagewright/core'
 import { FakeSession, fullCapabilities, TestLifecycle } from '@electron-stagewright/testkit'
+import { Ajv2020 } from 'ajv/dist/2020.js'
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test'
 
 import packageJson from '../package.json' with { type: 'json' }
@@ -28,6 +29,7 @@ import {
   buildListToolsBody,
   capListedTools,
   MAX_REF_EXPANSIONS,
+  MAX_REF_TARGET_CHARS,
   MAX_RESULT_CHARS,
   MAX_SCANNED_TOOLS,
   MAX_SCHEMA_BYTES,
@@ -407,6 +409,101 @@ describe('webmcp plugin — hardened server-side Ajv validation', () => {
     expect(validateToolArgs({ $defs: defs, $ref: '#/$defs/d9' }, {})).toMatchObject({
       ok: false,
       kind: 'invalid_schema',
+    })
+  })
+
+  it('bounds overlapping $ref targets but not repeated ones', () => {
+    // Twelve properties of about 2,500 characters each.
+    const properties = Object.fromEntries(
+      Array.from({ length: 12 }, (_, i) => [`p${i}`, { description: 'd'.repeat(2_470) }]),
+    )
+    let nested: Record<string, unknown> = { properties }
+    for (let i = 0; i < 12; i++) nested = { allOf: [nested] }
+    const overlapping = (count: number) => ({
+      allOf: Array.from({ length: count }, (_, i) => ({
+        $ref: `#/$defs/n${'/allOf/0'.repeat(i)}`,
+      })),
+      $defs: { n: nested },
+    })
+    expect(validateToolArgs(overlapping(12), {})).toEqual({
+      ok: false,
+      kind: 'invalid_schema',
+      message: `Tool inputSchema exceeds maximum total $ref target size (${MAX_REF_TARGET_CHARS} characters).`,
+    })
+    expect(validateToolArgs(overlapping(4), {})).toEqual({ ok: true })
+
+    const repeated = {
+      allOf: Array.from({ length: 100 }, () => ({ $ref: '#/$defs/n' })),
+      $defs: { n: { properties } },
+    }
+    expect(validateToolArgs(repeated, {})).toEqual({ ok: true })
+  })
+
+  it('does not copy the code of a $ref target into every reference', () => {
+    const compile = vi.spyOn(Ajv2020.prototype, 'compile')
+    const schema = {
+      allOf: Array.from({ length: 100 }, () => ({ $ref: '#/$defs/shared' })),
+      $defs: { shared: { properties: { marker: { type: 'number' } } } },
+    }
+    try {
+      expect(validateToolArgs(schema, { marker: 'x' })).toMatchObject({ kind: 'invalid_args' })
+      const generated = String(compile.mock.results[0]?.value)
+      expect(generated).toContain('function validate')
+      expect(generated).not.toContain('marker')
+    } finally {
+      compile.mockRestore()
+    }
+  })
+
+  it.each(['http://json-schema.org/draft-07/schema#', undefined])(
+    'validates through shared, nested and sibling $refs (%s)',
+    ($schema) => {
+      const schema = {
+        ...($schema === undefined ? {} : { $schema }),
+        type: 'object',
+        properties: {
+          ...Object.fromEntries(
+            Array.from({ length: 60 }, (_, i) => [`line${i}`, { $ref: '#/$defs/line' }]),
+          ),
+          first: { $ref: '#/properties/line0' },
+        },
+        additionalProperties: false,
+        $defs: {
+          line: {
+            type: 'object',
+            properties: { price: { $ref: '#/$defs/money', maximum: 100 } },
+            required: ['price'],
+          },
+          money: { type: 'number', minimum: 0 },
+        },
+      }
+      expect(validateToolArgs(schema, { line3: { price: 5 }, first: { price: 1 } })).toEqual({
+        ok: true,
+      })
+      for (const [args, path] of [
+        [{ line3: { price: -1 } }, '/line3/price'],
+        [{ line3: { price: 101 } }, '/line3/price'],
+        [{ first: {} }, '/first'],
+        [{ other: 1 }, '(root)'],
+      ] as const) {
+        expect(validateToolArgs(schema, args)).toMatchObject({
+          kind: 'invalid_args',
+          issues: [{ path }],
+        })
+      }
+    },
+  )
+
+  it('reports a validator that throws as an invalid schema', () => {
+    const args = {
+      get id(): string {
+        throw new RangeError('validator failed')
+      },
+    }
+    expect(validateToolArgs({ properties: { id: { type: 'string' } } }, args)).toMatchObject({
+      ok: false,
+      kind: 'invalid_schema',
+      message: expect.stringContaining('validator failed'),
     })
   })
 

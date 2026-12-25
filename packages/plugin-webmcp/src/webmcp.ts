@@ -31,6 +31,8 @@ export const MAX_SCHEMA_BYTES = 64_000
 export const MAX_SCHEMA_DEPTH = 32
 /** Maximum number of local `$ref` expansions permitted during schema verification. */
 export const MAX_REF_EXPANSIONS = 128
+/** Maximum JSON characters of the distinct local `$ref` targets together. */
+export const MAX_REF_TARGET_CHARS = 2 * MAX_SCHEMA_BYTES
 /** Maximum character length returned from a WebMCP tool invocation (bounded inside renderer). */
 export const MAX_RESULT_CHARS = 32_000
 /** Maximum serialized UTF-8 size of the tools one `webmcp_list` response returns. */
@@ -207,6 +209,8 @@ const SHARED_AJV_OPTIONS: Options = {
   allErrors: true,
   validateFormats: false,
   multipleOfPrecision: 9,
+  // Inlining generates a target's code again for every reference to it.
+  inlineRefs: false,
   code: {
     regExp: DISALLOW_REGEX_ENGINE,
   },
@@ -392,6 +396,8 @@ function resolveJsonPointer(root: Record<string, unknown>, pointer: string): unk
 /** Verify reachable local `$ref` graph is acyclic, resolvable, and bounded against exponential blowup. */
 function verifyRefGraph(root: Record<string, unknown>): string | undefined {
   let expansions = 0
+  let targetChars = 0
+  const compiled = new Set<string>()
 
   function walk(node: unknown, activeRefs: Set<string>): string | undefined {
     if (!isPlainObject(node)) return undefined
@@ -408,6 +414,15 @@ function verifyRefGraph(root: Record<string, unknown>): string | undefined {
       const target = resolveJsonPointer(root, pointer)
       if (target === undefined) {
         return `Tool inputSchema contains an unresolved local $ref (${pointer}).`
+      }
+      // Ajv compiles a target once per pointer. Separate targets always fit in the schema's own
+      // size, but pointers into nested parts of one target compile the inner parts again.
+      if (!compiled.has(pointer)) {
+        compiled.add(pointer)
+        targetChars += JSON.stringify(target).length
+        if (targetChars > MAX_REF_TARGET_CHARS) {
+          return `Tool inputSchema exceeds maximum total $ref target size (${MAX_REF_TARGET_CHARS} characters).`
+        }
       }
       activeRefs.add(pointer)
       const err = walk(target, activeRefs)
@@ -556,18 +571,21 @@ export function validateToolArgs(
   ajv.removeKeyword('pattern')
 
   let validate: ReturnType<Ajv['compile']>
+  let valid: boolean
   try {
     validate = ajv.compile(schema)
+    // Can throw too, for example when the generated code overflows the stack.
+    valid = validate(args)
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err)
     return {
       ok: false,
       kind: 'invalid_schema',
-      message: `Tool inputSchema could not be compiled safely: ${message.slice(0, 300)}`,
+      message: `Tool inputSchema could not be evaluated safely: ${message.slice(0, 300)}`,
     }
   }
 
-  if (validate(args)) {
+  if (valid) {
     return { ok: true }
   }
   const issues = formatAjvIssues(validate.errors)
