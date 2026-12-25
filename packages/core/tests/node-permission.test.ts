@@ -90,6 +90,7 @@ describe('assertNodePermissions', () => {
     vi.resetModules()
     const audited = await import('../src/runtime/node-permission.js')
     expect(() => audited.assertNodePermissions(['net'])).not.toThrow()
+    expect(audited.hasDirectoryGrant('/screenshots', true)).toBe(true)
   })
 })
 

@@ -4,11 +4,14 @@
  */
 
 import type * as NodeFs from 'node:fs'
+import { mkdtemp, rm } from 'node:fs/promises'
 import type * as NodeFsPromises from 'node:fs/promises'
+import { tmpdir } from 'node:os'
 import path from 'node:path'
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test'
 
+import { cliFailureExitCode } from '../src/cli.js'
 import { resolveDemoMain } from '../src/demo.js'
 import { runDoctorChecks } from '../src/doctor.js'
 import { runInit } from '../src/init.js'
@@ -165,18 +168,6 @@ it('does not treat an unreadable project as an empty or absent one', async () =>
   expect(() => detectAppEntry(DENIED)).toThrow(isDenial)
   await expect(inventoryNativeAddons(DENIED)).rejects.toEqual(isDenial)
   await expect(
-    runInit({
-      help: false,
-      client: 'cursor',
-      appRoot: DENIED,
-      profile: 'essential',
-      pluginSpecs: [],
-      write: false,
-      skipElectronInstall: true,
-      json: true,
-    }),
-  ).rejects.toEqual(isDenial)
-  await expect(
     resolveDemoMain({ loadManifest: async () => Promise.reject(readDenial) }),
   ).rejects.toEqual(isDenial)
 })
@@ -196,10 +187,69 @@ it.each([
   })
 })
 
+/** Stub the permission model. Restored after each test. */
+function stubPermission(has: (scope: string, target?: string) => boolean): void {
+  Object.defineProperty(process, 'permission', { value: { has }, configurable: true })
+}
+const originalPermission = Object.getOwnPropertyDescriptor(process, 'permission')
+const originalExecArgv = [...process.execArgv]
+afterEach(() => {
+  process.execArgv.splice(0, process.execArgv.length, ...originalExecArgv)
+  if (originalPermission === undefined) Reflect.deleteProperty(process, 'permission')
+  else Object.defineProperty(process, 'permission', originalPermission)
+})
+
+describe('init', () => {
+  const options = {
+    help: false,
+    client: 'cursor',
+    profile: 'essential',
+    pluginSpecs: [],
+    write: false,
+    skipElectronInstall: false,
+    json: true,
+  } as const
+
+  it('names a refused app root and keeps the usage exit code', async () => {
+    const error: unknown = await runInit({ ...options, appRoot: DENIED }).catch((err) => err)
+    expect(error).toMatchObject({ message: expect.stringContaining(DENIED) })
+    expect(error).toMatchObject({ message: expect.stringContaining('--allow-fs-read') })
+    expect(cliFailureExitCode(error)).toBe(2)
+  })
+
+  it('keeps the installer restricted, then lets doctor start Electron', async () => {
+    stubPermission(() => true)
+    process.execArgv.splice(0, process.execArgv.length, '--permission', '--allow-net')
+    const seen: Record<string, string[]> = {}
+    await runInit(
+      { ...options, appRoot: path.resolve('.') },
+      {
+        inspectDefaultElectron: async () => ({
+          ok: false,
+          reason: 'binary_missing',
+          message: 'binary missing',
+        }),
+        installElectronBinary: async () => {
+          seen['installer'] = [...process.execArgv]
+        },
+        runDoctorChecks: async () => {
+          seen['doctor'] = [...process.execArgv]
+          return { ok: true, checks: [], runtime: { server: { core: '0.0.0', node: 'v26.15.0' } } }
+        },
+        writeStderr: () => {},
+      },
+    )
+    expect(seen).toEqual({ installer: ['--permission', '--allow-net'], doctor: [] })
+  })
+})
+
 describe('electron_doctor', () => {
-  const run = (deps: Parameters<typeof runDoctorChecks>[1] = {}) =>
+  const run = (
+    deps: Parameters<typeof runDoctorChecks>[1] = {},
+    folders: { readonly appRoot?: string; readonly screenshotDir?: string } = {},
+  ) =>
     runDoctorChecks(
-      { allowEvalMain: false, allowEvalRenderer: false },
+      { allowEvalMain: false, allowEvalRenderer: false, ...folders },
       {
         nodeVersion: 'v26.15.0',
         platform: 'darwin',
@@ -209,18 +259,38 @@ describe('electron_doctor', () => {
         ...deps,
       },
     )
-  const grant = (...scopes: string[]): void =>
-    void Object.defineProperty(process, 'permission', {
-      value: { has: (scope: string) => scopes.includes(scope) },
-      configurable: true,
-    })
-  let original: PropertyDescriptor | undefined
-  beforeEach(() => {
-    original = Object.getOwnPropertyDescriptor(process, 'permission')
+  const grant = (...scopes: string[]): void => stubPermission((scope) => scopes.includes(scope))
+
+  it('does not report a refused folder as missing', async () => {
+    const { checks } = await run({}, { appRoot: DENIED, screenshotDir: DENIED })
+    for (const id of ['app_root', 'screenshot_dir']) {
+      expect(checks.find((check) => check.id === id)).toMatchObject({
+        status: 'fail',
+        code: 'HOST_PERMISSION_DENIED',
+        message: expect.stringContaining(DENIED),
+        hint: expect.stringContaining('--allow-fs-read'),
+      })
+    }
+    expect(checks.find(({ id }) => id === 'project_runtime')?.hint).not.toMatch(/install/i)
   })
-  afterEach(() => {
-    if (original === undefined) Reflect.deleteProperty(process, 'permission')
-    else Object.defineProperty(process, 'permission', original)
+
+  describe('with a screenshot folder the operating system lets it write', () => {
+    let folder: string
+    beforeEach(async () => {
+      folder = await mkdtemp(path.join(tmpdir(), 'sw-doctor-'))
+    })
+    afterEach(() => rm(folder, { recursive: true, force: true }))
+
+    it.each([
+      ['read only', (scope: string) => scope !== 'fs.write', 'fail'],
+      // What Node leaves of a grant on a folder that did not exist when the server started.
+      ['the folder but not its files', (_: string, target?: string) => target === folder, 'fail'],
+      ['read and write', () => true, 'pass'],
+    ])('grants for %s', async (_name, has, status) => {
+      stubPermission((scope, target) => !scope.startsWith('fs.') || has(scope, target))
+      const { checks } = await run({}, { screenshotDir: folder })
+      expect(checks.find(({ id }) => id === 'screenshot_dir')).toMatchObject({ status })
+    })
   })
 
   it('asks for a grant, not an install, when a package may not be read', async () => {

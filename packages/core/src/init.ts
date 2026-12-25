@@ -17,7 +17,11 @@ import path from 'node:path'
 import { runDoctorChecks, type DoctorReport } from './doctor.js'
 import { inspectDefaultElectron } from './runtime/default-electron.js'
 import { detectAppEntry, type DetectedAppEntry } from './runtime/detect-app-entry.js'
-import { rethrowNodePermissionDenied } from './runtime/node-permission.js'
+import {
+  hostPermissionDenied,
+  isNodePermissionDenied,
+  stripPermissionFlags,
+} from './runtime/node-permission.js'
 import {
   resolveProjectElectron,
   type ProjectElectronResolution,
@@ -678,7 +682,10 @@ export async function runInit(options: InitOptions, deps: InitDeps = {}): Promis
   try {
     rootStats = await stat(options.appRoot)
   } catch (err) {
-    rethrowNodePermissionDenied(err)
+    if (isNodePermissionDenied(err)) {
+      const { message } = hostPermissionDenied(err, { operation: 'Could not read --app-root' })
+      throw new CliUsageError(message)
+    }
     throw new CliUsageError(`--app-root directory does not exist: ${options.appRoot}`)
   }
   if (!rootStats.isDirectory()) {
@@ -759,6 +766,8 @@ export async function runInit(options: InitOptions, deps: InitDeps = {}): Promis
     electronProvisionMessage = defaultElectron.message
   }
 
+  // The installer above keeps the restrictions; doctor's Electron probe cannot start with them.
+  if (process.permission !== undefined) stripPermissionFlags(process.execArgv)
   const doctor = await (deps.runDoctorChecks ?? runDoctorChecks)({
     appRoot: options.appRoot,
     allowEvalMain: false,

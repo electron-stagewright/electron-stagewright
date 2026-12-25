@@ -4,6 +4,8 @@
  * @module
  */
 
+import { join } from 'node:path'
+
 import { StagewrightError } from '../errors/registry.js'
 
 /** Permission flags Node copies into children. `true` means the value may be a separate argument. */
@@ -80,15 +82,31 @@ export function stripPermissionFlags(execArgv: string[]): void {
   execArgv.splice(0, execArgv.length, ...kept)
 }
 
+/** The model in force, or `undefined` when it refuses nothing. */
+function enforcedPermission(): Pick<NodeJS.ProcessPermission, 'has'> | undefined {
+  return AUDIT_ONLY ? undefined : process.permission
+}
+
+/**
+ * Whether the server's grants cover `directory` and what is inside it. Asks the model because
+ * `access(W_OK)` succeeds without a write grant, and a grant can cover the folder but not its files.
+ */
+export function hasDirectoryGrant(directory: string, writable: boolean): boolean {
+  const permission = enforcedPermission()
+  if (permission === undefined) return true
+  const scopes = writable ? ['fs.read', 'fs.write'] : ['fs.read']
+  return [directory, join(directory, 'file')].every((path) =>
+    scopes.every((scope) => permission.has(scope, path)),
+  )
+}
+
 /**
  * Throw `HOST_PERMISSION_DENIED` naming the flags missing for `scopes`.
  * A no-op when the server runs without the permission model.
  */
 export function assertNodePermissions(
   scopes: ReadonlyArray<keyof typeof SCOPE_FLAGS>,
-  permission: Pick<NodeJS.ProcessPermission, 'has'> | undefined = AUDIT_ONLY
-    ? undefined
-    : process.permission,
+  permission: Pick<NodeJS.ProcessPermission, 'has'> | undefined = enforcedPermission(),
 ): void {
   if (permission === undefined) return
   const missing = scopes.filter((scope) => !permission.has(scope)).map((s) => SCOPE_FLAGS[s])
