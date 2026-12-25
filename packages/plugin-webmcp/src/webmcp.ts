@@ -17,6 +17,8 @@ import { Ajv2020 } from 'ajv/dist/2020.js'
 
 /** Maximum number of tools returned by `webmcp_list`. */
 export const MAX_TOOLS = 200
+/** Maximum number of page registrations read per call, before any filter or {@link MAX_TOOLS}. */
+export const MAX_SCANNED_TOOLS = 10_000
 /** Maximum character length for untrusted text fields (names, titles, descriptions, errors). */
 export const MAX_TEXT_CHARS = 4_000
 /** Maximum character length for a tool's frame URL. */
@@ -94,6 +96,8 @@ export type WebMcpListRendererResult =
       readonly total: number
       readonly truncated: boolean
       readonly tools: readonly WebMcpToolDescriptor[]
+      /** Set when the page registers more than {@link MAX_SCANNED_TOOLS} tools; the rest were not read. */
+      readonly scan_truncated?: boolean
       /** Parallel to `tools`; populated only when `includeCanonicalSchema: true` for TOCTOU checks. */
       readonly canonicalSchemas?: readonly (string | null)[]
       /** Tools skipped on a non-top-level surface because their owning frame was unreadable. */
@@ -123,8 +127,12 @@ export type WebMcpInvokeRendererResult =
       readonly reason: 'not_exposed' | 'security_error'
       readonly message?: string
     }
-  | { readonly kind: 'not_found' }
-  | { readonly kind: 'ambiguous'; readonly candidates: readonly WebMcpToolCandidate[] }
+  | { readonly kind: 'not_found'; readonly scan_truncated?: boolean }
+  | {
+      readonly kind: 'ambiguous'
+      readonly candidates: readonly WebMcpToolCandidate[]
+      readonly scan_truncated?: boolean
+    }
   | { readonly kind: 'tool_changed' }
   | { readonly kind: 'timeout'; readonly timeoutMs: number }
   | { readonly kind: 'invocation_failed'; readonly message: string; readonly errorName?: string }
@@ -209,11 +217,19 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
-/** Deep-clone a JSON value while enforcing maximum depth and rejecting cycles. */
+const SCHEMA_SIZE_MESSAGE = `Tool inputSchema exceeds limit (${MAX_SCHEMA_BYTES} bytes).`
+
+/**
+ * Deep-clone a JSON value while enforcing maximum depth and rejecting cycles.
+ *
+ * `budget.left` is charged a lower bound of the JSON length before anything is copied, so an
+ * oversized value stops the walk early and a schema that fits is never refused here.
+ */
 function cloneBounded(
   value: unknown,
   depth: number,
   seen: Set<object>,
+  budget: { left: number },
 ):
   | { readonly ok: true; readonly value: unknown }
   | { readonly ok: false; readonly message: string } {
@@ -223,6 +239,8 @@ function cloneBounded(
       message: `Tool inputSchema exceeds maximum nesting depth (${MAX_SCHEMA_DEPTH}).`,
     }
   }
+  budget.left -= typeof value === 'string' ? value.length + 2 : 1
+  if (budget.left < 0) return { ok: false, message: SCHEMA_SIZE_MESSAGE }
   if (value === null || typeof value !== 'object') {
     if (
       typeof value === 'string' ||
@@ -245,16 +263,23 @@ function cloneBounded(
     if (Array.isArray(value)) {
       const out: unknown[] = []
       for (const item of value) {
-        const cloned = cloneBounded(item, depth + 1, seen)
+        const cloned = cloneBounded(item, depth + 1, seen, budget)
         if (!cloned.ok) return cloned
         out.push(cloned.value)
       }
       return { ok: true, value: out }
     }
     const out: Record<string, unknown> = {}
-    for (const [key, entry] of Object.entries(value)) {
+    for (const key of Object.keys(value)) {
+      // Assigning it would set the clone's prototype, which Ajv reads and the checks here do not.
+      if (key === '__proto__') {
+        return { ok: false, message: 'Tool inputSchema contains an own "__proto__" key.' }
+      }
+      const entry = (value as Record<string, unknown>)[key]
+      budget.left -= entry === undefined ? 1 : key.length + 3
+      if (budget.left < 0) return { ok: false, message: SCHEMA_SIZE_MESSAGE }
       if (entry === undefined) continue
-      const cloned = cloneBounded(entry, depth + 1, seen)
+      const cloned = cloneBounded(entry, depth + 1, seen, budget)
       if (!cloned.ok) return cloned
       out[key] = cloned.value
     }
@@ -440,6 +465,17 @@ export function validateToolArgs(
   if (rawSchema === undefined || rawSchema === null) {
     return { ok: true }
   }
+  // The renderer replaces a schema it could not clone with one of these markers.
+  if (rawSchema === SCHEMA_TOO_LARGE) {
+    return { ok: false, kind: 'invalid_schema', message: SCHEMA_SIZE_MESSAGE }
+  }
+  if (rawSchema === UNSERIALIZABLE_SCHEMA) {
+    return {
+      ok: false,
+      kind: 'invalid_schema',
+      message: 'Tool inputSchema could not be read, or contains an own "__proto__" key.',
+    }
+  }
   if (!isPlainObject(rawSchema)) {
     return {
       ok: false,
@@ -448,7 +484,7 @@ export function validateToolArgs(
     }
   }
 
-  const cloned = cloneBounded(rawSchema, 0, new Set())
+  const cloned = cloneBounded(rawSchema, 0, new Set(), { left: MAX_SCHEMA_BYTES })
   if (!cloned.ok || !isPlainObject(cloned.value)) {
     return {
       ok: false,
@@ -458,6 +494,7 @@ export function validateToolArgs(
   }
   const schema = cloned.value
 
+  // The clone's budget counts characters, so multi-byte text still needs an exact check.
   const bytes = Buffer.byteLength(JSON.stringify(schema), 'utf8')
   if (bytes > MAX_SCHEMA_BYTES) {
     return {
@@ -543,22 +580,47 @@ const ANNOTATION_KEYS = [
 
 /** Placeholder for a listed `inputSchema` larger than {@link MAX_SCHEMA_BYTES}. */
 export const SCHEMA_TOO_LARGE = '__stagewright_schema_too_large__'
+/** Placeholder for an `inputSchema` that threw while being read or cannot be copied faithfully. */
+const UNSERIALIZABLE_SCHEMA = '__stagewright_unserializable_schema__'
 
-function boundOptionalText(value: unknown, maxChars: number): string | undefined {
+/** Non-empty string clipped to `maxChars`, or `undefined`. */
+export function boundOptionalText(value: unknown, maxChars: number): string | undefined {
   return typeof value === 'string' && value.length > 0 ? value.slice(0, maxChars) : undefined
+}
+
+/**
+ * JSON text of `value`, or `false` once it exceeds `maxChars`, without reading the rest.
+ * Throws like `JSON.stringify`. Undefined-valued keys count 1 each although JSON omits them,
+ * so they cannot be read without limit.
+ */
+function stringifyWithin(value: unknown, maxChars: number): string | undefined | false {
+  const overBudget = new Error('over budget')
+  let left = maxChars
+  try {
+    // A `function`, because `this` is the holder: array indexes are not part of the output.
+    const text = JSON.stringify(value, function (this: unknown, key: string, entry: unknown) {
+      if (entry !== undefined && key !== '' && !Array.isArray(this)) left -= key.length + 3
+      left -= typeof entry === 'string' ? entry.length + 2 : 1
+      if (left < 0) throw overBudget
+      return entry
+    }) as string | undefined
+    return text !== undefined && text.length > maxChars ? false : text
+  } catch (err) {
+    if (err === overBudget) return false
+    throw err
+  }
 }
 
 function boundSchema(schema: unknown): unknown {
   if (schema === undefined) return undefined
-  let json: string | undefined
   try {
-    json = JSON.stringify(schema)
+    const json = stringifyWithin(schema, MAX_SCHEMA_BYTES)
+    return json === false || Buffer.byteLength(json ?? '', 'utf8') > MAX_SCHEMA_BYTES
+      ? SCHEMA_TOO_LARGE
+      : schema
   } catch {
-    return '__stagewright_unserializable_schema__'
+    return UNSERIALIZABLE_SCHEMA
   }
-  return json !== undefined && Buffer.byteLength(json, 'utf8') > MAX_SCHEMA_BYTES
-    ? SCHEMA_TOO_LARGE
-    : schema
 }
 
 /**
@@ -605,19 +667,25 @@ export function capListedTools(
   return tools.slice(0, kept)
 }
 
-/** Server-side re-check of the renderer's {@link MAX_RESULT_CHARS} result cap. */
+/**
+ * Server-side re-check of the renderer's {@link MAX_RESULT_CHARS} result cap. The renderer clips
+ * and serializes honest results, so only a page that patched its builtins gets a placeholder.
+ */
 export function boundInvokeResult(
   result: unknown,
   truncated: unknown,
 ): { readonly result: unknown; readonly truncated: boolean } {
-  let text: string | undefined
-  try {
-    text = typeof result === 'string' ? result : JSON.stringify(result)
-  } catch {
-    text = undefined
+  if (typeof result === 'string') {
+    return result.length > MAX_RESULT_CHARS
+      ? { result: result.slice(0, MAX_RESULT_CHARS), truncated: true }
+      : { result, truncated: truncated === true }
   }
-  if (text !== undefined && text.length > MAX_RESULT_CHARS) {
-    return { result: text.slice(0, MAX_RESULT_CHARS), truncated: true }
+  try {
+    if (stringifyWithin(result, MAX_RESULT_CHARS) === false) {
+      return { result: '__stagewright_result_too_large__', truncated: true }
+    }
+  } catch {
+    return { result: '__stagewright_unserializable_result__', truncated: true }
   }
   return { result: result ?? null, truncated: truncated === true }
 }
@@ -625,10 +693,14 @@ export function boundInvokeResult(
 /** Shared helper block embedded into both renderer evaluation bodies. */
 const RENDERER_SHARED_HELPERS = `
 const MAX_TOOLS = ${MAX_TOOLS};
+const MAX_SCANNED_TOOLS = ${MAX_SCANNED_TOOLS};
 const MAX_TEXT_CHARS = ${MAX_TEXT_CHARS};
 const MAX_RESULT_CHARS = ${MAX_RESULT_CHARS};
 const MAX_URL_CHARS = ${MAX_URL_CHARS};
 const MAX_ORIGIN_CHARS = ${MAX_ORIGIN_CHARS};
+const MAX_SCHEMA_BYTES = ${MAX_SCHEMA_BYTES};
+const SCHEMA_TOO_LARGE = ${JSON.stringify(SCHEMA_TOO_LARGE)};
+const UNSERIALIZABLE_SCHEMA = ${JSON.stringify(UNSERIALIZABLE_SCHEMA)};
 const ANNOTATION_KEYS = ${JSON.stringify(ANNOTATION_KEYS)};
 
 function truncateText(value, maxChars) {
@@ -701,7 +773,18 @@ function scopeTools(rawList) {
   const topLevel = isTopLevelWindow();
   const scoped = [];
   const excluded = [];
-  for (const tool of Array.isArray(rawList) ? rawList : Array.from(rawList ?? [])) {
+  // Array.from(rawList) would copy an iterable or array-like of any length first.
+  const entries = typeof rawList?.[Symbol.iterator] === 'function'
+    ? rawList
+    : Array.from({ length: Math.min(rawList?.length ?? 0, MAX_SCANNED_TOOLS + 1) }, (_, i) => rawList[i]);
+  let scanned = 0;
+  let scanTruncated = false;
+  for (const tool of entries) {
+    if (scanned === MAX_SCANNED_TOOLS) {
+      scanTruncated = true;
+      break;
+    }
+    scanned += 1;
     const ownership = classifyOwnership(tool);
     if (ownership === 'outside') continue;
     if (ownership === 'unknown' && !topLevel) {
@@ -710,7 +793,7 @@ function scopeTools(rawList) {
     }
     scoped.push({ tool, ownership });
   }
-  return { scoped, excluded, unownedExcluded: excluded.length };
+  return { scoped, excluded, unownedExcluded: excluded.length, scanTruncated };
 }
 
 function hasName(tool, name) {
@@ -772,31 +855,63 @@ function extractCandidate(tool) {
   };
 }
 
-function safeCloneJson(value, depth, seen) {
-  if (depth > ${MAX_SCHEMA_DEPTH + 4}) return '__stagewright_unserializable_depth__';
-  if (value === null || typeof value === 'string' || typeof value === 'boolean') return value;
-  if (typeof value === 'number') return Number.isFinite(value) ? value : '__stagewright_non_finite__';
-  if (value === undefined) return undefined;
-  if (typeof value !== 'object') return '__stagewright_unserializable_type__';
-  if (seen.has(value)) return '__stagewright_circular__';
+// Charges a lower bound of the clone's JSON length. Going over marks the whole schema instead
+// of throwing, because safeCloneJson turns errors into nested placeholders.
+function charge(budget, chars) {
+  budget.left -= chars;
+  if (budget.left < 0) budget.failed ??= SCHEMA_TOO_LARGE;
+}
+
+function cloneLeaf(value, budget) {
+  charge(budget, typeof value === 'string' ? value.length + 2 : 1);
+  return value;
+}
+
+function safeCloneJson(value, depth, seen, budget) {
+  if (depth > ${MAX_SCHEMA_DEPTH + 4}) return cloneLeaf('__stagewright_unserializable_depth__', budget);
+  if (value === null || value === undefined || typeof value === 'string' || typeof value === 'boolean') {
+    return cloneLeaf(value, budget);
+  }
+  if (typeof value === 'number') return cloneLeaf(Number.isFinite(value) ? value : '__stagewright_non_finite__', budget);
+  if (typeof value !== 'object') return cloneLeaf('__stagewright_unserializable_type__', budget);
+  if (seen.has(value)) return cloneLeaf('__stagewright_circular__', budget);
+  charge(budget, 1);
   seen.add(value);
   try {
     if (Array.isArray(value)) {
-      return value.map((item) => {
-        const cloned = safeCloneJson(item, depth + 1, seen);
-        return cloned === undefined ? null : cloned;
-      });
+      const items = [];
+      for (let i = 0; i < value.length && budget.failed === undefined; i += 1) {
+        items.push(safeCloneJson(value[i], depth + 1, seen, budget) ?? null);
+      }
+      return items;
     }
     const out = {};
     for (const key of Object.keys(value)) {
-      const cloned = safeCloneJson(value[key], depth + 1, seen);
-      if (cloned !== undefined) out[key] = cloned;
+      // Assigning it would set the copy's prototype and hide the key from the server.
+      if (key === '__proto__') budget.failed ??= UNSERIALIZABLE_SCHEMA;
+      if (budget.failed !== undefined) break;
+      const cloned = safeCloneJson(value[key], depth + 1, seen, budget);
+      if (cloned === undefined) continue;
+      charge(budget, key.length + 3);
+      out[key] = cloned;
     }
     return out;
   } catch {
-    return '__stagewright_unserializable_error__';
+    return cloneLeaf('__stagewright_unserializable_error__', budget);
   } finally {
     seen.delete(value);
+  }
+}
+
+// Call once per tool: a getter can answer differently each time, and the server must validate
+// the same copy that the TOCTOU fingerprint describes.
+function cloneToolSchema(tool) {
+  const budget = { left: MAX_SCHEMA_BYTES, failed: undefined };
+  try {
+    const cloned = safeCloneJson(tool?.inputSchema, 0, new Set(), budget);
+    return budget.failed ?? cloned;
+  } catch {
+    return UNSERIALIZABLE_SCHEMA;
   }
 }
 
@@ -820,12 +935,12 @@ function canonicalSort(value, depth, seen) {
   }
 }
 
-function canonicalSchemaJson(rawSchema) {
-  if (rawSchema === undefined || rawSchema === null) return null;
+function canonicalSchemaJson(clonedSchema) {
+  if (clonedSchema === undefined || clonedSchema === null) return null;
   try {
-    return JSON.stringify(canonicalSort(rawSchema, 0, new Set()));
+    return JSON.stringify(canonicalSort(clonedSchema, 0, new Set()));
   } catch {
-    return '__stagewright_unserializable_schema__';
+    return UNSERIALIZABLE_SCHEMA;
   }
 }
 `
@@ -847,7 +962,7 @@ ${RENDERER_SHARED_HELPERS}
       ...(probe.message ? { message: probe.message } : {}),
     };
   }
-  const { scoped, excluded, unownedExcluded } = scopeTools(await probe.mc.getTools());
+  const { scoped, excluded, unownedExcluded, scanTruncated } = scopeTools(await probe.mc.getTools());
   const query = typeof req.query === 'string' ? req.query.toLowerCase() : undefined;
   let filtered = scoped
     .map((entry) => entry.tool)
@@ -866,25 +981,16 @@ ${RENDERER_SHARED_HELPERS}
     ? excluded.filter((tool) => hasName(tool, req.nameFilter)).length
     : 0;
   const scopeFields = {
+    ...(scanTruncated ? { scan_truncated: true } : {}),
     ...(unownedExcluded > 0 ? { unowned_excluded: unownedExcluded } : {}),
     ...(unownedNameMatches > 0 ? { unowned_name_matches: unownedNameMatches } : {}),
     ...(selection !== undefined ? { selection } : {}),
   };
   const total = filtered.length;
-  const truncated = total > MAX_TOOLS;
+  const truncated = scanTruncated || total > MAX_TOOLS;
   const slice = filtered.slice(0, MAX_TOOLS);
 
-  // Read each inputSchema once so the validated copy and the TOCTOU fingerprint agree.
-  const rawSchemas = slice.map((tool) => {
-    try {
-      return tool?.inputSchema;
-    } catch {
-      return '__stagewright_unserializable_schema__';
-    }
-  });
-
-  const tools = slice.map((tool, index) => {
-    const rawSchema = rawSchemas[index];
+  const tools = slice.map((tool) => {
     const nlp = tool && typeof tool.naturalLanguageProperties === 'object' && tool.naturalLanguageProperties !== null
       ? tool.naturalLanguageProperties
       : undefined;
@@ -899,31 +1005,19 @@ ${RENDERER_SHARED_HELPERS}
       }
     }
     const origin = extractOrigin(tool);
-    let clonedSchema = undefined;
-    try {
-      clonedSchema = rawSchema === undefined ? undefined : safeCloneJson(rawSchema, 0, new Set());
-    } catch {
-      clonedSchema = '__stagewright_unserializable_schema__';
-    }
     return {
       name: truncateText(typeof tool?.name === 'string' ? tool.name : '', MAX_TEXT_CHARS),
       ...(origin !== undefined ? { origin } : {}),
       frame_url: extractFrameUrl(tool),
       ...(rawTitle !== undefined && rawTitle.length > 0 ? { title: truncateText(rawTitle, MAX_TEXT_CHARS) } : {}),
       description: truncateText(rawDescription, MAX_TEXT_CHARS),
-      inputSchema: clonedSchema,
+      inputSchema: cloneToolSchema(tool),
       annotations,
     };
   });
 
   if (req.includeCanonicalSchema === true) {
-    const canonicalSchemas = rawSchemas.map((rawSchema) => {
-      try {
-        return canonicalSchemaJson(rawSchema);
-      } catch {
-        return '__stagewright_unserializable_schema__';
-      }
-    });
+    const canonicalSchemas = tools.map((tool) => canonicalSchemaJson(tool.inputSchema));
     return {
       kind: 'ok',
       api_surface: 'document.modelContext',
@@ -965,24 +1059,25 @@ ${RENDERER_SHARED_HELPERS}
       ...(probe.message ? { message: probe.message } : {}),
     };
   }
-  const selected = selectByName(scopeTools(await probe.mc.getTools()).scoped, req.name);
-  if (selected.kind === 'none') return { kind: 'not_found' };
+  const { scoped, scanTruncated } = scopeTools(await probe.mc.getTools());
+  const scanFields = scanTruncated ? { scan_truncated: true } : {};
+  const selected = selectByName(scoped, req.name);
+  if (selected.kind === 'none') return { kind: 'not_found', ...scanFields };
   if (selected.kind === 'ambiguous') {
     return {
       kind: 'ambiguous',
       candidates: selected.matches.slice(0, 20).map((entry) => extractCandidate(entry.tool)),
+      ...scanFields,
     };
+  }
+  // An entry past the cap could share this name, so one match does not prove it is the only one.
+  if (scanTruncated) {
+    return { kind: 'ambiguous', candidates: [extractCandidate(selected.tool)], ...scanFields };
   }
   // A switch between this document's tool and a descendant's is a different tool.
   if (selected.primary !== req.expectedPrimary) return { kind: 'tool_changed' };
   const target = selected.tool;
-  let liveCanonical = null;
-  try {
-    liveCanonical = canonicalSchemaJson(target?.inputSchema);
-  } catch {
-    liveCanonical = '__stagewright_unserializable_schema__';
-  }
-  if (liveCanonical !== (req.expectedSchemaJson ?? null)) {
+  if (canonicalSchemaJson(cloneToolSchema(target)) !== (req.expectedSchemaJson ?? null)) {
     return { kind: 'tool_changed' };
   }
 
@@ -1020,7 +1115,7 @@ ${RENDERER_SHARED_HELPERS}
     if (timedOut) return { kind: 'timeout', timeoutMs };
     return {
       kind: 'invocation_failed',
-      ...(err && typeof err === 'object' && typeof err.name === 'string' ? { errorName: err.name } : {}),
+      ...(err && typeof err === 'object' && typeof err.name === 'string' ? { errorName: truncateText(err.name, MAX_TEXT_CHARS) } : {}),
       message: truncateText(
         err && typeof err === 'object' && typeof err.message === 'string' ? err.message : String(err),
         MAX_TEXT_CHARS,

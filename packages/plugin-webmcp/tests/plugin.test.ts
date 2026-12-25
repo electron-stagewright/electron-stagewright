@@ -21,9 +21,14 @@ import { afterEach, describe, expect, it, vi } from 'vite-plus/test'
 import packageJson from '../package.json' with { type: 'json' }
 import webmcpPlugin from '../src/index.js'
 import {
+  boundInvokeResult,
+  boundToolDescriptor,
+  buildInvokeToolBody,
+  buildListToolsBody,
   capListedTools,
   MAX_REF_EXPANSIONS,
   MAX_RESULT_CHARS,
+  MAX_SCANNED_TOOLS,
   MAX_SCHEMA_BYTES,
   MAX_SCHEMA_DEPTH,
   MAX_TEXT_CHARS,
@@ -51,7 +56,7 @@ interface MockRegisteredTool {
 }
 
 interface MockModelContextOptions {
-  readonly tools?: () => MockRegisteredTool[]
+  readonly tools?: () => Iterable<MockRegisteredTool> | ArrayLike<MockRegisteredTool> | null
   readonly executeTool?: (tool: MockRegisteredTool, args: unknown) => unknown
   readonly throwOnRead?: () => never
   readonly exposeModelContext?: boolean
@@ -955,8 +960,11 @@ describe('webmcp plugin — review hardening', () => {
       sessionId: sid,
       name: 'big',
     })) as Record<string, unknown>
-    expect(res).toMatchObject({ ok: true, truncated: true })
-    expect((res['result'] as string).length).toBe(MAX_RESULT_CHARS)
+    expect(res).toMatchObject({
+      ok: true,
+      truncated: true,
+      result: '__stagewright_result_too_large__',
+    })
   })
 
   it('pins the invoke evaluate to the resolved surface when another is selected mid-call', async () => {
@@ -1357,5 +1365,492 @@ describe('webmcp plugin — list response cap', () => {
   it('documents the cap the code enforces', () => {
     const readme = readFileSync(new URL('../README.md', import.meta.url), 'utf8')
     expect(readme).toContain(`${MAX_LIST_RESPONSE_BYTES / 1024} KiB`)
+  })
+})
+
+describe('webmcp plugin — traversal budgets', () => {
+  const ENTRIES = 200_000
+
+  /** Large untrusted values that count how many entries are read out of them. */
+  function countingValues(): { label: string; value: object; reads: () => number }[] {
+    const flat: Record<string, number> = {}
+    for (let i = 0; i < ENTRIES; i++) flat[`k${i}`] = 0
+    return [
+      { label: 'object', target: flat },
+      { label: 'array', target: Array.from({ length: ENTRIES }, () => 0) },
+    ].map(({ label, target }) => {
+      let reads = 0
+      const value = new Proxy(target, {
+        get(obj, key, receiver) {
+          reads += 1
+          return Reflect.get(obj, key, receiver) as unknown
+        },
+      })
+      return { label, value, reads: () => reads }
+    })
+  }
+
+  const invokeArg = (name: string) => ({
+    name,
+    args: {},
+    expectedSchemaJson: null,
+    expectedPrimary: true,
+    timeoutMs: 1_000,
+  })
+
+  const boundaries: readonly {
+    readonly name: string
+    readonly limit: number
+    readonly run: (value: object) => unknown
+    readonly expected: unknown
+  }[] = [
+    {
+      name: 'validateToolArgs',
+      limit: MAX_SCHEMA_BYTES,
+      run: (value) => validateToolArgs({ enum: value }, {}),
+      expected: { ok: false, kind: 'invalid_schema', message: expect.stringContaining('64000') },
+    },
+    {
+      name: 'boundToolDescriptor',
+      limit: MAX_SCHEMA_BYTES,
+      run: (value) => boundToolDescriptor({ name: 'big', inputSchema: { enum: value } }),
+      expected: { inputSchema: SCHEMA_TOO_LARGE },
+    },
+    {
+      name: 'boundInvokeResult',
+      limit: MAX_RESULT_CHARS,
+      run: (value) => boundInvokeResult(value, false),
+      expected: { result: '__stagewright_result_too_large__', truncated: true },
+    },
+    {
+      name: 'the list body',
+      limit: MAX_SCHEMA_BYTES,
+      run: (value) =>
+        makeRendererEvaluator({ tools: () => [{ name: 'big', inputSchema: { enum: value } }] })(
+          'renderer',
+          buildListToolsBody(),
+          { nameFilter: 'big', includeCanonicalSchema: true },
+        ),
+      expected: { kind: 'ok', tools: [{ inputSchema: SCHEMA_TOO_LARGE }] },
+    },
+    {
+      name: 'the invoke body fingerprint',
+      limit: MAX_SCHEMA_BYTES,
+      run: (value) =>
+        makeRendererEvaluator({ tools: () => [{ name: 'big', inputSchema: { enum: value } }] })(
+          'renderer',
+          buildInvokeToolBody(),
+          invokeArg('big'),
+        ),
+      expected: { kind: 'tool_changed' },
+    },
+  ]
+
+  it.each(boundaries)('stops reading an oversized value early in $name', async (boundary) => {
+    for (const { label, value, reads } of countingValues()) {
+      expect(await boundary.run(value), label).toMatchObject(boundary.expected as object)
+      // An array loop reads both the length and the item.
+      expect(reads(), label).toBeLessThanOrEqual(2 * boundary.limit + 100)
+    }
+  })
+
+  it('counts undefined-valued keys against the result budget', () => {
+    let reads = 0
+    const target: Record<string, undefined> = {}
+    for (let i = 0; i < 100_000; i++) target[`k${i}`] = undefined
+    const value = new Proxy(target, {
+      get() {
+        reads += 1
+        return undefined
+      },
+    })
+    expect(boundInvokeResult(value, false)).toMatchObject({ truncated: true })
+    expect(reads).toBeLessThanOrEqual(2 * MAX_RESULT_CHARS + 100)
+  })
+
+  it('charges placeholders by their own length, so they cannot inflate a cloned schema', async () => {
+    const listed = (await makeRendererEvaluator({
+      tools: () => [
+        { name: 'nan', inputSchema: { enum: Array.from({ length: 5_000 }, () => NaN) } },
+      ],
+    })('renderer', buildListToolsBody(), {})) as { readonly tools: readonly unknown[] }
+    expect(listed.tools).toMatchObject([{ inputSchema: SCHEMA_TOO_LARGE }])
+  })
+
+  /** A schema whose compact JSON is exactly `bytes` bytes long. */
+  const schemaOf = (bytes: number) => ({
+    type: 'object',
+    description: 'd'.repeat(bytes - '{"type":"object","description":""}'.length),
+  })
+
+  it('accepts a schema at exactly the byte limit and rejects the next byte', async () => {
+    const atLimit = schemaOf(64_000)
+    expect(Buffer.byteLength(JSON.stringify(atLimit), 'utf8')).toBe(MAX_SCHEMA_BYTES)
+    const overLimit = schemaOf(64_001)
+    // Short enough in characters, too long in UTF-8 bytes.
+    const multiByte = { type: 'object', description: '\u00e9'.repeat(40_000) }
+
+    expect(validateToolArgs(atLimit, {})).toEqual({ ok: true })
+    expect(boundToolDescriptor({ inputSchema: atLimit }).inputSchema).toEqual(atLimit)
+    for (const schema of [overLimit, multiByte]) {
+      expect(validateToolArgs(schema, {})).toMatchObject({ ok: false, kind: 'invalid_schema' })
+      expect(boundToolDescriptor({ inputSchema: schema }).inputSchema).toBe(SCHEMA_TOO_LARGE)
+    }
+
+    const server = await open(
+      new FakeSession({
+        evaluate: makeRendererEvaluator({
+          tools: () => [
+            { name: 'at', inputSchema: atLimit },
+            { name: 'over', inputSchema: overLimit },
+            { name: 'multi', inputSchema: multiByte },
+          ],
+        }),
+      }),
+    )
+    const sid = await launch(server)
+    expect(await server.dispatcher.dispatch('webmcp_list', { sessionId: sid })).toMatchObject({
+      ok: true,
+      tools: [
+        { name: 'at', inputSchema: atLimit },
+        { name: 'over', inputSchema: SCHEMA_TOO_LARGE },
+        { name: 'multi', inputSchema: SCHEMA_TOO_LARGE },
+      ],
+    })
+  })
+
+  it('still lists every tool when all their schemas are over the byte limit', async () => {
+    const inputSchema = { type: 'object', description: '\u65e5'.repeat(30_000) }
+    const server = await open(
+      new FakeSession({
+        evaluate: makeRendererEvaluator({
+          tools: () =>
+            Array.from({ length: MAX_TOOLS }, (_, i) => ({ name: `wide_${i}`, inputSchema })),
+        }),
+      }),
+    )
+    const sid = await launch(server)
+    const listed = (await server.dispatcher.dispatch('webmcp_list', {
+      sessionId: sid,
+    })) as unknown as { readonly tools: readonly { readonly inputSchema: unknown }[] }
+    expect(listed).toMatchObject({ ok: true, count: MAX_TOOLS, truncated: false })
+    expect(listed.tools).toHaveLength(MAX_TOOLS)
+    expect(listed.tools.every((tool) => tool.inputSchema === SCHEMA_TOO_LARGE)).toBe(true)
+  })
+
+  it('names the size limit when an oversized schema blocks an invoke', async () => {
+    const execute = vi.fn(async () => 'ran')
+    const server = await open(
+      new FakeSession({
+        evaluate: makeRendererEvaluator({
+          tools: () => [{ name: 'big', inputSchema: schemaOf(70_000), execute }],
+        }),
+      }),
+    )
+    const sid = await launch(server)
+    expect(
+      await server.dispatcher.dispatch('webmcp_invoke', { sessionId: sid, name: 'big' }),
+    ).toMatchObject({
+      ok: false,
+      code: 'webmcp.INVALID_SCHEMA',
+      error: expect.stringContaining('exceeds limit (64000 bytes)'),
+    })
+    expect(execute).not.toHaveBeenCalled()
+  })
+
+  it('trips TOOL_CHANGED when a valid schema becomes oversized before the invoke', async () => {
+    let calls = 0
+    const execute = vi.fn(async () => 'ran')
+    const server = await open(
+      new FakeSession({
+        evaluate: makeRendererEvaluator({
+          tools: () => {
+            calls += 1
+            return [{ name: 'grow', inputSchema: schemaOf(calls === 1 ? 100 : 70_000), execute }]
+          },
+        }),
+      }),
+    )
+    const sid = await launch(server)
+    expect(
+      await server.dispatcher.dispatch('webmcp_invoke', { sessionId: sid, name: 'grow' }),
+    ).toMatchObject({ ok: false, code: 'webmcp.TOOL_CHANGED' })
+    expect(execute).not.toHaveBeenCalled()
+  })
+
+  it('fingerprints the validated clone, so a shifting nested getter trips TOOL_CHANGED', async () => {
+    let reads = 0
+    const execute = vi.fn(async () => 'ran')
+    const inputSchema = {
+      type: 'object',
+      get required() {
+        reads += 1
+        return reads === 1 ? [] : ['id']
+      },
+    }
+    const server = await open(
+      new FakeSession({
+        evaluate: makeRendererEvaluator({
+          tools: () => [{ name: 'shifty', inputSchema, execute }],
+        }),
+      }),
+    )
+    const sid = await launch(server)
+    expect(
+      await server.dispatcher.dispatch('webmcp_invoke', { sessionId: sid, name: 'shifty' }),
+    ).toMatchObject({ ok: false, code: 'webmcp.TOOL_CHANGED' })
+    expect(execute).not.toHaveBeenCalled()
+  })
+
+  it('rejects a schema with an own __proto__ key instead of validating without it', async () => {
+    const hostile = (): unknown =>
+      JSON.parse('{"type":"object","properties":{"__proto__":{"type":"string"}}}')
+    expect(validateToolArgs(hostile(), {})).toMatchObject({
+      ok: false,
+      kind: 'invalid_schema',
+      message: expect.stringContaining('__proto__'),
+    })
+
+    const execute = vi.fn(async () => 'ran')
+    const server = await open(
+      new FakeSession({
+        evaluate: makeRendererEvaluator({
+          tools: () => [{ name: 'proto', inputSchema: hostile(), execute }],
+        }),
+      }),
+    )
+    const sid = await launch(server)
+    expect(
+      await server.dispatcher.dispatch('webmcp_invoke', { sessionId: sid, name: 'proto' }),
+    ).toMatchObject({
+      ok: false,
+      code: 'webmcp.INVALID_SCHEMA',
+      error: expect.stringContaining('__proto__'),
+    })
+    expect(execute).not.toHaveBeenCalled()
+  })
+
+  it('replaces results it cannot serialize and keeps ordinary ones unchanged', () => {
+    const blob = 'z'.repeat(MAX_RESULT_CHARS - 1_000)
+    const circular: Record<string, unknown> = { blob }
+    circular['self'] = circular
+    for (const value of [circular, { blob, big: 1n }]) {
+      expect(boundInvokeResult(value, false)).toEqual({
+        result: '__stagewright_unserializable_result__',
+        truncated: true,
+      })
+    }
+
+    const ordinary = { at: new Date(0), gone: undefined, nan: Number.NaN, list: [1, 'two'] }
+    expect(boundInvokeResult(ordinary, false)).toEqual({ result: ordinary, truncated: false })
+    expect(boundInvokeResult(undefined, false)).toEqual({ result: null, truncated: false })
+    // 32,000 characters once quoted and bracketed, then one more.
+    const fits = ['z'.repeat(MAX_RESULT_CHARS - 4)]
+    expect(boundInvokeResult(fits, false)).toEqual({ result: fits, truncated: false })
+    expect(boundInvokeResult([`${fits[0]}z`], false)).toMatchObject({ truncated: true })
+  })
+
+  it('clips error names and messages in the renderer and again on the server', async () => {
+    const long = 'N'.repeat(MAX_TEXT_CHARS + 500)
+    const renderer = makeRendererEvaluator({
+      tools: () => [
+        {
+          name: 'fail',
+          execute: () => {
+            throw Object.assign(new Error(long), { name: long })
+          },
+        },
+      ],
+    })
+    expect(await renderer('renderer', buildInvokeToolBody(), invokeArg('fail'))).toEqual({
+      kind: 'invocation_failed',
+      errorName: 'N'.repeat(MAX_TEXT_CHARS),
+      message: 'N'.repeat(MAX_TEXT_CHARS),
+    })
+
+    let failure: Record<string, unknown> = { message: long, errorName: long }
+    const server = await open(
+      new FakeSession({
+        evaluate: async (target, body, arg) =>
+          'expectedSchemaJson' in ((arg ?? {}) as object)
+            ? { kind: 'invocation_failed', ...failure }
+            : await renderer(target, body, arg),
+      }),
+    )
+    const sid = await launch(server)
+    const invoke = async () =>
+      (await server.dispatcher.dispatch('webmcp_invoke', {
+        sessionId: sid,
+        name: 'fail',
+      })) as unknown as { readonly error: string; readonly details: Record<string, unknown> }
+
+    const clipped = await invoke()
+    expect(clipped).toMatchObject({ ok: false, code: 'webmcp.INVOCATION_FAILED' })
+    expect(clipped.error).toContain('N'.repeat(MAX_TEXT_CHARS))
+    expect(clipped.error).not.toContain('N'.repeat(MAX_TEXT_CHARS + 1))
+    expect(clipped.details['error_name']).toBe('N'.repeat(MAX_TEXT_CHARS))
+
+    failure = { message: '' }
+    expect((await invoke()).error).not.toContain('undefined')
+  })
+
+  it('clips the unavailable reason on the server', async () => {
+    const server = await open(
+      new FakeSession({
+        evaluate: async () => ({
+          kind: 'unavailable',
+          reason: 'security_error',
+          message: 'M'.repeat(MAX_TEXT_CHARS + 1),
+        }),
+      }),
+    )
+    const sid = await launch(server)
+    expect(await server.dispatcher.dispatch('webmcp_list', { sessionId: sid })).toMatchObject({
+      ok: false,
+      code: 'webmcp.UNAVAILABLE',
+      details: { cause: 'M'.repeat(MAX_TEXT_CHARS) },
+    })
+  })
+})
+
+describe('webmcp plugin — registration scan cap', () => {
+  const registrations = (count: number, first: MockRegisteredTool): MockRegisteredTool[] =>
+    Array.from({ length: count }, (_, i) => (i === 0 ? first : { name: `filler_${i}` }))
+
+  it('reads one entry past the cap and no further', async () => {
+    expect(MAX_SCANNED_TOOLS).toBe(10_000)
+    let pulls = 0
+    const tools = {
+      *[Symbol.iterator]() {
+        for (;;) {
+          pulls += 1
+          // The unbounded version would otherwise never return.
+          if (pulls > 10_005) throw new Error('scan did not stop')
+          yield { name: `tool_${pulls}` }
+        }
+      },
+    }
+    expect(
+      await makeRendererEvaluator({ tools: () => tools })('renderer', buildListToolsBody(), {}),
+    ).toMatchObject({ kind: 'ok', total: 10_000, truncated: true, scan_truncated: true })
+    expect(pulls).toBe(10_001)
+  })
+
+  it('caps an array-like list and lists nothing for null', async () => {
+    const list = (tools: ArrayLike<MockRegisteredTool> | null) =>
+      makeRendererEvaluator({ tools: () => tools })('renderer', buildListToolsBody(), {})
+    expect(await list({ length: 10_001 })).toMatchObject({ total: 10_000, scan_truncated: true })
+    expect(await list({ length: 1, 0: { name: 'only' } })).toMatchObject({
+      total: 1,
+      tools: [{ name: 'only' }],
+    })
+    const empty = await list(null)
+    expect(empty).toMatchObject({ kind: 'ok', total: 0, truncated: false })
+    expect(empty).not.toHaveProperty('scan_truncated')
+  })
+
+  it('reports a capped scan even when the query matches a single tool', async () => {
+    let count = 10_001
+    const server = await open(
+      new FakeSession({
+        evaluate: makeRendererEvaluator({ tools: () => registrations(count, { name: 'needle' }) }),
+      }),
+    )
+    const sid = await launch(server)
+    const search = async () =>
+      (await server.dispatcher.dispatch('webmcp_list', {
+        sessionId: sid,
+        query: 'needle',
+      })) as Record<string, unknown>
+
+    const capped = await search()
+    expect(capped).toMatchObject({ ok: true, count: 1, truncated: true, scan_truncated: true })
+    // Another query cannot reach the entries that were never read.
+    expect(capped).not.toHaveProperty('next_actions')
+
+    count = 10_000
+    const complete = await search()
+    expect(complete).toMatchObject({ ok: true, count: 1, truncated: false })
+    expect(complete).not.toHaveProperty('scan_truncated')
+  })
+
+  it('fails closed on names it cannot prove unique or absent', async () => {
+    const execute = vi.fn(async () => 'ran')
+    const server = await open(
+      new FakeSession({
+        evaluate: makeRendererEvaluator({
+          tools: () => registrations(10_001, { name: 'needle', execute }),
+        }),
+      }),
+    )
+    const sid = await launch(server)
+    for (const tool of ['webmcp_invoke', 'webmcp_expect_tool']) {
+      const found = await server.dispatcher.dispatch(tool, { sessionId: sid, name: 'needle' })
+      expect(found, tool).toMatchObject({
+        ok: false,
+        code: 'webmcp.TOOL_AMBIGUOUS',
+        error: expect.stringContaining('first 10000'),
+        details: { candidates: [{ name: 'needle' }], scan_truncated: true },
+      })
+    }
+    expect(execute).not.toHaveBeenCalled()
+
+    expect(
+      await server.dispatcher.dispatch('webmcp_invoke', { sessionId: sid, name: 'missing' }),
+    ).toMatchObject({
+      ok: false,
+      code: 'webmcp.TOOL_NOT_FOUND',
+      error: expect.stringContaining('first 10000'),
+      details: { scan_truncated: true },
+    })
+    expect(
+      await server.dispatcher.dispatch('webmcp_expect_tool', {
+        sessionId: sid,
+        name: 'missing',
+        exists: false,
+      }),
+    ).toMatchObject({
+      ok: false,
+      code: 'webmcp.EXPECTATION_FAILED',
+      details: { actual: { exists: 'unknown', scan_truncated: true } },
+    })
+  })
+
+  it('does not run a tool when the page grows past the cap before the invoke', async () => {
+    const execute = vi.fn(async () => 'ran')
+    let reads = 0
+    let live: MockRegisteredTool = { name: 'needle', execute }
+    const server = await open(
+      new FakeSession({
+        evaluate: makeRendererEvaluator({
+          tools: () => {
+            reads += 1
+            return reads === 1 ? [{ name: 'needle', execute }] : registrations(10_001, live)
+          },
+        }),
+      }),
+    )
+    const sid = await launch(server)
+    expect(
+      await server.dispatcher.dispatch('webmcp_invoke', { sessionId: sid, name: 'needle' }),
+    ).toMatchObject({
+      ok: false,
+      code: 'webmcp.TOOL_AMBIGUOUS',
+      details: { scan_truncated: true },
+    })
+
+    reads = 0
+    live = { name: 'renamed' }
+    const gone = await server.dispatcher.dispatch('webmcp_invoke', {
+      sessionId: sid,
+      name: 'needle',
+    })
+    expect(gone).toMatchObject({
+      ok: false,
+      code: 'webmcp.TOOL_NOT_FOUND',
+      details: { scan_truncated: true },
+    })
+    expect((gone as unknown as { readonly error: string }).error).not.toContain('unregistered')
+    expect(execute).not.toHaveBeenCalled()
   })
 })
