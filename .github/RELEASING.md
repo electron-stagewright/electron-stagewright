@@ -153,8 +153,9 @@ only. The MCP Registry step is safe to re-dispatch; it only adds the server vers
 
 This is **not** the default — it exists for when CI should publish npm without a maintainer running
 commands locally. Publishing then runs through `.github/workflows/release.yml` (dispatch-only), whose
-protected `npm-publish` environment gates who may approve a run. The job has `id-token: write`, uses a
-recent npm, receives no long-lived credential, and npm attaches provenance automatically.
+`npm-publish` environment asks for approval only if a maintainer has added required reviewers to it.
+The job has `id-token: write`, uses a recent npm, receives no long-lived credential, and npm attaches
+provenance automatically.
 
 Before a package can publish this way, a maintainer configures a trusted publisher for it in the npm
 web UI (package **Settings → Trusted Publisher → GitHub Actions**), with exactly:

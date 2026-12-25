@@ -9,9 +9,10 @@
 #
 # Mitigations:
 # - When the binary is absent or its dist/version disagrees we install it deterministically
-#   from the official GitHub release (download + SHA-256 verification against SHASUMS256.txt
-#   + atomic cache write + unzip + write path.txt) via scripts/ensure-linux-electron-binary.mjs
-#   instead of trusting install.js. ~/.cache/electron caches the verified release zip across runs.
+#   from the official GitHub release (download + SHA-256 verification against checksums.json in
+#   the installed electron package + atomic cache write + unzip + write path.txt) via
+#   scripts/ensure-linux-electron-binary.mjs instead of trusting install.js. ~/.cache/electron caches
+#   the release zip across runs, and every extraction verifies it first.
 # - A hard gate then re-requires electron: if path.txt is still absent the job
 #   fails loudly at this step instead of degrading into opaque LAUNCH_TIMEOUTs
 #   across every smoke.

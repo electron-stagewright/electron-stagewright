@@ -51,8 +51,12 @@ major Electron, Playwright, TypeScript, or framework update, run `pnpm verify`, 
 `pnpm test:real`, and `pnpm package:smoke` against the proposed version.
 
 GitHub Actions are pinned to a commit SHA with a `# vX.Y.Z` comment. Dependabot opens a weekly grouped
-pull request for updates within a major; majors are raised by hand. A workflow step that downloads a
-file must verify its checksum before using it.
+pull request for updates within a major; majors are raised by hand.
+
+In a workflow `run` step, save a `curl` or similar download to a file and check it with a
+`sha256sum --check --strict` line that names the file before anything uses it. A test catches common
+mistakes; it is a regression guard, not a security boundary, and it does not cover downloads made by
+scripts or package managers.
 
 ## Project structure
 
