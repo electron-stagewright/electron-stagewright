@@ -23,7 +23,7 @@ export const clickTool: AnyToolDefinition = defineTool({
     'force (bypass actionability), timeoutMs. Returns: { ok, session_id, target }.',
     'Errors: REF_NOT_FOUND / SELECTOR_NO_MATCH (no such element — re-snapshot; not retryable, carries similar_refs),',
     'ELEMENT_NOT_VISIBLE (retryable), ELEMENT_DISABLED (not retryable), POINTER_NOT_DELIVERED (over CDP: something',
-    'else is on top, named in covered_by, or received the click; retryable), NOT_RUNNING, BAD_ARGUMENT (ref+selector both/neither).',
+    'else is on top, named in covered_by, and nothing was pressed; retryable), NOT_RUNNING, BAD_ARGUMENT (ref+selector both/neither).',
   ].join(' '),
   inputSchema: z.object({
     ref: refField,

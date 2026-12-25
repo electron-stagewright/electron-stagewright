@@ -2,7 +2,8 @@
  * Real Electron proof for CDP renderer-surface targeting (ADR-029). Launches the ADR-022 surface
  * fixture as an executable-only app over CDP and verifies parent-first discovery, honest kinds,
  * ref-based clicks inside an in-process nested frame, an OOPIF nested in another OOPIF and a
- * webview guest, clicks on covered and awkward frame targets, ref isolation between surfaces, detach recovery and clean stop.
+ * webview guest, clicks on covered and awkward frame targets, ref isolation between surfaces,
+ * detach recovery and clean stop.
  */
 
 import path from 'node:path'
@@ -192,13 +193,15 @@ describe('CDP renderer surface targeting (real Electron)', () => {
         <div id="holder" style="width:120px;height:60px"><iframe style="border:0;width:120px;height:60px"
           srcdoc="<script>onclick = () => parent.clicks.push('holder')</script>"></iframe></div>
         <button id="cancelled" onpointerdown="event.preventDefault()">Cancels pointerdown</button>
-        <button id="rerendered">Re-rendered</button>`
+        <button id="rerendered">Re-rendered</button>
+        <button id="shielded">Shielded</button>`
       const wanted = [
         ['#icon', 'iconButton'],
         ['#box', 'box'],
         ['#holder', 'holder'],
         ['#cancelled', 'cancelled'],
         ['#rerendered', 'rerendered'],
+        ['#shielded', 'shielded'],
       ] as const
       for (const frame of [sameFrame, crossFrame]) {
         await activate(frame)
@@ -210,41 +213,50 @@ describe('CDP renderer surface targeting (real Electron)', () => {
              document.getElementById(id).onclick = () => clicks.push(id);
            }
            document.body.addEventListener('click', (e) => {
-             if (['cancelled', 'rerendered'].includes(e.target.id)) clicks.push(e.target.id);
+             if (['cancelled', 'rerendered', 'shielded'].includes(e.target.id)) clicks.push(e.target.id);
            });
            const old = document.getElementById('rerendered');
            const swap = () => { if (old.isConnected) old.replaceWith(old.cloneNode(true)); };
            old.addEventListener('mousemove', () => setTimeout(swap, 0));
+           // Hides the target from any hit test made between pointerdown and mousedown.
+           const style = document.body.style;
+           window.addEventListener('pointerdown', (e) => {
+             if (e.target.id === 'shielded') style.pointerEvents = 'none';
+           }, true);
+           window.addEventListener('mousedown', () => { style.pointerEvents = ''; }, true);
            return true;`,
           targets,
         )
         const clicks = () =>
           session.evaluate<readonly string[]>('renderer', 'return clicks.splice(0);')
 
-        // A dialog of the host page over the frame: only the host document can see it.
-        await activate(host)
-        await session.evaluate(
-          'renderer',
-          `document.body.insertAdjacentHTML('beforeend',
-             '<div id="cover" style="position:fixed;inset:0"></div>'); return true;`,
-        )
-        await activate(frame)
-        for (const [selector] of wanted) {
-          expect(
-            await dispatcher.dispatch('electron_click', { sessionId, selector, timeoutMs: 100 }),
-            `${selector} in ${frame.url}`,
-          ).toMatchObject({
-            ok: false,
-            code: 'POINTER_NOT_DELIVERED',
-            details: { covered_by: 'div#cover' },
-          })
+        // A modal of the host page over the frame: only the host document can see it.
+        const refuseUnderCover = async () => {
+          await activate(host)
+          await session.evaluate(
+            'renderer',
+            `document.body.insertAdjacentHTML('beforeend',
+             '<iframe id="cover" style="position:fixed;inset:0;width:100%;height:100%"></iframe>'); return true;`,
+          )
+          await activate(frame)
+          for (const [selector] of wanted) {
+            expect(
+              await dispatcher.dispatch('electron_click', { sessionId, selector, timeoutMs: 100 }),
+              `${selector} in ${frame.url}`,
+            ).toMatchObject({
+              ok: false,
+              code: 'POINTER_NOT_DELIVERED',
+              details: { covered_by: 'iframe#cover' },
+            })
+          }
+          expect(await clicks()).toEqual([])
+          await activate(host)
+          await session.evaluate(
+            'renderer',
+            'document.querySelector("#cover").remove(); return true;',
+          )
         }
-        expect(await clicks()).toEqual([])
-        await activate(host)
-        await session.evaluate(
-          'renderer',
-          'document.querySelector("#cover").remove(); return true;',
-        )
+        await refuseUnderCover()
 
         await activate(frame)
         for (const [selector, id] of wanted) {
@@ -254,6 +266,8 @@ describe('CDP renderer surface targeting (real Electron)', () => {
           ).toMatchObject({ ok: true })
           await expect.poll(clicks, { message: `${selector} in ${frame.url}` }).toEqual([id])
         }
+        // The pointer is still inside, and an out-of-process frame never hears that it left.
+        await refuseUnderCover()
       }
       await activate(host)
 

@@ -13,15 +13,13 @@ import { describe, expect, it } from 'vite-plus/test'
 
 import { CDPTransport, type FetchJson } from '../src/transports/cdp.js'
 import {
-  FRAME_COVER_BODY,
+  FRAME_COVER_FN,
   parseKeyChord,
   POINT_AFTER_MOVE_BODY,
-  POINTER_PROBE_BODY,
   RESOLVE_POINT_BODY,
   SELECT_OPTION_BODY,
   type HitTestResult,
   type PointAfterMove,
-  type PointerProbeState,
   type ResolvedPoint,
 } from '../src/transports/cdp-interaction.js'
 import { FakeCdpServer, type Json } from './helpers/fake-cdp.js'
@@ -37,6 +35,8 @@ interface PointOverrides {
   readonly hits?: readonly HitTestResult[]
   /** The hit test repeated after the move; null when the element is gone by then. */
   readonly hitsAfterMove?: readonly (HitTestResult | null)[]
+  /** Checked states answer in order; the last one repeats. */
+  readonly checked?: readonly boolean[]
 }
 
 const ON_TARGET: HitTestResult = { hit: 'target' }
@@ -51,6 +51,7 @@ function inOrder<T>(values: readonly T[]): () => T {
 function setup(point: PointOverrides = {}, platform: NodeJS.Platform = 'linux') {
   const server = new FakeCdpServer()
   const nextHit = inOrder(point.hits ?? [ON_TARGET])
+  const nextChecked = inOrder(point.checked ?? [false])
   const nextHitAfterMove = inOrder(point.hitsAfterMove ?? [ON_TARGET])
   const fetchJson: FetchJson = async (url) => {
     if (url.endsWith('/json/version')) return { webSocketDebuggerUrl: BROWSER_WS }
@@ -74,13 +75,13 @@ function setup(point: PointOverrides = {}, platform: NodeJS.Platform = 'linux') 
             y: 40,
             visible: point.visible ?? true,
             disabled: point.disabled ?? false,
-            ...(expr.includes('"hitTest":true') ? { hit: nextHit() } : {}),
+            hit: nextHit(),
           },
         },
       }
     }
-    if (expr.includes('entered:')) {
-      return { result: { value: { entered: true, hit: nextHitAfterMove() } } }
+    if (expr.includes('nested: ')) {
+      return { result: { value: { arrived: true, hit: nextHitAfterMove() } } }
     }
     if (expr.includes('el.focus();') && expr.includes("return { status: 'ok' };")) {
       return { result: { value: { status: point.status ?? 'ok' } } }
@@ -95,7 +96,7 @@ function setup(point: PointOverrides = {}, platform: NodeJS.Platform = 'linux') 
     if (expr.includes('checked: el.checked === true')) {
       return {
         result: {
-          value: { status: 'ok', checked: false, disabled: point.disabled ?? false },
+          value: { status: 'ok', checked: nextChecked(), disabled: point.disabled ?? false },
         },
       }
     }
@@ -245,7 +246,7 @@ describe('CDP pointer interaction', () => {
             visible: true,
             disabled: false,
             hit: ON_TARGET,
-            entered: true,
+            arrived: true,
           },
         },
       }
@@ -359,14 +360,14 @@ describe('CDP covered pointer targets', () => {
     expect(inputEvents()).toEqual([])
   })
 
-  it('sends a forced click without hit testing', async () => {
+  it('sends a forced click onto whatever is on top', async () => {
     const { transport, inputEvents, resolveCalls } = setup({ hits: [COVERED] })
     const session = await transport.attach({ port: 9222 })
 
     await session.click('#pay', { force: true })
 
     expect(inputEvents().map((e) => e['type'])).toContain('mousePressed')
-    expect(resolveCalls()[0]).toContain('"hitTest":false')
+    expect(resolveCalls()).toHaveLength(1)
   })
 
   it('fails at once on a disabled target even when it is covered', async () => {
@@ -395,6 +396,44 @@ describe('CDP covered pointer targets', () => {
     })
 
     await expect(act(session, controller.signal)).rejects.toMatchObject({ name: 'AbortError' })
+    expect(inputEvents().map((e) => e['type'])).toEqual(['mouseMoved'])
+  })
+
+  it('leaves a checkbox alone when the page set its state during the wait', async () => {
+    const { transport, inputEvents } = setup({
+      hits: [COVERED, ON_TARGET],
+      checked: [false, true],
+    })
+    const session = await transport.attach({ port: 9222 })
+
+    await expect(session.setChecked('#agree', true)).resolves.toBeUndefined()
+    expect(inputEvents().map((e) => e['type'])).toEqual(['mouseMoved', 'mouseMoved'])
+  })
+
+  it.each(['mousePressed', 'mouseReleased'])(
+    'does not fail a click whose %s closed the page',
+    async (type) => {
+      const { server, transport, inputEvents } = setup()
+      const session = await transport.attach({ port: 9222 })
+      server.respond('Input.dispatchMouseEvent', (params) => {
+        if (params?.['type'] === type) server.closeSockets('page/T1')
+        return {}
+      })
+
+      await expect(session.click('#close')).resolves.toBeUndefined()
+      expect(inputEvents().at(-1)?.['type']).toBe(type)
+    },
+  )
+
+  it('reports a page that was lost before the press', async () => {
+    const { server, transport, inputEvents } = setup()
+    const session = await transport.attach({ port: 9222 })
+    server.respond('Input.dispatchMouseEvent', () => {
+      server.closeSockets('page/T1')
+      return {}
+    })
+
+    await expect(session.click('#go')).rejects.toMatchObject({ code: 'CDP_DISCONNECTED' })
     expect(inputEvents().map((e) => e['type'])).toEqual(['mouseMoved'])
   })
 })
@@ -435,9 +474,19 @@ function page(html: string, rects: Record<string, readonly DOMRect[]> = {}) {
   const run = <T>(body: string, arg: unknown) =>
     (dom.window.eval(`(async (arg) => { ${body} })`) as (a: unknown) => Promise<T>)(arg)
   const resolve = (selector: string, how: Json = {}) =>
-    run<ResolvedPoint>(RESOLVE_POINT_BODY, { selector, hitTest: true, ...how })
-  const probe = () => run<PointerProbeState | null>(POINTER_PROBE_BODY, { dispose: false })
-  return { dom, document, stack, get, run, resolve, probe, points }
+    run<ResolvedPoint>(RESOLVE_POINT_BODY, { selector, ...how })
+  const afterMove = (selector: string, how: Json = {}) =>
+    run<PointAfterMove>(POINT_AFTER_MOVE_BODY, { selector, x: 1, y: 1, ...how })
+  /** Put the pointer over one element, as the browser would report it. */
+  const hover = (over: Element | null) => {
+    const { matches } = dom.window.HTMLElement.prototype
+    Element.prototype.matches = function (this: Element, selector: string) {
+      return selector === ':hover'
+        ? over !== null && this.contains(over)
+        : matches.call(this, selector)
+    } as typeof matches
+  }
+  return { dom, document, stack, get, resolve, afterMove, hover, points }
 }
 
 function rect(left: number, top: number, width: number, height: number): DOMRect {
@@ -454,10 +503,14 @@ describe('CDP hit test in the renderer', () => {
     ['the control of a label', '<label id="t" for="top"></label><input id="top">'],
     ['the button around it', '<button id="top"><i id="t"></i></button>'],
     ['the link role around it', '<div role="link" id="top"><i id="t"></i></div>'],
+    [
+      'the container of text that ignores the pointer',
+      '<div role="tab" id="top"><p style="pointer-events:none"><i id="t"></i></p></div>',
+    ],
   ])('accepts %s at the click point', async (_name, html) => {
     const { document, stack, get, resolve } = page(html)
     stack(document, [get('#top')])
-    expect((await resolve('#t')).hit).toMatchObject({ hit: 'target', frame: false })
+    expect((await resolve('#t')).hit).toEqual({ hit: 'target' })
   })
 
   it.each([
@@ -469,13 +522,28 @@ describe('CDP hit test in the renderer', () => {
     [
       'the child of a modal',
       '<div id="m" role="dialog" aria-label="Confirm"><p id="top"></p></div><button id="t"></button>',
-      'p#top in div#m[role=dialog] "Confirm"',
+      'p#top in div#m[role=dialog]',
     ],
     ['its own container', '<div id="top"><i id="t"></i></div>', 'div#top'],
     [
       'the button around a field',
       '<div role="button" id="top"><input id="t"></div>',
       'div#top[role=button]',
+    ],
+    [
+      'the container of a button that ignores the pointer',
+      '<div id="top"><button id="t" style="pointer-events:none"></button></div>',
+      'div#top',
+    ],
+    [
+      'something else in the container of text that ignores the pointer',
+      '<div><i id="t" style="pointer-events:none"></i><b id="top"></b></div>',
+      'b#top',
+    ],
+    [
+      'a link inside its label',
+      '<label><input id="t" type="checkbox"><a id="top" href="#terms"></a></label>',
+      'a#top',
     ],
     [
       'a form with a control named id',
@@ -488,16 +556,16 @@ describe('CDP hit test in the renderer', () => {
     expect((await resolve('#t')).hit).toEqual({ hit: 'covered', by })
   })
 
-  it('caps the description and leaves text and values out', async () => {
+  it('caps the description and leaves text, values and labels out', async () => {
     const long = 'x'.repeat(200)
     const { document, stack, get, resolve } = page(
       `<div class="${long}"><input id="${long}" aria-label="${long}" value="secret"></div>
-       <div id="wrap" aria-label="${long}"><p class="top">private</p></div><button id="t"></button>`,
+       <div id="wrap" aria-label="secret"><p class="top">secret</p></div><button id="t"></button>`,
     )
     stack(document, [get('.top')])
     expect((await resolve('#t')).hit).toEqual({
       hit: 'covered',
-      by: `p.top in div#wrap "${'x'.repeat(40)}"`,
+      by: 'p.top in div#wrap',
     })
     stack(document, [get('input')])
     const { hit } = await resolve('#t')
@@ -553,86 +621,108 @@ describe('CDP hit test in the renderer', () => {
     expect((await resolve('[data-sw-ref="7"]')).hit).toMatchObject({ hit: 'target' })
   })
 
-  it.each([
-    ['a wrapped link', [rect(400, 0, 40, 20), rect(0, 20, 60, 20)], [420, 10]],
-    ['a box below the fold', [rect(0, 5000, 40, 20), rect(0, 20, 60, 20)], [30, 30]],
-    ['a box taller than the viewport', [rect(0, 100, 10, 3000)], [5, 434]],
-    ['an oversized layer centred in view', [rect(-1000, -1000, 2400, 2400)], [200, 200]],
-    ['no box in view', [rect(-500, 0, 100, 20)], [-450, 10]],
-  ])('picks the click point of %s', async (_name, boxes, [x, y]) => {
-    const { document, stack, get, resolve, points } = page('<a id="t"></a>', { t: boxes })
-    stack(document, [get('#t')])
-    expect(await resolve('#t')).toMatchObject({ status: 'ok', x, y })
-    expect(points).toEqual([[x, y]])
-  })
-
-  it('hit-tests again after the move without scrolling, on the element now matching', async () => {
-    const { document, stack, get, run } = page('<button id="t"></button>')
-    const again = () => run<PointAfterMove>(POINT_AFTER_MOVE_BODY, { selector: '#t', x: 1, y: 1 })
-    get('#t').replaceWith(get('#t').cloneNode(true))
-    stack(document, [get('#t')])
-    expect((await again()).hit).toMatchObject({ hit: 'target' })
-    get('#t').remove()
-    expect((await again()).hit).toBeNull()
-  })
-
-  it('names what covers a frame, but not the frame itself', async () => {
-    const { document, stack, get, run } = page('<iframe id="f"></iframe><dialog id="d"></dialog>')
-    const cover = () => run<string | null>(FRAME_COVER_BODY, { x: 1, y: 1 })
-    stack(document, [get('#f')])
-    expect(await cover()).toBeNull()
-    stack(document, [get('#d'), get('#f')])
-    expect(await cover()).toBe('dialog#d')
+  it('names what is on top of a frame, inside any shadow root', async () => {
+    const { dom, document, stack, get } = page('<x-a></x-a><iframe id="modal"></iframe>')
+    const root = get('x-a').attachShadow({ mode: 'closed' })
+    root.innerHTML = '<iframe></iframe><dialog id="d"></dialog>'
+    const frame = root.querySelector('iframe') as Element
+    const cover = () =>
+      (dom.window.eval(`(${FRAME_COVER_FN})`) as (x: number, y: number) => unknown).call(
+        frame,
+        1,
+        1,
+      )
+    stack(document, [get('x-a')])
+    stack(root, [frame])
+    expect(cover()).toBeNull()
+    stack(root, [root.querySelector('#d') as Element])
+    expect(cover()).toBe('dialog#d')
+    stack(document, [get('#modal')])
+    expect(cover()).toBe('iframe#modal')
+    stack(document, [])
+    expect(cover()).toBe('')
   })
 })
 
-describe('CDP pointer probe in the renderer', () => {
-  const armed = async (html = '<button id="t"></button>') => {
-    const p = page(html)
-    p.stack(p.document, [p.get('#t')])
-    await p.resolve('#t', { probe: true })
-    const fire = (type: string) => p.get('#t').dispatchEvent(new p.dom.window.MouseEvent(type))
-    return { ...p, fire }
-  }
+describe('CDP click point in the renderer', () => {
+  const WRAPPED = [rect(400, 0, 40, 20), rect(0, 20, 60, 20)]
 
-  it.each(['pointer', 'mouse'])('sees a move and a press from %s events alone', async (kind) => {
-    const { fire, probe } = await armed()
-    expect(await probe()).toEqual({ moved: false, down: false })
-    fire(`${kind}move`)
-    expect(await probe()).toEqual({ moved: true, down: false })
-    fire(`${kind}down`)
-    expect(await probe()).toEqual({ moved: true, down: true })
+  it.each<[string, readonly DOMRect[], (x: number, y: number) => boolean, readonly number[]]>([
+    ['the centre of the bounding box', WRAPPED, () => true, [220, 20]],
+    ['a line of a wrapped link', WRAPPED, (x) => x >= 400, [420, 10]],
+    // A scroll container hides the first line, so only the second one reaches the link.
+    ['the line that is not clipped away', WRAPPED, (x) => x < 60, [30, 30]],
+    ['the part inside the viewport', [rect(0, 700, 10, 3000)], (_x, y) => y < 768, [5, 734]],
+    ['the centre when nothing reaches it', WRAPPED, () => false, [220, 20]],
+  ])('picks %s', async (_name, boxes, reaches, [x, y]) => {
+    const { document, get, resolve } = page('<a id="t"></a><b id="other"></b>', { t: boxes })
+    const at = (px: number, py: number) =>
+      py < 0 || py > 768 ? null : get(reaches(px, py) ? '#t' : '#other')
+    document.elementFromPoint = at
+    document.elementsFromPoint = (px, py) => [at(px, py)].filter((el) => el !== null)
+
+    expect(await resolve('#t')).toMatchObject({ status: 'ok', x, y })
   })
+})
 
-  it('lets the pointer event decide over its rounded mouse event', async () => {
-    const { document, stack, get, fire, probe } = await armed(
-      '<button id="t"></button><b id="cover"></b>',
-    )
-    stack(document, [get('#cover')])
-    fire('pointermove')
-    stack(document, [get('#t')])
-    fire('mousemove')
-    expect(await probe()).toMatchObject({ moved: false })
-  })
+describe('CDP pointer position in the renderer', () => {
+  const button = '<button id="t"><i></i></button><b id="other"></b>'
 
-  it('follows an element the page re-rendered after the move', async () => {
-    const { document, stack, get, fire, probe } = await armed()
+  it('hit-tests again after the move, on the element now matching', async () => {
+    const { document, stack, get, hover, afterMove } = page(button)
     get('#t').replaceWith(get('#t').cloneNode(true))
     stack(document, [get('#t')])
-    fire('pointerdown')
-    expect(await probe()).toMatchObject({ down: true })
+    hover(get('#t'))
+    expect(await afterMove('#t')).toMatchObject({ arrived: true, hit: { hit: 'target' } })
+    get('#t').remove()
+    expect((await afterMove('#t')).hit).toBeNull()
   })
 
-  it.each([
-    ['covered', '<button id="t"></button><b id="top"></b>'],
-    ['disabled', '<button id="t" disabled><i id="top"></i></button>'],
-    ['over a nested frame', '<div id="t"><iframe id="top"></iframe></div>'],
-    ['over an embedded document', '<div id="t"><object id="top"></object></div>'],
-  ])('leaves no probe armed for a target that is %s', async (_name, html) => {
-    const { document, stack, get, resolve, probe } = await armed(html)
-    stack(document, [get('#top')])
-    await resolve('#t', { probe: true })
-    expect(await probe()).toBeNull()
+  it('has not arrived while the browser has the pointer over something else', async () => {
+    const { document, stack, get, hover, afterMove } = page(button)
+    stack(document, [get('#t')])
+    for (const [over, arrived] of [
+      ['#t', true],
+      ['i', true],
+      ['#other', false],
+      ['body', false],
+    ] as const) {
+      hover(get(over))
+      expect(await afterMove('#t')).toMatchObject({ arrived })
+    }
+    // Opened by the hover itself, which was delivered.
+    stack(document, [get('#other')])
+    for (const over of ['#t', '#other']) {
+      hover(get(over))
+      expect(await afterMove('#t')).toMatchObject({ arrived: true, hit: { hit: 'covered' } })
+    }
+  })
+
+  it('finds the pointer over the area of an image map', async () => {
+    const { document, stack, get, hover, afterMove } = page('<img id="t"><map><area></map>')
+    stack(document, [get('#t')], get('area'))
+    hover(get('area'))
+    expect(await afterMove('#t')).toMatchObject({ arrived: true, hit: { hit: 'target' } })
+  })
+
+  it.each(['pointermove', 'mousemove'])('asks for a new %s before trusting it', async (type) => {
+    const { dom, document, stack, get, hover, resolve, afterMove } = page(button)
+    stack(document, [get('#t')])
+    hover(get('#t'))
+    const watchMove = { watchMove: true }
+    for (let round = 0; round < 2; round++) {
+      await resolve('#t', watchMove)
+      expect(await afterMove('#t', watchMove)).toMatchObject({ arrived: false })
+      get('#t').dispatchEvent(new dom.window.MouseEvent(type))
+      expect(await afterMove('#t', watchMove)).toMatchObject({ arrived: true })
+    }
+  })
+
+  it('tells when a nested frame is at the click point', async () => {
+    const { dom, document, stack, get, afterMove } = page('<div id="t"><iframe></iframe></div>')
+    dom.window.requestAnimationFrame = (run) => (run(0), 0)
+    stack(document, [get('iframe')])
+    expect(await afterMove('#t')).toMatchObject({ nested: true, hit: { hit: 'target' } })
   })
 })
 

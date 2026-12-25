@@ -343,9 +343,10 @@ export const typeIntoEditorTool: AnyToolDefinition = defineTool({
     runTargetedInteraction(ctx, args, async (session, selector, opts) => {
       // Click the visible content area to focus the editor's real input (the path that engages
       // an EditContext editor), then type into the active element with no selector.
-      const before = await readEditorSignature(session, selector, 0)
-      ctx.signal?.throwIfAborted()
       await session.click(selector, opts)
+      ctx.signal?.throwIfAborted()
+      // Read after the click, which may have waited while the editor loaded its content.
+      const before = await readEditorSignature(session, selector, 0)
       ctx.signal?.throwIfAborted()
       if (args.replace === true) {
         // Select all against the ACTIVE element — re-targeting the selector here

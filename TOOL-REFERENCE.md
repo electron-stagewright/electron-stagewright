@@ -55,7 +55,7 @@ Check a checkbox/radio (checked: true, default) or uncheck a checkbox (checked: 
 
 **Click an element**
 
-Click the element identified by ref (from a snapshot) or selector. Options: button (left|right|middle, default left), clickCount (2 = double-click), force (bypass actionability), timeoutMs. Returns: { ok, session_id, target }. Errors: REF_NOT_FOUND / SELECTOR_NO_MATCH (no such element — re-snapshot; not retryable, carries similar_refs), ELEMENT_NOT_VISIBLE (retryable), ELEMENT_DISABLED (not retryable), POINTER_NOT_DELIVERED (over CDP: something else is on top, named in covered_by, or received the click; retryable), NOT_RUNNING, BAD_ARGUMENT (ref+selector both/neither).
+Click the element identified by ref (from a snapshot) or selector. Options: button (left|right|middle, default left), clickCount (2 = double-click), force (bypass actionability), timeoutMs. Returns: { ok, session_id, target }. Errors: REF_NOT_FOUND / SELECTOR_NO_MATCH (no such element — re-snapshot; not retryable, carries similar_refs), ELEMENT_NOT_VISIBLE (retryable), ELEMENT_DISABLED (not retryable), POINTER_NOT_DELIVERED (over CDP: something else is on top, named in covered_by, and nothing was pressed; retryable), NOT_RUNNING, BAD_ARGUMENT (ref+selector both/neither).
 
 - Operation: `command`
 

@@ -258,6 +258,21 @@ describe('text + keyboard tools', () => {
     ])
   })
 
+  it('electron_type_into_editor does not take content loaded during the click for typed text', async () => {
+    let clicked = false
+    const { dispatcher, session } = setup({
+      evaluate: async () => (clicked ? 'saved text' : 'Loading'),
+    })
+    session.click = async () => {
+      clicked = true
+    }
+    const res = (await dispatcher.dispatch('electron_type_into_editor', {
+      selector: '.cm-content',
+      text: 'hello',
+    })) as ErrorResponse
+    expect(res.code).toBe('TYPE_NO_EFFECT')
+  })
+
   it('electron_type_into_editor rejects when click-then-type leaves the editor unchanged', async () => {
     const { dispatcher } = setup({
       evaluate: async (_target, _body, arg) => {

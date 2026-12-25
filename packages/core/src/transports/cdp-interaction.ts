@@ -157,8 +157,7 @@ function parseChord(chord: string): ParsedKey {
 
 /** What receives the pointer at a point, relative to the wanted element. */
 export type HitTestResult =
-  /** `frame`: a nested frame is at the point, so its window gets the events and no probe is armed. */
-  | { readonly hit: 'target'; readonly frame?: boolean }
+  | { readonly hit: 'target' }
   | { readonly hit: 'outside' }
   | { readonly hit: 'covered'; readonly by: string }
 
@@ -167,26 +166,33 @@ export type ScrollBlock = 'center' | 'end' | 'start'
 
 /**
  * Renderer helpers: `__swHitTest(el, x, y)` follows Playwright's hit-target rule (descendants and
- * the enclosing button or link count) and also accepts an associated label.
+ * the enclosing button or link count). It also accepts an associated label and, for an element that
+ * ignores the pointer, the container that gets its clicks.
  */
 const HIT_TEST_FN = `
 const __swFlatParent = (node) =>
   node.assignedSlot || node.parentElement || node.getRootNode().host || null;
 const __swIsFrame = (node) =>
-  ['iframe', 'webview', 'object', 'embed', 'frame'].includes(node.localName);
-// getAttribute, because a form control named "id" shadows form.id.
+  node !== null && ['iframe', 'webview', 'object', 'embed', 'frame'].includes(node.localName);
+const __swControl =
+  'button, a, input, select, textarea, summary, [tabindex], ' +
+  '[role]:not([role=img], [role=none], [role=presentation])';
+// A click on one of these inside a label does not reach the label's control.
+const __swLabelStops =
+  'a[href], button, input, select, textarea, details, iframe, object, embed, ' +
+  'audio[controls], video[controls]';
+// Attributes only: text, values and labels can hold user data. getAttribute, because a form
+// control named "id" shadows form.id.
 const __swDescribe = (node) => {
   const attr = (name) => (node.getAttribute(name) || '').replace(/\\s+/g, ' ').trim();
   const id = attr('id');
   const role = attr('role');
-  const label = attr('aria-label').slice(0, 40);
   const classes = attr('class').split(' ').filter(Boolean).slice(0, 2);
   return (
     node.localName +
     (id ? '#' + id : '') +
     classes.map((name) => '.' + name).join('') +
-    (role ? '[role=' + role + ']' : '') +
-    (label ? ' "' + label + '"' : '')
+    (role ? '[role=' + role + ']' : '')
   ).slice(0, 80);
 };
 // elementsFromPoint misses display:contents and puts a shadow host above its slotted text.
@@ -198,11 +204,10 @@ const __swTopmost = (root, x, y, hosts) => {
   if (single && stack[1] === single && hosts.includes(stack[0])) return single;
   return stack[0] || null;
 };
-const __swHitTest = (el, x, y) => {
-  const field = el.matches('input, textarea, select') || el.isContentEditable;
-  const target = (!field && el.closest('button, a, [role="button"], [role="link"]')) || el;
+// What is at the point, looking into every shadow root around el, closed ones included.
+const __swElementAt = (el, x, y) => {
   const roots = [];
-  for (let root = target.getRootNode(); root; root = root.host ? root.host.getRootNode() : null) {
+  for (let root = el.getRootNode(); root; root = root.host ? root.host.getRootNode() : null) {
     roots.unshift(root);
   }
   let hit = null;
@@ -214,7 +219,20 @@ const __swHitTest = (el, x, y) => {
     hit = inner;
     if (i + 1 < roots.length && inner !== roots[i + 1].host) break;
   }
+  return hit;
+};
+const __swHitTest = (el, x, y) => {
+  const hit = __swElementAt(el, x, y);
   if (!hit) return { hit: 'outside' };
+  const field = el.matches('input, textarea, select') || el.isContentEditable;
+  const target = (!field && el.closest('button, a, [role="button"], [role="link"]')) || el;
+  // Text that ignores the pointer leaves clicks to its container; for a control it means disabled.
+  let receiver = target;
+  while (!receiver.matches(__swControl) && getComputedStyle(receiver).pointerEvents === 'none') {
+    const parent = __swFlatParent(receiver);
+    if (!parent) break;
+    receiver = parent;
+  }
   // A closed root hides assignedSlot from its slotted children.
   const slotted = Array.from(target.querySelectorAll('slot'), (slot) =>
     slot.assignedElements({ flatten: true }),
@@ -223,11 +241,14 @@ const __swHitTest = (el, x, y) => {
   for (let node = hit; node; node = __swFlatParent(node)) {
     if (
       node === target ||
+      hit === receiver ||
       slotted.includes(node) ||
-      (node.localName === 'label' && node.control === target) ||
+      (node.localName === 'label' &&
+        node.control === target &&
+        !above.some((inner) => inner.matches(__swLabelStops))) ||
       (target.localName === 'label' && target.control === node)
     ) {
-      return { hit: 'target', frame: __swIsFrame(hit) };
+      return { hit: 'target' };
     }
     above.push(node);
   }
@@ -250,7 +271,6 @@ export interface ResolvedPoint {
   readonly y?: number
   readonly visible?: boolean
   readonly disabled?: boolean
-  /** Present when `arg.hitTest` is set and the element is visible. */
   readonly hit?: HitTestResult
 }
 
@@ -258,6 +278,7 @@ export interface ResolvedPoint {
  * Renderer body: resolve a selector to its click point with a light
  * actionability snapshot (visible + disabled + what is at the point), scrolling
  * it into view first so the synthesized pointer event lands inside the viewport.
+ * `arg.watchMove` notes whether a move reaches this window from now on.
  */
 export const RESOLVE_POINT_BODY = `${TARGET_RESOLVER_FN}${HIT_TEST_FN}
 let el = null;
@@ -277,96 +298,103 @@ const style = window.getComputedStyle(el);
 const visible =
   rect.width > 0 && rect.height > 0 && style.visibility !== 'hidden' && style.display !== 'none';
 const disabled = el.disabled === true || el.getAttribute('aria-disabled') === 'true';
-// The first box in the viewport: a wrapped link's bounding box can be centred outside the link.
-// Its own centre is kept when visible, so an oversized clipped layer keeps its usual point.
-const boxes = Array.from(el.getClientRects(), (r) => {
+// The bounding box's centre comes first; a wrapped link or a clipped box may need another point.
+const points = [{ x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 }];
+for (const r of el.getClientRects()) {
   const left = Math.max(r.left, 0);
   const top = Math.max(r.top, 0);
-  const width = Math.min(r.right, innerWidth) - left;
-  const height = Math.min(r.bottom, innerHeight) - top;
-  if (!(width > 0 && height > 0 && width * height > 0.99)) return null;
-  const cx = r.left + r.width / 2;
-  const cy = r.top + r.height / 2;
-  const inside = cx >= 0 && cy >= 0 && cx < innerWidth && cy < innerHeight;
-  return inside ? { x: cx, y: cy } : { x: left + width / 2, y: top + height / 2 };
-});
-const { x, y } =
-  boxes.find(Boolean) || { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
-const hit = arg.hitTest === true && visible ? __swHitTest(el, x, y) : undefined;
-if (arg.probe === true) {
-  const key = Symbol.for('stagewright.pointerProbe');
-  if (window[key]) window[key].dispose();
-  if (!disabled && hit !== undefined && hit.hit === 'target' && !hit.frame) {
-    const state = { moved: false, down: false };
-    const hits = (e) => {
-      // The page may have re-rendered the element after the move.
-      const live = el.isConnected ? el : __swQueryTarget(String(arg.selector));
-      return live !== null && __swHitTest(live, e.clientX, e.clientY).hit === 'target';
+  const right = Math.min(r.right, innerWidth);
+  const bottom = Math.min(r.bottom, innerHeight);
+  if (right > left && bottom > top) points.push({ x: (left + right) / 2, y: (top + bottom) / 2 });
+}
+let point = points[0];
+let hit = { hit: 'outside' };
+for (const next of visible ? points : []) {
+  const found = __swHitTest(el, next.x, next.y);
+  if (found.hit === 'target' || (hit.hit === 'outside' && found.hit === 'covered')) {
+    point = next;
+    hit = found;
+  }
+  if (hit.hit === 'target') break;
+}
+if (arg.watchMove === true) {
+  const watch = (window[Symbol.for('stagewright.pointerWatch')] ??= { moved: true });
+  if (watch.moved) {
+    watch.moved = false;
+    const stop = new AbortController();
+    const onMove = () => {
+      watch.moved = true;
+      stop.abort();
     };
-    // Pointer events come first and keep fractional coordinates; the mouse event counts only when
-    // the page hid them. Cancelling pointerdown suppresses mousedown.
-    const first = {};
-    const watch = (key) => (e) => {
-      first[key] ??= e.type;
-      if (first[key] === e.type && hits(e)) state[key] = true;
-    };
-    const onMove = watch('moved');
-    const onDown = watch('down');
-    const listeners = [
-      ['pointermove', onMove],
-      ['mousemove', onMove],
-      ['pointerdown', onDown],
-      ['mousedown', onDown],
-    ];
-    for (const [type, listener] of listeners) window.addEventListener(type, listener, true);
-    state.dispose = () => {
-      for (const [type, listener] of listeners) window.removeEventListener(type, listener, true);
-      if (window[key] === state) delete window[key];
-    };
-    window[key] = state;
+    for (const type of ['pointermove', 'mousemove']) {
+      window.addEventListener(type, onMove, { capture: true, signal: stop.signal });
+    }
   }
 }
-return { status: 'ok', x, y, visible, disabled, hit };
+return { status: 'ok', x: point.x, y: point.y, visible, disabled, hit };
 `
 
-/** What the pointer probe armed by {@link RESOLVE_POINT_BODY} has seen land on its element. */
-export interface PointerProbeState {
-  readonly moved: boolean
-  readonly down: boolean
-}
+/** Bounded, because a hidden window may never run animation frames. */
+const NEXT_FRAME_JS = `await new Promise((resolve) => {
+  setTimeout(resolve, 100);
+  requestAnimationFrame(() => requestAnimationFrame(resolve));
+});`
 
-/** Renderer body: read the armed pointer probe, disposing it when `arg.dispose` is set. */
-export const POINTER_PROBE_BODY = `
-const state = window[Symbol.for('stagewright.pointerProbe')];
-if (!state) return null;
-const seen = { moved: state.moved, down: state.down };
-if (arg.dispose === true) state.dispose();
-return seen;
+/**
+ * Renderer body: wait for a rendered frame. Only then does the browser know where this document's
+ * out-of-process frames are and what is on top of them.
+ */
+export const NEXT_FRAME_BODY = `${NEXT_FRAME_JS}
+return true;
 `
 
 /** Result of {@link POINT_AFTER_MOVE_BODY}. */
 export interface PointAfterMove {
-  /** The pointer is over this document, not over something its parent put on top of the frame. */
-  readonly entered: boolean
+  /** The pointer is over the element, or over whatever is at its click point in this document. */
+  readonly arrived: boolean
+  /** A nested frame is at the click point, so its window gets the events and this one does not. */
+  readonly nested?: boolean
   /** Null when the element is gone. */
   readonly hit: HitTestResult | null
 }
 
-/** Renderer body: hit-test `arg.x`/`arg.y` again after the move, without scrolling. */
+/**
+ * Renderer body: hit-test `arg.x`/`arg.y` again after the move, without scrolling. `:hover` says
+ * where the browser put the pointer, and page listeners cannot hide it. An out-of-process frame
+ * keeps a stale `:hover` once the pointer leaves it, so there `arg.watchMove` asks for a new move.
+ */
 export const POINT_AFTER_MOVE_BODY = `${TARGET_RESOLVER_FN}${HIT_TEST_FN}
-const el = __swQueryTarget(String(arg.selector));
+const find = () => __swQueryTarget(String(arg.selector));
+let el = find();
+if (el !== null && __swIsFrame(__swElementAt(el, arg.x, arg.y))) {
+  ${NEXT_FRAME_JS}
+  el = find();
+}
+const watch = window[Symbol.for('stagewright.pointerWatch')];
+const moved = arg.watchMove !== true || !watch || watch.moved;
+if (el === null) return { arrived: moved && document.querySelector(':hover') !== null, hit: null };
+const at = __swElementAt(el, arg.x, arg.y);
+// An image map hovers its area, which only elementFromPoint returns.
+const area = at && at.getRootNode().elementFromPoint(arg.x, arg.y);
 return {
-  entered: document.querySelector(':hover') !== null,
-  hit: el === null ? null : __swHitTest(el, arg.x, arg.y),
+  arrived: moved && [el, at, area].some((node) => node !== null && node.matches(':hover')),
+  nested: __swIsFrame(at),
+  hit: __swHitTest(el, arg.x, arg.y),
 };
 `
 
-/** Renderer body: describe what covers a frame at `arg.x`/`arg.y`; null when the frame is on top. */
-export const FRAME_COVER_BODY = `${HIT_TEST_FN}
-const hit = document.elementFromPoint(arg.x, arg.y);
-if (hit === null || __swIsFrame(hit)) return null;
-return __swDescribe(hit);
-`
+/**
+ * Function called on a frame's own element: describe what is on top of it at a point in the frame's
+ * viewport. Null when nothing is; empty when nothing at all is there.
+ */
+export const FRAME_COVER_FN = `function (x, y) {${HIT_TEST_FN}
+const rect = this.getBoundingClientRect();
+const style = getComputedStyle(this);
+const left = rect.left + this.clientLeft + parseFloat(style.paddingLeft);
+const top = rect.top + this.clientTop + parseFloat(style.paddingTop);
+const at = __swElementAt(this, left + x, top + y);
+return at === this ? null : at === null ? '' : __swDescribe(at);
+}`
 
 /** Renderer body: focus a selector (focus tolerates offscreen/hidden elements). */
 export const FOCUS_BODY = `${TARGET_RESOLVER_FN}

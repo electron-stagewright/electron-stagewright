@@ -509,7 +509,7 @@ describe('CDP attach smoke (real Electron)', () => {
         const covered = (await dispatcher.dispatch('electron_click', pay)) as ErrorResponse
         expect(covered).toMatchObject({
           ...refused,
-          details: { covered_by: 'div#backdrop[role=dialog] "Confirm"' },
+          details: { covered_by: 'div#backdrop[role=dialog]' },
         })
         expect(await dispatcher.dispatch('electron_hover', pay)).toMatchObject(refused)
         expect(
@@ -529,6 +529,42 @@ describe('CDP attach smoke (real Electron)', () => {
         await session.evaluate('renderer', 'document.querySelector("#backdrop").remove()')
         await waiting
         expect(await clicks()).toEqual(['pay'])
+
+        // The page loads the saved state while the box is covered: a press would undo it.
+        await stage(`<input id="agree" type="checkbox">${BACKDROP}`)
+        const checking = session.setChecked('#agree', true, { timeoutMs: 30_000 })
+        await new Promise((resolve) => setTimeout(resolve, 200))
+        await session.evaluate(
+          'renderer',
+          `document.querySelector('#agree').checked = true;
+           document.querySelector('#backdrop').remove()`,
+        )
+        await checking
+        expect(
+          await session.evaluate('renderer', 'return document.querySelector("#agree").checked'),
+        ).toBe(true)
+        expect(await clicks()).toEqual([])
+
+        // A link inside the label takes the click instead of the box.
+        await stage(
+          `<label style="position:relative;display:block;width:90px">
+             <input id="pay" type="checkbox" style="position:absolute;inset:0;opacity:0;z-index:-1">
+             <a id="terms" href="#terms" style="display:block">Terms</a></label>`,
+        )
+        expect(await dispatcher.dispatch('electron_click', pay)).toMatchObject({
+          ...refused,
+          details: { covered_by: 'a#terms' },
+        })
+        expect(await clicks()).toEqual([])
+
+        // The box scrolls its middle into view, so the first line is hidden above it.
+        await stage(
+          `<button id="above" style="display:block;height:70px">Above</button>
+           <div style="width:120px;height:50px;overflow:auto">
+             <a id="link" href="#l">${'word word word '.repeat(12)}</a></div>`,
+        )
+        await session.click('#link', { force: true })
+        expect(await clicks()).toEqual(['link'])
 
         await stage(
           `<button id="pay">Pay</button><div id="card" hidden style="${COVER}"></div>`,
@@ -563,6 +599,11 @@ describe('CDP attach smoke (real Electron)', () => {
           [`${button}<div style="${COVER};pointer-events:none"></div>`, '#t', 't'],
           ['<button id="t"><svg id="i"><rect width="99" height="99"/></svg></button>', '#i', 'i t'],
           ['<button id="t"><i id="i" style="pointer-events:none">x</i></button>', '#i', 't'],
+          [
+            '<div id="tab" role="tab"><i id="i" style="pointer-events:none">x</i></div>',
+            '#i',
+            'tab',
+          ],
           [`<div id="host">${shadow(slotted)}text</x-a></div>`, '[data-sw-ref="901"]', 'host'],
           [
             `<div id="host">${shadow(slotted)}<b id="b">b</b></x-a></div>`,

@@ -53,7 +53,7 @@ export const FRAME_CONTEXT_WAIT_MS = 2_000
 export const FRAME_CONTEXT_POLL_MS = 50
 /** Upper bound on frame boundaries walked to an input root; guards a malformed parent chain. */
 export const MAX_FRAME_DEPTH = 64
-/** Least number of tries for a pointer move to land in an out-of-process frame. */
+/** Least number of tries for a pointer move to land in a frame. */
 export const POINTER_SETTLE_ATTEMPTS = 10
 /** Wait for a covered element to receive the pointer when the caller gives no `timeoutMs`. */
 export const POINTER_WAIT_MS = 5_000
@@ -370,16 +370,17 @@ export interface ResolvedTarget {
   readonly y: number
   /** The same point in the frame's own viewport, for hit tests inside it. */
   readonly local: { readonly x: number; readonly y: number }
-  readonly hit: HitTestResult | undefined
+  readonly hit: HitTestResult
+  readonly owners: readonly FrameOwner[]
 }
 
-/** A pointer moved onto an element; `probed` when a press must be confirmed inside its frame. */
-export interface PointerTarget {
+/** A frame element between the active frame and its window, innermost first. */
+export interface FrameOwner {
   readonly conn: CdpConnection
+  readonly backendNodeId: number | undefined
+  /** Offset of the active frame's viewport inside this element's content box. */
   readonly x: number
   readonly y: number
-  readonly renderer: ActiveRenderer
-  readonly probed: boolean
 }
 
 export function pointerNotDelivered(
