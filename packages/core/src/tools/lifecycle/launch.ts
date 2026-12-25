@@ -47,9 +47,14 @@ import { isWithinRoot } from '../app-root.js'
 import { buildExpectUrlBody } from '../expect/body.js'
 import { type AnyToolDefinition, defineTool } from '../types.js'
 import { buildWaitForSelectorBody } from '../wait/body.js'
-import { pollAcrossNavigation } from '../wait/poll.js'
 import { diagnoseLaunchError } from './diagnose.js'
-import { awaitRendererReady, DEFAULT_READY_TIMEOUT_MS, MAX_READY_TIMEOUT_MS } from './ready.js'
+import {
+  askPoll,
+  awaitRendererReady,
+  DEFAULT_READY_TIMEOUT_MS,
+  MAX_READY_TIMEOUT_MS,
+  rendererAsker,
+} from './ready.js'
 import { registerWithWindows } from './session-init.js'
 
 /**
@@ -508,12 +513,14 @@ export function makeLaunchTool(deps: LaunchToolDeps = {}): AnyToolDefinition {
             const readyDeadline = ctx.now() + readyBudgetMs
             const remainingReady = (): number => Math.max(0, readyDeadline - ctx.now())
             phase('Waiting for initial renderer')
-            renderer_ready = await awaitRendererReady(session, remainingReady(), ctx.signal)
+            const ask = rendererAsker(ctx.signal)
+            renderer_ready = await awaitRendererReady(session, remainingReady(), ctx.signal, ask)
 
             if (args.waitForUrl !== undefined) {
               phase('Waiting for target URL')
               const timeoutMs = remainingReady()
-              const raw = await pollAcrossNavigation(
+              const raw = await askPoll(
+                ask,
                 ctx,
                 session,
                 {
@@ -549,7 +556,8 @@ export function makeLaunchTool(deps: LaunchToolDeps = {}): AnyToolDefinition {
             if (args.waitForSelector !== undefined) {
               phase('Waiting for target selector')
               const timeoutMs = remainingReady()
-              const raw = await pollAcrossNavigation(
+              const raw = await askPoll(
+                ask,
                 ctx,
                 session,
                 {

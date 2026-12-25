@@ -91,7 +91,8 @@ timeout. They now run on the originals Playwright keeps in `globalThis.__pwClock
 ADR-003). That object is a Playwright internal and has been renamed before (`builtin` to `builtins`), so
 `installClock` checks for it and rejects with `TRANSPORT_UNSUPPORTED` when it is missing. The trade-off
 is deliberate: a future Playwright that renames it again loses clock control until this project adapts,
-instead of hanging every wait.
+instead of hanging every wait. Playwright cannot uninstall its clock, so a refused install puts the page
+back on the current time, running, and the error says that a relaunch restores the native clock.
 
 ## Related decisions
 

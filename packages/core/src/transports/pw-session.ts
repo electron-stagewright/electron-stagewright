@@ -612,9 +612,13 @@ export class PlaywrightSession implements TransportSession {
     // The originals live in a Playwright internal: refuse clock control rather than hang later.
     // A check that cannot run (the page is navigating) proves nothing.
     if ((await page.evaluate<boolean>(hasRealTimers).catch(() => undefined)) === false) {
+      // Playwright cannot uninstall its clock, so leave it at the current time and running.
+      await page.clock.setSystemTime(Date.now()).catch(() => undefined)
+      await page.clock.resume().catch(() => undefined)
       throw new StagewrightError(
         'TRANSPORT_UNSUPPORTED',
-        'This Playwright build cannot keep real timers available while the page clock is controlled.',
+        'This Playwright build cannot keep real timers available while the page clock is controlled. ' +
+          'Relaunch the app to restore its native clock.',
         { transport: TRANSPORT_ID, capability: 'canControlClock' },
       )
     }
@@ -1191,7 +1195,9 @@ export class PlaywrightSession implements TransportSession {
         surfaceId: id,
       })
     }
-    return this.surfaceDescriptor(surface)
+    // The recorded URL dates from the last listing, and the page may have navigated since.
+    const url = surface.target.url()
+    return { ...this.surfaceDescriptor(surface), ...(url ? { url } : {}) }
   }
 
   async activateSurface(surfaceId: string): Promise<SurfaceDescriptor> {

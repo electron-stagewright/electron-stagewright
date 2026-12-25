@@ -495,7 +495,7 @@ export function createWebMcpPlugin(): StagewrightPlugin {
           expectedPrimary: lookup.selection?.primary ?? true,
           timeoutMs: args.timeoutMs,
         },
-        pinnedTo(resolved),
+        { ...pinnedTo(resolved), realTimers: true },
       )
       evaluation.catch(() => {})
       let backstopTimer: ReturnType<typeof setTimeout> | undefined

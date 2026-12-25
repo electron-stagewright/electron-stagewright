@@ -59,6 +59,8 @@ export interface WaitRaw {
   readonly generation_changed?: boolean
   /** The budget ran out while the renderer was navigating. */
   readonly navigating?: boolean
+  /** The page did not answer at all. */
+  readonly unresponsive?: boolean
   readonly error?: string
   readonly [key: string]: unknown
 }

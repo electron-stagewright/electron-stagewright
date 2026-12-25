@@ -2,7 +2,8 @@
  * Real-Electron reload smoke — `electron_reload` swaps in a new document (a value set on the old
  * page is gone and the navigation type is `reload`), reports the page ready, honours
  * `ignoreCache`, waits for `waitForSelector`, and times out with `WAIT_TIMEOUT` for a selector
- * that never appears. Runs on the Playwright launch and the CDP attach transports.
+ * that never appears. Runs on the Playwright launch and the CDP attach transports. A last case checks
+ * that reload and navigate end on their own budget when the new page stops answering.
  *
  * Opt-in: runs only when `STAGEWRIGHT_E2E=1`.
  *
@@ -28,6 +29,7 @@ import { attachTool } from '../src/tools/lifecycle/attach.js'
 import {
   detachTool,
   launchTool,
+  navigateTool,
   reloadTool,
   stopTool,
   surfacesListTool,
@@ -63,6 +65,7 @@ function newDispatcher(transport: CDPTransport | PlaywrightElectronTransport): D
     stopTool,
     attachTool,
     detachTool,
+    navigateTool,
     reloadTool,
     surfacesListTool,
     switchSurfaceTool,
@@ -178,6 +181,42 @@ describe('reload smoke (real Electron)', () => {
       }
     },
     60_000,
+  )
+
+  it.skipIf(!RUN_E2E)(
+    'ends reload and navigate on their own budget when the new page stops answering',
+    async () => {
+      for (const [tool, args, url] of [
+        ['electron_reload', {}, /index\.html$/],
+        ['electron_navigate', { path: '?blocked=1' }, /\?blocked=1$/],
+      ] as const) {
+        const profile = await mkdtemp(path.join(tmpdir(), 'stagewright-reload-blocked-'))
+        try {
+          const dispatcher = newDispatcher(new PlaywrightElectronTransport())
+          const launched = (await dispatcher.dispatch('electron_launch', {
+            main: FIXTURE_MAIN,
+            args: [`--stagewright-fixture-profile=${profile}`],
+          })) as SuccessResponse & { session_id: string }
+          expect(launched, JSON.stringify(launched)).toMatchObject({ ok: true })
+          const sessionId = launched.session_id
+          try {
+            // Blocks longer than the test may run, so only the tool's own limit can end the call.
+            await dispatcher.dispatch('electron_eval_renderer', {
+              sessionId,
+              code: "sessionStorage.setItem('stagewright-block-ms', '120000'); return true",
+            })
+            await expect(
+              dispatcher.dispatch(tool, { sessionId, readyTimeoutMs: 1000, ...args }),
+            ).resolves.toMatchObject({ ok: true, url: expect.stringMatching(url) })
+          } finally {
+            await dispatcher.dispatch('electron_stop', { sessionId })
+          }
+        } finally {
+          await rm(profile, { recursive: true, force: true, maxRetries: 3 }).catch(() => undefined)
+        }
+      }
+    },
+    90_000,
   )
 
   it.skipIf(!RUN_E2E)(

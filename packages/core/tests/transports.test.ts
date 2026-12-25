@@ -1998,6 +1998,21 @@ describe('PlaywrightSession network stubbing', () => {
   })
 })
 
+describe('PlaywrightSession active surface', () => {
+  it('reports the URL the page is on now, without asking the page', async () => {
+    const page = createFakePage('A')
+    const app = createFakeElectronApp([page])
+    const transport = new PlaywrightElectronTransport({
+      loadElectron: async () => ({ launch: async () => app }),
+    })
+    const session = await transport.launch({ appPath: '/abs/main.js' })
+    await expect(session.activeSurface()).resolves.toMatchObject({ url: 'app:///A' })
+    const never = (): Promise<never> => new Promise(() => undefined)
+    Object.assign(page, { url: () => 'app:///B', title: never, evaluate: never })
+    await expect(session.activeSurface()).resolves.toMatchObject({ url: 'app:///B' })
+  })
+})
+
 describe('PlaywrightSession clock control', () => {
   async function launchWithPage() {
     const page = createFakePage('A')
@@ -2119,12 +2134,30 @@ describe('PlaywrightSession real timers under a frozen clock', () => {
     await expect(session.installClock()).resolves.toBeUndefined()
   })
 
-  it('refuses to install when the originals cannot be found', async () => {
-    const { session } = await launchInRealm({ __pwClock: { originals: { setTimeout } } })
-    await expect(session.installClock()).rejects.toMatchObject({
-      code: 'TRANSPORT_UNSUPPORTED',
-      details: { transport: 'playwright-electron', capability: 'canControlClock' },
-    })
+  it('refuses to install when the originals cannot be found, leaving the current time running', async () => {
+    const { page, session } = await launchInRealm({ __pwClock: { originals: { setTimeout } } })
+    vi.useFakeTimers({ toFake: ['Date'], now: FROZEN_MS })
+    try {
+      await expect(session.installClock({ time: 0 })).rejects.toMatchObject({
+        code: 'TRANSPORT_UNSUPPORTED',
+        message: expect.stringContaining('Relaunch the app to restore its native clock.'),
+        details: { transport: 'playwright-electron', capability: 'canControlClock' },
+      })
+    } finally {
+      vi.useRealTimers()
+    }
+    expect(page.clockCalls).toEqual([
+      { method: 'install', arg: 0 },
+      { method: 'setSystemTime', arg: FROZEN_MS },
+      { method: 'resume' },
+    ])
+  })
+
+  it('keeps the refusal when the clock cannot be put back', async () => {
+    const { page, session } = await launchInRealm({ __pwClock: {} })
+    const failing = async () => Promise.reject(new Error('page closed'))
+    Object.assign(page.clock, { setSystemTime: failing, resume: failing })
+    await expect(session.installClock()).rejects.toMatchObject({ code: 'TRANSPORT_UNSUPPORTED' })
   })
 
   it('installs when the page is navigating and the originals cannot be checked', async () => {

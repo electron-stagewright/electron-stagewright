@@ -22,9 +22,15 @@ import {
 import { sessionIdField } from '../schema.js'
 import { type AnyToolDefinition, defineTool } from '../types.js'
 import { buildWaitForSelectorBody } from '../wait/body.js'
-import { pollAcrossNavigation } from '../wait/poll.js'
 import { sleep } from '../wait/sleep.js'
-import { awaitRendererReady, DEFAULT_READY_TIMEOUT_MS, MAX_READY_TIMEOUT_MS } from './ready.js'
+import {
+  askPoll,
+  askUrl,
+  awaitRendererReady,
+  DEFAULT_READY_TIMEOUT_MS,
+  MAX_READY_TIMEOUT_MS,
+  rendererAsker,
+} from './ready.js'
 
 const MARK_BODY =
   'Object.defineProperty(globalThis, "__stagewrightNavMark", { value: arg.mark, configurable: true, writable: true }); return location.href'
@@ -32,7 +38,6 @@ const CLEAR_MARK_BODY =
   'if (globalThis.__stagewrightNavMark === arg.mark) delete globalThis.__stagewrightNavMark; return true'
 const NAV_STATE_BODY =
   'return { sameDoc: globalThis.__stagewrightNavMark === arg.mark, url: location.href }'
-const URL_BODY = 'return location.href'
 const NAV_POLL_MS = 25
 
 const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]', '::1'])
@@ -365,7 +370,12 @@ export const navigateTool: AnyToolDefinition = defineTool({
 
     const deadline = ctx.now() + (args.readyTimeoutMs ?? DEFAULT_READY_TIMEOUT_MS)
     const remaining = (): number => Math.max(0, deadline - ctx.now())
+    const ask = rendererAsker(ctx.signal)
     const mark = randomUUID()
+    const clearMark = (): Promise<unknown> =>
+      ask(() => session.evaluate('renderer', CLEAR_MARK_BODY, { mark }), remaining()).catch(
+        () => undefined,
+      )
     let markedUrlRaw: unknown
     for (;;) {
       ctx.signal?.throwIfAborted()
@@ -397,7 +407,7 @@ export const navigateTool: AnyToolDefinition = defineTool({
     if (action === 'goto') {
       const resolved = resolveNavigationTarget(previousUrl, { path: args.path, url: args.url })
       if (!resolved.ok) {
-        await session.evaluate('renderer', CLEAR_MARK_BODY, { mark }).catch(() => undefined)
+        await clearMark()
         return makeError('BAD_ARGUMENT', {
           ...meta,
           message: resolved.message,
@@ -430,8 +440,8 @@ export const navigateTool: AnyToolDefinition = defineTool({
           next_actions: ['electron_snapshot({ format: "text" })'],
         })
       }
-      await session.evaluate('renderer', CLEAR_MARK_BODY, { mark }).catch(() => undefined)
-      const rendererReady = await awaitRendererReady(session, remaining(), ctx.signal)
+      await clearMark()
+      const rendererReady = await awaitRendererReady(session, remaining(), ctx.signal, ask)
       return makeSuccess(
         {
           session_id: managed.id,
@@ -448,15 +458,21 @@ export const navigateTool: AnyToolDefinition = defineTool({
     const sameHashNoOp = action === 'goto' && targetUrl === previousUrl && previousUrl.includes('#')
     let settled = sameHashNoOp
     let documentReplaced = false
+    let unanswered = false
     if (!settled) {
       for (;;) {
         ctx.signal?.throwIfAborted()
         try {
-          const state = await session.evaluate<{ sameDoc?: boolean; url?: string }>(
-            'renderer',
-            NAV_STATE_BODY,
-            { mark },
+          const answer = await ask(
+            () =>
+              session.evaluate<{ sameDoc?: boolean; url?: string }>('renderer', NAV_STATE_BODY, {
+                mark,
+              }),
+            remaining(),
           )
+          unanswered = answer.expired
+          if (answer.expired) break
+          const state = answer.value
           if (state?.sameDoc !== true) {
             documentReplaced = true
             settled = true
@@ -477,12 +493,13 @@ export const navigateTool: AnyToolDefinition = defineTool({
     if (documentReplaced || !settled) {
       ctx.snapshots.clear(managed.id)
     } else {
-      await session.evaluate('renderer', CLEAR_MARK_BODY, { mark }).catch(() => undefined)
+      await clearMark()
     }
-    const rendererReady = settled && (await awaitRendererReady(session, remaining(), ctx.signal))
+    const rendererReady =
+      settled && (await awaitRendererReady(session, remaining(), ctx.signal, ask))
 
     if (args.waitForSelector !== undefined) {
-      if (!settled) {
+      if (!settled && !unanswered) {
         return makeError('WAIT_TIMEOUT', {
           ...meta,
           message: `The page was still navigating when the wait for "${args.waitForSelector}" ran out.`,
@@ -494,7 +511,8 @@ export const navigateTool: AnyToolDefinition = defineTool({
         })
       }
       const timeoutMs = remaining()
-      const raw = await pollAcrossNavigation(
+      const raw = await askPoll(
+        ask,
         ctx,
         session,
         {
@@ -507,6 +525,14 @@ export const navigateTool: AnyToolDefinition = defineTool({
         return makeError('BAD_ARGUMENT', {
           ...meta,
           message: `Invalid CSS selector${typeof raw.error === 'string' ? `: ${raw.error}` : '.'}`,
+        })
+      }
+      if (raw?.unresponsive === true) {
+        return makeError('WAIT_TIMEOUT', {
+          ...meta,
+          message: `The page stopped answering before "${args.waitForSelector}" was confirmed visible.`,
+          next_actions: ['electron_console_logs()', 'electron_stop()'],
+          details: { renderer_ready: rendererReady, unresponsive: true },
         })
       }
       if (raw?.satisfied !== true) {
@@ -529,17 +555,14 @@ export const navigateTool: AnyToolDefinition = defineTool({
       }
     }
 
-    const url = await session.evaluate<unknown>('renderer', URL_BODY).catch(async () => {
-      const after = await session.windowsList().catch(() => [])
-      return after.find((window) => window.id === windowId)?.url ?? ''
-    })
+    const url = await askUrl(ask, session, remaining(), ctx.signal)
     return makeSuccess(
       {
         session_id: managed.id,
         navigated: true,
         renderer_ready: rendererReady,
         previous_url: previousUrl,
-        url: typeof url === 'string' ? url : '',
+        url,
       },
       meta,
     )

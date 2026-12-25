@@ -701,6 +701,8 @@ animation frame or `Date` never ends while the page clock is frozen, so its own 
 arrives either. With `realTimers: true` the transport runs the body with the page's real timers and
 `Date` in scope. The option is opt-in: without it a body sees the page clock, which is what user code
 (`electron_eval_renderer`) and existing plugins need. Every Stagewright body that waits sets it, and a
-new one must too. Playwright implements it from the originals `page.clock` keeps (see ADR-017). CDP
-ignores it, because `canControlClock` is `false` there and the clock cannot be frozen, and the injector
-has no renderer evaluation.
+new one must too, except the budget plugin's: its probes embed caller-supplied code, which must keep the
+page clock, and its load wait has a Node-side limit. `webmcp_invoke` sets it for its own timeout; the
+app's handler still sees the page clock. Playwright implements it from the originals `page.clock` keeps
+(see ADR-017). CDP ignores it, because `canControlClock` is `false` there and the clock cannot be frozen,
+and the injector has no renderer evaluation.

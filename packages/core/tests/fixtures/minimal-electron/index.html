@@ -57,6 +57,14 @@
           location.replace(target.href)
         }, 250)
       }
+      // Opt-in block after the first paint; the reload smoke checks a page that stops answering.
+      const blockMs = Number(sessionStorage.getItem('stagewright-block-ms') ?? 0)
+      if (blockMs > 0) {
+        setTimeout(() => {
+          const until = Date.now() + blockMs
+          while (Date.now() < until);
+        }, 0)
+      }
     </script>
   </body>
 </html>

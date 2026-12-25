@@ -1000,6 +1000,25 @@ describe('webmcp plugin — review hardening', () => {
     expect(pins.at(-1)).toEqual({ expectedSurfaceId: 'host' })
   })
 
+  it('runs only the invocation on real timers, so a frozen page clock cannot stall its timeout', async () => {
+    const renderer = makeRendererEvaluator({ tools: () => [{ name: 'act', execute: () => 'ran' }] })
+    const realTimers: unknown[] = []
+    const session = new FakeSession({
+      evaluate: async (target, body, arg, opts) => {
+        realTimers.push(opts?.realTimers)
+        return renderer(target, body, arg)
+      },
+    })
+    const server = await open(session)
+    const sid = await launch(server)
+    realTimers.length = 0
+    expect(
+      await server.dispatcher.dispatch('webmcp_invoke', { sessionId: sid, name: 'act' }),
+    ).toMatchObject({ ok: true })
+    // The lookup does not wait; the invocation does.
+    expect(realTimers).toEqual([undefined, true])
+  })
+
   it('re-checks the surface itself when the transport does not honour a pin', async () => {
     const execute = vi.fn(async () => 'ran')
     const surface = (id: string, active: boolean) => ({
