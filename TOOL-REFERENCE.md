@@ -212,7 +212,7 @@ Launch an Electron app and start a session. Provide main (absolute main-process 
 
 **Navigate a window**
 
-Navigate the active window (or windowId, which also selects it) without eval: action "goto" (default) with path (resolved against current origin) or same-origin/custom-protocol url, or history "back" / "forward". Blocks untrusted schemes (javascript:, data:, blob:, vbscript:) and cross-origin transitions. Waits within readyTimeoutMs (default 5000) for readiness and optional waitForSelector. Full-document navigations clear prior refs; same-document transitions keep them. Returns: { ok, session_id, navigated, renderer_ready, previous_url, url }. Errors: BAD_ARGUMENT (missing/conflicting path|url, blocked scheme/origin, rejected navigation, invalid selector), WAIT_TIMEOUT (retryable), REF_NOT_FOUND, TRANSPORT_UNSUPPORTED, NOT_RUNNING.
+Navigate the active window (or windowId, which also selects it) without eval: action "goto" (default) with path (resolved against current origin) or same-origin/custom-protocol url, or history "back" / "forward". Blocks untrusted schemes (javascript:, data:, blob:, vbscript:) and cross-origin transitions. Waits within readyTimeoutMs (default 5000) for readiness and optional waitForSelector. Full-document navigations clear prior refs; same-document transitions keep them. Returns: { ok, session_id, navigated, renderer_ready, previous_url, url }. Errors: BAD_ARGUMENT (missing/conflicting path|url, blocked scheme/origin, rejected navigation, invalid selector), WAIT_TIMEOUT (retryable; details.navigating when a page load may yet happen), REF_NOT_FOUND, TRANSPORT_UNSUPPORTED, NOT_RUNNING.
 
 - Operation: `command`
 
@@ -246,7 +246,7 @@ Deliver a deep link URL (e.g. myapp://open/item) to a running Electron app. mode
 
 **Reload a window**
 
-Reload the active window (or windowId, which also selects it) and wait, within readyTimeoutMs (default 5000), for the new page to render, like electron_launch; then optionally for waitForSelector to be visible, following redirects within the same budget. Use it instead of location.reload() in eval. ignoreCache does a hard reload. Refs from before the reload are gone. Returns: { ok, session_id, renderer_ready, url }. Errors: WAIT_TIMEOUT (waitForSelector not visible in time; details.navigating when a redirect was still loading; retryable), REF_NOT_FOUND (no such window), TRANSPORT_UNSUPPORTED, NOT_RUNNING, BAD_ARGUMENT (invalid selector).
+Reload the active window (or windowId, which also selects it) and wait, within readyTimeoutMs (default 5000), for the new page to render, like electron_launch; then optionally for waitForSelector to be visible, following redirects within the same budget. Use it instead of location.reload() in eval. ignoreCache does a hard reload. Refs from before the reload are gone. Returns: { ok, session_id, renderer_ready, url }. Errors: WAIT_TIMEOUT (reload not confirmed or waitForSelector not visible in time; details.navigating when a page load was still pending and may yet happen; retryable), REF_NOT_FOUND (no such window), TRANSPORT_UNSUPPORTED, NOT_RUNNING, BAD_ARGUMENT (invalid selector).
 
 - Operation: `command`
 

@@ -148,14 +148,19 @@ describe('awaitRendererReady against a page that stops answering', () => {
   })
 
   type Probe = 'ready' | 'frames'
+  const LIVENESS = 'return true'
   const never = (): Promise<never> => new Promise(() => undefined)
 
   /** Session that answers each probe with `answers[probe]`, recording the probes and their options. */
   function scripted(answers: Record<Probe, () => Promise<unknown>>) {
-    const probes: Probe[] = []
+    const probes: (Probe | 'alive')[] = []
     const options: (EvaluateOptions | undefined)[] = []
     const session = {
       evaluate: (_target: string, body: string, _arg: unknown, opts?: EvaluateOptions) => {
+        if (body === LIVENESS) {
+          probes.push('alive')
+          return never()
+        }
         const probe = body.includes('requestAnimationFrame') ? 'frames' : 'ready'
         probes.push(probe)
         options.push(opts)
@@ -180,7 +185,7 @@ describe('awaitRendererReady against a page that stops answering', () => {
     const ready = awaitRendererReady(session, 1000)
     await vi.advanceTimersByTimeAsync(3000)
     await expect(ready).resolves.toBe(false)
-    expect(probes).toEqual(['ready'])
+    expect(probes).toEqual(['ready', 'alive'])
     expect(vi.getTimerCount()).toBe(0)
   })
 

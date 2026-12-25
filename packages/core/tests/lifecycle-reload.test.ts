@@ -139,12 +139,18 @@ describe('electron_reload', () => {
     expect(page.bodies.filter((body) => body === 'ready')).toHaveLength(2)
   })
 
-  it('reports renderer_ready false when the new page never arrives in the budget', async () => {
+  it('reports an unconfirmed reload when the old page is still there after the grace', async () => {
     const page = renderer({ oldDocumentChecks: 1_000_000 })
     const { dispatcher } = setup(page.evaluate)
     await expect(
-      dispatcher.dispatch('electron_reload', { readyTimeoutMs: 60 }),
-    ).resolves.toMatchObject({ ok: true, renderer_ready: false })
+      dispatcher.dispatch('electron_reload', { readyTimeoutMs: 60, waitForSelector: '#app' }),
+    ).resolves.toMatchObject({
+      ok: false,
+      code: 'WAIT_TIMEOUT',
+      error: expect.stringContaining('not confirmed in time; it may still happen'),
+      details: { renderer_ready: false, navigating: true },
+    })
+    expect(page.bodies).not.toContain('selector')
     expect(page.bodies).not.toContain('ready')
   })
 

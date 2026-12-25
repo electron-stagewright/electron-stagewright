@@ -24,21 +24,10 @@ import { TARGET_RESOLVER_FN, WALK_GENERATION_GLOBAL } from '../../snapshot/resol
 /** Stop a ref poll pinned to `arg.walkGeneration` once a walk or retag has moved past it. */
 export const GENERATION_GUARD = `if (typeof arg.walkGeneration === 'number' && (globalThis.${WALK_GENERATION_GLOBAL} ?? 0) !== arg.walkGeneration) return { satisfied: false, generation_changed: true };`
 
-/** Grace past a renderer call's own budget before Node gives up on an answer (ms). */
-export const ANSWER_GRACE_MS = 2000
-
-/**
- * Declares `timeoutMs`, cut to the time left until `arg.deadline` (Node epoch ms) if one is sent, so
- * time spent queued behind a busy page counts. A page clock that cannot match Node's is ignored.
- */
-export const BUDGET_PREAMBLE = `
-const budgetMs =
+/** Shared loop preamble: read a finite, non-negative `timeoutMs` and start the clock. */
+export const POLL_PREAMBLE = `
+const timeoutMs =
   typeof arg.timeoutMs === 'number' && Number.isFinite(arg.timeoutMs) ? Math.max(0, arg.timeoutMs) : 0;
-const leftMs = typeof arg.deadline === 'number' ? arg.deadline - Date.now() : NaN;
-const timeoutMs = leftMs >= -${ANSWER_GRACE_MS} && leftMs <= budgetMs ? Math.max(0, leftMs) : budgetMs;`
-
-/** Shared loop preamble: read the budget and start the clock. */
-export const POLL_PREAMBLE = `${BUDGET_PREAMBLE}
 const startedAt = Date.now();
 ${GENERATION_GUARD}`
 

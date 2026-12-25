@@ -505,6 +505,12 @@ export function makeLaunchTool(deps: LaunchToolDeps = {}): AnyToolDefinition {
               readonly next_actions: readonly string[]
             }
           | undefined
+        const ask = rendererAsker(session, ctx.signal)
+        // The app is up even when a blocked page keeps the listing, which reads titles, from ending.
+        const listWindows = async (): Promise<readonly WindowDescriptor[]> => {
+          const listed = await ask(() => session.windowsList(), readyBudgetMs)
+          return listed.expired ? [] : listed.value
+        }
         const { managed, windows: initialWindows } = await registerWithWindows(
           ctx,
           transport,
@@ -514,7 +520,6 @@ export function makeLaunchTool(deps: LaunchToolDeps = {}): AnyToolDefinition {
             const readyDeadline = ctx.now() + readyBudgetMs
             const remainingReady = (): number => Math.max(0, readyDeadline - ctx.now())
             phase('Waiting for initial renderer')
-            const ask = rendererAsker(ctx.signal)
             renderer_ready = await awaitRendererReady(session, remainingReady(), ctx.signal, ask)
 
             if (args.waitForUrl !== undefined) {
@@ -623,6 +628,7 @@ export function makeLaunchTool(deps: LaunchToolDeps = {}): AnyToolDefinition {
               ? { transportArgs: session.launchSwitches }
               : {}),
           },
+          listWindows,
         )
 
         const sessionMeta = { ...meta, session_id: managed.id }

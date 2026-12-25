@@ -18,9 +18,10 @@ const GRACE_MS = 2000
 const OLD_URL = 'http://localhost:3000/old'
 const NEW_URL = 'http://localhost:3000/new'
 
-type Step = 'mark' | 'swap' | 'clear' | 'ready' | 'frames' | 'url' | 'poll'
+type Step = 'alive' | 'mark' | 'swap' | 'clear' | 'ready' | 'frames' | 'url' | 'poll'
 
 function stepOf(body: string): Step {
+  if (body === 'return true') return 'alive'
   if (body.includes('delete globalThis')) return 'clear'
   if (body.includes('Mark === arg.mark')) return 'swap'
   if (body.includes('arg.mark')) return 'mark'
@@ -39,6 +40,7 @@ function page(silentFrom: Step, sameDocument = false) {
       return new Promise(() => undefined)
     }
     const answers: Record<Step, unknown> = {
+      alive: true,
       mark: OLD_URL,
       swap: body.includes('NavMark') ? { sameDoc: sameDocument, url: NEW_URL } : false,
       clear: true,
@@ -54,16 +56,16 @@ function page(silentFrom: Step, sameDocument = false) {
 
 /**
  * A page whose main thread is busy until `busyMs`, then runs the wait bodies for real. Unless `ready`,
- * the readiness check never recognises it; `#app` shows from `appMs`. Its clock is `skewMs` off.
+ * the readiness check never recognises it; `#app` shows from `appMs`. `frozen`: the app stopped `Date`.
  */
-function busyPage({ ready = false, busyMs = 0, appMs = 0, skewMs = 0 }): FakeEvaluate {
+function busyPage({ ready = false, busyMs = 0, appMs = 0, frozen = false }): FakeEvaluate {
   const start = Date.now()
   const app = { getClientRects: () => [{}] }
   const document = {
     querySelector: (selector: string) =>
       selector === '#app' && Date.now() - start >= appMs ? app : null,
   }
-  const PageDate = { now: () => Date.now() + skewMs }
+  const PageDate = { now: () => (frozen ? start : Date.now()) }
   return async (_target, body, arg) => {
     const step = stepOf(body)
     if (step === 'mark') return OLD_URL
@@ -109,19 +111,27 @@ function setup(evaluate: FakeEvaluate, trackedUrl: string | undefined = NEW_URL)
   return { dispatcher, session, register: () => sessions.register(transport, session) }
 }
 
-/** Dispatch and return the result available once the budget and one grace have passed. */
+/** Dispatch and return the result available at `waitMs`, by default the budget plus one grace. */
 async function resultInTime(
   dispatcher: Dispatcher,
   tool: string,
   args: Record<string, unknown>,
   budgetMs = BUDGET_MS,
+  waitMs = budgetMs + GRACE_MS,
 ): Promise<ToolResult | undefined> {
   let result: ToolResult | undefined
   void dispatcher.dispatch(tool, { readyTimeoutMs: budgetMs, ...args }).then((settled) => {
     result = settled
   })
-  await vi.advanceTimersByTimeAsync(budgetMs + GRACE_MS)
+  await vi.advanceTimersByTimeAsync(waitMs)
   return result
+}
+
+const UNCONFIRMED = {
+  ok: false,
+  code: 'WAIT_TIMEOUT',
+  error: expect.stringMatching(/requested but not confirmed in time; it may still happen/),
+  details: { renderer_ready: false, navigating: true, unresponsive: true },
 }
 
 const TOOLS = [
@@ -139,7 +149,6 @@ describe('lifecycle tools on a page that stops answering', () => {
 
   describe.each(TOOLS)('%s', (tool, args) => {
     it.each([
-      ['swap', false],
       ['ready', false],
       ['url', true],
     ] as const)('returns the tracked URL when the %s step goes unanswered', async (step, ready) => {
@@ -152,7 +161,7 @@ describe('lifecycle tools on a page that stops answering', () => {
         url: NEW_URL,
       })
       // The page is not asked again once it has missed its limit.
-      expect(unanswered).toEqual([step])
+      expect(unanswered).toEqual([step, 'alive'])
       expect(vi.getTimerCount()).toBe(0)
     })
 
@@ -163,7 +172,6 @@ describe('lifecycle tools on a page that stops answering', () => {
     })
 
     it.each([
-      ['swap', false],
       ['ready', false],
       ['poll', true],
     ] as const)(
@@ -180,10 +188,53 @@ describe('lifecycle tools on a page that stops answering', () => {
           error: 'The page stopped answering before "#app" was confirmed visible.',
           details: { renderer_ready: ready, unresponsive: true },
         })
-        expect(unanswered).toEqual([step])
+        expect(unanswered).toEqual([step, 'alive'])
         expect(vi.getTimerCount()).toBe(0)
       },
     )
+
+    it('reports an unconfirmed request when the old page stops answering', async () => {
+      const { evaluate, unanswered } = page('swap')
+      const { dispatcher, register } = setup(evaluate)
+      register()
+      expect(await resultInTime(dispatcher, tool, args)).toMatchObject(UNCONFIRMED)
+      expect(unanswered).toEqual(['swap', 'alive'])
+    })
+
+    it.each(['mark', 'window list'])(
+      'requests nothing when the %s goes unanswered',
+      async (step) => {
+        const { dispatcher, session, register } = setup(page('mark').evaluate)
+        register()
+        if (step === 'window list') session.windowsList = () => new Promise(() => undefined)
+        expect(await resultInTime(dispatcher, tool, args)).toMatchObject({
+          code: 'WAIT_TIMEOUT',
+          error: expect.stringMatching(/^A window stopped answering before the .* could start\.$/),
+          details: { unresponsive: true },
+        })
+        expect([...session.reloadCalls, ...session.navigateCalls]).toEqual([])
+      },
+    )
+
+    it('confirms a new page that arrives just after a short budget', async () => {
+      const { evaluate } = page('poll')
+      let swapped = false
+      setTimeout(() => {
+        swapped = true
+      }, BUDGET_MS + 500)
+      const { dispatcher, register } = setup((target, body, arg) =>
+        stepOf(body) === 'swap' && !swapped
+          ? Promise.resolve(body.includes('NavMark') ? { sameDoc: true, url: OLD_URL } : true)
+          : evaluate(target, body, arg),
+      )
+      register()
+      expect(await resultInTime(dispatcher, tool, args)).toMatchObject({
+        ok: true,
+        renderer_ready: true,
+        url: NEW_URL,
+      })
+      expect(swapped).toBe(true)
+    })
 
     it('cancels at once while the URL read is pending', async () => {
       const { dispatcher, register } = setup(page('url').evaluate)
@@ -197,30 +248,62 @@ describe('lifecycle tools on a page that stops answering', () => {
     })
   })
 
-  it('ends a reload whose request goes unanswered', async () => {
-    const { evaluate, unanswered } = page('poll')
-    const { dispatcher, session, register } = setup(evaluate)
+  it.each(TOOLS)('%s reports a request that goes unanswered as unconfirmed', async (tool, args) => {
+    let silent = false
+    const { evaluate } = page('poll')
+    const { dispatcher, session, register } = setup((target, body, arg) =>
+      silent ? new Promise(() => undefined) : evaluate(target, body, arg),
+    )
     register()
-    session.reload = () => new Promise(() => undefined)
-    expect(await resultInTime(dispatcher, 'electron_reload', {})).toMatchObject({
+    session.reload = session.navigate = (): Promise<never> => {
+      silent = true
+      return new Promise(() => undefined)
+    }
+    expect(await resultInTime(dispatcher, tool, args)).toMatchObject(UNCONFIRMED)
+  })
+
+  it('accepts a server that answers just after the budget', async () => {
+    const { dispatcher, session, register } = setup(page('poll').evaluate)
+    register()
+    session.navigate = () =>
+      new Promise((resolve) => setTimeout(() => resolve({ navigated: true }), BUDGET_MS + 1500))
+    expect(await resultInTime(dispatcher, 'electron_navigate', { path: '/new' })).toMatchObject({
       ok: true,
-      renderer_ready: false,
-      url: NEW_URL,
+      navigated: true,
+      renderer_ready: true,
     })
-    expect(unanswered).toEqual([])
+  })
+
+  it('settles on a history step that keeps the document and the URL', async () => {
+    const { evaluate } = page('poll')
+    const { dispatcher, register } = setup((target, body, arg) =>
+      stepOf(body) === 'swap'
+        ? Promise.resolve({ sameDoc: true, url: OLD_URL, moved: true })
+        : evaluate(target, body, arg),
+    )
+    register()
+    expect(
+      await resultInTime(dispatcher, 'electron_navigate', { action: 'back' }, BUDGET_MS, 100),
+    ).toMatchObject({ ok: true, renderer_ready: true })
   })
 
   describe.each([...TOOLS, ['electron_launch', { main: '/abs/main.js' }]] as const)(
     '%s on a slow page that does answer',
     (tool, args) => {
-      const run = (options: Parameters<typeof busyPage>[0], waitForSelector: string) => {
+      const run = (
+        options: NonNullable<Parameters<typeof busyPage>[0]>,
+        waitForSelector: string,
+      ) => {
         const { dispatcher, register } = setup(busyPage(options))
         if (tool !== 'electron_launch') register()
-        return resultInTime(dispatcher, tool, { ...args, waitForSelector }, 5000)
+        // The wait counts its 5 s from when the page frees up.
+        const waitMs = (options.busyMs ?? 0) + 5500
+        return resultInTime(dispatcher, tool, { ...args, waitForSelector }, 5000, waitMs)
       }
 
       it('finds the selector after the calls sat queued for longer than the grace', async () => {
-        expect(await run({ busyMs: 3000 }, '#app')).toMatchObject({ ok: true })
+        // Content that shows after the budget still counts, as the page started late.
+        expect(await run({ busyMs: 3000, appMs: 6000 }, '#app')).toMatchObject({ ok: true })
       })
 
       it.each([false, true])(
@@ -238,15 +321,25 @@ describe('lifecycle tools on a page that stops answering', () => {
     },
   )
 
-  it.each([-1, 1])(
-    'spends the whole budget on a page whose own clock is off by %s year',
-    async (years) => {
-      const skewMs = years * 365 * 24 * 60 * 60 * 1000
-      const { dispatcher } = setup(busyPage({ appMs: 600, skewMs }))
-      const args = { main: '/abs/main.js', waitForSelector: '#app' }
-      expect(await resultInTime(dispatcher, 'electron_launch', args)).toMatchObject({ ok: true })
-    },
-  )
+  it('ends a wait that cannot end itself, without calling the page unresponsive', async () => {
+    const { dispatcher } = setup(busyPage({ ready: true, frozen: true }))
+    const args = { main: '/abs/main.js', waitForSelector: '#never' }
+    const waitMs = 2 * BUDGET_MS + 2 * GRACE_MS
+    const result = await resultInTime(dispatcher, 'electron_launch', args, BUDGET_MS, waitMs)
+    expect(result).toMatchObject({ error: expect.stringContaining('not visible') })
+    expect(result).not.toHaveProperty('details.unresponsive')
+  })
+
+  it('launches an app whose page never lets its windows be listed', async () => {
+    const { dispatcher, session } = setup(page('ready').evaluate)
+    session.windowsList = () => new Promise(() => undefined)
+    const { evaluate } = session
+    session.evaluate = (target, body, ...rest) =>
+      stepOf(body) === 'alive' ? new Promise(() => undefined) : evaluate(target, body, ...rest)
+    expect(
+      await resultInTime(dispatcher, 'electron_launch', { main: '/abs/main.js' }),
+    ).toMatchObject({ ok: true, renderer_ready: false, windows: [] })
+  })
 
   it('ends a same-document navigation whose cleanup goes unanswered', async () => {
     const { dispatcher, register } = setup(page('clear', true).evaluate)

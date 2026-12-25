@@ -208,9 +208,9 @@ describe('reload smoke (real Electron)', () => {
   it.skipIf(!RUN_E2E)(
     'ends reload and navigate on their own budget when the new page stops answering',
     async () => {
-      for (const [tool, args, url] of [
-        ['electron_reload', {}, /index\.html$/],
-        ['electron_navigate', { path: '?blocked=1' }, /\?blocked=1$/],
+      for (const [tool, args] of [
+        ['electron_reload', {}],
+        ['electron_navigate', { path: '?blocked=1' }],
       ] as const) {
         const profile = await mkdtemp(path.join(tmpdir(), 'stagewright-reload-blocked-'))
         const step = hangCaps(tool)
@@ -237,11 +237,18 @@ describe('reload smoke (real Electron)', () => {
           const result = await step(
             'call on the blocked page',
             BLOCK_MS - 10_000,
-            dispatcher.dispatch(tool, { sessionId, readyTimeoutMs: 1000, ...args }),
+            dispatcher.dispatch(tool, {
+              sessionId,
+              readyTimeoutMs: 1000,
+              waitForSelector: '#never-there',
+              ...args,
+            }),
           )
+          // A slow machine may block before the new page is confirmed; the answer is the same kind.
           expect(result, JSON.stringify(result)).toMatchObject({
-            ok: true,
-            url: expect.stringMatching(url),
+            ok: false,
+            code: 'WAIT_TIMEOUT',
+            details: { unresponsive: true },
           })
         } finally {
           // A graceful close would wait for the blocked page.

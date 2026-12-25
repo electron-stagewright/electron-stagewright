@@ -26,20 +26,31 @@ import { sleep } from '../wait/sleep.js'
 import {
   askPoll,
   askUrl,
+  askWindow,
   awaitRendererReady,
+  confirmNavigation,
   DEFAULT_READY_TIMEOUT_MS,
   MAX_READY_TIMEOUT_MS,
+  NAVIGATION_POLL_MS,
+  notStarted,
   rendererAsker,
+  unconfirmedNavigation,
   unresponsiveWait,
 } from './ready.js'
 
 const MARK_BODY =
-  'Object.defineProperty(globalThis, "__stagewrightNavMark", { value: arg.mark, configurable: true, writable: true }); return location.href'
+  'Object.defineProperty(globalThis, "__stagewrightNavMark", { value: arg.mark, configurable: true, writable: true }); globalThis.__stagewrightNavEntry = globalThis.navigation?.currentEntry?.key; return location.href'
 const CLEAR_MARK_BODY =
-  'if (globalThis.__stagewrightNavMark === arg.mark) delete globalThis.__stagewrightNavMark; return true'
+  'if (globalThis.__stagewrightNavMark === arg.mark) { delete globalThis.__stagewrightNavMark; delete globalThis.__stagewrightNavEntry; } return true'
+// A same-document step can keep the URL; its history entry still changes.
 const NAV_STATE_BODY =
-  'return { sameDoc: globalThis.__stagewrightNavMark === arg.mark, url: location.href }'
-const NAV_POLL_MS = 25
+  'return { sameDoc: globalThis.__stagewrightNavMark === arg.mark, url: location.href, moved: globalThis.navigation?.currentEntry?.key !== globalThis.__stagewrightNavEntry }'
+
+interface NavState {
+  readonly sameDoc?: boolean
+  readonly url?: string
+  readonly moved?: boolean
+}
 
 const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]', '::1'])
 const HAS_SCHEME = /^[a-zA-Z][a-zA-Z0-9+.-]*:/
@@ -279,7 +290,8 @@ const DESCRIPTION = [
   'waitForSelector. Full-document navigations clear prior refs; same-document transitions keep them.',
   'Returns: { ok, session_id, navigated, renderer_ready, previous_url, url }.',
   'Errors: BAD_ARGUMENT (missing/conflicting path|url, blocked scheme/origin, rejected navigation,',
-  'invalid selector), WAIT_TIMEOUT (retryable), REF_NOT_FOUND, TRANSPORT_UNSUPPORTED, NOT_RUNNING.',
+  'invalid selector), WAIT_TIMEOUT (retryable; details.navigating when a page load may yet happen),',
+  'REF_NOT_FOUND, TRANSPORT_UNSUPPORTED, NOT_RUNNING.',
 ].join(' ')
 
 /** `electron_navigate` — navigate to a same-origin URL/path or step back/forward in history. */
@@ -362,16 +374,17 @@ export const navigateTool: AnyToolDefinition = defineTool({
         { transport: managed.transport.id, capability: 'navigate' },
       )
     }
-    const windows = await session.windowsList()
-    const windowId = args.windowId ?? (windows.find((window) => window.focused) ?? windows[0])?.id
+    const budgetMs = args.readyTimeoutMs ?? DEFAULT_READY_TIMEOUT_MS
+    const ask = rendererAsker(session, ctx.signal)
+    const selected = await askWindow(ask, session, args.windowId, budgetMs)
+    if (selected.expired) return makeError('WAIT_TIMEOUT', { ...meta, ...notStarted('navigation') })
+    const { windows, id: windowId } = selected.value
     if (windowId === undefined) {
       return makeError('REF_NOT_FOUND', { ...meta, message: 'No Electron window to navigate.' })
     }
-    await session.activateWindow({ kind: 'id', id: windowId })
 
-    const deadline = ctx.now() + (args.readyTimeoutMs ?? DEFAULT_READY_TIMEOUT_MS)
+    const deadline = ctx.now() + budgetMs
     const remaining = (): number => Math.max(0, deadline - ctx.now())
-    const ask = rendererAsker(ctx.signal)
     const mark = randomUUID()
     const clearMark = (): Promise<unknown> =>
       ask(() => session.evaluate('renderer', CLEAR_MARK_BODY, { mark }), remaining()).catch(
@@ -381,7 +394,13 @@ export const navigateTool: AnyToolDefinition = defineTool({
     for (;;) {
       ctx.signal?.throwIfAborted()
       try {
-        markedUrlRaw = await session.evaluate('renderer', MARK_BODY, { mark })
+        const marked = await ask(
+          () => session.evaluate('renderer', MARK_BODY, { mark }),
+          remaining(),
+        )
+        if (marked.expired)
+          return makeError('WAIT_TIMEOUT', { ...meta, ...notStarted('navigation') })
+        markedUrlRaw = marked.value
         break
       } catch (err) {
         if (!isRendererNavigation(err)) throw err
@@ -395,7 +414,7 @@ export const navigateTool: AnyToolDefinition = defineTool({
           })
         }
       }
-      await sleep(Math.min(NAV_POLL_MS, remaining()), ctx.signal)
+      await sleep(Math.min(NAVIGATION_POLL_MS, remaining()), ctx.signal)
     }
 
     const previousUrl =
@@ -426,7 +445,16 @@ export const navigateTool: AnyToolDefinition = defineTool({
     }
 
     ctx.signal?.throwIfAborted()
-    const nav = await session.navigate({ kind: 'id', id: windowId }, request)
+    const navigate = session.navigate.bind(session)
+    const requested = await ask(() => navigate({ kind: 'id', id: windowId }, request), remaining())
+    if (requested.expired) {
+      ctx.snapshots.clear(managed.id)
+      return makeError('WAIT_TIMEOUT', {
+        ...meta,
+        ...unconfirmedNavigation('navigation', requested.silent),
+      })
+    }
+    const nav = requested.value
     if (!nav.navigated) {
       if (nav.errorText !== undefined) {
         ctx.snapshots.clear(managed.id)
@@ -457,38 +485,19 @@ export const navigateTool: AnyToolDefinition = defineTool({
 
     // Same-document hash no-op does not unload or change location.href; skip the swap wait.
     const sameHashNoOp = action === 'goto' && targetUrl === previousUrl && previousUrl.includes('#')
-    let settled = sameHashNoOp
     let documentReplaced = false
-    let unanswered = false
-    if (!settled) {
-      for (;;) {
-        ctx.signal?.throwIfAborted()
-        try {
-          const answer = await ask(
-            () =>
-              session.evaluate<{ sameDoc?: boolean; url?: string }>('renderer', NAV_STATE_BODY, {
-                mark,
-              }),
-            remaining(),
+    const progress = sameHashNoOp
+      ? 'settled'
+      : await confirmNavigation(ask, ctx, deadline, async () => {
+          const state = await session.evaluate<NavState>('renderer', NAV_STATE_BODY, { mark })
+          documentReplaced = state?.sameDoc !== true
+          return (
+            documentReplaced ||
+            state?.moved === true ||
+            (typeof state?.url === 'string' && state.url !== previousUrl)
           )
-          unanswered = answer.expired
-          if (answer.expired) break
-          const state = answer.value
-          if (state?.sameDoc !== true) {
-            documentReplaced = true
-            settled = true
-          } else if (typeof state.url === 'string' && state.url !== previousUrl) {
-            settled = true
-          }
-        } catch (err) {
-          if (!isRendererNavigation(err)) throw err
-          // Execution context teardown proves the previous document is being replaced.
-          documentReplaced = true
-        }
-        if (settled || remaining() === 0) break
-        await sleep(Math.min(NAV_POLL_MS, remaining()), ctx.signal)
-      }
-    }
+        })
+    const settled = progress === 'settled'
 
     // Clear refs unless we positively observed a settled same-document transition.
     if (documentReplaced || !settled) {
@@ -496,21 +505,16 @@ export const navigateTool: AnyToolDefinition = defineTool({
     } else {
       await clearMark()
     }
+    if (progress === 'silent' || progress === 'pending') {
+      return makeError('WAIT_TIMEOUT', {
+        ...meta,
+        ...unconfirmedNavigation('navigation', progress === 'silent'),
+      })
+    }
     const rendererReady =
       settled && (await awaitRendererReady(session, remaining(), ctx.signal, ask))
 
     if (args.waitForSelector !== undefined) {
-      if (!settled && !unanswered) {
-        return makeError('WAIT_TIMEOUT', {
-          ...meta,
-          message: `The page was still navigating when the wait for "${args.waitForSelector}" ran out.`,
-          next_actions: [
-            `electron_wait_for_selector({ selector: ${JSON.stringify(args.waitForSelector)} })`,
-            'electron_snapshot()',
-          ],
-          details: { renderer_ready: false, navigating: true },
-        })
-      }
       const timeoutMs = remaining()
       const raw = await askPoll(
         ask,
