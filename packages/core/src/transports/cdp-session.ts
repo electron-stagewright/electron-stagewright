@@ -2000,6 +2000,7 @@ export class CdpSession implements TransportSession {
       local,
       hit: point.hit ?? { hit: 'target' },
       scrolled: point.scrolled === true,
+      moved: point.moved === true,
       frame: point.frame ?? null,
       owners: offset.owners,
     }
@@ -2061,6 +2062,8 @@ export class CdpSession implements TransportSession {
       const { conn, x, y } = point
       const still =
         last !== undefined &&
+        // Centred again, a target that the layout moved is at the same point as before.
+        !point.moved &&
         Math.hypot(x - last.x, y - last.y) < 0.5 &&
         (point.frame === null || point.frame !== last.frame)
       const muted = point.scrolled && point.hit.hit === 'target' && point.hit.muted === true

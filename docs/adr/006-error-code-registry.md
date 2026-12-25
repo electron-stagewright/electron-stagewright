@@ -326,9 +326,10 @@ viewport, is retried for up to `timeoutMs`; a hidden or disabled one still fails
 its text, value or label. A click point that stays outside the viewport is `ELEMENT_NOT_VISIBLE`.
 
 - Before anything is checked, two reads of the click point, taken in different rendered frames at
-  least 32 ms apart, must agree. A dialog or an iframe that slides in is pressed where it stops. The
-  wait is bounded by one second or half of `timeoutMs`, whichever is shorter; a target that never
-  stops is then pressed where it is.
+  least 32 ms apart, must agree. A dialog or an iframe that slides in is pressed where it stops. A
+  read that had to scroll to the target again does not count as agreeing: centred again, a target
+  that the layout moved is at the same point as before. The wait is bounded by one second or half of
+  `timeoutMs`, whichever is shorter; a target that never stops is then pressed where it is.
 - What the press landed on is recorded in the frame and read afterwards. A press that is known to
   have missed fails with `POINTER_UNCONFIRMED` (below), never with a retryable code. A page can hide
   its events from every listener, so the browser's own count of mouse presses is asked too. Nothing

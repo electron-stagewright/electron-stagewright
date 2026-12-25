@@ -385,6 +385,8 @@ export interface ResolvedTarget {
   readonly hit: HitTestResult
   /** The action scrolled the element into view. */
   readonly scrolled: boolean
+  /** The read of this point had to scroll the element. */
+  readonly moved: boolean
   readonly owners: readonly FrameOwner[]
   /** Time of the rendered frame the point was read in; null when unknown. */
   readonly frame: number | null

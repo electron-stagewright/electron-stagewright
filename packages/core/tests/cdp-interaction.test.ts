@@ -45,6 +45,8 @@ interface PointOverrides {
   readonly xs?: readonly number[]
   /** The action scrolled the page to reach the point. */
   readonly scrolled?: boolean
+  /** Whether each read had to scroll, in order; the last one repeats. */
+  readonly moved?: readonly boolean[]
   /** Times of the rendered frames the points belong to; the last one repeats. */
   readonly frames?: readonly number[]
   /** The check that runs as the move arrives; null when the page never hears the move. */
@@ -67,6 +69,7 @@ function setup(point: PointOverrides = {}, platform: NodeJS.Platform = 'linux') 
   const nextHit = inOrder(point.hits ?? [ON_TARGET])
   const nextChecked = inOrder(point.checked ?? [false])
   const nextX = inOrder(point.xs ?? [100])
+  const nextMoved = inOrder(point.moved ?? [false])
   const nextFrame = inOrder<number | null>(point.frames ?? [null])
   const nextHitAfterMove = inOrder(point.hitsAfterMove ?? [ON_TARGET])
   const fetchJson: FetchJson = async (url) => {
@@ -93,6 +96,7 @@ function setup(point: PointOverrides = {}, platform: NodeJS.Platform = 'linux') 
             disabled: point.disabled ?? false,
             hit: nextHit(),
             scrolled: point.scrolled ?? false,
+            moved: nextMoved(),
             frame: nextFrame(),
           },
         },
@@ -493,6 +497,20 @@ describe('CDP covered pointer targets', () => {
     await session.click('#go', { timeoutMs: 30_000 })
 
     expect(inputEvents().map((e) => e['x'])).toEqual([90, 90, 90])
+  })
+
+  it('waits for the page to settle after a read that had to scroll to the target again', async () => {
+    const { transport, inputEvents, resolveCalls } = setup({ moved: [true, true, true, false] })
+    const session = await transport.attach({ port: 9222 })
+
+    await session.click('#row', { timeoutMs: 30_000 })
+
+    expect(resolveCalls()).toHaveLength(4)
+    expect(inputEvents().map((e) => e['type'])).toEqual([
+      'mouseMoved',
+      'mousePressed',
+      'mouseReleased',
+    ])
   })
 
   it('waits for a list that ignores the pointer while our own scroll moves it', async () => {
@@ -1601,6 +1619,19 @@ describe('CDP target replaced while the pointer acts on it', () => {
       const change = (rows: readonly Element[]) => rows.forEach(rewrite)
       // The second element holds the third row now.
       expect(await scroll(REF, text, { ...how, change })).toBe('1')
+    })
+
+    it('tells that it scrolled again to a row that the list had moved', async () => {
+      const rects = { t: [rect(0, 300, 100, 20)] }
+      const { dom, document, stack, get, resolve } = page('<div id="t">Order</div>', rects)
+      stack(document, [get('#t')])
+      dom.window.Element.prototype.scrollIntoView = () => (rects.t = [rect(0, 40, 100, 20)])
+      const centred = { x: 50, y: 50 }
+      expect(await resolve('#t', { id: 'a' })).toMatchObject({ ...centred, moved: true })
+      expect(await resolve('#t', { id: 'a' })).toMatchObject({ ...centred, moved: false })
+      // The rows above loaded and pushed it down.
+      rects.t = [rect(0, 100, 100, 20)]
+      expect(await resolve('#t', { id: 'a' })).toMatchObject({ ...centred, moved: true })
     })
 
     it('does not take a row that the selector no longer names', async () => {

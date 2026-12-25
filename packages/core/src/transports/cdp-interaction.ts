@@ -561,6 +561,8 @@ export interface ResolvedPoint {
   readonly hit?: HitTestResult
   /** The action scrolled the element into view. */
   readonly scrolled?: boolean
+  /** This read had to scroll it, so the page can still be laying out what that scroll showed. */
+  readonly moved?: boolean
   /** Time of the rendered frame the point belongs to; page code cannot freeze this clock. */
   readonly frame?: number | null
 }
@@ -610,6 +612,7 @@ for (const next of visible ? points : []) {
   if (hit.hit === 'target') break;
 }
 const action = __swTrack(el, point.x, point.y);
+const moved = Math.hypot(rect.x - before.x, rect.y - before.y) >= 0.5;
 if (action) {
   action.scrolled ||= rect.x !== before.x || rect.y !== before.y;
   __swListen(action, ['pointerover', 'pointermove', 'mousemove'], (event) => {
@@ -628,7 +631,7 @@ if (action) {
 }
 const frame = document.timeline ? document.timeline.currentTime : null;
 const scrolled = !!action && action.scrolled === true;
-return { status: 'ok', x: point.x, y: point.y, visible, disabled, hit, scrolled, frame };
+return { status: 'ok', x: point.x, y: point.y, visible, disabled, hit, scrolled, moved, frame };
 `
 
 /** Result of {@link POINT_AFTER_MOVE_BODY}. */
