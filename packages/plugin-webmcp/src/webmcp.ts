@@ -4,19 +4,22 @@
  *
  * All renderer bodies are fixed strings (agent inputs pass strictly as data).
  * Untrusted page schemas are validated in Node using fresh Ajv instances with
- * regex compilation disabled and bounded local `$ref` expansion so a malicious
- * page cannot freeze the MCP server event loop.
+ * regex compilation disabled, bounded local `$ref` expansion and a deadline, so a
+ * malicious page cannot freeze the MCP server event loop.
  *
  * @module
  */
 
 import { Buffer } from 'node:buffer'
+import { runInNewContext } from 'node:vm'
 
 import { Ajv, type ErrorObject, type Options } from 'ajv'
 import { Ajv2020 } from 'ajv/dist/2020.js'
 
 /** Maximum number of tools returned by `webmcp_list`. */
 export const MAX_TOOLS = 200
+/** Maximum number of page registrations read per call, before any filter or {@link MAX_TOOLS}. */
+export const MAX_SCANNED_TOOLS = 10_000
 /** Maximum character length for untrusted text fields (names, titles, descriptions, errors). */
 export const MAX_TEXT_CHARS = 4_000
 /** Maximum character length for a tool's frame URL. */
@@ -29,6 +32,21 @@ export const MAX_SCHEMA_BYTES = 64_000
 export const MAX_SCHEMA_DEPTH = 32
 /** Maximum number of local `$ref` expansions permitted during schema verification. */
 export const MAX_REF_EXPANSIONS = 128
+/**
+ * Most JSON text, summed over all `$ref` expansions, whose code Ajv may copy into each reference.
+ * Past it every target compiles once, but then Ajv copies its error list on each failing call.
+ */
+export const MAX_INLINED_REF_CHARS = 16_000
+/**
+ * Longest code Ajv may generate for one function. The engine cannot be interrupted while it parses
+ * that code, and past this size the time it needs grows faster than the code.
+ */
+export const MAX_GENERATED_CODE_CHARS = 8_000_000
+/**
+ * Deadline for compiling a page schema and checking args against it. It interrupts Ajv and the
+ * code it generates; the engine step in between is bounded by {@link MAX_GENERATED_CODE_CHARS}.
+ */
+export const VALIDATION_DEADLINE_MS = 1_000
 /** Maximum character length returned from a WebMCP tool invocation (bounded inside renderer). */
 export const MAX_RESULT_CHARS = 32_000
 /** Maximum serialized UTF-8 size of the tools one `webmcp_list` response returns. */
@@ -94,6 +112,8 @@ export type WebMcpListRendererResult =
       readonly total: number
       readonly truncated: boolean
       readonly tools: readonly WebMcpToolDescriptor[]
+      /** Set when the page registers more than {@link MAX_SCANNED_TOOLS} tools; the rest were not read. */
+      readonly scan_truncated?: boolean
       /** Parallel to `tools`; populated only when `includeCanonicalSchema: true` for TOCTOU checks. */
       readonly canonicalSchemas?: readonly (string | null)[]
       /** Tools skipped on a non-top-level surface because their owning frame was unreadable. */
@@ -123,8 +143,12 @@ export type WebMcpInvokeRendererResult =
       readonly reason: 'not_exposed' | 'security_error'
       readonly message?: string
     }
-  | { readonly kind: 'not_found' }
-  | { readonly kind: 'ambiguous'; readonly candidates: readonly WebMcpToolCandidate[] }
+  | { readonly kind: 'not_found'; readonly scan_truncated?: boolean }
+  | {
+      readonly kind: 'ambiguous'
+      readonly candidates: readonly WebMcpToolCandidate[]
+      readonly scan_truncated?: boolean
+    }
   | { readonly kind: 'tool_changed' }
   | { readonly kind: 'timeout'; readonly timeoutMs: number }
   | { readonly kind: 'invocation_failed'; readonly message: string; readonly errorName?: string }
@@ -198,9 +222,19 @@ const SHARED_AJV_OPTIONS: Options = {
   strict: false,
   allErrors: true,
   validateFormats: false,
+  // Ajv would print the whole generated code to stderr when it cannot compile it.
+  logger: false,
   multipleOfPrecision: 9,
   code: {
     regExp: DISALLOW_REGEX_ENGINE,
+    process: (code) => {
+      if (code.length > MAX_GENERATED_CODE_CHARS) {
+        throw new Error(
+          `generated validation code exceeds ${MAX_GENERATED_CODE_CHARS} characters, usually because of very long property names.`,
+        )
+      }
+      return code
+    },
   },
 }
 
@@ -209,11 +243,29 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
-/** Deep-clone a JSON value while enforcing maximum depth and rejecting cycles. */
+const SCHEMA_SIZE_MESSAGE = `Tool inputSchema exceeds limit (${MAX_SCHEMA_BYTES} bytes).`
+
+/**
+ * JSON length of a leaf or an empty container. Never more than the real one: escapes and
+ * multi-byte text are left to an exact check.
+ */
+function minJsonLength(value: unknown): number {
+  if (typeof value === 'string') return value.length + 2
+  if (typeof value === 'number' || typeof value === 'boolean' || value === null) {
+    return JSON.stringify(value).length
+  }
+  return typeof value === 'object' ? 2 : 1
+}
+
+/**
+ * Deep-clone a JSON value while enforcing maximum depth and rejecting cycles. `budget.left` is
+ * charged a lower bound of the JSON length, so a schema that fits is never refused here.
+ */
 function cloneBounded(
   value: unknown,
   depth: number,
   seen: Set<object>,
+  budget: { left: number },
 ):
   | { readonly ok: true; readonly value: unknown }
   | { readonly ok: false; readonly message: string } {
@@ -223,6 +275,8 @@ function cloneBounded(
       message: `Tool inputSchema exceeds maximum nesting depth (${MAX_SCHEMA_DEPTH}).`,
     }
   }
+  budget.left -= minJsonLength(value)
+  if (budget.left < 0) return { ok: false, message: SCHEMA_SIZE_MESSAGE }
   if (value === null || typeof value !== 'object') {
     if (
       typeof value === 'string' ||
@@ -245,16 +299,26 @@ function cloneBounded(
     if (Array.isArray(value)) {
       const out: unknown[] = []
       for (const item of value) {
-        const cloned = cloneBounded(item, depth + 1, seen)
+        if (out.length > 0) budget.left -= 1
+        const cloned = cloneBounded(item, depth + 1, seen, budget)
         if (!cloned.ok) return cloned
         out.push(cloned.value)
       }
       return { ok: true, value: out }
     }
     const out: Record<string, unknown> = {}
-    for (const [key, entry] of Object.entries(value)) {
+    let comma = 0
+    for (const key of Object.keys(value)) {
+      // Assigning it would set the clone's prototype, which Ajv reads and the checks here do not.
+      if (key === '__proto__') {
+        return { ok: false, message: 'Tool inputSchema contains an own "__proto__" key.' }
+      }
+      const entry = (value as Record<string, unknown>)[key]
+      budget.left -= entry === undefined ? 1 : comma + key.length + 3
+      if (budget.left < 0) return { ok: false, message: SCHEMA_SIZE_MESSAGE }
       if (entry === undefined) continue
-      const cloned = cloneBounded(entry, depth + 1, seen)
+      comma = 1
+      const cloned = cloneBounded(entry, depth + 1, seen, budget)
       if (!cloned.ok) return cloned
       out[key] = cloned.value
     }
@@ -265,15 +329,13 @@ function cloneBounded(
 }
 
 /**
- * Local pointer whose characters Ajv resolves exactly as {@link resolveJsonPointer} does:
- * percent-escapes are excluded because Ajv decodes them and the verifier would not.
+ * Local pointer that Ajv resolves exactly as {@link resolveJsonPointer} does: percent-escapes are
+ * excluded because Ajv decodes them, and `#/` because Ajv reads it as the root.
  */
-const LOCAL_REF_RE = /^#(?:\/[A-Za-z0-9\-._~!$&'()*+,;=:@]*)+$/
+const LOCAL_REF_RE = /^#(?!\/$)(?:\/[A-Za-z0-9\-._~!$&'()*+,;=:@]*)+$/
 
-/** Inspect schema-positioned nodes for forbidden `$ref` forms (`external`, `root #`, `$dynamicRef`). */
-function inspectSchemaRefs(node: unknown, isRoot = true): string | undefined {
-  if (!isPlainObject(node)) return undefined
-
+/** Why one schema node uses a reference form that Ajv and {@link verifyRefGraph} read differently. */
+function unsupportedRefForm(node: Record<string, unknown>, isRoot: boolean): string | undefined {
   if ('$dynamicRef' in node || '$recursiveRef' in node) {
     return 'Tool inputSchema uses unsupported dynamic schema references ($dynamicRef/$recursiveRef).'
   }
@@ -287,6 +349,14 @@ function inspectSchemaRefs(node: unknown, isRoot = true): string | undefined {
       return `Tool inputSchema contains a non-local, root, or percent-encoded $ref (${JSON.stringify(ref)}); only local #/... pointers are permitted.`
     }
   }
+  return undefined
+}
+
+/** Inspect schema-positioned nodes for forbidden `$ref` forms (`external`, `root #`, `$dynamicRef`). */
+function inspectSchemaRefs(node: unknown, isRoot = true): string | undefined {
+  if (!isPlainObject(node)) return undefined
+  const unsupported = unsupportedRefForm(node, isRoot)
+  if (unsupported !== undefined) return unsupported
 
   for (const [key, value] of Object.entries(node)) {
     if (SUBSCHEMA_MAP_KEYS.has(key) && isPlainObject(value)) {
@@ -327,7 +397,10 @@ function inspectSchemaRefs(node: unknown, isRoot = true): string | undefined {
   return undefined
 }
 
-/** Resolve an RFC 6901 local JSON Pointer (`#/...`) against the cloned root schema. */
+/**
+ * Resolve an RFC 6901 local JSON Pointer (`#/...`) against the cloned root schema. Undefined also
+ * when it passes through a nested `$id`, from which Ajv would resolve the target's own references.
+ */
 function resolveJsonPointer(root: Record<string, unknown>, pointer: string): unknown {
   const segments = pointer
     .slice(2)
@@ -341,6 +414,8 @@ function resolveJsonPointer(root: Record<string, unknown>, pointer: string): unk
       current = current[index]
     } else if (isPlainObject(current)) {
       if (!Object.prototype.hasOwnProperty.call(current, segment)) return undefined
+      // Only a string: a `properties` map may declare a property named `$id`.
+      if (current !== root && typeof current['$id'] === 'string') return undefined
       current = current[segment]
     } else {
       return undefined
@@ -349,12 +424,22 @@ function resolveJsonPointer(root: Record<string, unknown>, pointer: string): unk
   return current
 }
 
-/** Verify reachable local `$ref` graph is acyclic, resolvable, and bounded against exponential blowup. */
-function verifyRefGraph(root: Record<string, unknown>): string | undefined {
+/**
+ * Verify reachable local `$ref` graph is acyclic, resolvable, and bounded against exponential
+ * blowup. `inlineRefs` tells whether its expanded text is small enough to inline.
+ */
+function verifyRefGraph(root: Record<string, unknown>): {
+  readonly error: string | undefined
+  readonly inlineRefs: boolean
+} {
   let expansions = 0
+  let expandedChars = 0
 
   function walk(node: unknown, activeRefs: Set<string>): string | undefined {
     if (!isPlainObject(node)) return undefined
+    // A $ref can lead outside the keywords that inspectSchemaRefs covers.
+    const unsupported = unsupportedRefForm(node, node === root)
+    if (unsupported !== undefined) return unsupported
 
     if (typeof node['$ref'] === 'string') {
       const pointer = node['$ref']
@@ -367,8 +452,9 @@ function verifyRefGraph(root: Record<string, unknown>): string | undefined {
       }
       const target = resolveJsonPointer(root, pointer)
       if (target === undefined) {
-        return `Tool inputSchema contains an unresolved local $ref (${pointer}).`
+        return `Tool inputSchema contains an unresolved local $ref, or one that passes through a nested $id (${pointer}).`
       }
+      if (expandedChars <= MAX_INLINED_REF_CHARS) expandedChars += JSON.stringify(target).length
       activeRefs.add(pointer)
       const err = walk(target, activeRefs)
       activeRefs.delete(pointer)
@@ -416,7 +502,8 @@ function verifyRefGraph(root: Record<string, unknown>): string | undefined {
     return undefined
   }
 
-  return walk(root, new Set())
+  const error = walk(root, new Set())
+  return { error, inlineRefs: expandedChars <= MAX_INLINED_REF_CHARS }
 }
 
 function formatAjvIssues(errors: readonly ErrorObject[] | null | undefined): WebMcpArgIssue[] {
@@ -425,6 +512,12 @@ function formatAjvIssues(errors: readonly ErrorObject[] | null | undefined): Web
     keyword: issue.keyword,
     message: (issue.message ?? issue.keyword).slice(0, 300),
   }))
+}
+
+// `node:vm` is here for its timeout, not as a sandbox. An interrupted task runs no `catch` or
+// `finally`, so it must own every object it changes.
+function runWithDeadline(task: () => void, deadlineMs: number): void {
+  runInNewContext('task()', { task }, { timeout: deadlineMs })
 }
 
 /**
@@ -436,9 +529,21 @@ function formatAjvIssues(errors: readonly ErrorObject[] | null | undefined): Web
 export function validateToolArgs(
   rawSchema: unknown,
   args: Record<string, unknown>,
+  deadlineMs: number = VALIDATION_DEADLINE_MS,
 ): WebMcpArgsValidationResult {
   if (rawSchema === undefined || rawSchema === null) {
     return { ok: true }
+  }
+  // The renderer replaces a schema it could not clone with one of these markers.
+  if (rawSchema === SCHEMA_TOO_LARGE) {
+    return { ok: false, kind: 'invalid_schema', message: SCHEMA_SIZE_MESSAGE }
+  }
+  if (rawSchema === UNSERIALIZABLE_SCHEMA) {
+    return {
+      ok: false,
+      kind: 'invalid_schema',
+      message: 'Tool inputSchema could not be read, or contains an own "__proto__" key.',
+    }
   }
   if (!isPlainObject(rawSchema)) {
     return {
@@ -448,7 +553,7 @@ export function validateToolArgs(
     }
   }
 
-  const cloned = cloneBounded(rawSchema, 0, new Set())
+  const cloned = cloneBounded(rawSchema, 0, new Set(), { left: MAX_SCHEMA_BYTES })
   if (!cloned.ok || !isPlainObject(cloned.value)) {
     return {
       ok: false,
@@ -458,6 +563,7 @@ export function validateToolArgs(
   }
   const schema = cloned.value
 
+  // The clone's budget counts characters, so multi-byte text still needs an exact check.
   const bytes = Buffer.byteLength(JSON.stringify(schema), 'utf8')
   if (bytes > MAX_SCHEMA_BYTES) {
     return {
@@ -491,34 +597,51 @@ export function validateToolArgs(
     // Strip $schema after dialect selection so both http:// and https:// URIs compile cleanly.
     delete schema['$schema']
   }
+  // Only `#/...` references are allowed, so the root `$id` is not needed. With it, a nested `$id`
+  // of the form `<root $id>#/x` would replace the target of `#/x` for Ajv.
+  delete schema['$id']
 
-  const refError = inspectSchemaRefs(schema) ?? verifyRefGraph(schema)
+  const refGraph = verifyRefGraph(schema)
+  const refError = inspectSchemaRefs(schema) ?? refGraph.error
   if (refError !== undefined) {
     return { ok: false, kind: 'invalid_schema', message: refError }
   }
 
-  // Fresh Ajv instance per validation avoids $id registry collisions across calls.
-  const ajv = dialect === 'draft-07' ? new Ajv(SHARED_AJV_OPTIONS) : new Ajv2020(SHARED_AJV_OPTIONS)
-  // Drop `pattern` so ordinary schemas validate structurally without running untrusted regexes,
-  // while keeping `patternProperties` registered so `code.regExp` rejects it fail-closed.
-  ajv.removeKeyword('pattern')
-
-  let validate: ReturnType<Ajv['compile']>
+  let valid = false
+  let errors: readonly ErrorObject[] | null | undefined
   try {
-    validate = ajv.compile(schema)
+    runWithDeadline(() => {
+      // Fresh Ajv instance per validation avoids $id registry collisions across calls.
+      const options = { ...SHARED_AJV_OPTIONS, inlineRefs: refGraph.inlineRefs }
+      const ajv = dialect === 'draft-07' ? new Ajv(options) : new Ajv2020(options)
+      // Drop `pattern` so ordinary schemas validate structurally without running untrusted regexes,
+      // while keeping `patternProperties` registered so `code.regExp` rejects it fail-closed.
+      ajv.removeKeyword('pattern')
+      const validate = ajv.compile(schema)
+      // Can throw too, for example when the generated code overflows the stack.
+      valid = validate(args)
+      errors = validate.errors
+    }, deadlineMs)
   } catch (err) {
+    if ((err as NodeJS.ErrnoException | null)?.code === 'ERR_SCRIPT_EXECUTION_TIMEOUT') {
+      return {
+        ok: false,
+        kind: 'invalid_schema',
+        message: `Checking the args against the tool inputSchema took longer than ${deadlineMs} ms and was stopped. The schema or the args are too costly to validate.`,
+      }
+    }
     const message = err instanceof Error ? err.message : String(err)
     return {
       ok: false,
       kind: 'invalid_schema',
-      message: `Tool inputSchema could not be compiled safely: ${message.slice(0, 300)}`,
+      message: `Tool inputSchema could not be evaluated safely: ${message.slice(0, 300)}`,
     }
   }
 
-  if (validate(args)) {
+  if (valid) {
     return { ok: true }
   }
-  const issues = formatAjvIssues(validate.errors)
+  const issues = formatAjvIssues(errors)
   const summary =
     issues.length > 0
       ? issues.map((issue) => `${issue.path}: ${issue.message}`).join('; ')
@@ -543,22 +666,50 @@ const ANNOTATION_KEYS = [
 
 /** Placeholder for a listed `inputSchema` larger than {@link MAX_SCHEMA_BYTES}. */
 export const SCHEMA_TOO_LARGE = '__stagewright_schema_too_large__'
+/** Placeholder for an `inputSchema` that threw while being read or cannot be copied faithfully. */
+const UNSERIALIZABLE_SCHEMA = '__stagewright_unserializable_schema__'
 
-function boundOptionalText(value: unknown, maxChars: number): string | undefined {
+/** Non-empty string clipped to `maxChars`, or `undefined`. */
+export function boundOptionalText(value: unknown, maxChars: number): string | undefined {
   return typeof value === 'string' && value.length > 0 ? value.slice(0, maxChars) : undefined
+}
+
+/**
+ * JSON text of `value`, or `false` once it exceeds `maxChars`, without reading the rest.
+ * Throws like `JSON.stringify`. Undefined-valued keys count 1 each although JSON omits them,
+ * so they cannot be read without limit.
+ */
+function stringifyWithin(value: unknown, maxChars: number): string | undefined | false {
+  const overBudget = new Error('over budget')
+  // Every entry is charged a comma except the first of a container; the 1 pays for the root's.
+  let left = maxChars + 1
+  let previous: unknown
+  try {
+    // A `function`, because `this` is the holder: array indexes are not part of the output.
+    const text = JSON.stringify(value, function (this: unknown, key: string, entry: unknown) {
+      if (entry !== undefined && key !== '' && !Array.isArray(this)) left -= key.length + 3
+      left -= minJsonLength(entry) + (this === previous ? 0 : 1)
+      if (left < 0) throw overBudget
+      previous = entry
+      return entry
+    }) as string | undefined
+    return text !== undefined && text.length > maxChars ? false : text
+  } catch (err) {
+    if (err === overBudget) return false
+    throw err
+  }
 }
 
 function boundSchema(schema: unknown): unknown {
   if (schema === undefined) return undefined
-  let json: string | undefined
   try {
-    json = JSON.stringify(schema)
+    const json = stringifyWithin(schema, MAX_SCHEMA_BYTES)
+    return json === false || Buffer.byteLength(json ?? '', 'utf8') > MAX_SCHEMA_BYTES
+      ? SCHEMA_TOO_LARGE
+      : schema
   } catch {
-    return '__stagewright_unserializable_schema__'
+    return UNSERIALIZABLE_SCHEMA
   }
-  return json !== undefined && Buffer.byteLength(json, 'utf8') > MAX_SCHEMA_BYTES
-    ? SCHEMA_TOO_LARGE
-    : schema
 }
 
 /**
@@ -589,35 +740,57 @@ export function boundToolDescriptor(raw: unknown): WebMcpToolDescriptor {
   }
 }
 
+/**
+ * Bound listed tools one at a time, so {@link capListedTools} stops the work once the response is
+ * full. The renderer already replaced oversized schemas, so ones refused here come from a page that
+ * patched its builtins; measuring them is capped at the size of one response.
+ */
+export function* boundListedTools(
+  rawTools: readonly WebMcpToolDescriptor[],
+): Generator<WebMcpToolDescriptor> {
+  let refused = 0
+  for (const raw of rawTools.slice(0, MAX_TOOLS)) {
+    const tool = boundToolDescriptor(raw)
+    yield tool
+    if (tool.inputSchema !== raw?.inputSchema) refused += MAX_SCHEMA_BYTES
+    if (refused > MAX_LIST_RESPONSE_BYTES) return
+  }
+}
+
 /** Keep listed tools, in order, while their serialized size fits {@link MAX_LIST_RESPONSE_BYTES}. */
 export function capListedTools(
-  tools: readonly WebMcpToolDescriptor[],
+  tools: Iterable<WebMcpToolDescriptor>,
 ): readonly WebMcpToolDescriptor[] {
   // Counts the array's brackets and commas so the serialized `tools` array itself fits.
   let used = 2
-  let kept = 0
+  const kept: WebMcpToolDescriptor[] = []
   for (const tool of tools) {
-    const size = Buffer.byteLength(JSON.stringify(tool), 'utf8') + (kept > 0 ? 1 : 0)
-    if (used + size > MAX_LIST_RESPONSE_BYTES) break
-    used += size
-    kept += 1
+    used += Buffer.byteLength(JSON.stringify(tool), 'utf8') + (kept.length > 0 ? 1 : 0)
+    if (used > MAX_LIST_RESPONSE_BYTES) break
+    kept.push(tool)
   }
-  return tools.slice(0, kept)
+  return kept
 }
 
-/** Server-side re-check of the renderer's {@link MAX_RESULT_CHARS} result cap. */
+/**
+ * Server-side re-check of the renderer's {@link MAX_RESULT_CHARS} result cap. The renderer clips
+ * and serializes honest results, so only a page that patched its builtins gets a placeholder.
+ */
 export function boundInvokeResult(
   result: unknown,
   truncated: unknown,
 ): { readonly result: unknown; readonly truncated: boolean } {
-  let text: string | undefined
-  try {
-    text = typeof result === 'string' ? result : JSON.stringify(result)
-  } catch {
-    text = undefined
+  if (typeof result === 'string') {
+    return result.length > MAX_RESULT_CHARS
+      ? { result: result.slice(0, MAX_RESULT_CHARS), truncated: true }
+      : { result, truncated: truncated === true }
   }
-  if (text !== undefined && text.length > MAX_RESULT_CHARS) {
-    return { result: text.slice(0, MAX_RESULT_CHARS), truncated: true }
+  try {
+    if (stringifyWithin(result, MAX_RESULT_CHARS) === false) {
+      return { result: '__stagewright_result_too_large__', truncated: true }
+    }
+  } catch {
+    return { result: '__stagewright_unserializable_result__', truncated: true }
   }
   return { result: result ?? null, truncated: truncated === true }
 }
@@ -625,15 +798,24 @@ export function boundInvokeResult(
 /** Shared helper block embedded into both renderer evaluation bodies. */
 const RENDERER_SHARED_HELPERS = `
 const MAX_TOOLS = ${MAX_TOOLS};
+const MAX_SCANNED_TOOLS = ${MAX_SCANNED_TOOLS};
 const MAX_TEXT_CHARS = ${MAX_TEXT_CHARS};
 const MAX_RESULT_CHARS = ${MAX_RESULT_CHARS};
 const MAX_URL_CHARS = ${MAX_URL_CHARS};
 const MAX_ORIGIN_CHARS = ${MAX_ORIGIN_CHARS};
+const MAX_SCHEMA_BYTES = ${MAX_SCHEMA_BYTES};
+const MAX_LIST_RESPONSE_BYTES = ${MAX_LIST_RESPONSE_BYTES};
+const SCHEMA_TOO_LARGE = ${JSON.stringify(SCHEMA_TOO_LARGE)};
+const UNSERIALIZABLE_SCHEMA = ${JSON.stringify(UNSERIALIZABLE_SCHEMA)};
 const ANNOTATION_KEYS = ${JSON.stringify(ANNOTATION_KEYS)};
 
 function truncateText(value, maxChars) {
   if (typeof value !== 'string') return '';
   return value.length > maxChars ? value.slice(0, maxChars) : value;
+}
+
+function jsonBytes(value) {
+  return new TextEncoder().encode(JSON.stringify(value)).length;
 }
 
 function readModelContext() {
@@ -701,7 +883,18 @@ function scopeTools(rawList) {
   const topLevel = isTopLevelWindow();
   const scoped = [];
   const excluded = [];
-  for (const tool of Array.isArray(rawList) ? rawList : Array.from(rawList ?? [])) {
+  // Array.from(rawList) would copy an iterable or array-like of any length first.
+  const entries = typeof rawList?.[Symbol.iterator] === 'function'
+    ? rawList
+    : Array.from({ length: Math.min(rawList?.length ?? 0, MAX_SCANNED_TOOLS + 1) }, (_, i) => rawList[i]);
+  let scanned = 0;
+  let scanTruncated = false;
+  for (const tool of entries) {
+    if (scanned === MAX_SCANNED_TOOLS) {
+      scanTruncated = true;
+      break;
+    }
+    scanned += 1;
     const ownership = classifyOwnership(tool);
     if (ownership === 'outside') continue;
     if (ownership === 'unknown' && !topLevel) {
@@ -710,7 +903,7 @@ function scopeTools(rawList) {
     }
     scoped.push({ tool, ownership });
   }
-  return { scoped, excluded, unownedExcluded: excluded.length };
+  return { scoped, excluded, unownedExcluded: excluded.length, scanTruncated };
 }
 
 function hasName(tool, name) {
@@ -772,31 +965,67 @@ function extractCandidate(tool) {
   };
 }
 
-function safeCloneJson(value, depth, seen) {
-  if (depth > ${MAX_SCHEMA_DEPTH + 4}) return '__stagewright_unserializable_depth__';
-  if (value === null || typeof value === 'string' || typeof value === 'boolean') return value;
-  if (typeof value === 'number') return Number.isFinite(value) ? value : '__stagewright_non_finite__';
-  if (value === undefined) return undefined;
-  if (typeof value !== 'object') return '__stagewright_unserializable_type__';
-  if (seen.has(value)) return '__stagewright_circular__';
+// Charges a lower bound of the clone's JSON length. Going over marks the whole schema instead
+// of throwing, because safeCloneJson turns errors into nested placeholders.
+function charge(budget, chars) {
+  budget.left -= chars;
+  if (budget.left < 0) budget.failed ??= SCHEMA_TOO_LARGE;
+}
+
+function cloneLeaf(value, budget) {
+  charge(budget, typeof value === 'string' ? value.length + 2 : value === undefined ? 1 : String(value).length);
+  return value;
+}
+
+function safeCloneJson(value, depth, seen, budget) {
+  if (depth > ${MAX_SCHEMA_DEPTH + 4}) return cloneLeaf('__stagewright_unserializable_depth__', budget);
+  if (value === null || value === undefined || typeof value === 'string' || typeof value === 'boolean') {
+    return cloneLeaf(value, budget);
+  }
+  if (typeof value === 'number') return cloneLeaf(Number.isFinite(value) ? value : '__stagewright_non_finite__', budget);
+  if (typeof value !== 'object') return cloneLeaf('__stagewright_unserializable_type__', budget);
+  if (seen.has(value)) return cloneLeaf('__stagewright_circular__', budget);
+  charge(budget, 2);
   seen.add(value);
   try {
     if (Array.isArray(value)) {
-      return value.map((item) => {
-        const cloned = safeCloneJson(item, depth + 1, seen);
-        return cloned === undefined ? null : cloned;
-      });
+      const items = [];
+      for (let i = 0; i < value.length && budget.failed === undefined; i += 1) {
+        if (i > 0) charge(budget, 1);
+        items.push(safeCloneJson(value[i], depth + 1, seen, budget) ?? null);
+      }
+      return items;
     }
     const out = {};
+    let comma = 0;
     for (const key of Object.keys(value)) {
-      const cloned = safeCloneJson(value[key], depth + 1, seen);
-      if (cloned !== undefined) out[key] = cloned;
+      // Assigning it would set the copy's prototype and hide the key from the server.
+      if (key === '__proto__') budget.failed ??= UNSERIALIZABLE_SCHEMA;
+      if (budget.failed !== undefined) break;
+      const cloned = safeCloneJson(value[key], depth + 1, seen, budget);
+      if (cloned === undefined) continue;
+      charge(budget, comma + key.length + 3);
+      comma = 1;
+      out[key] = cloned;
     }
     return out;
   } catch {
-    return '__stagewright_unserializable_error__';
+    return cloneLeaf('__stagewright_unserializable_error__', budget);
   } finally {
     seen.delete(value);
+  }
+}
+
+// Call once per tool: a getter can answer differently each time, and the server must validate
+// the same copy that the TOCTOU fingerprint describes.
+function cloneToolSchema(tool) {
+  const budget = { left: MAX_SCHEMA_BYTES, failed: undefined };
+  try {
+    const cloned = safeCloneJson(tool?.inputSchema, 0, new Set(), budget);
+    if (budget.failed !== undefined) return budget.failed;
+    return jsonBytes(cloned) > MAX_SCHEMA_BYTES ? SCHEMA_TOO_LARGE : cloned;
+  } catch {
+    return UNSERIALIZABLE_SCHEMA;
   }
 }
 
@@ -820,12 +1049,12 @@ function canonicalSort(value, depth, seen) {
   }
 }
 
-function canonicalSchemaJson(rawSchema) {
-  if (rawSchema === undefined || rawSchema === null) return null;
+function canonicalSchemaJson(clonedSchema) {
+  if (clonedSchema === undefined || clonedSchema === null) return null;
   try {
-    return JSON.stringify(canonicalSort(rawSchema, 0, new Set()));
+    return JSON.stringify(canonicalSort(clonedSchema, 0, new Set()));
   } catch {
-    return '__stagewright_unserializable_schema__';
+    return UNSERIALIZABLE_SCHEMA;
   }
 }
 `
@@ -833,6 +1062,7 @@ function canonicalSchemaJson(rawSchema) {
 /**
  * Fixed renderer body that lists WebMCP tools from `document.modelContext.getTools()`.
  * When `arg.nameFilter` is provided, filters by exact name BEFORE applying the 200-tool cap.
+ * Otherwise stops at the first tool that would take the list past {@link MAX_LIST_RESPONSE_BYTES}.
  */
 export function buildListToolsBody(): string {
   return `
@@ -847,12 +1077,13 @@ ${RENDERER_SHARED_HELPERS}
       ...(probe.message ? { message: probe.message } : {}),
     };
   }
-  const { scoped, excluded, unownedExcluded } = scopeTools(await probe.mc.getTools());
+  const { scoped, excluded, unownedExcluded, scanTruncated } = scopeTools(await probe.mc.getTools());
   const query = typeof req.query === 'string' ? req.query.toLowerCase() : undefined;
   let filtered = scoped
     .map((entry) => entry.tool)
     .filter((tool) => query === undefined || (typeof tool?.name === 'string' && tool.name.toLowerCase().includes(query)));
   let selection;
+  let candidates;
   if (typeof req.nameFilter === 'string') {
     const selected = selectByName(scoped, req.nameFilter);
     if (selected.kind === 'unique') {
@@ -860,31 +1091,35 @@ ${RENDERER_SHARED_HELPERS}
       selection = { primary: selected.primary, shadowed: selected.shadowed };
     } else {
       filtered = selected.kind === 'ambiguous' ? selected.matches.map((entry) => entry.tool) : [];
+      candidates = filtered.slice(0, 20).map(extractCandidate);
     }
   }
   const unownedNameMatches = typeof req.nameFilter === 'string'
     ? excluded.filter((tool) => hasName(tool, req.nameFilter)).length
     : 0;
   const scopeFields = {
+    ...(scanTruncated ? { scan_truncated: true } : {}),
     ...(unownedExcluded > 0 ? { unowned_excluded: unownedExcluded } : {}),
     ...(unownedNameMatches > 0 ? { unowned_name_matches: unownedNameMatches } : {}),
     ...(selection !== undefined ? { selection } : {}),
   };
   const total = filtered.length;
-  const truncated = total > MAX_TOOLS;
-  const slice = filtered.slice(0, MAX_TOOLS);
+  // No tool was chosen, so no schema is needed.
+  if (candidates !== undefined) {
+    return {
+      kind: 'ok',
+      api_surface: 'document.modelContext',
+      total,
+      truncated: scanTruncated || total > candidates.length,
+      tools: candidates,
+      ...scopeFields,
+    };
+  }
 
-  // Read each inputSchema once so the validated copy and the TOCTOU fingerprint agree.
-  const rawSchemas = slice.map((tool) => {
-    try {
-      return tool?.inputSchema;
-    } catch {
-      return '__stagewright_unserializable_schema__';
-    }
-  });
-
-  const tools = slice.map((tool, index) => {
-    const rawSchema = rawSchemas[index];
+  const tools = [];
+  // Same count as the server's capListedTools, which would drop everything past this point.
+  let used = 2;
+  for (const tool of filtered.slice(0, MAX_TOOLS)) {
     const nlp = tool && typeof tool.naturalLanguageProperties === 'object' && tool.naturalLanguageProperties !== null
       ? tool.naturalLanguageProperties
       : undefined;
@@ -899,31 +1134,23 @@ ${RENDERER_SHARED_HELPERS}
       }
     }
     const origin = extractOrigin(tool);
-    let clonedSchema = undefined;
-    try {
-      clonedSchema = rawSchema === undefined ? undefined : safeCloneJson(rawSchema, 0, new Set());
-    } catch {
-      clonedSchema = '__stagewright_unserializable_schema__';
-    }
-    return {
+    const described = {
       name: truncateText(typeof tool?.name === 'string' ? tool.name : '', MAX_TEXT_CHARS),
       ...(origin !== undefined ? { origin } : {}),
       frame_url: extractFrameUrl(tool),
       ...(rawTitle !== undefined && rawTitle.length > 0 ? { title: truncateText(rawTitle, MAX_TEXT_CHARS) } : {}),
       description: truncateText(rawDescription, MAX_TEXT_CHARS),
-      inputSchema: clonedSchema,
+      inputSchema: cloneToolSchema(tool),
       annotations,
     };
-  });
+    used += jsonBytes(described) + (tools.length > 0 ? 1 : 0);
+    if (used > MAX_LIST_RESPONSE_BYTES) break;
+    tools.push(described);
+  }
+  const truncated = scanTruncated || total > tools.length;
 
   if (req.includeCanonicalSchema === true) {
-    const canonicalSchemas = rawSchemas.map((rawSchema) => {
-      try {
-        return canonicalSchemaJson(rawSchema);
-      } catch {
-        return '__stagewright_unserializable_schema__';
-      }
-    });
+    const canonicalSchemas = tools.map((tool) => canonicalSchemaJson(tool.inputSchema));
     return {
       kind: 'ok',
       api_surface: 'document.modelContext',
@@ -965,24 +1192,25 @@ ${RENDERER_SHARED_HELPERS}
       ...(probe.message ? { message: probe.message } : {}),
     };
   }
-  const selected = selectByName(scopeTools(await probe.mc.getTools()).scoped, req.name);
-  if (selected.kind === 'none') return { kind: 'not_found' };
+  const { scoped, scanTruncated } = scopeTools(await probe.mc.getTools());
+  const scanFields = scanTruncated ? { scan_truncated: true } : {};
+  const selected = selectByName(scoped, req.name);
+  if (selected.kind === 'none') return { kind: 'not_found', ...scanFields };
   if (selected.kind === 'ambiguous') {
     return {
       kind: 'ambiguous',
       candidates: selected.matches.slice(0, 20).map((entry) => extractCandidate(entry.tool)),
+      ...scanFields,
     };
+  }
+  // An entry past the cap could share this name, so one match does not prove it is the only one.
+  if (scanTruncated) {
+    return { kind: 'ambiguous', candidates: [extractCandidate(selected.tool)], ...scanFields };
   }
   // A switch between this document's tool and a descendant's is a different tool.
   if (selected.primary !== req.expectedPrimary) return { kind: 'tool_changed' };
   const target = selected.tool;
-  let liveCanonical = null;
-  try {
-    liveCanonical = canonicalSchemaJson(target?.inputSchema);
-  } catch {
-    liveCanonical = '__stagewright_unserializable_schema__';
-  }
-  if (liveCanonical !== (req.expectedSchemaJson ?? null)) {
+  if (canonicalSchemaJson(cloneToolSchema(target)) !== (req.expectedSchemaJson ?? null)) {
     return { kind: 'tool_changed' };
   }
 
@@ -1020,7 +1248,7 @@ ${RENDERER_SHARED_HELPERS}
     if (timedOut) return { kind: 'timeout', timeoutMs };
     return {
       kind: 'invocation_failed',
-      ...(err && typeof err === 'object' && typeof err.name === 'string' ? { errorName: err.name } : {}),
+      ...(err && typeof err === 'object' && typeof err.name === 'string' ? { errorName: truncateText(err.name, MAX_TEXT_CHARS) } : {}),
       message: truncateText(
         err && typeof err === 'object' && typeof err.message === 'string' ? err.message : String(err),
         MAX_TEXT_CHARS,
@@ -1038,10 +1266,13 @@ ${RENDERER_SHARED_HELPERS}
       return { kind: 'ok', result: clipped, truncated: true };
     }
     try {
-      return { kind: 'ok', result: JSON.parse(settled), truncated: false };
-    } catch {
-      return { kind: 'ok', result: settled, truncated: false };
-    }
+      const parsed = JSON.parse(settled);
+      // Can grow when serialized again (1e20 has 21 digits), and the server would refuse it.
+      if (JSON.stringify(parsed).length <= MAX_RESULT_CHARS) {
+        return { kind: 'ok', result: parsed, truncated: false };
+      }
+    } catch {}
+    return { kind: 'ok', result: settled, truncated: false };
   }
 
   if (settled === undefined) {

@@ -3,11 +3,12 @@
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-import { createServer, NOOP_LOGGER } from '@electron-stagewright/core'
+import { createServer, NOOP_LOGGER, type CreateServerOptions } from '@electron-stagewright/core'
 import { waitForTestSurfaces } from '@electron-stagewright/testkit'
 import { afterEach, describe, expect, it } from 'vite-plus/test'
 
 import webmcpPlugin from '../src/index.js'
+import { SCHEMA_TOO_LARGE } from '../src/webmcp.js'
 
 const RUN_E2E = process.env['STAGEWRIGHT_E2E'] === '1'
 const FIXTURE_MAIN = path.join(
@@ -23,9 +24,13 @@ afterEach(async () => {
   servers.clear()
 }, 30_000)
 
-async function launchFixture(args: readonly string[] = []) {
+async function launchFixture(
+  args: readonly string[] = [],
+  options: Pick<CreateServerOptions, 'allowEval' | 'toolProfile'> = {},
+) {
   const server = await createServer({
     toolProfile: 'testing',
+    ...options,
     plugins: [webmcpPlugin],
     logger: NOOP_LOGGER,
   })
@@ -223,6 +228,63 @@ describe('webmcp plugin (real Electron)', () => {
           equals: 'Host handled host-test',
         }),
       ).resolves.toMatchObject({ ok: true })
+    },
+    60_000,
+  )
+
+  it.skipIf(!RUN_E2E)(
+    'refuses a tool with an oversized inputSchema while other tools on the page keep working',
+    async () => {
+      const { server, sessionId } = await launchFixture(['--enable-blink-features=WebMCP'], {
+        allowEval: true,
+        toolProfile: 'full',
+      })
+      await expect(
+        server.dispatcher.dispatch('electron_eval_renderer', {
+          sessionId,
+          code: `
+            const properties = {};
+            for (let i = 0; i < 100000; i += 1) properties['k' + i] = {};
+            window.oversizedCalls = 0;
+            await document.modelContext.registerTool({
+              name: 'oversized',
+              description: 'Publishes 100,000 properties.',
+              inputSchema: { type: 'object', properties },
+              execute: async () => { window.oversizedCalls += 1; },
+            });
+            return true;
+          `,
+        }),
+      ).resolves.toMatchObject({ ok: true, result: true })
+
+      const listed = (await server.dispatcher.dispatch('webmcp_list', {
+        sessionId,
+      })) as unknown as { readonly tools: readonly Record<string, unknown>[] }
+      expect(listed.tools.find((tool) => tool['name'] === 'oversized')).toMatchObject({
+        inputSchema: SCHEMA_TOO_LARGE,
+      })
+
+      await expect(
+        server.dispatcher.dispatch('webmcp_invoke', { sessionId, name: 'oversized' }),
+      ).resolves.toMatchObject({
+        ok: false,
+        code: 'webmcp.INVALID_SCHEMA',
+        error: expect.stringContaining('exceeds limit'),
+      })
+      await expect(
+        server.dispatcher.dispatch('electron_eval_renderer', {
+          sessionId,
+          code: 'return window.oversizedCalls',
+        }),
+      ).resolves.toMatchObject({ ok: true, result: 0 })
+
+      await expect(
+        server.dispatcher.dispatch('webmcp_invoke', {
+          sessionId,
+          name: 'create_invoice',
+          args: { customer: 'Acme', amount: 7 },
+        }),
+      ).resolves.toMatchObject({ ok: true, result: { customer: 'Acme', amount: 7 } })
     },
     60_000,
   )
