@@ -343,6 +343,7 @@ export async function handleTargetFailure(
         : code === 'ELEMENT_NOT_VISIBLE' ||
             code === 'ELEMENT_DISABLED' ||
             code === 'POINTER_NOT_DELIVERED' ||
+            code === 'POINTER_UNCONFIRMED' ||
             code === 'RENDERER_NAVIGATED'
           ? ['electron_snapshot()']
           : undefined

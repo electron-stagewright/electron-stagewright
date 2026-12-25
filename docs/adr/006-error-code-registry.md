@@ -313,8 +313,100 @@ reaches the element, and the press must land on it. Added one code to the regist
   retry, or pass `force` to skip the delivery check. Raised by `click`, `hover`, and the source side
   of `dragTo` when the probe saw the pointer land elsewhere (`details.selector`,
   `details.surface_id`, `details.attempts`). A probe that disappears because the frame navigated
-  cannot be checked and never fails the action. Root surfaces and in-process frames are unaffected,
-  since their hit testing is synchronous.
+  cannot be checked and never fails the action.
+
+**Extended 2026-12-25: covered targets on every surface.** Synchronous hit testing rules out late
+routing, but not another element on top: a click on a button under a modal backdrop reached the
+backdrop and still reported success. Unless `force` is set, `click`, `setChecked`, `hover` and the
+source side of `dragTo` now need the element to receive the pointer at its click point, on root
+surfaces and in frames alike. The rule is Playwright's (a descendant or the enclosing button or link
+counts) plus an associated label. A covered element, or one whose click point is outside the
+viewport, is retried for up to `timeoutMs`; a hidden or disabled one still fails at once.
+`details.covered_by` describes the element on top by tag, id, up to two classes and role, never by
+its text, value or label. A click point that stays outside the viewport is `ELEMENT_NOT_VISIBLE`.
+
+- Before anything is checked, two reads of the click point, taken in different rendered frames at
+  least 32 ms apart, must agree. A dialog or an iframe that slides in is pressed where it stops. A
+  read that had to scroll to the target again does not count as agreeing: centred again, a target
+  that the layout moved is at the same point as before. The wait is bounded by one second or half of
+  `timeoutMs`, whichever is shorter; a target that never stops is then pressed where it is.
+- What the press landed on is recorded in the frame and read afterwards. A press that is known to
+  have missed fails with `POINTER_UNCONFIRMED` (below), never with a retryable code. A page can hide
+  its events from every listener, so the browser's own count of mouse presses is asked too. Nothing
+  seen in a frame by either is a failure; nothing seen in a window's own document is not, and neither
+  is a frame that no longer answers, because the click may have closed it.
+- A press that arrives at something else is also stopped in the page: the default action and the
+  listeners of the element that got it do not run, nor do those of the release and the click that
+  follow. Only a `window` capture listener added before the action still sees it. This covers the
+  document of the target, not a cover in the document around a frame. The second press of a double
+  click is judged on its own, so a first click that puts something else at that point is reported.
+- The check after the move runs in the page as soon as the move arrives, and the press follows about
+  half a millisecond later than it would without a check. A layer that the page opens over the target
+  within a few milliseconds of the hover can get the press in that time: `elsewhere`, not `ok`.
+- An action stays on the element it found first. While that element is in the page it is the target,
+  whatever its text, attributes or neighbours become: hovering and clicking change those all the time.
+  A list that loses a row moves the next one under the pointer, and a selector or a position then
+  matches the neighbour, so an element that is gone is `SELECTOR_NO_MATCH` before the press. Two
+  cases need more than that:
+  - The page draws the element again. The new one is the target when it takes the same place among
+    its siblings, no sibling of its kind was added or removed, and it still has every word it had, in
+    the same order, or the same `id`. A hover or a selection adds a button or a mark to a row; another
+    row lacks words. For an icon without a name, the attributes that draw it count as its words. A
+    selector must still match the new element; a snapshot ref is lost with the old one. When only the
+    icon in a button was swapped, the button is the target.
+  - The page reuses the element for another row. This is `SELECTOR_NO_MATCH` when the number of rows
+    changed and the element now reads as the row next to it did. When the action's own scroll made a
+    list hand its rows to other elements, the action follows the row to the element now in its place.
+    An element that kept its `id`, or whose row did not change at all, was not handed over: the layout
+    moved it, and it stays the target. A row that is gone from a list that is now shorter or longer is
+    `SELECTOR_NO_MATCH`.
+
+  What looks the same in all of this cannot be told apart: a row that the page swaps
+  for an equal one, or an element that it reuses for another row while the number of rows, or the `id`
+  of the element, stays the same.
+
+- Some lists ignore the pointer while they scroll, so their container would get the click. After its
+  own scroll, an action waits up to 300 ms for the list to take the pointer again.
+- Code editors, comboboxes and styled checkboxes hide their real field or draw over it. A hit on the
+  small widget around such a field counts, unless it is on a link, button, other field, dialog or
+  fixed element inside that widget.
+- In a frame, `:hover` tells where the browser put the pointer. An out-of-process frame keeps a stale
+  `:hover` after the pointer leaves, so there a new move event is required as well. When a nested
+  frame is at the click point its own window gets the events, so the documents around the frame are
+  asked for what is on top of it instead.
+- `setChecked` reads the state again right before the press and does not press when it already matches.
+  When the widget drawn over a box takes the click, the box can change a moment later, so its state
+  is awaited for up to `timeoutMs`, and for 250 ms at least, before `incomplete`. An app that puts
+  another box in its place did react.
+- The drop side of `dragTo` stays unchecked: a drag preview or a drag shield is often on top of it.
+- Text that is `pointer-events: none` leaves its clicks to the container, and pressing that container
+  is accepted, unlike in Playwright: scripts rely on it for a label inside a tab or a row. Other parts
+  of that container count only when it is one line high (under 80 px). A control
+  that is itself `pointer-events: none` is refused, because its container gets the click instead.
+- Refused from now on, as in Playwright: an element whose own `clip-path` hides its centre, and a
+  checkbox whose label has a link or button at the click point.
+- Still stricter than Playwright: a `display: contents` element is `ELEMENT_NOT_VISIBLE`, hidden or
+  disabled elements are not awaited, and a small target in a frame scaled by CSS `transform` or
+  `zoom` is refused, because the frame offset does not account for the scale.
+- Looser than Playwright: labels count in both directions, an element that never stops moving is
+  pressed after the bound, and the pointer moves onto a cover at first, so a tooltip that closes when
+  its trigger is left does not block.
+
+Launched (Playwright) sessions keep reporting a covered element as `ELEMENT_NOT_VISIBLE`.
+
+**Added the same day: `POINTER_UNCONFIRMED`** — `http: 409`, `retryable: false`, hint: look at the
+page before repeating the action. A retryable error after a press would make an agent press twice,
+and `ok` would hide a click that went elsewhere. `click`, `setChecked` and `dragTo` raise it only
+once the button was pressed. `details.outcome` is one of:
+
+- `elsewhere`: another element got the press; `details.received_by` describes it like `covered_by`.
+- `unseen`: the frame saw no press.
+- `incomplete`: the page did not confirm the press or the release, or a later step failed.
+  `details.cause` keeps the original code, for example a hidden drop target.
+
+The release is always sent once the press was. A lost answer to the last release alone still counts
+as a click, because closing the window is what many buttons do; `setChecked` reports it instead,
+because it cannot tell the state of the box.
 
 ## Status Update (2026-10-15) — added `ELECTRON_RUNTIME_MISSING`
 

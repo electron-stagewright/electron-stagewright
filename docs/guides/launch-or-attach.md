@@ -169,7 +169,12 @@ loopback `host`) or a full loopback `cdpUrl`. Three notes:
   cross-origin), webview guests and `WebContentsView` contents. CDP cannot tell a
   `BrowserWindow` from a `WebContentsView`, so both are listed as `kind: "other"`. Pointer and
   keyboard input are synthesised through the protocol, so there is no Playwright-style
-  actionability auto-wait. On macOS, key chords carry Chromium's editing commands, so `Meta+A`, `Meta+C`/`V`/`X`, `Meta+Z`,
+  auto-wait for a hidden or disabled element. Pointer actions do wait for a moving target to stop, and
+  up to `timeoutMs` for whatever is on top of it to go away; then they fail with
+  `POINTER_NOT_DELIVERED` and name it in `details.covered_by`. A target that the app removes meanwhile,
+  or draws again with other words, is `SELECTOR_NO_MATCH`, even when the next row now matches the
+  selector. `POINTER_UNCONFIRMED` means that the button was already pressed: look at the page before
+  repeating the action. On macOS, key chords carry Chromium's editing commands, so `Meta+A`, `Meta+C`/`V`/`X`, `Meta+Z`,
   `Alt+Backspace` and the other standard text-editing shortcuts behave as they do in the app. That
   includes the native bindings for plain `Home`/`End` (scroll the document) and `Control+` letter
   chords (`Control+A` moves to the paragraph start); use `Meta+ArrowLeft`/`Meta+ArrowRight` for the
