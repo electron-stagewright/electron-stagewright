@@ -207,6 +207,75 @@ Failed attach/inject initialization releases connections without quitting the ex
 launch initialization still stops the process Stagewright owns. Explicit stop and force-kill
 operations retain their documented behavior.
 
+## Running under Node's permission model
+
+You can start the server with `node --permission` to limit what its own process can reach. This is
+optional. Node describes the model as a seat belt, not as a security boundary against malicious
+code, and the trust boundary on this page does not change.
+
+**It limits** direct file, network and child-process access by the server process. In-process
+plugins share the server's grants.
+
+**It does not limit:**
+
+- the launched app, or any other child the server starts (helper programs, plugin children);
+- symlinks, which Node follows out of granted folders. Keep `--app-root`, which resolves them;
+- which hosts are reached: `--allow-net` is all or nothing.
+
+`--allow-child-process` can bypass the model. Node prints a warning on stderr for that flag and for
+`--allow-net`.
+
+Pass the flags on the command line, before the path to the installed `cli.js`. `NODE_OPTIONS` is not
+supported, and neither is `npx --node-options`, which sets it. Repeat `--allow-fs-read` and
+`--allow-fs-write` once per folder. In these profiles `/abs/tools` is the folder that holds
+`node_modules`, `/abs/my-app` is the project under test and `/abs/sw-artifacts` receives screenshots.
+
+**Launch profile.** Also set `TMPDIR` (on Windows, `TEMP` and `TMP`) to `/abs/sw-artifacts`:
+
+```bash
+node --permission \
+  --allow-fs-read=/abs/tools \
+  --allow-fs-read=/abs/my-app \
+  --allow-fs-read=/abs/sw-artifacts \
+  --allow-fs-write=/abs/sw-artifacts \
+  --allow-fs-write=/abs/my-app/.sw-profile \
+  --allow-child-process \
+  --allow-net \
+  /abs/tools/node_modules/@electron-stagewright/core/dist/cli.js \
+  --app-root /abs/my-app \
+  --screenshot-dir /abs/sw-artifacts
+```
+
+Then launch with `args: ["--user-data-dir=/abs/my-app/.sw-profile"]`. Always pass a
+`--user-data-dir` inside the app root, on a folder with read and write grants.
+
+**Attach profile.** Tighter, with no child processes. The artifact grants are only for screenshots;
+tools that start a helper program also need `--allow-child-process`:
+
+```bash
+node --permission \
+  --allow-fs-read=/abs/tools \
+  --allow-fs-read=/abs/sw-artifacts \
+  --allow-fs-write=/abs/sw-artifacts \
+  --allow-net \
+  /abs/tools/node_modules/@electron-stagewright/core/dist/cli.js \
+  --screenshot-dir /abs/sw-artifacts
+```
+
+When you choose the grants:
+
+- Create every granted folder before you start the server. A grant on a missing folder covers only
+  that exact path, not its children; otherwise write `<folder>/*`.
+- Use real paths in grants, flags, `TMPDIR` and tool arguments. On macOS, `/var` is `/private/var`.
+- Grant read together with write.
+- Do not grant two sibling folders where one name starts the other (`app` and `app-artifacts`): Node
+  then denies the shorter folder itself.
+
+A refused operation returns `HOST_PERMISSION_DENIED`, and `details.missing_flags` names the flags to
+add. A denial while the app starts can arrive as `LAUNCH_FAILED` with the flag in its message.
+`electron_set_files` and `electron_drop_file` report `FILE_NOT_FOUND` for files outside the grants. A
+`runtime_fallback` note about a denied read above the app root is harmless.
+
 ## Generated evidence resources
 
 Portable screenshot and trace links are scoped to the connected server instance. The resource

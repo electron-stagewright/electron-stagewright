@@ -15,6 +15,7 @@ import { lstatSync, readlinkSync, realpathSync } from 'node:fs'
 import { dirname, isAbsolute, join, parse, relative, resolve, sep } from 'node:path'
 
 import { StagewrightError } from '../errors/registry.js'
+import { isNodePermissionDenied } from '../runtime/node-permission.js'
 
 const MAX_SYMLINK_HOPS = 40
 
@@ -49,10 +50,13 @@ function splitPathParts(input: string): { readonly root: string; readonly segmen
 export function canonicalizeForConfinement(target: string): string | undefined {
   let { root, segments } = splitPathParts(target)
   let current: string
+  // True while `current` is a folder above the ones Node's permission model lets the server read.
+  let hidden = false
   try {
     current = realpathSync.native(root)
   } catch (err) {
-    if (!isEnoent(err)) return undefined
+    hidden = isNodePermissionDenied(err)
+    if (!hidden && !isEnoent(err)) return undefined
     current = root
   }
 
@@ -64,6 +68,7 @@ export function canonicalizeForConfinement(target: string): string | undefined {
     const seg = queue.shift()
     if (seg === undefined || seg === '' || seg === '.') continue
     if (seg === '..') {
+      if (hidden) return undefined
       current = dirname(current)
       if (missingPrefix) {
         try {
@@ -77,6 +82,16 @@ export function canonicalizeForConfinement(target: string): string | undefined {
     }
 
     const next = join(current, seg)
+    if (hidden) {
+      try {
+        current = realpathSync.native(next)
+        hidden = false
+      } catch (err) {
+        if (!isNodePermissionDenied(err)) return undefined
+        current = next
+      }
+      continue
+    }
     if (missingPrefix) {
       current = next
       continue
@@ -93,7 +108,8 @@ export function canonicalizeForConfinement(target: string): string | undefined {
           try {
             current = realpathSync.native(parsed.root)
           } catch (err) {
-            if (!isEnoent(err)) return undefined
+            hidden = isNodePermissionDenied(err)
+            if (!hidden && !isEnoent(err)) return undefined
             current = parsed.root
           }
           queue.unshift(...parsed.segments)
@@ -114,7 +130,7 @@ export function canonicalizeForConfinement(target: string): string | undefined {
     }
   }
 
-  return current
+  return hidden ? undefined : current
 }
 
 /** Whether `candidate` canonically resolves inside `root` — blocks `..` and symlink escapes. */

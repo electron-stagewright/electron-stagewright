@@ -28,6 +28,7 @@ import {
   resolveProjectElectron,
   type ProjectElectronResolution,
 } from '../../runtime/project-electron.js'
+import { assertNodePermissions } from '../../runtime/node-permission.js'
 import {
   inspectElectronLaunchFuses,
   type ElectronLaunchFuseInspection,
@@ -465,6 +466,7 @@ export function makeLaunchTool(deps: LaunchToolDeps = {}): AnyToolDefinition {
           }
         }
 
+        assertNodePermissions(['child', 'net'])
         ctx.signal?.throwIfAborted()
         const transport = packagedLaunch
           ? ctx.transports.requireById('cdp', 'canLaunch')

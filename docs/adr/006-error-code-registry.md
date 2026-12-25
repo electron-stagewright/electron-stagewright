@@ -454,3 +454,18 @@ and a different surface is active, so nothing was evaluated. `details` carries `
 expected one) and `activeSurfaceId`. The hint tells the agent to list surfaces and reselect the
 intended one with `electron_switch_surface` before retrying. See the ADR-003 status update of the
 same date.
+
+## Status Update (2026-12-24) — added `HOST_PERMISSION_DENIED`
+
+`HOST_PERMISSION_DENIED` (http 403, `retryable: false`) is returned when the server runs under
+Node's permission model (`node --permission`) and Node refuses an operation. Two sources produce it:
+
+- the dispatcher maps a thrown `ERR_ACCESS_DENIED`, which previously surfaced as `INTERNAL_ERROR`.
+  `details` carries Node's `permission` and `resource`;
+- `electron_launch`, `electron_attach`, `electron_inject` and `electron_discover_running` check the
+  child-process and network grants they need before starting. `details.missing_flags` lists the
+  absent flags.
+
+It is separate from `BAD_ARGUMENT` because changing the arguments cannot add a grant: only the
+operator can, by restarting the server. Operating-system denials (`EACCES`, `EPERM`) keep their
+existing codes.

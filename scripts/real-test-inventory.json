@@ -52,6 +52,10 @@
     "tests": 2
   },
   {
+    "path": "packages/core/tests/node-permission-smoke.test.ts",
+    "tests": 2
+  },
+  {
     "path": "packages/core/tests/observe-smoke.test.ts",
     "tests": 2
   },
