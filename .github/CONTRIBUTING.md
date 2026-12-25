@@ -50,6 +50,10 @@ Dependency Dashboard approval, and must not mix platform upgrades in one pull re
 major Electron, Playwright, TypeScript, or framework update, run `pnpm verify`, `pnpm matrix`,
 `pnpm test:real`, and `pnpm package:smoke` against the proposed version.
 
+GitHub Actions are pinned to a commit SHA with a `# vX.Y.Z` comment. Dependabot opens a weekly grouped
+pull request for updates within a major; majors are raised by hand. A workflow step that downloads a
+file must verify its checksum before using it.
+
 ## Project structure
 
 ```

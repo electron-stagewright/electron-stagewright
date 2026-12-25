@@ -123,6 +123,8 @@ inside the `electron-stagewright` org's own repository.
   namespace, so it returns `403` for the org server. The only local alternative is a GitHub PAT with
   `read:org` and `read:user` passed to `mcp-publisher login github --token`; the OIDC workflow is
   preferred.
+- **`mcp-publisher` is pinned** by version and SHA-256 in `mcp-registry.yml`, and no bot updates it. Bump
+  both together, taking the digest from that release's `registry_<version>_checksums.txt`.
 - **Bumping core** re-runs this: update `server.json` + the `core` `mcpName` version, republish npm,
   then dispatch the workflow again.
 

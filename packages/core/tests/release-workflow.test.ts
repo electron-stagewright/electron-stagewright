@@ -32,6 +32,15 @@ describe('trusted npm publishing release guard', () => {
     expect(workflows.join('\n')).not.toMatch(/(?:NPM|npm)_TOKEN/)
   })
 
+  it('verifies the Electron download without trusting the shared Actions cache', async () => {
+    const workflow = await readFile(WORKFLOW, 'utf8')
+
+    expect(workflow).toContain(
+      'node scripts/ensure-linux-electron-binary.mjs ensure --version "${ELECTRON_VERSION}"',
+    )
+    expect(workflow).not.toContain('actions/cache')
+  })
+
   it('orders first-party runtime dependencies and rejects unsafe release arguments', async () => {
     const release = await import(SCRIPT)
     const ordered = release.orderPackages([
