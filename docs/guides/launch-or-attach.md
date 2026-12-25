@@ -94,7 +94,8 @@ own profile with the wrong key can lose its saved logins for good. Stagewright p
 `--user-data-dir=<app data>/stagewright/<id>`, where `<app data>` is `~/Library/Application Support`
 or `$XDG_CONFIG_HOME` (`~/.config`) and `<id>` depends on the app's path. An app therefore starts
 signed out and empty on its first automated launch, and later launches find what it saved. The
-response names the profile in `user_data` and `user_data_path`:
+response names the profile in `user_data`, and in `user_data_path` the folder that the app reported
+(for `"unverified"`, the folder it was given):
 
 | `user_data`    | Folder                                                                        |
 | -------------- | ----------------------------------------------------------------------------- |

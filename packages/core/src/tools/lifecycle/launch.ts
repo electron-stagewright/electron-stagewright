@@ -32,6 +32,7 @@ import {
   inspectElectronLaunchFuses,
   type ElectronLaunchFuseInspection,
 } from '../../runtime/electron-fuses.js'
+import { credentialStoreSetup } from '../../transports/credential-store.js'
 import {
   extractUserDataDirArgs,
   findDeniedEnvKeys,
@@ -252,37 +253,42 @@ return [get('userData'), get('sessionData')];
 
 async function reportUserData(
   session: TransportSession,
-  callerArgs: readonly string[],
-  cwd: string | undefined,
+  launchOptions: LaunchOptions,
   platform: NodeJS.Platform,
   canProbe: boolean,
   signal?: AbortSignal,
 ): Promise<UserDataReport> {
   const testDir = lastSwitchValue(session.launchSwitches ?? [], 'user-data-dir', platform)
-  const requested = testDir ?? lastSwitchValue(callerArgs, 'user-data-dir', platform)
-  if (requested === undefined || requested === '') return { user_data: 'app' }
+  const given = testDir ?? lastSwitchValue(launchOptions.args ?? [], 'user-data-dir', platform)
+  if (given === undefined || given === '') return { user_data: 'app' }
+  const requested = resolvePath(launchOptions.cwd ?? process.cwd(), given)
   const actual = canProbe
     ? await bestEffort(() => session.evaluate<unknown>('main', USER_DATA_PROBE_BODY), signal)
     : undefined
   const dirs: readonly unknown[] = Array.isArray(actual) ? actual : []
   // An app may add a suffix such as `-dev` to its test profile; next to a caller's folder that
   // could be a real one.
-  const root =
-    testDir !== undefined ? dirname(testDir) : resolvePath(cwd ?? process.cwd(), requested)
+  const root = testDir !== undefined ? dirname(requested) : requested
   const outside = dirs.find(
     (dir): dir is string => typeof dir === 'string' && !isWithinRoot(root, dir),
   )
   if (outside !== undefined) {
+    const testKey = credentialStoreSetup(launchOptions, platform).profileDir !== undefined
     return {
       user_data: 'app',
       user_data_path: outside,
       user_data_warning:
-        'The app opened this folder instead of the one it was given, possibly with a test key. If it holds real data, stop the app and relaunch with credentialStore: "system".',
+        'The app opened this folder instead of the one it was given' +
+        (testKey
+          ? ', with a test key. If it holds real data, stop the app and relaunch with credentialStore: "system" and no test-key switch in args.'
+          : '. If it holds real data, stop the app: this session can change it.'),
     }
   }
-  const confirmed = dirs.length === 2 && dirs.every((dir) => typeof dir === 'string')
-  if (!confirmed) return { user_data: 'unverified', user_data_path: requested }
-  return { user_data: testDir !== undefined ? 'test' : 'custom', user_data_path: requested }
+  const [userData, sessionData] = dirs
+  if (typeof userData !== 'string' || typeof sessionData !== 'string') {
+    return { user_data: 'unverified', user_data_path: requested }
+  }
+  return { user_data: testDir !== undefined ? 'test' : 'custom', user_data_path: userData }
 }
 
 /**
@@ -525,16 +531,15 @@ export function makeLaunchTool(deps: LaunchToolDeps = {}): AnyToolDefinition {
         if (args.waitForUrl !== undefined || args.waitForSelector !== undefined) {
           assertCapability(transport, 'supportsRendererEval')
         }
+        const launchOptions = toLaunchOptions({
+          ...args,
+          ...(main !== undefined ? { main } : {}),
+          ...(executablePath !== undefined ? { executablePath } : {}),
+        })
         let session
         try {
           phase('Launching Electron app')
-          session = await transport.launch(
-            toLaunchOptions({
-              ...args,
-              ...(main !== undefined ? { main } : {}),
-              ...(executablePath !== undefined ? { executablePath } : {}),
-            }),
-          )
+          session = await transport.launch(launchOptions)
         } catch (err) {
           throw diagnoseLaunchError(err)
         }
@@ -561,8 +566,7 @@ export function makeLaunchTool(deps: LaunchToolDeps = {}): AnyToolDefinition {
           async () => {
             userData = await reportUserData(
               session,
-              args.args ?? [],
-              args.cwd,
+              launchOptions,
               platform,
               transport.capabilities.supportsMainEval,
               ctx.signal,

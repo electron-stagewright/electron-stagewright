@@ -1113,7 +1113,7 @@ describe('electron_launch waitForUrl and waitForSelector', () => {
 
     it('accepts an app that derives a sibling of the test profile', async () => {
       const res = await launchWith(async () => [`${testDir}-dev`, `${testDir}-dev`])
-      expect(res).toMatchObject({ ok: true, user_data: 'test' })
+      expect(res).toMatchObject({ ok: true, user_data: 'test', user_data_path: `${testDir}-dev` })
       expect(res).not.toHaveProperty('user_data_warning')
     })
 
@@ -1146,10 +1146,10 @@ describe('electron_launch waitForUrl and waitForSelector', () => {
     })
 
     it.each([
-      ['inside it', ['mine', 'mine/session'], 'custom', false],
-      ['beside it', ['mine-real', 'mine'], 'app', true],
-      ['unknown', [null, 'mine'], 'unverified', false],
-    ])('checks a caller folder when the app is %s', async (_label, dirs, user_data, warns) => {
+      ['inside it', ['mine/dev', 'mine/session'], 'custom', 'mine/dev', false],
+      ['beside it', ['mine-real', 'mine'], 'app', 'mine-real', true],
+      ['unknown', [null, 'mine'], 'unverified', 'mine', false],
+    ])('checks a caller folder when the app is %s', async (_label, dirs, user_data, dir, warns) => {
       const cwd = path.resolve('sw-custom')
       const session = new FakeSession({
         id: 'custom',
@@ -1165,9 +1165,36 @@ describe('electron_launch waitForUrl and waitForSelector', () => {
         cwd,
         args: ['--user-data-dir=mine'],
       })
-      expect(res).toMatchObject({ ok: true, user_data })
+      expect(res).toMatchObject({ ok: true, user_data, user_data_path: path.join(cwd, dir) })
       expect('user_data_warning' in res).toBe(warns)
     })
+
+    it.each([
+      { platform: 'darwin', store: 'testing', key: '--x', testKey: true },
+      { platform: 'darwin', store: 'system', key: '--password-store=basic', testKey: false },
+      { platform: 'linux', store: 'system', key: '--password-store=basic', testKey: true },
+      { platform: 'win32', store: 'testing', key: '--password-store=basic', testKey: false },
+    ] as const)(
+      'mentions a test key only when the launch used one: $platform, $store, $key',
+      async ({ platform, store, key, testKey }) => {
+        const own = path.resolve('sw-own')
+        const session = new FakeSession({
+          id: 'overridden',
+          windows: [WIN],
+          evaluate: async (target) => (target === 'main' ? [own, own] : { ready: true }),
+        })
+        const { dispatcher } = setup({ transport: new FakeTransport({ session }), platform })
+        const res = await dispatcher.dispatch('electron_launch', {
+          main: path.resolve('/abs/main.js'),
+          credentialStore: store,
+          args: [key, `--user-data-dir=${path.resolve('sw-custom')}`],
+        })
+        expect(res).toMatchObject({ user_data: 'app', user_data_path: own })
+        const { user_data_warning } = res as unknown as { user_data_warning: string }
+        expect(user_data_warning.includes('test key')).toBe(testKey)
+        expect(user_data_warning.includes('credentialStore: "system"')).toBe(testKey)
+      },
+    )
 
     it.each([
       { platform: 'darwin', args: ['-user-data-dir=/tmp/mine'], expected: '/tmp/mine' },
@@ -1182,7 +1209,7 @@ describe('electron_launch waitForUrl and waitForSelector', () => {
         expect(res).toMatchObject(
           expected === undefined
             ? { ok: true, user_data: 'app' }
-            : { ok: true, user_data: 'unverified', user_data_path: expected },
+            : { ok: true, user_data: 'unverified', user_data_path: path.resolve(expected) },
         )
         if (expected === undefined) expect(res).not.toHaveProperty('user_data_path')
       },
