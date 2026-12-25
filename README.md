@@ -55,14 +55,14 @@ runs `doctor`, and writes the config for `claude-code`, `cursor`, `codex`, `vsco
 `claude-desktop`:
 
 ```bash
-pnpm add --save-dev --save-exact @electron-stagewright/core@0.12.0 playwright@1.66.0
+pnpm add --save-dev --save-exact @electron-stagewright/core@0.12.1 playwright@1.66.0
 pnpm exec electron-stagewright init --client claude-code --app-root "$PWD" --write
 ```
 
 > **Zero-install `npx` fallback** (no `package.json` edits; keep `--prefix ~/` and the exact `--package` list identical across commands):
 >
 > ```bash
-> npx -y --prefix ~/ --package @electron-stagewright/core@0.12.0 \
+> npx -y --prefix ~/ --package @electron-stagewright/core@0.12.1 \
 >   --package playwright@1.66.0 --package electron@45.7.0 \
 >   electron-stagewright init --client claude-code --app-root "$PWD" --write
 > ```
@@ -91,12 +91,12 @@ tool manifest. Load it in Claude Code with `claude --plugin-dir /abs/path/to/ele
 If you prefer explicit steps instead of `init`:
 
 ```bash
-npx -y --prefix ~/ --package @electron-stagewright/core@0.12.0 \
+npx -y --prefix ~/ --package @electron-stagewright/core@0.12.1 \
   --package playwright@1.66.0 --package electron@45.7.0 install-electron
-npx -y --prefix ~/ --package @electron-stagewright/core@0.12.0 \
+npx -y --prefix ~/ --package @electron-stagewright/core@0.12.1 \
   --package playwright@1.66.0 --package electron@45.7.0 electron-stagewright doctor --json
 claude mcp add electron-stagewright -- \
-  npx -y --prefix ~/ --package @electron-stagewright/core@0.12.0 \
+  npx -y --prefix ~/ --package @electron-stagewright/core@0.12.1 \
   --package playwright@1.66.0 --package electron@45.7.0 \
   electron-stagewright --tool-profile essential --app-root "$PWD"
 ```
@@ -146,7 +146,7 @@ Shared project `.mcp.json` shape:
         "--prefix",
         "~/",
         "--package",
-        "@electron-stagewright/core@0.12.0",
+        "@electron-stagewright/core@0.12.1",
         "--package",
         "playwright@1.66.0",
         "--package",

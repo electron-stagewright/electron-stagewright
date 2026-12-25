@@ -230,7 +230,7 @@ describe('resolveNavigationTarget', () => {
       expect(resolveNavigationTarget('about:blank', { url }), url).toMatchObject({ ok: false })
     }
 
-    // Recovery from chrome-error:// allows loopback / local file / app schemes, blocks remote.
+    // Recovery from chrome-error:// allows loopback / app schemes, blocks remote and local file:.
     expect(
       resolveNavigationTarget('chrome-error://chromewebdata/', {
         url: 'http://localhost:5173/home',
@@ -258,6 +258,128 @@ describe('resolveNavigationTarget', () => {
         ok: false,
       })
     }
+  })
+
+  it('confines file: navigation to the directory of the current file: document', () => {
+    const base = 'file:///app/index.html'
+    for (const input of [
+      { url: 'file:///app/other.html' },
+      { url: 'file:///app/pages/settings.html' },
+      { url: 'file:///app/' },
+      { path: 'pages/settings.html' },
+      { path: './other.html' },
+      { path: '#/settings' },
+      { path: '?tab=1' },
+    ]) {
+      expect(resolveNavigationTarget(base, input), JSON.stringify(input)).toMatchObject({
+        ok: true,
+      })
+    }
+
+    for (const input of [
+      { url: 'file:///home/user/.ssh/id_ed25519' },
+      { url: 'file:///etc/passwd' },
+      { url: 'file:///app-secrets/key.pem' },
+      { url: 'file://localhost/etc/passwd' },
+      { path: '/etc/passwd' },
+      { path: '/home/user/.ssh/config' },
+      { path: '../home/user/.ssh/config' },
+      { path: '../../../../etc/passwd' },
+      // Dot segments, encoded separators, NUL, and malformed escapes cannot climb out.
+      { url: 'file:///app/%2e%2e/etc/passwd' },
+      { url: 'file:///app/.%2E/etc/passwd' },
+      { url: 'file:///app/..%2F..%2Fetc/passwd' },
+      { url: 'file:///app/..%2f..%2fetc/passwd' },
+      { url: 'file:///app/..%5C..%5Cetc%5Cpasswd' },
+      { url: 'file:///app\\..\\etc\\passwd' },
+      { url: 'file:///app/x%00.html' },
+      { url: 'file:///app/bad%E0%A4%A.html' },
+      { path: '%2e%2e/etc/passwd' },
+      { path: '..%2Fetc%2Fpasswd' },
+    ]) {
+      expect(resolveNavigationTarget(base, input), JSON.stringify(input)).toMatchObject({
+        ok: false,
+      })
+    }
+    expect(resolveNavigationTarget(base, { url: 'file:///etc/passwd' })).toMatchObject({
+      ok: false,
+      message: expect.stringContaining("outside the current document's directory (file:///app/)"),
+    })
+
+    // A nested page is scoped to its own directory: climbing to a parent directory is refused.
+    expect(resolveNavigationTarget('file:///app/pages/a.html', { path: 'b.html' })).toEqual({
+      ok: true,
+      url: 'file:///app/pages/b.html',
+    })
+    expect(
+      resolveNavigationTarget('file:///app/pages/a.html', { path: '../index.html' }),
+    ).toMatchObject({ ok: false })
+
+    // Windows drive paths follow the same rule.
+    expect(
+      resolveNavigationTarget('file:///C:/app/index.html', { url: 'file:///C:/app/b.html' }),
+    ).toEqual({ ok: true, url: 'file:///C:/app/b.html' })
+    expect(
+      resolveNavigationTarget('file:///C:/app/index.html', {
+        url: 'file:///C:/Users/me/.ssh/id_rsa',
+      }),
+    ).toMatchObject({ ok: false })
+    expect(
+      resolveNavigationTarget('file:///C:/app/index.html', { path: '/C:/Windows/win.ini' }),
+    ).toMatchObject({ ok: false })
+
+    // A document at a filesystem or drive root never opens the whole disk.
+    expect(
+      resolveNavigationTarget('file:///index.html', { url: 'file:///etc/passwd' }),
+    ).toMatchObject({ ok: false })
+    expect(
+      resolveNavigationTarget('file:///C:/index.html', { url: 'file:///C:/Windows/win.ini' }),
+    ).toMatchObject({ ok: false })
+  })
+
+  it('keeps query and hash navigation on the current file: document when it grants no scope', () => {
+    for (const current of [
+      'file:///index.html',
+      'file:///C:/index.html',
+      'file:///opt/app%2Fv2/index.html',
+      'file:///opt/100%%20app/index.html',
+    ]) {
+      for (const suffix of ['#/settings', '?tab=1']) {
+        const expected = { ok: true, url: `${current}${suffix}` }
+        expect(resolveNavigationTarget(current, { path: suffix })).toEqual(expected)
+        expect(resolveNavigationTarget(current, { url: `${current}${suffix}` })).toEqual(expected)
+      }
+      expect(resolveNavigationTarget(current, { path: 'other.html' }), current).toMatchObject({
+        ok: false,
+      })
+    }
+  })
+
+  it('grants no file: scope to a root spelled with repeated slashes', () => {
+    for (const [current, url] of [
+      ['file:////index.html', 'file:////etc/passwd'],
+      ['file:///C://index.html', 'file:///C://Windows/win.ini'],
+    ] as const) {
+      expect(resolveNavigationTarget(current, { url }), current).toMatchObject({ ok: false })
+    }
+  })
+
+  it('refuses local file: targets from about:blank and Chromium error pages', () => {
+    for (const current of ['about:blank', 'chrome-error://chromewebdata/']) {
+      for (const url of [
+        'file:///etc/passwd',
+        'file:///home/user/.ssh/id_ed25519',
+        'file:///app/index.html',
+      ]) {
+        expect(resolveNavigationTarget(current, { url }), `${current} -> ${url}`).toMatchObject({
+          ok: false,
+          message: expect.stringContaining('to local file'),
+        })
+      }
+    }
+    expect(
+      resolveNavigationTarget('chrome-error://chromewebdata/', { url: 'file:///app/index.html' }),
+    ).toMatchObject({ message: expect.stringContaining('action "back"') })
   })
 
   it('enforces transport-level URL safety in assertSafeNavigationUrl', () => {
@@ -382,6 +504,37 @@ describe('electron_navigate', () => {
       expect(res.code, JSON.stringify(bad)).toBe('BAD_ARGUMENT')
     }
     expect(session.navigateCalls).toHaveLength(0)
+  })
+
+  it('refuses file: targets outside the current document directory before navigating', async () => {
+    const fileWindow: WindowDescriptor = { ...MAIN, url: 'file:///app/index.html' }
+    const { dispatcher, session } = setup(
+      navRenderer({ currentUrl: 'file:///app/index.html' }).evaluate,
+      { windows: [fileWindow] },
+    )
+    for (const bad of [
+      { url: 'file:///etc/passwd' },
+      { url: 'file:///home/user/.ssh/id_ed25519' },
+      { path: '../home/user/.ssh/id_ed25519' },
+      { path: '/etc/passwd' },
+    ]) {
+      const res = (await dispatcher.dispatch('electron_navigate', bad)) as ErrorResponse
+      expect(res, JSON.stringify(bad)).toMatchObject({
+        ok: false,
+        code: 'BAD_ARGUMENT',
+        details: { current_url: 'file:///app/index.html' },
+      })
+    }
+    expect(session.navigateCalls).toHaveLength(0)
+
+    const ok = await dispatcher.dispatch('electron_navigate', { path: 'settings.html' })
+    expect(ok).toMatchObject({ ok: true })
+    expect(session.navigateCalls).toEqual([
+      {
+        target: { kind: 'id', id: 'w1' },
+        request: { action: 'goto', url: 'file:///app/settings.html' },
+      },
+    ])
   })
 
   it('waits for waitForSelector and maps timeout / invalid selector appropriately', async () => {
