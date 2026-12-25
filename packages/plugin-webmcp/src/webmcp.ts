@@ -38,8 +38,13 @@ export const MAX_REF_EXPANSIONS = 128
  */
 export const MAX_INLINED_REF_CHARS = 16_000
 /**
+ * Longest code Ajv may generate for one function. The engine cannot be interrupted while it parses
+ * that code, and past this size the time it needs grows faster than the code.
+ */
+export const MAX_GENERATED_CODE_CHARS = 8_000_000
+/**
  * Deadline for compiling a page schema and checking args against it. It interrupts Ajv and the
- * code it generates, but not the engine while it parses that code: only its size bounds that step.
+ * code it generates; the engine step in between is bounded by {@link MAX_GENERATED_CODE_CHARS}.
  */
 export const VALIDATION_DEADLINE_MS = 1_000
 /** Maximum character length returned from a WebMCP tool invocation (bounded inside renderer). */
@@ -217,9 +222,19 @@ const SHARED_AJV_OPTIONS: Options = {
   strict: false,
   allErrors: true,
   validateFormats: false,
+  // Ajv would print the whole generated code to stderr when it cannot compile it.
+  logger: false,
   multipleOfPrecision: 9,
   code: {
     regExp: DISALLOW_REGEX_ENGINE,
+    process: (code) => {
+      if (code.length > MAX_GENERATED_CODE_CHARS) {
+        throw new Error(
+          `generated validation code exceeds ${MAX_GENERATED_CODE_CHARS} characters, usually because of very long property names.`,
+        )
+      }
+      return code
+    },
   },
 }
 
@@ -243,10 +258,8 @@ function minJsonLength(value: unknown): number {
 }
 
 /**
- * Deep-clone a JSON value while enforcing maximum depth and rejecting cycles.
- *
- * `budget.left` is charged a lower bound of the JSON length before anything is copied, so an
- * oversized value stops the walk early and a schema that fits is never refused here.
+ * Deep-clone a JSON value while enforcing maximum depth and rejecting cycles. `budget.left` is
+ * charged a lower bound of the JSON length, so a schema that fits is never refused here.
  */
 function cloneBounded(
   value: unknown,
@@ -511,8 +524,7 @@ function runWithDeadline(task: () => void, deadlineMs: number): void {
  * Validate `args` against a page-published WebMCP `inputSchema` using a fresh hardened Ajv
  * instance. Protects against ReDoS (`pattern` removed, `patternProperties` fails closed via
  * `code.regExp`), exponential/cyclic `$ref` bombs, external `$ref`, `$id` collisions, and
- * Draft-07 / 2020-12 `$schema` http/https differences. Whatever still costs too much is
- * interrupted after `deadlineMs` and reported as `invalid_schema`.
+ * Draft-07 / 2020-12 `$schema` http/https differences.
  */
 export function validateToolArgs(
   rawSchema: unknown,
@@ -1049,9 +1061,8 @@ function canonicalSchemaJson(clonedSchema) {
 
 /**
  * Fixed renderer body that lists WebMCP tools from `document.modelContext.getTools()`.
- * When `arg.nameFilter` is provided, filters by exact name BEFORE applying the 200-tool cap, and
- * several matches come back as at most 20 candidates without schemas. Otherwise it stops at the
- * first tool that would take the list past {@link MAX_LIST_RESPONSE_BYTES}.
+ * When `arg.nameFilter` is provided, filters by exact name BEFORE applying the 200-tool cap.
+ * Otherwise stops at the first tool that would take the list past {@link MAX_LIST_RESPONSE_BYTES}.
  */
 export function buildListToolsBody(): string {
   return `

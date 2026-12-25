@@ -28,6 +28,7 @@ import {
   buildInvokeToolBody,
   buildListToolsBody,
   capListedTools,
+  MAX_GENERATED_CODE_CHARS,
   MAX_REF_EXPANSIONS,
   MAX_RESULT_CHARS,
   MAX_SCANNED_TOOLS,
@@ -513,6 +514,52 @@ describe('webmcp plugin — hardened server-side Ajv validation', () => {
       compile.mockRestore()
     }
   })
+
+  it('refuses a schema whose generated code is too large, without printing that code', () => {
+    // Under the byte limit, but every leaf repeats the long name in the code it generates.
+    const leaves = Object.fromEntries(Array.from({ length: 2_500 }, (_, i) => [`p${i}`, false]))
+    const big = { properties: { ['a'.repeat(10_000)]: { properties: leaves } } }
+    const schemas = [
+      big,
+      { $schema: 'http://json-schema.org/draft-07/schema#', ...big },
+      { properties: { item: { $ref: '#/$defs/big' } }, $defs: { big } },
+    ]
+    const printed = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      for (const schema of schemas) {
+        expect(Buffer.byteLength(JSON.stringify(schema))).toBeLessThan(MAX_SCHEMA_BYTES)
+        // A long deadline, so that only the size limit can refuse it.
+        expect(validateToolArgs(schema, {}, 60_000)).toEqual({
+          ok: false,
+          kind: 'invalid_schema',
+          message: expect.stringContaining(`exceeds ${MAX_GENERATED_CODE_CHARS} characters`),
+        })
+      }
+      expect(printed).not.toHaveBeenCalled()
+    } finally {
+      printed.mockRestore()
+    }
+  }, 60_000)
+
+  it('accepts a schema near the byte and depth limits with ordinary property names', () => {
+    const field = { type: 'string', minLength: 1, maxLength: 9 }
+    let schema: Record<string, unknown> = {
+      type: 'object',
+      properties: Object.fromEntries(Array.from({ length: 1_100 }, (_, i) => [`p${i}`, field])),
+    }
+    let args: Record<string, unknown> = { p0: '' }
+    for (let level = 0; level < 14; level += 1) {
+      const name = `averageDescriptiveNameForField${level}`
+      schema = { type: 'object', properties: { [name]: schema } }
+      args = { [name]: args }
+    }
+    expect(Buffer.byteLength(JSON.stringify(schema))).toBeGreaterThan(MAX_SCHEMA_BYTES * 0.9)
+    expect(validateToolArgs(schema, {}, 60_000)).toEqual({ ok: true })
+    expect(validateToolArgs(schema, args, 60_000)).toMatchObject({
+      kind: 'invalid_args',
+      issues: [{ keyword: 'minLength' }],
+    })
+  }, 60_000)
 
   it('stops a validation that runs past its deadline and keeps working afterwards', () => {
     const properties = Object.fromEntries(
