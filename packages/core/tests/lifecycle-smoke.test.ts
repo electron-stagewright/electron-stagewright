@@ -241,7 +241,11 @@ describe('lifecycle smoke (real Electron)', () => {
             env,
             timeoutMs: 30_000,
           })) as SuccessResponse & { user_data_path: string }
-          expect(launched).toMatchObject({ ok: true, user_data: windows ? 'custom' : 'test' })
+          const confirmed = windows ? 'custom' : 'test'
+          expect(launched).toMatchObject({
+            ok: true,
+            user_data: mode === 'development' ? confirmed : 'unverified',
+          })
           const { session } = registry.resolve(undefined)
           const value = await session.evaluate('renderer', body)
           if (mode === 'development') {

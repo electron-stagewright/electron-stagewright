@@ -707,8 +707,9 @@ launch that ends up with a test key and has no caller `--user-data-dir` now also
 - The transport creates the folder before spawning and fails with `LAUNCH_FAILED` when it cannot,
   because Electron would silently fall back to the app's own profile. It never deletes the folder.
 - `TransportSession.launchSwitches` carries the folder, so a second instance opens the same profile.
-- `electron_launch` reports `user_data` and `user_data_path`. Over Playwright it also asks the main
-  process and warns when an app that sets its own path in code escaped the test profile.
+- `electron_launch` reports `user_data` and `user_data_path`. Over Playwright it asks the main process,
+  and warns when an app that sets its own path in code left the folder it was given. When it cannot
+  ask, as over CDP, it reports `unverified` instead of claiming the profile.
 
 A temporary profile per launch was rejected: it loses data between launches and needs recursive
 deletion. Defaulting to `system` was rejected: it brings the blocking prompt back.

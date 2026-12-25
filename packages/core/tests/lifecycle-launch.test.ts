@@ -21,6 +21,7 @@ import { diagnoseLaunchError } from '../src/tools/lifecycle/diagnose.js'
 import { makeLaunchTool, MAX_LAUNCH_TIMEOUT_MS } from '../src/tools/lifecycle/launch.js'
 import { MAX_READY_TIMEOUT_MS } from '../src/tools/lifecycle/ready.js'
 import type { LaunchOptions, WindowDescriptor } from '../src/transports/index.js'
+import { fullCapabilities } from '../../testkit/src/capabilities.js'
 import { FakeSession, FakeTransport } from './helpers/fake-transport.js'
 
 const WIN: WindowDescriptor = {
@@ -1121,7 +1122,51 @@ describe('electron_launch waitForUrl and waitForSelector', () => {
       ['returns something else', async () => [null, 7]],
       ['never answers', () => new Promise(() => {})],
     ])('still launches when the folder probe %s', async (_label, probe) => {
-      expect(await launchWith(probe)).toMatchObject({ ok: true, user_data: 'test' })
+      const res = await launchWith(probe)
+      expect(res).toMatchObject({ ok: true, user_data: 'unverified', user_data_path: testDir })
+    })
+
+    it('does not claim a profile that a packaged launch cannot check', async () => {
+      const { dispatcher } = setup({
+        packagedTransport: new FakeTransport({
+          id: 'cdp',
+          capabilities: fullCapabilities({ supportsMainEval: false }),
+          session: new FakeSession({
+            id: 'packaged',
+            transport: 'cdp',
+            windows: [WIN],
+            launchSwitches: [`--user-data-dir=${testDir}`],
+          }),
+        }),
+      })
+      const res = await dispatcher.dispatch('electron_launch', {
+        executablePath: path.resolve('/opt/app'),
+      })
+      expect(res).toMatchObject({ ok: true, user_data: 'unverified', user_data_path: testDir })
+    })
+
+    it.each([
+      ['inside it', ['mine', 'mine/session'], 'custom', false],
+      ['beside it', ['mine-real', 'mine'], 'app', true],
+      ['unknown', [null, 'mine'], 'unverified', false],
+    ])('checks a caller folder when the app is %s', async (_label, dirs, user_data, warns) => {
+      const cwd = path.resolve('sw-custom')
+      const session = new FakeSession({
+        id: 'custom',
+        windows: [WIN],
+        evaluate: async (target) =>
+          target === 'main'
+            ? dirs.map((dir) => (dir === null ? null : path.join(cwd, dir)))
+            : { ready: true },
+      })
+      const { dispatcher } = setup({ transport: new FakeTransport({ session }) })
+      const res = await dispatcher.dispatch('electron_launch', {
+        main: path.resolve('/abs/main.js'),
+        cwd,
+        args: ['--user-data-dir=mine'],
+      })
+      expect(res).toMatchObject({ ok: true, user_data })
+      expect('user_data_warning' in res).toBe(warns)
     })
 
     it.each([
@@ -1137,7 +1182,7 @@ describe('electron_launch waitForUrl and waitForSelector', () => {
         expect(res).toMatchObject(
           expected === undefined
             ? { ok: true, user_data: 'app' }
-            : { ok: true, user_data: 'custom', user_data_path: expected },
+            : { ok: true, user_data: 'unverified', user_data_path: expected },
         )
         if (expected === undefined) expect(res).not.toHaveProperty('user_data_path')
       },

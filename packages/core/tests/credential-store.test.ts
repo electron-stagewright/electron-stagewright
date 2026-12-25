@@ -221,7 +221,8 @@ describe('testProfileDir', () => {
     const two = join(root, 'two')
     mkdirSync(one)
     mkdirSync(two)
-    const stock = '/dist/Electron.app/Contents/MacOS/Electron'
+    // Absolute on every host: Windows would resolve a path without a drive against `cwd`.
+    const stock = join(root, 'dist', 'Electron')
     expect(dirOf({ executablePath: stock, args: ['--x', one] })).not.toBe(
       dirOf({ executablePath: stock, args: ['--x', two] }),
     )
@@ -230,6 +231,18 @@ describe('testProfileDir', () => {
     )
     expect(dirOf({ executablePath: stock, args: ['.'], cwd: one })).toBe(
       dirOf({ executablePath: stock, args: [one] }),
+    )
+    const lists = (app: string) => [[app], ['-r', '/h.js', app], ['--require', 'h', '--x', app]]
+    for (const name of ['electron', 'electron34', 'electron-34.1', 'electron.exe']) {
+      const executablePath = join(root, 'dist', name)
+      const [first, ...others] = lists(one).map((args) => dirOf({ executablePath, args }))
+      for (const other of others) expect(other).toBe(first)
+      for (const args of lists(two)) expect(dirOf({ executablePath, args })).not.toBe(first)
+      expect(dirOf({ executablePath, args: [`--app=${one}`, two] })).toBe(first)
+    }
+    const packaged = join(root, 'dist', 'electronics')
+    expect(dirOf({ executablePath: packaged, args: [one] })).toBe(
+      dirOf({ executablePath: packaged, args: [two] }),
     )
   })
 

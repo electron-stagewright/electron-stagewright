@@ -8,7 +8,7 @@ import { createHash } from 'node:crypto'
 import { realpathSync } from 'node:fs'
 import { mkdir } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { basename, isAbsolute, join, resolve } from 'node:path'
+import { isAbsolute, join, resolve, win32 } from 'node:path'
 
 import { StagewrightError } from '../errors/registry.js'
 import { lastSwitchValue } from './launch-args.js'
@@ -43,6 +43,25 @@ function appDataDir(opts: LaunchOptions, platform: NodeJS.Platform): string {
 }
 
 /**
+ * App that a stock Electron binary (`electron`, `electron34`) runs, read from `args` as its default
+ * app does. `undefined` for a packaged app, whose binary already identifies it.
+ */
+export function stockElectronApp(
+  executablePath: string,
+  args: readonly string[],
+): string | undefined {
+  // The win32 variant accepts both separators.
+  if (!/^electron[\d.-]*(?:\.exe)?$/i.test(win32.basename(executablePath))) return undefined
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i] ?? ''
+    if (arg === '-r' || arg === '--require') i += 1
+    else if (arg.startsWith('--app=')) return arg.split('=')[1]
+    else if (!arg.startsWith('-')) return arg
+  }
+  return undefined
+}
+
+/**
  * Persistent profile for launches of one app under a test key. Kept short because apps open Unix
  * sockets inside userData and macOS limits those paths to 103 bytes.
  */
@@ -51,11 +70,8 @@ export function testProfileDir(opts: LaunchOptions, platform: NodeJS.Platform): 
   const locate = (path: string): string => canonical(resolve(opts.cwd ?? process.cwd(), path))
   const target = opts.appPath ?? opts.executablePath ?? ''
   const key = [locate(target)]
-  // A stock Electron binary runs many apps; its first positional argument says which one.
-  if (opts.appPath === undefined && basename(target).toLowerCase() === 'electron') {
-    const app = opts.args?.find((arg) => !arg.startsWith('-'))
-    if (app !== undefined) key.push(locate(app))
-  }
+  const app = opts.appPath === undefined ? stockElectronApp(target, opts.args ?? []) : undefined
+  if (app !== undefined) key.push(locate(app))
   const id = createHash('sha256').update(key.join('\0')).digest('hex').slice(0, 12)
   return join(appDataDir(opts, platform), 'stagewright', id)
 }

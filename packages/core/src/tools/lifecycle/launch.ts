@@ -11,7 +11,7 @@
  */
 
 import { existsSync } from 'node:fs'
-import { dirname, isAbsolute } from 'node:path'
+import { dirname, isAbsolute, resolve as resolvePath } from 'node:path'
 
 import { z } from 'zod'
 
@@ -147,7 +147,7 @@ const DESCRIPTION = [
   'omitting main auto-detects the project entry and prefers the project Electron (runtime: "project" | "server").',
   'credentialStore defaults to "testing" (mock key, per-app test profile); use "system" for real safeStorage and profile.',
   'Waits up to readyTimeoutMs (default 5000) for initial render and optional waitForUrl/waitForSelector; single-instance by default (allowMultiple: true overrides).',
-  'Returns: { ok, session_id, transport, windows, renderer_ready, runtime_source, runtime_fallback?, detected_main?, detected_entry_source?, launch_mode, user_data, user_data_path?, user_data_warning?, capabilities }.',
+  'Returns: { ok, session_id, transport, windows, renderer_ready, runtime_source, runtime_fallback?, detected_main?, detected_entry_source?, launch_mode, user_data ("unverified" when the app could not confirm it), user_data_path?, user_data_warning?, capabilities }.',
   'Errors: ALREADY_RUNNING, ABSOLUTE_PATH_REQUIRED, FILE_NOT_FOUND, BAD_ARGUMENT (missing entry, outside --app-root,',
   'denied launch arg/env, invalid selector, or instrumentNative without main), FUSES_BLOCK_LAUNCH, ELECTRON_RUNTIME_MISSING,',
   'SINGLE_INSTANCE_LOCK, LAUNCH_FAILED, LAUNCH_TIMEOUT (retryable), WAIT_TIMEOUT (retryable; session remains live), TRANSPORT_UNSUPPORTED.',
@@ -234,9 +234,12 @@ async function bestEffort<T>(work: () => Promise<T>, signal?: AbortSignal): Prom
   }
 }
 
-/** Which profile a launch uses: Stagewright's, the caller's `--user-data-dir`, or the app's own. */
+/**
+ * Which profile a launch uses. `test` (Stagewright's) and `custom` (the caller's) are claimed only
+ * after the app confirms it; `unverified` means it was given `user_data_path` but could not be asked.
+ */
 interface UserDataReport {
-  readonly user_data: 'test' | 'custom' | 'app'
+  readonly user_data: 'test' | 'custom' | 'app' | 'unverified'
   readonly user_data_path?: string
   readonly user_data_warning?: string
 }
@@ -250,30 +253,36 @@ return [get('userData'), get('sessionData')];
 async function reportUserData(
   session: TransportSession,
   callerArgs: readonly string[],
+  cwd: string | undefined,
   platform: NodeJS.Platform,
   canProbe: boolean,
   signal?: AbortSignal,
 ): Promise<UserDataReport> {
   const testDir = lastSwitchValue(session.launchSwitches ?? [], 'user-data-dir', platform)
-  if (testDir === undefined) {
-    const custom = lastSwitchValue(callerArgs, 'user-data-dir', platform)
-    return custom !== undefined && custom !== ''
-      ? { user_data: 'custom', user_data_path: custom }
-      : { user_data: 'app' }
-  }
+  const requested = testDir ?? lastSwitchValue(callerArgs, 'user-data-dir', platform)
+  if (requested === undefined || requested === '') return { user_data: 'app' }
   const actual = canProbe
     ? await bestEffort(() => session.evaluate<unknown>('main', USER_DATA_PROBE_BODY), signal)
     : undefined
-  const outside = (Array.isArray(actual) ? actual : []).find(
-    (dir): dir is string => typeof dir === 'string' && !isWithinRoot(dirname(testDir), dir),
+  const dirs: readonly unknown[] = Array.isArray(actual) ? actual : []
+  // An app may add a suffix such as `-dev` to its test profile; next to a caller's folder that
+  // could be a real one.
+  const root =
+    testDir !== undefined ? dirname(testDir) : resolvePath(cwd ?? process.cwd(), requested)
+  const outside = dirs.find(
+    (dir): dir is string => typeof dir === 'string' && !isWithinRoot(root, dir),
   )
-  if (outside === undefined) return { user_data: 'test', user_data_path: testDir }
-  return {
-    user_data: 'app',
-    user_data_path: outside,
-    user_data_warning:
-      'The app chose this folder itself and opened it with a test key. If it holds real data, stop the app and relaunch with credentialStore: "system".',
+  if (outside !== undefined) {
+    return {
+      user_data: 'app',
+      user_data_path: outside,
+      user_data_warning:
+        'The app opened this folder instead of the one it was given, possibly with a test key. If it holds real data, stop the app and relaunch with credentialStore: "system".',
+    }
   }
+  const confirmed = dirs.length === 2 && dirs.every((dir) => typeof dir === 'string')
+  if (!confirmed) return { user_data: 'unverified', user_data_path: requested }
+  return { user_data: testDir !== undefined ? 'test' : 'custom', user_data_path: requested }
 }
 
 /**
@@ -553,6 +562,7 @@ export function makeLaunchTool(deps: LaunchToolDeps = {}): AnyToolDefinition {
             userData = await reportUserData(
               session,
               args.args ?? [],
+              args.cwd,
               platform,
               transport.capabilities.supportsMainEval,
               ctx.signal,

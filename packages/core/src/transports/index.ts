@@ -76,6 +76,9 @@ export type {
 export { assertCapability } from './capabilities.js'
 export { assertLoopbackAttachTarget, isLoopbackCdpUrl, isLoopbackHost } from './loopback.js'
 
+export { stockElectronApp } from './credential-store.js'
+export { lastSwitchValue } from './launch-args.js'
+
 export { PlaywrightElectronTransport } from './playwright-electron.js'
 export { CDPTransport } from './cdp.js'
 export { InjectorTransport } from './injector.js'

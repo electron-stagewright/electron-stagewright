@@ -96,11 +96,12 @@ or `$XDG_CONFIG_HOME` (`~/.config`) and `<id>` depends on the app's path. An app
 signed out and empty on its first automated launch, and later launches find what it saved. The
 response names the profile in `user_data` and `user_data_path`:
 
-| `user_data` | Folder                                                                              |
-| ----------- | ----------------------------------------------------------------------------------- |
-| `"test"`    | the app's test profile                                                              |
-| `"custom"`  | the `--user-data-dir` in `args`, as requested; Stagewright does not confirm its use |
-| `"app"`     | the app's own profile                                                               |
+| `user_data`    | Folder                                                                        |
+| -------------- | ----------------------------------------------------------------------------- |
+| `"test"`       | the app's test profile, confirmed by the app                                  |
+| `"custom"`     | the `--user-data-dir` in `args`, confirmed by the app                         |
+| `"app"`        | the app's own profile, or another folder that it chose itself                 |
+| `"unverified"` | the app was given `user_data_path`, but Stagewright could not confirm its use |
 
 - **Clean profile:** pass `args: ["--user-data-dir=<new folder>"]`. With a test key it must be a
   folder for tests, never a copy of real data.
@@ -113,9 +114,9 @@ response names the profile in `user_data` and `user_data_path`:
 - If the folder cannot be created, the launch fails instead of using the app's own profile.
 
 An app that sets a fixed `userData` or `sessionData` path in code ignores the switch. A `main` launch
-then returns `user_data: "app"` with a `user_data_warning`, but only after the app has started, and an
-`executablePath` launch cannot check. Use `credentialStore: "system"` for such an app from its first
-launch.
+then returns `user_data: "app"` with a `user_data_warning`, but only after the app has started. An
+`executablePath` launch cannot ask the app, so it returns `"unverified"`. Use
+`credentialStore: "system"` for such an app from its first launch.
 
 This default is for reliable automation, not security verification. A mock macOS keychain or
 Linux basic store does **not** prove genuine OS-backed `safeStorage` sealing. Use
