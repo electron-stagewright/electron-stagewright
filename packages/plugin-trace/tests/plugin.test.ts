@@ -626,7 +626,7 @@ describe('trace plugin view (in-process)', () => {
         expect(promoted['translated_steps']).toBe(1)
         expect(promoted['partial_steps']).toBe(0)
         const specText = await readFile(String(promoted['path']), 'utf8')
-        expect(specText).toContain('args: ["dist/main.js", ...testingStore("user-data-1")]')
+        expect(specText).toContain('args: ["dist/main.js", ...profiledArgs("user-data-1")]')
         expect(specText).not.toContain(appRoot)
       }
     } finally {

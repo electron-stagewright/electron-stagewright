@@ -363,7 +363,7 @@ describe('trace replay smoke (real Electron)', () => {
       expect(fromTrace.translatedSteps).toBe(3)
       expect(fromTrace.partialSteps).toBe(0)
       expect(fromTrace.commentedSteps).toBe(0)
-      expect(fromTrace.code).toContain('args: ["dist/main.js", ...testingStore("user-data-1")]')
+      expect(fromTrace.code).toContain('args: ["dist/main.js", ...profiledArgs("user-data-1")]')
       expect(fromTrace.code).not.toContain(dir)
 
       const promoted = promoteTrace(calls)
@@ -376,7 +376,7 @@ describe('trace replay smoke (real Electron)', () => {
       expect(fromPromoted.translatedSteps).toBe(3)
       expect(fromPromoted.partialSteps).toBe(0)
       expect(fromPromoted.commentedSteps).toBe(0)
-      expect(fromPromoted.code).toContain('args: ["dist/main.js", ...testingStore("user-data-1")]')
+      expect(fromPromoted.code).toContain('args: ["dist/main.js", ...profiledArgs("user-data-1")]')
       expect(fromPromoted.code).not.toContain(dir)
 
       await writeFile(traceSpecPath, fromTrace.code, 'utf8')

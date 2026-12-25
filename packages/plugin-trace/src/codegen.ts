@@ -12,7 +12,7 @@
 
 import { win32 } from 'node:path'
 
-import { lastSwitchValue, stockElectronApp } from '@electron-stagewright/core'
+import { stockElectronApp } from '@electron-stagewright/core'
 
 import { SECURE_DEFAULT_REDACT, type TraceCallRecord } from './recorder.js'
 import {
@@ -104,9 +104,8 @@ interface CodegenContext {
   readonly paramEnvs: Map<string, string>
   readonly usedEnvVars: Set<string>
   readonly runtimeEnvVars: Map<string, RuntimeEnvBinding>
-  /** Launch targets that use the testing store, in order; each app gets its own test profile. */
+  /** Launch targets that may use a test key, in order; each app gets its own test profile. */
   readonly testProfileTargets: string[]
-  usesProfileArg: boolean
   lastLaunchedSession: SessionVars | undefined
   usesExpect: boolean
   usesElectron: boolean
@@ -844,6 +843,37 @@ function renderLaunchEnv(
   }
 }
 
+/**
+ * Emitted into each spec that launches with caller args or the testing store. It must decide exactly
+ * as core's `credentialStoreSetup` does; a table test compares the two.
+ */
+const PROFILED_ARGS_HELPER: readonly string[] = [
+  '// A test credential key can destroy the logins of a real profile, so it gets a test folder.',
+  "const profiledArgs = (profile: string, args: string[] = [], { cwd = '', store = 'testing' } = {}): string[] => {",
+  "  const mac = process.platform === 'darwin'",
+  "  if (!mac && process.platform !== 'linux') return args",
+  '  // Read switches as Chromium does: the last one before `--` wins.',
+  '  const switches = new Map<string, string>()',
+  '  for (const arg of args) {',
+  "    const text = arg.replace(/^[\\t-\\r ]+|[\\t-\\r ]+$/g, '')",
+  "    if (text === '--') break",
+  "    const [, name, value = ''] = /^--?([^=]*)=?(.*)$/s.exec(text) ?? []",
+  '    if (name !== undefined) switches.set(name, value)',
+  '  }',
+  "  const key = switches.get(mac ? 'use-mock-keychain' : 'password-store')",
+  "  const testKey = key === undefined ? store !== 'system' : mac || key === 'basic'",
+  '  if (!testKey) return args',
+  "  const added = key === undefined ? [mac ? '--use-mock-keychain' : '--password-store=basic'] : []",
+  "  const callerFolder = switches.get('user-data-dir')",
+  "  if (callerFolder === '') throw new Error('--user-data-dir needs a value')",
+  '  const folder = callerFolder ?? test.info().outputPath(profile)',
+  '  // Electron silently opens the real profile when it cannot create the folder, so fail first.',
+  '  mkdirSync(resolve(cwd, folder), { recursive: true, mode: 0o700 })',
+  '  if (callerFolder === undefined) added.push(`--user-data-dir=${folder}`)',
+  '  return [...added, ...args]',
+  '}',
+]
+
 function translateLaunchStep(
   step: ReplayStep,
   args: Record<string, unknown>,
@@ -881,16 +911,21 @@ function translateLaunchStep(
   }
   const callerArgs: unknown = args['args'] === undefined ? [] : args['args']
   if (!Array.isArray(callerArgs)) return skipped('has an invalid args array')
-  const texts = callerArgs.map((item) => staticTextOf(item, ctx))
+  const callerExprs: string[] = []
+  for (const item of callerArgs) {
+    const expr = stringExprOf(item, ctx)
+    if (expr === undefined) return skipped('has an invalid args element')
+    callerExprs.push(expr)
+  }
   const store = args['credentialStore'] ?? 'testing'
-  if (store === 'testing' || store === 'system') handled.add('credentialStore')
-  // Core also isolates a launch whose own args carry a test key, whatever the store.
-  const testKey =
-    store !== 'system' ||
-    lastSwitchValue(texts, 'use-mock-keychain', 'darwin') !== undefined ||
-    lastSwitchValue(texts, 'password-store', 'linux') === 'basic'
-  if (testKey) {
-    // Placed first, because Chromium lets a later caller switch win.
+  const storeExpr =
+    store === 'testing' || store === 'system' || paramNameOf(store) !== undefined
+      ? stringExprOf(store, ctx)
+      : undefined
+  if (storeExpr !== undefined) handled.add('credentialStore')
+  // Whether a launch uses a test key depends on the platform and on parameters, so the spec decides.
+  if (store !== 'system' || callerExprs.length > 0) {
+    const texts = callerArgs.map((item) => staticTextOf(item, ctx))
     const executable = staticTextOf(args['executablePath'], ctx)
     const app = launchArgs.length === 0 ? stockElectronApp(executable, texts) : undefined
     const target =
@@ -899,22 +934,15 @@ function translateLaunchStep(
         : `${executable}\0${win32.resolve(staticTextOf(args['cwd'], ctx), app)}`
     let index = ctx.testProfileTargets.indexOf(target)
     if (index === -1) index = ctx.testProfileTargets.push(target) - 1
-    launchArgs.push(`...testingStore("user-data-${index + 1}")`)
-  }
-  const cwdExpr = stringExprOf(args['cwd'], ctx)
-  for (const [i, item] of callerArgs.entries()) {
-    const expr = stringExprOf(item, ctx)
-    if (expr === undefined) return skipped('has an invalid args element')
-    // A parameter can name a folder at runtime, so it is checked there too.
-    const mayNameFolder =
-      paramNameOf(item) !== undefined ||
-      lastSwitchValue([texts[i] ?? ''], 'user-data-dir', 'linux') !== undefined
-    if (testKey && mayNameFolder) {
-      ctx.usesProfileArg = true
-      launchArgs.push(`profileArg(${[expr, ...(cwdExpr ? [cwdExpr] : [])].join(', ')})`)
-    } else {
-      launchArgs.push(expr)
-    }
+
+    const helperArgs = [jsString(`user-data-${index + 1}`)]
+    const options: OptionEntry[] = []
+    const cwdExpr = stringExprOf(args['cwd'], ctx)
+    if (cwdExpr !== undefined && callerExprs.length > 0) options.push(['cwd', cwdExpr])
+    if (storeExpr !== undefined && store !== 'testing') options.push(['store', storeExpr])
+    if (callerExprs.length > 0 || options.length > 0) helperArgs.push(`[${callerExprs.join(', ')}]`)
+    if (options.length > 0) helperArgs.push(buildOptionsLiteral(options))
+    launchArgs.push(`...profiledArgs(${helperArgs.join(', ')})`)
   }
   const fields: OptionEntry[] = []
   if (launchArgs.length > 0) fields.push(['args', `[${launchArgs.join(', ')}]`])
@@ -1641,7 +1669,6 @@ export function renderPlaywrightSpec(
     usedEnvVars: new Set(),
     runtimeEnvVars: new Map(),
     testProfileTargets: [],
-    usesProfileArg: false,
     lastLaunchedSession: undefined,
     usesExpect: false,
     usesElectron: false,
@@ -1712,27 +1739,7 @@ export function renderPlaywrightSpec(
       `if (${id} === undefined) throw new Error(${jsString(`Missing required environment variable: ${envVar}`)})`,
     )
   }
-  if (ctx.testProfileTargets.length > 0) {
-    preambleLines.push(
-      '// A test credential key can destroy the logins of a real profile, so it gets a test folder.',
-      'const testingStore = (profile: string): string[] => {',
-      "  const key = process.platform === 'darwin' ? '--use-mock-keychain' : process.platform === 'linux' ? '--password-store=basic' : undefined",
-      '  return key === undefined ? [] : [key, `--user-data-dir=${test.info().outputPath(profile)}`]',
-      '}',
-    )
-  }
-  if (ctx.usesProfileArg) {
-    preambleLines.push(
-      '// Electron silently opens the real profile when it cannot create the folder, so fail first.',
-      "const profileArg = (arg: string, cwd = ''): string => {",
-      '  const folder = /^[\\t-\\r ]*--?user-data-dir(?:=(.*?))?[\\t-\\r ]*$/s.exec(arg)',
-      "  if (folder === null || process.platform === 'win32') return arg",
-      "  if (!folder[1]) throw new Error('--user-data-dir needs a value')",
-      '  mkdirSync(resolve(cwd, folder[1]), { recursive: true, mode: 0o700 })',
-      '  return arg',
-      '}',
-    )
-  }
+  if (ctx.testProfileTargets.length > 0) preambleLines.push(...PROFILED_ARGS_HELPER)
 
   const sessionDecls: string[] = []
   const cleanupLines: string[] = []
@@ -1749,7 +1756,7 @@ export function renderPlaywrightSpec(
   }
 
   const out: string[] = [
-    ...(ctx.usesProfileArg
+    ...(ctx.testProfileTargets.length > 0
       ? ["import { mkdirSync } from 'node:fs'", "import { resolve } from 'node:path'"]
       : []),
     `import { ${imports.join(', ')} } from ${jsString(importFrom)}`,
