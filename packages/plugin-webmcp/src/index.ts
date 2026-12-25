@@ -711,16 +711,19 @@ export function createWebMcpPlugin(): StagewrightPlugin {
       if (lookup.total === 0 || rawTool === undefined) {
         const scope = notFoundScope(lookup)
         const capped = lookup.scan_truncated === true
+        const hidden = positiveCount(lookup.unowned_name_matches) > 0
         return makePluginError('webmcp.EXPECTATION_FAILED', {
           ...meta,
           message: `Expected WebMCP tool ${JSON.stringify(args.name)} to be registered, but it was not found.${scope.suffix}`,
           details: {
             expected: { name: args.name, exists: true },
-            actual: { exists: capped ? 'unknown' : false, ...scope.details },
+            actual: { exists: capped || hidden ? 'unknown' : false, ...scope.details },
             mismatches: [
-              capped
-                ? `Tool ${JSON.stringify(args.name)} may be among the registrations that were not read.`
-                : `Tool ${JSON.stringify(args.name)} is not registered.`,
+              hidden
+                ? `Tool ${JSON.stringify(args.name)} may be registered by an unreadable frame.`
+                : capped
+                  ? `Tool ${JSON.stringify(args.name)} may be among the registrations that were not read.`
+                  : `Tool ${JSON.stringify(args.name)} is not registered.`,
             ],
           },
           next_actions: ['webmcp_list'],

@@ -4,13 +4,14 @@
  *
  * All renderer bodies are fixed strings (agent inputs pass strictly as data).
  * Untrusted page schemas are validated in Node using fresh Ajv instances with
- * regex compilation disabled and bounded local `$ref` expansion so a malicious
- * page cannot freeze the MCP server event loop.
+ * regex compilation disabled, bounded local `$ref` expansion and a deadline, so a
+ * malicious page cannot freeze the MCP server event loop.
  *
  * @module
  */
 
 import { Buffer } from 'node:buffer'
+import { runInNewContext } from 'node:vm'
 
 import { Ajv, type ErrorObject, type Options } from 'ajv'
 import { Ajv2020 } from 'ajv/dist/2020.js'
@@ -31,8 +32,8 @@ export const MAX_SCHEMA_BYTES = 64_000
 export const MAX_SCHEMA_DEPTH = 32
 /** Maximum number of local `$ref` expansions permitted during schema verification. */
 export const MAX_REF_EXPANSIONS = 128
-/** Maximum JSON characters of the distinct local `$ref` targets together. */
-export const MAX_REF_TARGET_CHARS = 2 * MAX_SCHEMA_BYTES
+/** Longest time compiling a page schema and checking args against it may block the server. */
+export const VALIDATION_DEADLINE_MS = 1_000
 /** Maximum character length returned from a WebMCP tool invocation (bounded inside renderer). */
 export const MAX_RESULT_CHARS = 32_000
 /** Maximum serialized UTF-8 size of the tools one `webmcp_list` response returns. */
@@ -209,8 +210,9 @@ const SHARED_AJV_OPTIONS: Options = {
   allErrors: true,
   validateFormats: false,
   multipleOfPrecision: 9,
-  // Inlining generates a target's code again for every reference to it.
-  inlineRefs: false,
+  // Largest `$ref` target to inline, in keywords. The code of a larger one would be generated for
+  // every reference; calling a small one makes Ajv copy its whole error list on each failure.
+  inlineRefs: 100,
   code: {
     regExp: DISALLOW_REGEX_ENGINE,
   },
@@ -314,10 +316,8 @@ function cloneBounded(
  */
 const LOCAL_REF_RE = /^#(?:\/[A-Za-z0-9\-._~!$&'()*+,;=:@]*)+$/
 
-/** Inspect schema-positioned nodes for forbidden `$ref` forms (`external`, `root #`, `$dynamicRef`). */
-function inspectSchemaRefs(node: unknown, isRoot = true): string | undefined {
-  if (!isPlainObject(node)) return undefined
-
+/** Why one schema node uses a reference form that Ajv and {@link verifyRefGraph} read differently. */
+function unsupportedRefForm(node: Record<string, unknown>, isRoot: boolean): string | undefined {
   if ('$dynamicRef' in node || '$recursiveRef' in node) {
     return 'Tool inputSchema uses unsupported dynamic schema references ($dynamicRef/$recursiveRef).'
   }
@@ -331,6 +331,14 @@ function inspectSchemaRefs(node: unknown, isRoot = true): string | undefined {
       return `Tool inputSchema contains a non-local, root, or percent-encoded $ref (${JSON.stringify(ref)}); only local #/... pointers are permitted.`
     }
   }
+  return undefined
+}
+
+/** Inspect schema-positioned nodes for forbidden `$ref` forms (`external`, `root #`, `$dynamicRef`). */
+function inspectSchemaRefs(node: unknown, isRoot = true): string | undefined {
+  if (!isPlainObject(node)) return undefined
+  const unsupported = unsupportedRefForm(node, isRoot)
+  if (unsupported !== undefined) return unsupported
 
   for (const [key, value] of Object.entries(node)) {
     if (SUBSCHEMA_MAP_KEYS.has(key) && isPlainObject(value)) {
@@ -396,11 +404,12 @@ function resolveJsonPointer(root: Record<string, unknown>, pointer: string): unk
 /** Verify reachable local `$ref` graph is acyclic, resolvable, and bounded against exponential blowup. */
 function verifyRefGraph(root: Record<string, unknown>): string | undefined {
   let expansions = 0
-  let targetChars = 0
-  const compiled = new Set<string>()
 
   function walk(node: unknown, activeRefs: Set<string>): string | undefined {
     if (!isPlainObject(node)) return undefined
+    // A $ref can lead outside the keywords that inspectSchemaRefs covers.
+    const unsupported = unsupportedRefForm(node, node === root)
+    if (unsupported !== undefined) return unsupported
 
     if (typeof node['$ref'] === 'string') {
       const pointer = node['$ref']
@@ -414,15 +423,6 @@ function verifyRefGraph(root: Record<string, unknown>): string | undefined {
       const target = resolveJsonPointer(root, pointer)
       if (target === undefined) {
         return `Tool inputSchema contains an unresolved local $ref (${pointer}).`
-      }
-      // Ajv compiles a target once per pointer. Separate targets always fit in the schema's own
-      // size, but pointers into nested parts of one target compile the inner parts again.
-      if (!compiled.has(pointer)) {
-        compiled.add(pointer)
-        targetChars += JSON.stringify(target).length
-        if (targetChars > MAX_REF_TARGET_CHARS) {
-          return `Tool inputSchema exceeds maximum total $ref target size (${MAX_REF_TARGET_CHARS} characters).`
-        }
       }
       activeRefs.add(pointer)
       const err = walk(target, activeRefs)
@@ -482,15 +482,23 @@ function formatAjvIssues(errors: readonly ErrorObject[] | null | undefined): Web
   }))
 }
 
+// `node:vm` is here for its timeout, not as a sandbox. An interrupted task runs no `catch` or
+// `finally`, so it must own every object it changes.
+function runWithDeadline(task: () => void, deadlineMs: number): void {
+  runInNewContext('task()', { task }, { timeout: deadlineMs })
+}
+
 /**
  * Validate `args` against a page-published WebMCP `inputSchema` using a fresh hardened Ajv
  * instance. Protects against ReDoS (`pattern` removed, `patternProperties` fails closed via
  * `code.regExp`), exponential/cyclic `$ref` bombs, external `$ref`, `$id` collisions, and
- * Draft-07 / 2020-12 `$schema` http/https differences.
+ * Draft-07 / 2020-12 `$schema` http/https differences. Whatever still costs too much is
+ * interrupted after `deadlineMs` and reported as `invalid_schema`.
  */
 export function validateToolArgs(
   rawSchema: unknown,
   args: Record<string, unknown>,
+  deadlineMs: number = VALIDATION_DEADLINE_MS,
 ): WebMcpArgsValidationResult {
   if (rawSchema === undefined || rawSchema === null) {
     return { ok: true }
@@ -564,19 +572,29 @@ export function validateToolArgs(
     return { ok: false, kind: 'invalid_schema', message: refError }
   }
 
-  // Fresh Ajv instance per validation avoids $id registry collisions across calls.
-  const ajv = dialect === 'draft-07' ? new Ajv(SHARED_AJV_OPTIONS) : new Ajv2020(SHARED_AJV_OPTIONS)
-  // Drop `pattern` so ordinary schemas validate structurally without running untrusted regexes,
-  // while keeping `patternProperties` registered so `code.regExp` rejects it fail-closed.
-  ajv.removeKeyword('pattern')
-
-  let validate: ReturnType<Ajv['compile']>
-  let valid: boolean
+  let valid = false
+  let errors: readonly ErrorObject[] | null | undefined
   try {
-    validate = ajv.compile(schema)
-    // Can throw too, for example when the generated code overflows the stack.
-    valid = validate(args)
+    runWithDeadline(() => {
+      // Fresh Ajv instance per validation avoids $id registry collisions across calls.
+      const ajv =
+        dialect === 'draft-07' ? new Ajv(SHARED_AJV_OPTIONS) : new Ajv2020(SHARED_AJV_OPTIONS)
+      // Drop `pattern` so ordinary schemas validate structurally without running untrusted regexes,
+      // while keeping `patternProperties` registered so `code.regExp` rejects it fail-closed.
+      ajv.removeKeyword('pattern')
+      const validate = ajv.compile(schema)
+      // Can throw too, for example when the generated code overflows the stack.
+      valid = validate(args)
+      errors = validate.errors
+    }, deadlineMs)
   } catch (err) {
+    if ((err as NodeJS.ErrnoException | null)?.code === 'ERR_SCRIPT_EXECUTION_TIMEOUT') {
+      return {
+        ok: false,
+        kind: 'invalid_schema',
+        message: `Checking the args against the tool inputSchema took longer than ${deadlineMs} ms and was stopped. The schema or the args are too costly to validate.`,
+      }
+    }
     const message = err instanceof Error ? err.message : String(err)
     return {
       ok: false,
@@ -588,7 +606,7 @@ export function validateToolArgs(
   if (valid) {
     return { ok: true }
   }
-  const issues = formatAjvIssues(validate.errors)
+  const issues = formatAjvIssues(errors)
   const summary =
     issues.length > 0
       ? issues.map((issue) => `${issue.path}: ${issue.message}`).join('; ')

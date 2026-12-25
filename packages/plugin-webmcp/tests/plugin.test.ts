@@ -29,7 +29,6 @@ import {
   buildListToolsBody,
   capListedTools,
   MAX_REF_EXPANSIONS,
-  MAX_REF_TARGET_CHARS,
   MAX_RESULT_CHARS,
   MAX_SCANNED_TOOLS,
   MAX_SCHEMA_BYTES,
@@ -39,6 +38,7 @@ import {
   MAX_TOOLS,
   SCHEMA_TOO_LARGE,
   validateToolArgs,
+  VALIDATION_DEADLINE_MS,
   type WebMcpToolDescriptor,
 } from '../src/webmcp.js'
 
@@ -412,47 +412,127 @@ describe('webmcp plugin — hardened server-side Ajv validation', () => {
     })
   })
 
-  it('bounds overlapping $ref targets but not repeated ones', () => {
-    // Twelve properties of about 2,500 characters each.
+  it('checks $ref targets outside the schema keywords like any other subschema', () => {
+    // Ajv decodes `%62` to `b`; the literal `%62` entry is a harmless decoy.
+    const schema = (target: Record<string, unknown>) => ({
+      allOf: [{ $ref: '#/x' }],
+      x: { allOf: [target] },
+      b: { required: ['id'] },
+      '%62': {},
+    })
+    for (const [target, reason] of [
+      [{ $ref: '#/%62' }, 'percent-encoded $ref ("#/%62")'],
+      [{ $id: 'https://example.test/x' }, 'nested $id'],
+      [{ $dynamicRef: '#/b' }, '$dynamicRef'],
+    ] as const) {
+      expect(validateToolArgs(schema(target), { id: 1 })).toEqual({
+        ok: false,
+        kind: 'invalid_schema',
+        message: expect.stringContaining(reason),
+      })
+    }
+    expect(validateToolArgs(schema({ $ref: '#/b' }), { id: 1 })).toEqual({ ok: true })
+  })
+
+  it('accepts overlapping and repeated $ref targets', () => {
     const properties = Object.fromEntries(
       Array.from({ length: 12 }, (_, i) => [`p${i}`, { description: 'd'.repeat(2_470) }]),
     )
     let nested: Record<string, unknown> = { properties }
     for (let i = 0; i < 12; i++) nested = { allOf: [nested] }
-    const overlapping = (count: number) => ({
-      allOf: Array.from({ length: count }, (_, i) => ({
-        $ref: `#/$defs/n${'/allOf/0'.repeat(i)}`,
-      })),
+    const overlapping = {
+      allOf: Array.from({ length: 12 }, (_, i) => ({ $ref: `#/$defs/n${'/allOf/0'.repeat(i)}` })),
       $defs: { n: nested },
-    })
-    expect(validateToolArgs(overlapping(12), {})).toEqual({
-      ok: false,
-      kind: 'invalid_schema',
-      message: `Tool inputSchema exceeds maximum total $ref target size (${MAX_REF_TARGET_CHARS} characters).`,
-    })
-    expect(validateToolArgs(overlapping(4), {})).toEqual({ ok: true })
-
+    }
     const repeated = {
       allOf: Array.from({ length: 100 }, () => ({ $ref: '#/$defs/n' })),
       $defs: { n: { properties } },
     }
+    expect(validateToolArgs(overlapping, {})).toEqual({ ok: true })
     expect(validateToolArgs(repeated, {})).toEqual({ ok: true })
   })
 
-  it('does not copy the code of a $ref target into every reference', () => {
+  it('copies the code of a $ref target into its references only when the target is small', () => {
     const compile = vi.spyOn(Ajv2020.prototype, 'compile')
-    const schema = {
-      allOf: Array.from({ length: 100 }, () => ({ $ref: '#/$defs/shared' })),
-      $defs: { shared: { properties: { marker: { type: 'number' } } } },
+    const generatedFor = (size: number): string => {
+      const properties = Object.fromEntries(
+        Array.from({ length: size }, (_, i) => [`marker${i}`, { type: 'number' }]),
+      )
+      const schema = {
+        allOf: Array.from({ length: 100 }, () => ({ $ref: '#/$defs/shared' })),
+        $defs: { shared: { properties } },
+      }
+      expect(validateToolArgs(schema, { marker0: 'x' })).toMatchObject({ kind: 'invalid_args' })
+      return String(compile.mock.results.at(-1)?.value)
     }
     try {
-      expect(validateToolArgs(schema, { marker: 'x' })).toMatchObject({ kind: 'invalid_args' })
-      const generated = String(compile.mock.results[0]?.value)
-      expect(generated).toContain('function validate')
-      expect(generated).not.toContain('marker')
+      expect(generatedFor(5)).toContain('marker0')
+      const large = generatedFor(100)
+      expect(large).toContain('function validate')
+      expect(large).not.toContain('marker0')
     } finally {
       compile.mockRestore()
     }
+  })
+
+  it('stops a validation that runs past its deadline and keeps working afterwards', () => {
+    const properties = Object.fromEntries(
+      Array.from({ length: 2_500 }, (_, i) => [`p${i}`, { type: 'number' }]),
+    )
+    // The first cannot compile in 1 ms. The second compiles quickly, then needs 450 million
+    // comparisons; it is finite so that a broken deadline fails the test instead of hanging it.
+    const cases = [
+      { schema: { properties }, args: {}, deadlineMs: 1 },
+      {
+        schema: { properties: { ids: { uniqueItems: true } } },
+        args: { ids: Array.from({ length: 30_000 }, (_, i) => ({ i })) },
+        deadlineMs: 300,
+      },
+    ]
+    const usable = { type: 'object', properties: { id: { type: 'string' } }, required: ['id'] }
+    for (const dialect of [{}, { $schema: 'http://json-schema.org/draft-07/schema#' }]) {
+      for (const { schema, args, deadlineMs } of cases) {
+        expect(validateToolArgs({ ...dialect, ...schema }, args, deadlineMs)).toEqual({
+          ok: false,
+          kind: 'invalid_schema',
+          message: expect.stringContaining(`longer than ${deadlineMs} ms and was stopped`),
+        })
+        expect(validateToolArgs({ ...dialect, ...usable }, { id: 'a' })).toEqual({ ok: true })
+        expect(validateToolArgs({ ...dialect, ...usable }, {})).toMatchObject({
+          kind: 'invalid_args',
+        })
+      }
+    }
+  })
+
+  it('refuses a tool whose validation is stopped before its handler runs', async () => {
+    const execute = vi.fn(async () => 'ran')
+    const server = await open(
+      new FakeSession({
+        evaluate: makeRendererEvaluator({
+          tools: () => [
+            {
+              name: 'slow',
+              inputSchema: { properties: { ids: { uniqueItems: true } } },
+              execute,
+            },
+          ],
+        }),
+      }),
+    )
+    const sid = await launch(server)
+    expect(
+      await server.dispatcher.dispatch('webmcp_invoke', {
+        sessionId: sid,
+        name: 'slow',
+        args: { ids: Array.from({ length: 30_000 }, (_, i) => ({ i })) },
+      }),
+    ).toMatchObject({
+      ok: false,
+      code: 'webmcp.INVALID_SCHEMA',
+      error: expect.stringContaining(`longer than ${VALIDATION_DEADLINE_MS} ms`),
+    })
+    expect(execute).not.toHaveBeenCalled()
   })
 
   it.each(['http://json-schema.org/draft-07/schema#', undefined])(
@@ -1316,7 +1396,10 @@ describe('webmcp plugin — frame ownership', () => {
     ).toMatchObject({
       ok: false,
       code: 'webmcp.EXPECTATION_FAILED',
-      details: { actual: { exists: false, unowned_excluded: 4 } },
+      details: {
+        actual: { exists: 'unknown', unowned_excluded: 4 },
+        mismatches: ['Tool "no_owner" may be registered by an unreadable frame.'],
+      },
     })
     expect(parentExec).not.toHaveBeenCalled()
 
@@ -1390,6 +1473,12 @@ describe('webmcp plugin — frame ownership', () => {
       code: 'webmcp.EXPECTATION_FAILED',
       details: { actual: { exists: 'unknown', unowned_name_matches: 1 } },
     })
+    expect(
+      await server.dispatcher.dispatch('webmcp_expect_tool', {
+        sessionId: sid,
+        name: 'never_registered',
+      }),
+    ).toMatchObject({ code: 'webmcp.EXPECTATION_FAILED', details: { actual: { exists: false } } })
     expect(
       await server.dispatcher.dispatch('webmcp_expect_tool', {
         sessionId: sid,
