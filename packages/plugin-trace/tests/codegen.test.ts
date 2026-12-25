@@ -128,7 +128,7 @@ describe('renderPlaywrightSpec', () => {
     )
     expect(result.code).toContain('test("login flow", async () => {')
     expect(result.code).toContain(
-      'app = await electron.launch({ args: ["/app/dist/main.js", ...testingStore, "--no-sandbox"], cwd: "/app" })',
+      'app = await electron.launch({ args: ["/app/dist/main.js", ...testingStore("user-data-1"), "--no-sandbox"], cwd: "/app" })',
     )
     expect(result.code).toContain('page = await app.firstWindow()')
     expect(result.code).toContain('await page.locator("#email").fill("dev@example.com")')
@@ -202,7 +202,7 @@ describe('renderPlaywrightSpec', () => {
     expect(result.partialSteps).toBe(1)
     expect(result.commentedSteps).toBe(0)
     expect(result.code).toContain(
-      'app2 = await electron.launch({ args: ["/b/main.js", ...testingStore] })',
+      'app2 = await electron.launch({ args: ["/b/main.js", ...testingStore("user-data-2")] })',
     )
     expect(result.code).toContain('TODO: replace snapshot ref 7 with a stable locator')
     expect(result.code).toContain('page.locator("[data-sw-ref=\\"7\\"]").click()')
@@ -1423,7 +1423,9 @@ describe('Playwright codegen argument accounting, env safety, and window/visibil
     // oxlint-disable-next-line typescript/no-implied-eval
     new Function('electron', 'test', 'process', script)(
       electron,
-      (_title: string, run: () => Promise<void>) => (body = run),
+      Object.assign((_title: string, run: () => Promise<void>) => (body = run), {
+        info: () => ({ outputPath: (name: string) => `/out/${name}` }),
+      }),
       { env, platform: 'linux' },
     )
     await body()
@@ -1592,9 +1594,17 @@ describe('Playwright codegen argument accounting, env safety, and window/visibil
   it('launches with the testing credential store unless the recording chose the system one', () => {
     const code = (args: Record<string, unknown>) =>
       renderPlaywrightSpec(makeSpec([launchWith(args)])).code
-    expect(code({ args: ['--x'] })).toContain('args: ["/app/main.js", ...testingStore, "--x"]')
+    expect(code({ args: ['--x'] })).toContain(
+      'args: ["/app/main.js", ...testingStore("user-data-1"), "--x"]',
+    )
     expect(code({ credentialStore: 'testing' })).toBe(code({}))
     expect(code({ credentialStore: 'system' })).not.toContain('testingStore')
+    expect(code({})).toContain(
+      'return key === undefined ? [] : [key, `--user-data-dir=${test.info().outputPath(profile)}`]',
+    )
+
+    const again = renderPlaywrightSpec(makeSpec([launchWith({}), launchWith({ args: ['--x'] })]))
+    expect(again.code.match(/testingStore\("user-data-1"\)/g)).toHaveLength(2)
   })
 
   it('detects redacted placeholder leaves recursively inside arrays and nested args', () => {
@@ -1846,7 +1856,7 @@ describe('Playwright codegen argument accounting, env safety, and window/visibil
       '// Run from the project root so the relative entry path resolves.',
     )
     expect(fromTrace.code).toContain(
-      'app = await electron.launch({ args: ["dist/main.js", ...testingStore, "--no-sandbox"] })',
+      'app = await electron.launch({ args: ["dist/main.js", ...testingStore("user-data-1"), "--no-sandbox"] })',
     )
 
     const promotedSpec: ReplaySpec = {
@@ -1872,7 +1882,7 @@ describe('Playwright codegen argument accounting, env safety, and window/visibil
     expect(fromSpec.partialSteps).toBe(0)
     expect(fromSpec.commentedSteps).toBe(0)
     expect(fromSpec.code).toContain(
-      'app = await electron.launch({ args: ["dist/main.js", ...testingStore] })',
+      'app = await electron.launch({ args: ["dist/main.js", ...testingStore("user-data-1")] })',
     )
     expect(fromSpec.code).toContain(
       '// Run from the project root so the relative entry path resolves.',
@@ -1895,7 +1905,7 @@ describe('Playwright codegen argument accounting, env safety, and window/visibil
     expect(withCwd.translatedSteps).toBe(0)
     expect(withCwd.partialSteps).toBe(1)
     expect(withCwd.code).toContain(
-      'app = await electron.launch({ args: ["dist/main.js", ...testingStore], cwd: "/other/dir" })',
+      'app = await electron.launch({ args: ["dist/main.js", ...testingStore("user-data-1")], cwd: "/other/dir" })',
     )
     expect(withCwd.code).toContain('TODO:')
     expect(withCwd.code).toContain('cwd')
@@ -1915,7 +1925,9 @@ describe('Playwright codegen argument accounting, env safety, and window/visibil
     expect(legacy.partialSteps).toBe(1)
     expect(legacy.commentedSteps).toBe(0)
     expect(legacy.code).toContain('electron_launch had no recorded main or executablePath')
-    expect(legacy.code).toContain('app = await electron.launch({ args: [...testingStore] })')
+    expect(legacy.code).toContain(
+      'app = await electron.launch({ args: [...testingStore("user-data-1")] })',
+    )
 
     // An explicit first main, even a relative one, says nothing about a later empty launch.
     for (const main of ['/abs/first/main.js', 'other/main.js']) {
@@ -1939,9 +1951,11 @@ describe('Playwright codegen argument accounting, env safety, and window/visibil
       expect(mixed.translatedSteps).toBe(1)
       expect(mixed.partialSteps).toBe(1)
       expect(mixed.code).toContain(
-        `app = await electron.launch({ args: ["${main}", ...testingStore] })`,
+        `app = await electron.launch({ args: ["${main}", ...testingStore("user-data-1")] })`,
       )
-      expect(mixed.code).toContain('app2 = await electron.launch({ args: [...testingStore] })')
+      expect(mixed.code).toContain(
+        'app2 = await electron.launch({ args: [...testingStore("user-data-2")] })',
+      )
       expect(mixed.code).toContain('electron_launch had no recorded main or executablePath')
     }
 
@@ -1965,7 +1979,9 @@ describe('Playwright codegen argument accounting, env safety, and window/visibil
       recordedLaunch(2, {}, true, 'dist/main.js'),
     ])
     expect(retried.translatedSteps).toBe(1)
-    expect(retried.code).toContain('electron.launch({ args: ["dist/main.js", ...testingStore] })')
+    expect(retried.code).toContain(
+      'electron.launch({ args: ["dist/main.js", ...testingStore("user-data-1")] })',
+    )
 
     const disagreeing = emitPlaywrightSpec([
       recordedLaunch(1, {}, true, 'dist/a.js'),
@@ -1996,10 +2012,10 @@ describe('Playwright codegen argument accounting, env safety, and window/visibil
     expect(prioritized.translatedSteps).toBe(2)
     expect(prioritized.partialSteps).toBe(0)
     expect(prioritized.code).toContain(
-      'app = await electron.launch({ args: ["/explicit/main.js", ...testingStore] })',
+      'app = await electron.launch({ args: ["/explicit/main.js", ...testingStore("user-data-1")] })',
     )
     expect(prioritized.code).toContain(
-      'app2 = await electron.launch({ args: [...testingStore], executablePath: "/Applications/MyApp.app/Contents/MacOS/MyApp" })',
+      'app2 = await electron.launch({ args: [...testingStore("user-data-2")], executablePath: "/Applications/MyApp.app/Contents/MacOS/MyApp" })',
     )
     expect(prioritized.code).not.toContain('dist/detected.js')
   })

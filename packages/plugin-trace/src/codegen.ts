@@ -100,7 +100,8 @@ interface CodegenContext {
   readonly paramEnvs: Map<string, string>
   readonly usedEnvVars: Set<string>
   readonly runtimeEnvVars: Map<string, RuntimeEnvBinding>
-  usesTestingCredentialStore: boolean
+  /** Launch targets that use the testing store, in order; each app gets its own test profile. */
+  readonly testProfileTargets: string[]
   lastLaunchedSession: SessionVars | undefined
   usesExpect: boolean
   usesElectron: boolean
@@ -866,12 +867,14 @@ function translateLaunchStep(
       )
     }
   }
-  // Core defaults to the testing store, and Chromium lets a later caller switch win.
+  // Core defaults to the testing store and a test profile, and Chromium lets a later caller switch win.
   const store = args['credentialStore'] ?? 'testing'
   if (store === 'testing' || store === 'system') handled.add('credentialStore')
   if (store !== 'system') {
-    ctx.usesTestingCredentialStore = true
-    launchArgs.push('...testingStore')
+    const target = launchArgs[0] ?? stringExprOf(args['executablePath'], ctx) ?? ''
+    let index = ctx.testProfileTargets.indexOf(target)
+    if (index === -1) index = ctx.testProfileTargets.push(target) - 1
+    launchArgs.push(`...testingStore("user-data-${index + 1}")`)
   }
   if (args['args'] !== undefined) {
     if (!Array.isArray(args['args'])) return skipped('has an invalid args array')
@@ -1604,7 +1607,7 @@ export function renderPlaywrightSpec(
     paramEnvs: new Map(),
     usedEnvVars: new Set(),
     runtimeEnvVars: new Map(),
-    usesTestingCredentialStore: false,
+    testProfileTargets: [],
     lastLaunchedSession: undefined,
     usesExpect: false,
     usesElectron: false,
@@ -1675,9 +1678,13 @@ export function renderPlaywrightSpec(
       `if (${id} === undefined) throw new Error(${jsString(`Missing required environment variable: ${envVar}`)})`,
     )
   }
-  if (ctx.usesTestingCredentialStore) {
+  if (ctx.testProfileTargets.length > 0) {
     preambleLines.push(
-      "const testingStore = process.platform === 'darwin' ? ['--use-mock-keychain'] : process.platform === 'linux' ? ['--password-store=basic'] : []",
+      '// A test credential key can destroy the logins of a real profile, so it gets a test folder.',
+      'const testingStore = (profile: string): string[] => {',
+      "  const key = process.platform === 'darwin' ? '--use-mock-keychain' : process.platform === 'linux' ? '--password-store=basic' : undefined",
+      '  return key === undefined ? [] : [key, `--user-data-dir=${test.info().outputPath(profile)}`]',
+      '}',
     )
   }
 
