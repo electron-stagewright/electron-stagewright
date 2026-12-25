@@ -54,6 +54,7 @@ import {
   DEFAULT_READY_TIMEOUT_MS,
   MAX_READY_TIMEOUT_MS,
   rendererAsker,
+  unresponsiveWait,
 } from './ready.js'
 import { registerWithWindows } from './session-init.js'
 
@@ -529,6 +530,13 @@ export function makeLaunchTool(deps: LaunchToolDeps = {}): AnyToolDefinition {
                 },
                 timeoutMs,
               )
+              if (raw?.unresponsive === true) {
+                waitTimeout = unresponsiveWait(
+                  `its URL was confirmed to contain "${args.waitForUrl}"`,
+                  renderer_ready,
+                )
+                return
+              }
               if (raw?.satisfied !== true) {
                 const navigating = raw?.navigating === true
                 const exhaustedByRender = timeoutMs === 0 && readyBudgetMs > 0
@@ -571,6 +579,13 @@ export function makeLaunchTool(deps: LaunchToolDeps = {}): AnyToolDefinition {
                   'BAD_ARGUMENT',
                   `Invalid CSS selector${typeof raw.error === 'string' ? `: ${raw.error}` : '.'}`,
                 )
+              }
+              if (raw?.unresponsive === true) {
+                waitTimeout = unresponsiveWait(
+                  `"${args.waitForSelector}" was confirmed visible`,
+                  renderer_ready,
+                )
+                return
               }
               if (raw?.satisfied !== true) {
                 const navigating = raw?.navigating === true

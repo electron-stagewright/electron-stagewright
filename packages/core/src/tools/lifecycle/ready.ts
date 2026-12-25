@@ -10,6 +10,7 @@ import { untilAborted } from '../../server/snapshot-store.js'
 import type { TransportSession } from '../../transports/index.js'
 import { isRendererNavigation } from '../../transports/navigation.js'
 import type { ToolContext } from '../types.js'
+import { ANSWER_GRACE_MS, BUDGET_PREAMBLE } from '../wait/body.js'
 import { type RendererCall, type WaitRaw, pollAcrossNavigation } from '../wait/poll.js'
 import { sleep } from '../wait/sleep.js'
 
@@ -31,12 +32,12 @@ export const MAX_READY_TIMEOUT_MS = 60_000
 /**
  * Renderer-evaluable, self-bounded poll: resolve as soon as the document has finished its
  * initial parse AND its body contains meaningful rendered content (not just an empty app
- * root container), or `{ ready: false }` once the `arg.timeoutMs` budget elapses. Runs
+ * root container), or `{ ready: false }` once the budget elapses. Runs
  * inside the transport's `(async () => { … })()` wrapper, so `await` / `return` work, on the
  * renderer's real Date.now/setTimeout even while the page clock is frozen.
  */
-const RENDERER_READY_BODY = `
-const deadline = Date.now() + (typeof arg.timeoutMs === 'number' ? arg.timeoutMs : 0);
+const RENDERER_READY_BODY = `${BUDGET_PREAMBLE}
+const deadline = Date.now() + timeoutMs;
 function ready() {
   if (typeof document === 'undefined') return false;
   if (document.readyState === 'loading' || !document.body) return false;
@@ -94,9 +95,6 @@ while (frames.count < 2 && Date.now() < deadline) await new Promise(function (r)
 return { painted: frames.count >= 2 };
 `
 
-/** Grace past the renderer's own budget, so an instantaneous check still works on a busy page. */
-const READY_ANSWER_GRACE_MS = 2000
-
 const URL_BODY = 'return location.href'
 
 type Answer<T> = { readonly expired: true } | { readonly expired: false; readonly value: T }
@@ -133,7 +131,7 @@ export function rendererAsker(signal: AbortSignal | undefined): AskRenderer {
   return async (call, budgetMs) => {
     signal?.throwIfAborted()
     if (silent) return { expired: true }
-    const answer = await settleWithin(call(), budgetMs + READY_ANSWER_GRACE_MS, signal)
+    const answer = await settleWithin(call(), budgetMs + ANSWER_GRACE_MS, signal)
     silent = answer.expired
     return answer
   }
@@ -147,8 +145,21 @@ export async function askPoll(
   call: RendererCall,
   timeoutMs: number,
 ): Promise<WaitRaw> {
-  const answer = await ask(() => pollAcrossNavigation(ctx, session, call, timeoutMs), timeoutMs)
+  const timed = {
+    body: call.body,
+    arg: { ...(call.arg as Record<string, unknown>), deadline: ctx.now() + timeoutMs },
+  }
+  const answer = await ask(() => pollAcrossNavigation(ctx, session, timed, timeoutMs), timeoutMs)
   return answer.expired ? { satisfied: false, unresponsive: true } : answer.value
+}
+
+/** `WAIT_TIMEOUT` parts for a wait on an unresponsive page; no next action asks the page anything. */
+export function unresponsiveWait(expected: string, rendererReady: boolean) {
+  return {
+    message: `The page stopped answering before ${expected}.`,
+    details: { renderer_ready: rendererReady, unresponsive: true },
+    next_actions: ['electron_console_logs()', 'electron_stop()'],
+  }
 }
 
 /** The active page's URL: its own answer, else the one the transport tracks, else `''`. */
@@ -165,7 +176,7 @@ export async function askUrl(
     signal?.throwIfAborted()
   }
   try {
-    const surface = await settleWithin(session.activeSurface(), READY_ANSWER_GRACE_MS, signal)
+    const surface = await settleWithin(session.activeSurface(), ANSWER_GRACE_MS, signal)
     return surface.expired ? '' : (surface.value.url ?? '')
   } catch {
     signal?.throwIfAborted()
@@ -234,7 +245,7 @@ export async function awaitRendererReady(
           session.evaluate<{ ready?: boolean }>(
             'renderer',
             RENDERER_READY_BODY,
-            { timeoutMs: remainingMs },
+            { timeoutMs: remainingMs, deadline },
             { realTimers: true },
           ),
         remainingMs,

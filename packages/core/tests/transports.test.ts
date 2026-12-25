@@ -2013,6 +2013,27 @@ describe('PlaywrightSession active surface', () => {
   })
 })
 
+describe('PlaywrightSession page navigation', () => {
+  it('does not wait for a CDP session whose detach a blocked page never answers', async () => {
+    const page = createFakePage('A')
+    const detach = vi.fn(() => new Promise<never>(() => undefined))
+    Object.assign(page, {
+      context: () => ({ newCDPSession: async () => ({ send: async () => ({}), detach }) }),
+    })
+    const app = createFakeElectronApp([page])
+    const transport = new PlaywrightElectronTransport({
+      loadElectron: async () => ({ launch: async () => app }),
+    })
+    const session = await transport.launch({ appPath: '/abs/main.js' })
+    const target = { kind: 'index', index: 0 } as const
+    await session.reload(target)
+    await expect(
+      session.navigate?.(target, { action: 'goto', url: 'http://localhost/b' }),
+    ).resolves.toEqual({ navigated: true })
+    expect(detach).toHaveBeenCalledTimes(2)
+  })
+})
+
 describe('PlaywrightSession clock control', () => {
   async function launchWithPage() {
     const page = createFakePage('A')

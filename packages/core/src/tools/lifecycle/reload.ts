@@ -23,6 +23,7 @@ import {
   DEFAULT_READY_TIMEOUT_MS,
   MAX_READY_TIMEOUT_MS,
   rendererAsker,
+  unresponsiveWait,
 } from './ready.js'
 
 /** Tags the current document, so the wait can tell the reloaded one apart. */
@@ -91,7 +92,11 @@ export const reloadTool: AnyToolDefinition = defineTool({
       await sleep(Math.min(NEW_DOCUMENT_POLL_MS, remaining()), ctx.signal)
     }
     ctx.signal?.throwIfAborted()
-    await session.reload({ kind: 'id', id: windowId }, { ignoreCache: args.ignoreCache === true })
+    await ask(
+      () =>
+        session.reload({ kind: 'id', id: windowId }, { ignoreCache: args.ignoreCache === true }),
+      remaining(),
+    )
     // Refs from the stored snapshot point into the page being replaced.
     ctx.snapshots.clear(managed.id)
 
@@ -136,9 +141,7 @@ export const reloadTool: AnyToolDefinition = defineTool({
       if (raw?.unresponsive === true) {
         return makeError('WAIT_TIMEOUT', {
           ...meta,
-          message: `The page stopped answering before "${args.waitForSelector}" was confirmed visible.`,
-          next_actions: ['electron_console_logs()', 'electron_stop()'],
-          details: { renderer_ready: rendererReady, unresponsive: true },
+          ...unresponsiveWait(`"${args.waitForSelector}" was confirmed visible`, rendererReady),
         })
       }
       if (raw?.satisfied !== true) {

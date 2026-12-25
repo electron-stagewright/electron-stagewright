@@ -30,6 +30,7 @@ import {
   DEFAULT_READY_TIMEOUT_MS,
   MAX_READY_TIMEOUT_MS,
   rendererAsker,
+  unresponsiveWait,
 } from './ready.js'
 
 const MARK_BODY =
@@ -530,9 +531,7 @@ export const navigateTool: AnyToolDefinition = defineTool({
       if (raw?.unresponsive === true) {
         return makeError('WAIT_TIMEOUT', {
           ...meta,
-          message: `The page stopped answering before "${args.waitForSelector}" was confirmed visible.`,
-          next_actions: ['electron_console_logs()', 'electron_stop()'],
-          details: { renderer_ready: rendererReady, unresponsive: true },
+          ...unresponsiveWait(`"${args.waitForSelector}" was confirmed visible`, rendererReady),
         })
       }
       if (raw?.satisfied !== true) {

@@ -939,7 +939,8 @@ export class PlaywrightSession implements TransportSession {
     try {
       await cdp.send('Page.reload', { ignoreCache: opts.ignoreCache === true })
     } finally {
-      await cdp.detach().catch(() => undefined)
+      // Not awaited: Playwright's detach first asks the page, which may already be blocked.
+      void cdp.detach().catch(() => undefined)
     }
   }
 
@@ -988,7 +989,8 @@ export class PlaywrightSession implements TransportSession {
       await cdp.send('Page.navigateToHistoryEntry', { entryId: entry.id })
       return { navigated: true }
     } finally {
-      await cdp.detach().catch(() => undefined)
+      // Not awaited, as in `reload`.
+      void cdp.detach().catch(() => undefined)
     }
   }
 

@@ -76,6 +76,28 @@ function newDispatcher(transport: CDPTransport | PlaywrightElectronTransport): D
   return dispatcher
 }
 
+/** How long the blocked page stays busy: well past the budgets under test, but finite. */
+const BLOCK_MS = 30_000
+
+/** Give each step its own generous cap, so a hang names every step that hung, first one first. */
+function hangCaps(label: string) {
+  const hung: string[] = []
+  return async <T>(name: string, capMs: number, work: Promise<T>): Promise<T> => {
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const cap = new Promise<never>((_resolve, reject) => {
+      timer = setTimeout(() => {
+        hung.push(`${name} (${capMs}ms)`)
+        reject(new Error(`${label} hung at: ${hung.join(', then ')}`))
+      }, capMs)
+    })
+    try {
+      return await Promise.race([work, cap])
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+}
+
 async function checkReload(dispatcher: Dispatcher, sessionId: string): Promise<void> {
   for (const ignoreCache of [false, true]) {
     await dispatcher.dispatch('electron_eval_renderer', {
@@ -191,32 +213,49 @@ describe('reload smoke (real Electron)', () => {
         ['electron_navigate', { path: '?blocked=1' }, /\?blocked=1$/],
       ] as const) {
         const profile = await mkdtemp(path.join(tmpdir(), 'stagewright-reload-blocked-'))
-        try {
-          const dispatcher = newDispatcher(new PlaywrightElectronTransport())
-          const launched = (await dispatcher.dispatch('electron_launch', {
+        const step = hangCaps(tool)
+        const dispatcher = newDispatcher(new PlaywrightElectronTransport())
+        const launched = (await step(
+          'launch',
+          30_000,
+          dispatcher.dispatch('electron_launch', {
             main: FIXTURE_MAIN,
             args: [`--stagewright-fixture-profile=${profile}`],
-          })) as SuccessResponse & { session_id: string }
-          expect(launched, JSON.stringify(launched)).toMatchObject({ ok: true })
-          const sessionId = launched.session_id
-          try {
-            // Blocks longer than the test may run, so only the tool's own limit can end the call.
-            await dispatcher.dispatch('electron_eval_renderer', {
+          }),
+        )) as SuccessResponse & { session_id: string }
+        expect(launched, JSON.stringify(launched)).toMatchObject({ ok: true })
+        const sessionId = launched.session_id
+        try {
+          await step(
+            'arm the block',
+            10_000,
+            dispatcher.dispatch('electron_eval_renderer', {
               sessionId,
-              code: "sessionStorage.setItem('stagewright-block-ms', '120000'); return true",
-            })
-            await expect(
-              dispatcher.dispatch(tool, { sessionId, readyTimeoutMs: 1000, ...args }),
-            ).resolves.toMatchObject({ ok: true, url: expect.stringMatching(url) })
-          } finally {
-            await dispatcher.dispatch('electron_stop', { sessionId })
-          }
+              code: `sessionStorage.setItem('stagewright-block-ms', '${BLOCK_MS}'); return true`,
+            }),
+          )
+          const result = await step(
+            'call on the blocked page',
+            BLOCK_MS - 10_000,
+            dispatcher.dispatch(tool, { sessionId, readyTimeoutMs: 1000, ...args }),
+          )
+          expect(result, JSON.stringify(result)).toMatchObject({
+            ok: true,
+            url: expect.stringMatching(url),
+          })
         } finally {
-          await rm(profile, { recursive: true, force: true, maxRetries: 3 }).catch(() => undefined)
+          // A graceful close would wait for the blocked page.
+          await step(
+            'force stop',
+            30_000,
+            dispatcher.dispatch('electron_stop', { sessionId, force: true }),
+          )
         }
+        // Best effort: on Windows an exiting Electron may keep the profile locked.
+        await rm(profile, { recursive: true, force: true }).catch(() => undefined)
       }
     },
-    90_000,
+    150_000,
   )
 
   it.skipIf(!RUN_E2E)(
