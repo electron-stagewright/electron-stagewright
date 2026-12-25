@@ -18,13 +18,13 @@ has Playwright or Electron:
 
 ```sh
 npx -y --prefix ~/ \
-  --package @electron-stagewright/core@0.12.0 \
+  --package @electron-stagewright/core@0.12.1 \
   --package @electron-stagewright/demo@0.2.0 \
   --package playwright@1.66.0 \
   --package electron@45.7.0 \
   install-electron
 npx -y --prefix ~/ \
-  --package @electron-stagewright/core@0.12.0 \
+  --package @electron-stagewright/core@0.12.1 \
   --package @electron-stagewright/demo@0.2.0 \
   --package playwright@1.66.0 \
   --package electron@45.7.0 \
@@ -47,7 +47,7 @@ Use `npx` as the command and include the demo package before the CLI and `--demo
 
 ```sh
 claude mcp add electron-stagewright-demo -- \
-  npx -y --prefix ~/ --package @electron-stagewright/core@0.12.0 \
+  npx -y --prefix ~/ --package @electron-stagewright/core@0.12.1 \
   --package @electron-stagewright/demo@0.2.0 --package playwright@1.66.0 \
   --package electron@45.7.0 electron-stagewright --demo
 ```
@@ -66,7 +66,7 @@ Add this entry to `claude_desktop_config.json`, then fully restart Claude Deskto
         "--prefix",
         "~/",
         "--package",
-        "@electron-stagewright/core@0.12.0",
+        "@electron-stagewright/core@0.12.1",
         "--package",
         "@electron-stagewright/demo@0.2.0",
         "--package",
