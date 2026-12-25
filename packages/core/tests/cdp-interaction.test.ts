@@ -1470,32 +1470,34 @@ describe('CDP target replaced while the pointer acts on it', () => {
         slide = undefined as number | undefined,
         added = false,
         by = 1,
+        change = (_rows: readonly Element[]) => {},
       } = {},
     ) => {
-      const top = (slot: number, offset: number) => [rect(0, slot * 20 - offset, 100, 20)]
-      const rects: Record<string, readonly DOMRect[]> = {}
-      const slots = [0, 1, 2, 3]
-      const loaded = page(
-        `<div id="list">${slots.map((n) => `<div id="s${n}" data-i="${n}">${text(n)}</div>`).join('')}</div>`,
-        rects,
+      const { dom, document, get, resolve } = page(
+        `<div id="list">${[0, 1, 2, 3].map((n) => `<div data-i="${n}">${text(n)}</div>`).join('')}</div>`,
       )
-      const { dom, document, get, resolve } = loaded
-      slots.forEach((n) => (rects[`s${n}`] = top(n, 0)))
-      get(`#s2 ${inner}`).setAttribute('data-sw-ref', '1')
+      const slots = Array.from(get('#list').children)
+      const tops = new Map<Element | null, number>()
+      const place = (offset: number) => slots.forEach((row, n) => tops.set(row, n * 20 - offset))
+      place(0)
+      get(`[data-i="2"] ${inner}`).setAttribute('data-sw-ref', '1')
       let scrolled = false
       // What is in a row is where the row is.
-      const box = dom.window.Element.prototype.getBoundingClientRect
-      dom.window.Element.prototype.getBoundingClientRect = function (this: Element) {
-        return this.isConnected ? box.call(this.closest('[id]') ?? this) : rect(0, 0, 0, 0)
+      const { prototype } = dom.window.Element
+      prototype.getBoundingClientRect = function (this: Element) {
+        const top = this.isConnected ? tops.get(this.closest('#list > *')) : undefined
+        return top === undefined ? rect(0, 0, 0, 0) : rect(0, top, 100, 20)
       }
-      dom.window.Element.prototype.scrollIntoView = () => {
+      prototype.getClientRects = function (this: Element) {
+        return [this.getBoundingClientRect()] as unknown as DOMRectList
+      }
+      prototype.scrollIntoView = () => {
         if (scrolled) return
         scrolled = true
-        slots.forEach((n) => (rects[`s${n}`] = top(n, scrolls)))
+        place(scrolls)
       }
       const at = (_x: number, y: number) =>
         slots
-          .map((n) => get(`#s${n}`))
           .filter((row) => {
             const { top: above, bottom } = row.getBoundingClientRect()
             return y >= above && y < bottom
@@ -1507,14 +1509,15 @@ describe('CDP target replaced while the pointer acts on it', () => {
       if (late) await resolve(selector, { id: 'a' })
       // The first element is out of view now, so the list writes its next rows from there.
       if (rewrites) {
-        slots.forEach((n) => {
-          get(`#s${n}`).setAttribute('data-i', String(n + by))
-          get(`#s${n}`).innerHTML = lead + text(n + by) + more
-          rects[`s${n}`] = top(n + 1, 20)
+        slots.forEach((row, n) => {
+          row.setAttribute('data-i', String(n + by))
+          row.innerHTML = lead + text(n + by) + more
         })
+        place(0)
       }
+      change(slots)
       if (added) get('#list').insertAdjacentHTML('afterbegin', '<div>Zoe</div>')
-      if (slide !== undefined) slots.forEach((n) => (rects[`s${n}`] = top(n, slide)))
+      if (slide !== undefined) place(slide)
       const { status, y } = await resolve(selector, { id: 'a' })
       return status === 'ok'
         ? at(0, y ?? 0)[0]
@@ -1548,6 +1551,56 @@ describe('CDP target replaced while the pointer acts on it', () => {
     it('stays on the element when a row is added above it', async () => {
       const above = { rewrites: false, scrolls: 10, slide: -10, added: true }
       expect(await scroll('#list > :nth-child(3)', (item) => `Item ${item}`, above)).toBe('2')
+    })
+
+    // The next row is at the point now, as when a header shrinks after the scroll.
+    const moved = { rewrites: false, scrolls: 10, slide: 30 }
+    const equal = () => '<input value="x"><button>Remove</button>'
+
+    it('stays on the element among equal rows when the layout moves them', async () => {
+      const text = (item: number) => `<input><button id="rm-${item}">Remove</button>`
+      expect(await scroll('#rm-2', text, { ...moved, inner: 'button' })).toBe('2')
+      expect(await scroll(REF, text, { ...moved, inner: 'button' })).toBe('2')
+      expect(await scroll(REF, equal, { ...moved, inner: 'button' })).toBe('2')
+    })
+
+    it.each(['row', 'button'])(
+      'stays on an element with the same id when its %s says something else',
+      async (which) => {
+        const id = (name: string, item: number) => (name === which ? ` id="${name}-${item}"` : '')
+        const text = (item: number) =>
+          `<p${id('row', item)}><b>Loading</b><button${id('button', item)}>Open</button></p>`
+        const change = (rows: readonly Element[]) => {
+          ;(rows[2]?.querySelector('b') as Element).textContent = 'Order 2'
+        }
+        const how = { ...moved, inner: 'button', change }
+        expect(await scroll(`#${which}-2`, text, { ...how, inner: '' })).toBe('2')
+        expect(await scroll(REF, text, how)).toBe('2')
+      },
+    )
+
+    it('does not take the next of several equal rows when the app removes the row', async () => {
+      const how = { ...moved, change: (rows: readonly Element[]) => rows[2]?.remove() }
+      expect(await scroll(REF, equal, { ...how, inner: 'button' })).toBe('gone')
+      expect(await scroll('#list > :nth-child(3) button', equal, how)).toBe('gone')
+    })
+
+    it.each<[string, (item: number) => string, (row: Element, n: number) => void]>([
+      [
+        'only its fields tell from the others',
+        equal,
+        (row, n) => ((row.querySelector('input') as HTMLInputElement).value = `${n}`),
+      ],
+      [
+        'has the same id inside as every other',
+        (item) => `<p><b>Item ${item}</b></p><button id="remove">Remove</button>`,
+        (row, n) => ((row.querySelector('b') as Element).textContent = `Item ${n + 1}`),
+      ],
+    ])('follows a row that %s', async (_name, text, rewrite) => {
+      const how = { rewrites: false, slide: 0, inner: 'button' }
+      const change = (rows: readonly Element[]) => rows.forEach(rewrite)
+      // The second element holds the third row now.
+      expect(await scroll(REF, text, { ...how, change })).toBe('1')
     })
 
     it('does not take a row that the selector no longer names', async () => {
@@ -1598,6 +1651,7 @@ describe('CDP target replaced while the pointer acts on it', () => {
       dom.window.Element.prototype.scrollIntoView = () => {}
       rects.a = [rect(0, 80, 100, 20)]
       rects.other = [rect(0, 20, 100, 20)]
+      ;(first.shadowRoot?.querySelector('b') as Element).textContent = 'Next row'
       stack(document, [second])
       expect(await resolve(REF, { id: 'a' })).toMatchObject({ y: 10, hit: { hit: 'target' } })
     })

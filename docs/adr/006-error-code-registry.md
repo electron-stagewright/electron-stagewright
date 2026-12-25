@@ -356,9 +356,13 @@ its text, value or label. A click point that stays outside the viewport is `ELEM
   - The page reuses the element for another row. This is `SELECTOR_NO_MATCH` when the number of rows
     changed and the element now reads as the row next to it did. When the action's own scroll made a
     list hand its rows to other elements, the action follows the row to the element now in its place.
+    An element that kept its `id`, or whose row did not change at all, was not handed over: the layout
+    moved it, and it stays the target. A row that is gone from a list that is now shorter or longer is
+    `SELECTOR_NO_MATCH`.
 
   What looks the same in all of this cannot be told apart: a row that the page swaps
-  for an equal one, or an element that it reuses for another row while the number of rows stays the same.
+  for an equal one, or an element that it reuses for another row while the number of rows, or the `id`
+  of the element, stays the same.
 
 - Some lists ignore the pointer while they scroll, so their container would get the click. After its
   own scroll, an action waits up to 300 ms for the list to take the pointer again.

@@ -372,6 +372,24 @@ const __swShifted = ({ levels }) =>
     const now = __swSays(node);
     return now !== says && beside.includes(now);
   });
+// All that a list without keys rewrites in a row, with what its fields hold.
+const __swDrawn = (node) => {
+  const all = __swAll(node);
+  const fields = all.filter((item) => /^(input|select|textarea)$/.test(item.localName));
+  const inside = all.map(({ shadowRoot }) => (shadowRoot ? shadowRoot.innerHTML : ''));
+  return [node.outerHTML, ...fields.map(({ value }) => value), ...inside].join(' ');
+};
+// An id that every row has inside tells nothing.
+const __swKeepsId = (levels, row) => {
+  const others = __swAll(row).map((item) => item.getAttribute('id'));
+  return levels.some(
+    ({ node, id }) =>
+      id &&
+      node.getAttribute('id') === id &&
+      !others.includes(id) &&
+      node.getRootNode() === row.getRootNode(),
+  );
+};
 // Our own scroll can make a list hand its rows to other elements: follow the row, not the element.
 const __swScrolledRow = ({ el, x, y, scrolled, levels }, found) => {
   // By its box: a list can ignore the pointer while it scrolls.
@@ -380,10 +398,15 @@ const __swScrolledRow = ({ el, x, y, scrolled, levels }, found) => {
     return x >= left && x <= right && y >= top && y <= bottom;
   };
   if (!scrolled || isThere(el)) return el;
-  for (const [depth, { node, children, says }] of levels.entries()) {
+  for (const [depth, { node, parent, children, says, drawn }] of levels.entries()) {
     const row = children.find((other) => other !== node && isThere(other));
     if (!row) continue;
     if (says === null || row.localName !== node.localName) return el;
+    // Nothing was handed over: the layout moved the element, or the app removed its row.
+    const kept = el.isConnected
+      ? __swDrawn(node) === drawn || __swKeepsId(levels.slice(0, depth + 1), row)
+      : parent.children.length !== children.length;
+    if (kept) return el;
     const same = __swSays(row) === says;
     // The rows moved, and the element with them.
     if (__swSays(node) === says && !same) return el;
@@ -424,7 +447,9 @@ const __swSeen = (el) => {
     const says = read(node);
     short = says !== null;
     const beside = [read(children[index - 1]), read(children[index + 1])];
-    levels.push({ node, parent: node.parentNode, children, index, says, beside });
+    const drawn = short ? __swDrawn(node) : null;
+    const id = node.getAttribute('id');
+    levels.push({ node, parent: node.parentNode, children, index, says, beside, drawn, id });
   }
   return { el, control: el.closest(__swIconControl), levels };
 };

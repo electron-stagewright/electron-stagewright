@@ -73,6 +73,37 @@ const PAGE = `
       row.onclick = log('row ' + i);
       row.onmouseenter = () => { if (i === 0) row.remove(); };
     })),
+    // Rows that read the same, below a header that shrinks when the list scrolls.
+    header: () => {
+      box.innerHTML = '<div style="height:60px"></div><div style="height:120px;overflow:auto"></div>';
+      const [header, scroller] = box.children;
+      scroller.append(...rows(Array(30).fill('Remove'), (row, i) => {
+        row.style.height = '40px';
+        row.onclick = log('row ' + i);
+      }));
+      scroller.onscroll = () => { header.style.height = '20px'; };
+    },
+    // Rows fill in when they come into view, and each one grows as it does.
+    loading: () => {
+      box.innerHTML = '<div style="height:150px;overflow:auto;overflow-anchor:none"></div>';
+      const scroller = box.firstChild;
+      const seen = new IntersectionObserver((entries) => entries.forEach(({ target, isIntersecting }) => {
+        if (!isIntersecting || target.style.height === '44px') return;
+        target.textContent = 'Order ' + target.dataset.row;
+        target.style.height = '44px';
+      }), { root: scroller });
+      scroller.append(...rows(Array(30).fill('Loading'), (row, i) => {
+        row.id = 'order-' + i;
+        row.onclick = log('row ' + i);
+        seen.observe(row);
+      }));
+    },
+    // The app removes the requested row as soon as the action has scrolled to it.
+    deleted: () => {
+      list.header();
+      const scroller = box.lastChild;
+      scroller.onscroll = () => scroller.querySelector('[data-row="12"]')?.remove();
+    },
   };
   list[arg]();
   return true;`
@@ -104,17 +135,26 @@ export async function expectListClicks(session: TransportSession, where: string)
       await session.click(await named(0), { clickCount: 2 })
       expect(await got(), label(list)).toEqual(['row 0', 'row 0', 'double 0'])
     }
-    for (const list of ['recycled', 'muted']) {
+    for (const [list, row] of [
+      ['recycled', 5],
+      ['muted', 5],
+      ['header', 12],
+      ['loading', 14],
+    ] as const) {
       await session.evaluate('renderer', PAGE, list)
-      await session.click(await named(5))
-      expect(await got(), label(list)).toEqual(['row 5'])
+      await session.click(await named(row))
+      expect(await got(), label(list)).toEqual([`row ${row}`])
     }
 
-    await session.evaluate('renderer', PAGE, 'removed')
-    await expect(session.click(await named(0), { timeoutMs: 1_000 })).rejects.toMatchObject({
-      code: 'SELECTOR_NO_MATCH',
-    })
-    expect(await got(), label('removed')).toEqual([])
+    for (const [list, row] of [
+      ['removed', 0],
+      ['deleted', 12],
+    ] as const) {
+      await session.evaluate('renderer', PAGE, list)
+      const click = session.click(await named(row), { timeoutMs: 1_000 })
+      await expect(click, label(list)).rejects.toMatchObject({ code: 'SELECTOR_NO_MATCH' })
+      expect(await got(), label(list)).toEqual([])
+    }
   }
   await session.evaluate('renderer', "document.querySelector('#scenario').remove(); return true;")
 }
