@@ -71,7 +71,7 @@ async function launchFixture(args: readonly string[] = []) {
 
 describe('webmcp plugin (real Electron)', () => {
   it.skipIf(!RUN_E2E)(
-    'detects webmcp_available in snapshot, lists tools, validates contracts, rejects invalid args, and invokes real DOM mutation',
+    'detects webmcp_available in snapshot, lists tools, validates contracts, rejects invalid args, invokes real DOM mutation, and cancels a timed-out tool',
     async () => {
       const { server, sessionId, host } = await launchFixture(['--enable-blink-features=WebMCP'])
 
@@ -152,6 +152,28 @@ describe('webmcp plugin (real Electron)', () => {
           sessionId,
           selector: '#invoice-status',
           equals: 'Invoice created for Acme: $42',
+        }),
+      ).resolves.toMatchObject({ ok: true })
+
+      await expect(
+        server.dispatcher.dispatch('webmcp_invoke', {
+          sessionId,
+          name: 'slow_action',
+          timeoutMs: 1_000,
+        }),
+      ).resolves.toMatchObject({
+        ok: false,
+        code: 'webmcp.INVOCATION_TIMEOUT',
+        retryable: false,
+        details: { tool: 'slow_action', timeout_ms: 1_000, outcome: 'unknown' },
+      })
+      // The handler reports cancelled on abort, or applied if its delay runs out first.
+      await expect(
+        server.dispatcher.dispatch('electron_expect_text', {
+          sessionId,
+          selector: '#slow-status',
+          equals: 'Slow action cancelled',
+          timeoutMs: 10_000,
         }),
       ).resolves.toMatchObject({ ok: true })
     },

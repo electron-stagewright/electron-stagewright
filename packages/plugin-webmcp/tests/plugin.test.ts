@@ -37,6 +37,10 @@ import {
 const lifecycle = new TestLifecycle()
 afterEach(() => lifecycle.cleanup())
 
+interface MockInvokeOptions {
+  readonly signal?: AbortSignal
+}
+
 interface MockRegisteredTool {
   readonly name: string
   readonly title?: string
@@ -47,12 +51,16 @@ interface MockRegisteredTool {
   readonly window?: unknown
   readonly source?: unknown
   readonly naturalLanguageProperties?: { readonly title?: string; readonly description?: string }
-  readonly execute?: (args: unknown, opts?: { readonly signal?: AbortSignal }) => unknown
+  readonly execute?: (args: unknown, opts?: MockInvokeOptions) => unknown
 }
 
 interface MockModelContextOptions {
   readonly tools?: () => MockRegisteredTool[]
-  readonly executeTool?: (tool: MockRegisteredTool, args: unknown) => unknown
+  readonly executeTool?: (
+    tool: MockRegisteredTool,
+    args: unknown,
+    opts?: MockInvokeOptions,
+  ) => unknown
   readonly throwOnRead?: () => never
   readonly exposeModelContext?: boolean
   readonly window?: unknown
@@ -75,8 +83,11 @@ function makeRendererEvaluator(options: MockModelContextOptions = {}) {
       }
       const executeTool = options.executeTool
       if (executeTool !== undefined) {
-        mc['executeTool'] = async (tool: MockRegisteredTool, callArgs: unknown) =>
-          executeTool(tool, callArgs)
+        mc['executeTool'] = async (
+          tool: MockRegisteredTool,
+          callArgs: unknown,
+          opts?: MockInvokeOptions,
+        ) => executeTool(tool, callArgs, opts)
       }
       doc['modelContext'] = mc
     }
@@ -596,41 +607,53 @@ describe('webmcp plugin — invocation, ambiguity, TOCTOU, timeout, cancellation
     expect(executed).not.toHaveBeenCalled()
   })
 
-  it('returns non-retryable webmcp.INVOCATION_TIMEOUT and aborts AbortSignal when handler hangs', async () => {
-    let aborted = false
-    const server = await open(
-      new FakeSession({
-        evaluate: makeRendererEvaluator({
-          tools: () => [
-            {
-              name: 'hang',
-              execute: (_args, opts) =>
-                new Promise(() => {
-                  opts?.signal?.addEventListener('abort', () => {
-                    aborted = true
-                  })
-                }),
-            },
-          ],
-        }),
-      }),
-    )
-    const sid = await launch(server)
+  it.each(['tool.execute', 'modelContext.executeTool'])(
+    'returns non-retryable webmcp.INVOCATION_TIMEOUT and aborts the signal passed to %s',
+    async (api) => {
+      const signals: (AbortSignal | undefined)[] = []
+      const page: MockModelContextOptions =
+        api === 'tool.execute'
+          ? {
+              // A handler that ignores the abort never settles.
+              tools: () => [
+                {
+                  name: 'hang',
+                  execute: (_args, opts) => {
+                    signals.push(opts?.signal)
+                    return new Promise(() => {})
+                  },
+                },
+              ],
+            }
+          : {
+              // Chromium rejects this promise on abort, whatever the handler does.
+              tools: () => [{ name: 'hang' }],
+              executeTool: (_tool, _args, opts) => {
+                signals.push(opts?.signal)
+                return new Promise((_resolve, reject) => {
+                  opts?.signal?.addEventListener('abort', () => reject(new Error('aborted')))
+                })
+              },
+            }
+      const server = await open(new FakeSession({ evaluate: makeRendererEvaluator(page) }))
+      const sid = await launch(server)
 
-    expect(
-      await server.dispatcher.dispatch('webmcp_invoke', {
-        sessionId: sid,
-        name: 'hang',
-        timeoutMs: 120,
-      }),
-    ).toMatchObject({
-      ok: false,
-      code: 'webmcp.INVOCATION_TIMEOUT',
-      retryable: false,
-      details: { tool: 'hang', timeout_ms: 120, outcome: 'unknown' },
-    })
-    expect(aborted).toBe(true)
-  })
+      expect(
+        await server.dispatcher.dispatch('webmcp_invoke', {
+          sessionId: sid,
+          name: 'hang',
+          timeoutMs: 120,
+        }),
+      ).toMatchObject({
+        ok: false,
+        code: 'webmcp.INVOCATION_TIMEOUT',
+        retryable: false,
+        details: { tool: 'hang', timeout_ms: 120, outcome: 'unknown' },
+      })
+      expect(signals).toHaveLength(1)
+      expect(signals[0]?.aborted).toBe(true)
+    },
+  )
 
   it('bounds oversized results, rejects circular results, and maps context destruction on invoke', async () => {
     const server = await open(

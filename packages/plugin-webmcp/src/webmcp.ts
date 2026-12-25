@@ -949,8 +949,9 @@ ${RENDERER_SHARED_HELPERS}
 
 /**
  * Fixed renderer body that re-resolves the live tool, verifies uniqueness and schema stability
- * (TOCTOU guard), executes via `tool.execute(args, { signal })` or `document.modelContext.executeTool`,
- * enforces a local timeout, and bounds/normalizes the result before returning across IPC.
+ * (TOCTOU guard), executes via `tool.execute(args, { signal })` or
+ * `document.modelContext.executeTool(tool, args, { signal })`, enforces a local timeout that aborts
+ * the signal, and bounds/normalizes the result before returning across IPC.
  */
 export function buildInvokeToolBody(): string {
   return `
@@ -988,12 +989,13 @@ ${RENDERER_SHARED_HELPERS}
 
   const timeoutMs = typeof req.timeoutMs === 'number' && req.timeoutMs > 0 ? req.timeoutMs : ${DEFAULT_INVOKE_TIMEOUT_MS};
   const controller = typeof AbortController === 'function' ? new AbortController() : undefined;
+  const options = controller ? { signal: controller.signal } : undefined;
   const invokePromise = Promise.resolve().then(() => {
     if (typeof target.execute === 'function') {
-      return target.execute(req.args ?? {}, controller ? { signal: controller.signal } : undefined);
+      return target.execute(req.args ?? {}, options);
     }
     if (typeof probe.mc.executeTool === 'function') {
-      return probe.mc.executeTool(target, req.args ?? {});
+      return probe.mc.executeTool(target, req.args ?? {}, options);
     }
     throw new Error('Active WebMCP tool exposes neither tool.execute nor document.modelContext.executeTool.');
   });
