@@ -939,8 +939,7 @@ export class PlaywrightSession implements TransportSession {
     try {
       await cdp.send('Page.reload', { ignoreCache: opts.ignoreCache === true })
     } finally {
-      // Not awaited: Playwright's detach first asks the page, which may already be blocked.
-      void cdp.detach().catch(() => undefined)
+      await cdp.detach().catch(() => undefined)
     }
   }
 
@@ -989,8 +988,7 @@ export class PlaywrightSession implements TransportSession {
       await cdp.send('Page.navigateToHistoryEntry', { entryId: entry.id })
       return { navigated: true }
     } finally {
-      // Not awaited, as in `reload`.
-      void cdp.detach().catch(() => undefined)
+      await cdp.detach().catch(() => undefined)
     }
   }
 
@@ -1197,9 +1195,7 @@ export class PlaywrightSession implements TransportSession {
         surfaceId: id,
       })
     }
-    // The recorded URL dates from the last listing, and the page may have navigated since.
-    const url = surface.target.url()
-    return { ...this.surfaceDescriptor(surface), ...(url ? { url } : {}) }
+    return this.surfaceDescriptor(surface)
   }
 
   async activateSurface(surfaceId: string): Promise<SurfaceDescriptor> {

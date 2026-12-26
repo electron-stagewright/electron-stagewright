@@ -47,15 +47,9 @@ import { isWithinRoot } from '../app-root.js'
 import { buildExpectUrlBody } from '../expect/body.js'
 import { type AnyToolDefinition, defineTool } from '../types.js'
 import { buildWaitForSelectorBody } from '../wait/body.js'
+import { pollAcrossNavigation } from '../wait/poll.js'
 import { diagnoseLaunchError } from './diagnose.js'
-import {
-  askPoll,
-  awaitRendererReady,
-  DEFAULT_READY_TIMEOUT_MS,
-  MAX_READY_TIMEOUT_MS,
-  rendererAsker,
-  unresponsiveWait,
-} from './ready.js'
+import { awaitRendererReady, DEFAULT_READY_TIMEOUT_MS, MAX_READY_TIMEOUT_MS } from './ready.js'
 import { registerWithWindows } from './session-init.js'
 
 /**
@@ -505,12 +499,6 @@ export function makeLaunchTool(deps: LaunchToolDeps = {}): AnyToolDefinition {
               readonly next_actions: readonly string[]
             }
           | undefined
-        const ask = rendererAsker(session, ctx.signal)
-        // The app is up even when a blocked page keeps the listing, which reads titles, from ending.
-        const listWindows = async (): Promise<readonly WindowDescriptor[]> => {
-          const listed = await ask(() => session.windowsList(), readyBudgetMs)
-          return listed.expired ? [] : listed.value
-        }
         const { managed, windows: initialWindows } = await registerWithWindows(
           ctx,
           transport,
@@ -520,13 +508,12 @@ export function makeLaunchTool(deps: LaunchToolDeps = {}): AnyToolDefinition {
             const readyDeadline = ctx.now() + readyBudgetMs
             const remainingReady = (): number => Math.max(0, readyDeadline - ctx.now())
             phase('Waiting for initial renderer')
-            renderer_ready = await awaitRendererReady(session, remainingReady(), ctx.signal, ask)
+            renderer_ready = await awaitRendererReady(session, remainingReady(), ctx.signal)
 
             if (args.waitForUrl !== undefined) {
               phase('Waiting for target URL')
               const timeoutMs = remainingReady()
-              const raw = await askPoll(
-                ask,
+              const raw = await pollAcrossNavigation(
                 ctx,
                 session,
                 {
@@ -535,13 +522,6 @@ export function makeLaunchTool(deps: LaunchToolDeps = {}): AnyToolDefinition {
                 },
                 timeoutMs,
               )
-              if (raw?.unresponsive === true) {
-                waitTimeout = unresponsiveWait(
-                  `its URL was confirmed to contain "${args.waitForUrl}"`,
-                  renderer_ready,
-                )
-                return
-              }
               if (raw?.satisfied !== true) {
                 const navigating = raw?.navigating === true
                 const exhaustedByRender = timeoutMs === 0 && readyBudgetMs > 0
@@ -569,8 +549,7 @@ export function makeLaunchTool(deps: LaunchToolDeps = {}): AnyToolDefinition {
             if (args.waitForSelector !== undefined) {
               phase('Waiting for target selector')
               const timeoutMs = remainingReady()
-              const raw = await askPoll(
-                ask,
+              const raw = await pollAcrossNavigation(
                 ctx,
                 session,
                 {
@@ -584,13 +563,6 @@ export function makeLaunchTool(deps: LaunchToolDeps = {}): AnyToolDefinition {
                   'BAD_ARGUMENT',
                   `Invalid CSS selector${typeof raw.error === 'string' ? `: ${raw.error}` : '.'}`,
                 )
-              }
-              if (raw?.unresponsive === true) {
-                waitTimeout = unresponsiveWait(
-                  `"${args.waitForSelector}" was confirmed visible`,
-                  renderer_ready,
-                )
-                return
               }
               if (raw?.satisfied !== true) {
                 const navigating = raw?.navigating === true
@@ -628,7 +600,6 @@ export function makeLaunchTool(deps: LaunchToolDeps = {}): AnyToolDefinition {
               ? { transportArgs: session.launchSwitches }
               : {}),
           },
-          listWindows,
         )
 
         const sessionMeta = { ...meta, session_id: managed.id }

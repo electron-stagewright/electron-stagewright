@@ -16,7 +16,6 @@ export async function registerWithWindows(
   failureCleanup: 'stop' | 'detach',
   prepare?: () => Promise<void>,
   launch?: SessionLaunchMetadata,
-  listWindows = (): Promise<readonly WindowDescriptor[]> => session.windowsList(),
 ): Promise<{ readonly managed: ManagedSession; readonly windows: readonly WindowDescriptor[] }> {
   let managed: ManagedSession | undefined
   let cleanupPromise: Promise<unknown> | undefined
@@ -35,7 +34,7 @@ export async function registerWithWindows(
   const unregister = ctx.onCancel?.(cleanup)
   try {
     ctx.signal?.throwIfAborted()
-    const windows = await listWindows()
+    const windows = await session.windowsList()
     ctx.signal?.throwIfAborted()
     await prepare?.()
     ctx.signal?.throwIfAborted()

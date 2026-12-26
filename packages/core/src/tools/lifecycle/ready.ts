@@ -6,11 +6,8 @@
  */
 
 import { StagewrightError } from '../../errors/registry.js'
-import { untilAborted } from '../../server/snapshot-store.js'
 import type { TransportSession } from '../../transports/index.js'
 import { isRendererNavigation } from '../../transports/navigation.js'
-import type { ToolContext } from '../types.js'
-import { type RendererCall, type WaitRaw, pollAcrossNavigation } from '../wait/poll.js'
 import { sleep } from '../wait/sleep.js'
 
 /** Default budget for the renderer-ready wait (ms). */
@@ -66,9 +63,6 @@ for (;;) {
 }
 `
 
-/** Interval between checks for the new document. */
-export const NAVIGATION_POLL_MS = 25
-
 /** Longest single renderer-side frame wait, so cancellation and the CDP evaluate timeout stay far away. */
 const FRAME_SLICE_MS = 250
 /** Share of the remaining readiness budget the frame wait may use, leaving the rest to waitForUrl/waitForSelector. */
@@ -97,200 +91,6 @@ while (frames.count < 2 && Date.now() < deadline) await new Promise(function (r)
 return { painted: frames.count >= 2 };
 `
 
-const URL_BODY = 'return location.href'
-const LIVENESS_BODY = 'return true'
-
-/** Once its budget is spent, a page that leaves a question unanswered this long is unresponsive (ms). */
-const ANSWER_GRACE_MS = 2000
-/** Pause between liveness questions while a late call is still running (ms). */
-const LIVENESS_INTERVAL_MS = 500
-
-type Settled<T> = { readonly expired: true } | { readonly expired: false; readonly value: T }
-/** `silent`: the page did not answer a trivial question either, as opposed to a call still running. */
-type Answer<T> =
-  | { readonly expired: true; readonly silent: boolean }
-  | { readonly expired: false; readonly value: T }
-
-/**
- * Await a renderer evaluation for at most `ms` of Node time, for a page whose timers cannot end it
- * (an app with its own fake ones). An abort ends the wait at once.
- */
-async function settleWithin<T>(
-  evaluation: Promise<T>,
-  ms: number,
-  signal: AbortSignal | undefined,
-): Promise<Settled<T>> {
-  let timer: ReturnType<typeof setTimeout> | undefined
-  const settled = Promise.race([
-    evaluation.then((value) => ({ expired: false as const, value })),
-    new Promise<{ readonly expired: true }>((resolve) => {
-      timer = setTimeout(() => resolve({ expired: true }), ms)
-    }),
-  ])
-  try {
-    return await untilAborted(settled, signal)
-  } finally {
-    clearTimeout(timer)
-  }
-}
-
-/**
- * Await one call for `budgetMs`. After that it may run on only while the page still answers a trivial
- * question within the grace, and for at most `lateMs` (default: one grace).
- */
-export type AskRenderer = <T>(
-  call: () => Promise<T>,
-  budgetMs: number,
-  lateMs?: number,
-) => Promise<Answer<T>>
-
-/**
- * Bound one tool call's work on the page. A call sent to a busy page starts late and so ends late:
- * asking the page tells that apart from one that never answers, which is then not asked again.
- */
-export function rendererAsker(
-  session: Pick<TransportSession, 'evaluate'>,
-  signal: AbortSignal | undefined,
-): AskRenderer {
-  let silent = false
-  return async <T>(call: () => Promise<T>, budgetMs: number, lateMs = ANSWER_GRACE_MS) => {
-    signal?.throwIfAborted()
-    if (silent) return { expired: true, silent }
-    const pending = call()
-    let answer = await settleWithin(pending, budgetMs, signal)
-    const lastEnd = Date.now() + lateMs
-    while (answer.expired && Date.now() < lastEnd) {
-      // A rejection counts too: the page moved on.
-      const alive = Promise.race([pending, session.evaluate('renderer', LIVENESS_BODY)]).catch(
-        () => undefined,
-      )
-      silent = (await settleWithin(alive, ANSWER_GRACE_MS, signal)).expired
-      if (silent) return { expired: true, silent }
-      answer = await settleWithin(pending, LIVENESS_INTERVAL_MS, signal)
-    }
-    return answer.expired ? { expired: true, silent: false } : answer
-  }
-}
-
-/**
- * {@link pollAcrossNavigation} for a page that may stop answering, which is never a match. The poll
- * counts its budget from when it starts, so one that started late may need the whole budget again.
- */
-export async function askPoll(
-  ask: AskRenderer,
-  ctx: ToolContext,
-  session: TransportSession,
-  call: RendererCall,
-  timeoutMs: number,
-): Promise<WaitRaw> {
-  const answer = await ask(
-    () => pollAcrossNavigation(ctx, session, call, timeoutMs),
-    timeoutMs,
-    timeoutMs + ANSWER_GRACE_MS,
-  )
-  return answer.expired ? { satisfied: false, unresponsive: answer.silent } : answer.value
-}
-
-/**
- * Select the window to act on, `windowId` or else the active one; `id` is undefined when there is none.
- * Listing windows reads their titles, which a page that is already blocked never answers.
- */
-export function askWindow(
-  ask: AskRenderer,
-  session: TransportSession,
-  windowId: string | undefined,
-  budgetMs: number,
-) {
-  return ask(async () => {
-    const windows = await session.windowsList()
-    const id = windowId ?? (windows.find((window) => window.focused) ?? windows[0])?.id
-    // Selecting the window also resets the surface to its root: a selected iframe is replaced too.
-    if (id !== undefined) await session.activateWindow({ kind: 'id', id })
-    return { windows, id }
-  }, budgetMs)
-}
-
-/** How far a requested reload or navigation got; only `settled` and `replacing` prove it happened. */
-export type NavigationProgress = 'settled' | 'replacing' | 'pending' | 'silent'
-
-/**
- * Repeat `check` until it sees the requested navigation. A commit can land just after a short budget,
- * so confirming it may use the grace as well. `replacing`: the old document is gone, but the new one
- * was not reached in time.
- */
-export async function confirmNavigation(
-  ask: AskRenderer,
-  ctx: ToolContext,
-  deadline: number,
-  check: () => Promise<boolean>,
-): Promise<NavigationProgress> {
-  const lastCheck = Math.max(deadline, ctx.now()) + ANSWER_GRACE_MS
-  let replacing = false
-  for (;;) {
-    ctx.signal?.throwIfAborted()
-    try {
-      const seen = await ask(check, Math.max(0, deadline - ctx.now()))
-      if (seen.expired) return replacing ? 'replacing' : seen.silent ? 'silent' : 'pending'
-      if (seen.value) return 'settled'
-    } catch (err) {
-      if (!isRendererNavigation(err)) throw err
-      replacing = true
-    }
-    if (ctx.now() >= lastCheck) return replacing ? 'replacing' : 'pending'
-    await sleep(NAVIGATION_POLL_MS, ctx.signal)
-  }
-}
-
-/** `WAIT_TIMEOUT` parts for a `reload` or `navigation` that was never requested. */
-export function notStarted(what: string) {
-  return {
-    ...unresponsiveWait('', false),
-    message: `A window stopped answering before the ${what} could start.`,
-  }
-}
-
-/** `WAIT_TIMEOUT` parts for a `reload` or `navigation` that was requested but not seen to happen. */
-export function unconfirmedNavigation(what: string, unresponsive: boolean) {
-  return {
-    message:
-      `The ${what} was requested but not confirmed in time; it may still happen. ` +
-      'A slow server needs a longer readyTimeoutMs.',
-    details: { renderer_ready: false, navigating: true, ...(unresponsive && { unresponsive }) },
-    next_actions: ['electron_console_logs()', ...(unresponsive ? [] : ['electron_snapshot()'])],
-  }
-}
-
-/** `WAIT_TIMEOUT` parts for a wait on an unresponsive page; no next action asks the page anything. */
-export function unresponsiveWait(expected: string, rendererReady: boolean) {
-  return {
-    message: `The page stopped answering before ${expected}.`,
-    details: { renderer_ready: rendererReady, unresponsive: true },
-    next_actions: ['electron_console_logs()', 'electron_stop()'],
-  }
-}
-
-/** The active page's URL: its own answer, else the one the transport tracks, else `''`. */
-export async function askUrl(
-  ask: AskRenderer,
-  session: TransportSession,
-  budgetMs: number,
-  signal: AbortSignal | undefined,
-): Promise<string> {
-  try {
-    const own = await ask(() => session.evaluate<unknown>('renderer', URL_BODY), budgetMs)
-    if (!own.expired) return typeof own.value === 'string' ? own.value : ''
-  } catch {
-    signal?.throwIfAborted()
-  }
-  try {
-    const surface = await settleWithin(session.activeSurface(), ANSWER_GRACE_MS, signal)
-    return surface.expired ? '' : (surface.value.url ?? '')
-  } catch {
-    signal?.throwIfAborted()
-    return ''
-  }
-}
-
 /**
  * Best-effort wait for the first painted frames, in short slices within a bounded share of the
  * remaining budget so cancel stays responsive. Only an abort escapes; a probe error never changes
@@ -307,20 +107,16 @@ async function awaitFrames(
   try {
     for (;;) {
       signal?.throwIfAborted()
-      const leftMs = frameDeadline - Date.now()
-      if (leftMs <= 0) return
-      const frames = await settleWithin(
-        session.evaluate<{ painted?: boolean }>(
-          'renderer',
-          RENDERER_FRAME_BODY,
-          { timeoutMs: Math.min(FRAME_SLICE_MS, leftMs) },
-          { realTimers: true },
-        ),
-        leftMs,
-        signal,
+      const sliceMs = Math.min(FRAME_SLICE_MS, frameDeadline - Date.now())
+      if (sliceMs <= 0) return
+      const frames = await session.evaluate<{ painted?: boolean }>(
+        'renderer',
+        RENDERER_FRAME_BODY,
+        { timeoutMs: sliceMs },
+        { realTimers: true },
       )
       // Only an explicit `painted: false` keeps waiting.
-      if (frames.expired || frames.value?.painted !== false) return
+      if (frames?.painted !== false) return
     }
   } catch {
     signal?.throwIfAborted()
@@ -334,31 +130,25 @@ async function awaitFrames(
  * the session is still usable, the agent just learns the DOM was not confirmed populated. A
  * transient CDP target/disconnection error is retried within the same budget because packaged apps
  * can replace their first page target during startup. `timeoutMs: 0` performs a single
- * instantaneous check. A tool that keeps using the page afterwards passes its own `ask`.
+ * instantaneous check.
  */
 export async function awaitRendererReady(
   session: TransportSession,
   timeoutMs: number,
   signal?: AbortSignal,
-  ask: AskRenderer = rendererAsker(session, signal),
 ): Promise<boolean> {
   const deadline = Date.now() + timeoutMs
   for (;;) {
     signal?.throwIfAborted()
     const remainingMs = Math.max(0, deadline - Date.now())
     try {
-      const result = await ask(
-        () =>
-          session.evaluate<{ ready?: boolean }>(
-            'renderer',
-            RENDERER_READY_BODY,
-            { timeoutMs: remainingMs },
-            { realTimers: true },
-          ),
-        remainingMs,
-        remainingMs + ANSWER_GRACE_MS,
+      const result = await session.evaluate<{ ready?: boolean }>(
+        'renderer',
+        RENDERER_READY_BODY,
+        { timeoutMs: remainingMs },
+        { realTimers: true },
       )
-      if (result.expired || result.value?.ready !== true) return false
+      if (result?.ready !== true) return false
       // Chromium paints nothing before its first frame, and click actionability waits on frames.
       await awaitFrames(session, deadline, signal)
       return true

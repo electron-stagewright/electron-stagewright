@@ -2,8 +2,7 @@
  * Real-Electron reload smoke — `electron_reload` swaps in a new document (a value set on the old
  * page is gone and the navigation type is `reload`), reports the page ready, honours
  * `ignoreCache`, waits for `waitForSelector`, and times out with `WAIT_TIMEOUT` for a selector
- * that never appears. Runs on the Playwright launch and the CDP attach transports. A last case checks
- * that reload and navigate end on their own budget when the new page stops answering.
+ * that never appears. Runs on the Playwright launch and the CDP attach transports.
  *
  * Opt-in: runs only when `STAGEWRIGHT_E2E=1`.
  *
@@ -29,7 +28,6 @@ import { attachTool } from '../src/tools/lifecycle/attach.js'
 import {
   detachTool,
   launchTool,
-  navigateTool,
   reloadTool,
   stopTool,
   surfacesListTool,
@@ -65,7 +63,6 @@ function newDispatcher(transport: CDPTransport | PlaywrightElectronTransport): D
     stopTool,
     attachTool,
     detachTool,
-    navigateTool,
     reloadTool,
     surfacesListTool,
     switchSurfaceTool,
@@ -74,28 +71,6 @@ function newDispatcher(transport: CDPTransport | PlaywrightElectronTransport): D
     ...EVAL_TOOLS,
   ])
   return dispatcher
-}
-
-/** How long the blocked page stays busy: well past the budgets under test, but finite. */
-const BLOCK_MS = 30_000
-
-/** Give each step its own generous cap, so a hang names every step that hung, first one first. */
-function hangCaps(label: string) {
-  const hung: string[] = []
-  return async <T>(name: string, capMs: number, work: Promise<T>): Promise<T> => {
-    let timer: ReturnType<typeof setTimeout> | undefined
-    const cap = new Promise<never>((_resolve, reject) => {
-      timer = setTimeout(() => {
-        hung.push(`${name} (${capMs}ms)`)
-        reject(new Error(`${label} hung at: ${hung.join(', then ')}`))
-      }, capMs)
-    })
-    try {
-      return await Promise.race([work, cap])
-    } finally {
-      clearTimeout(timer)
-    }
-  }
 }
 
 async function checkReload(dispatcher: Dispatcher, sessionId: string): Promise<void> {
@@ -203,66 +178,6 @@ describe('reload smoke (real Electron)', () => {
       }
     },
     60_000,
-  )
-
-  it.skipIf(!RUN_E2E)(
-    'ends reload and navigate on their own budget when the new page stops answering',
-    async () => {
-      for (const [tool, args] of [
-        ['electron_reload', {}],
-        ['electron_navigate', { path: '?blocked=1' }],
-      ] as const) {
-        const profile = await mkdtemp(path.join(tmpdir(), 'stagewright-reload-blocked-'))
-        const step = hangCaps(tool)
-        const dispatcher = newDispatcher(new PlaywrightElectronTransport())
-        const launched = (await step(
-          'launch',
-          30_000,
-          dispatcher.dispatch('electron_launch', {
-            main: FIXTURE_MAIN,
-            args: [`--stagewright-fixture-profile=${profile}`],
-          }),
-        )) as SuccessResponse & { session_id: string }
-        expect(launched, JSON.stringify(launched)).toMatchObject({ ok: true })
-        const sessionId = launched.session_id
-        try {
-          await step(
-            'arm the block',
-            10_000,
-            dispatcher.dispatch('electron_eval_renderer', {
-              sessionId,
-              code: `sessionStorage.setItem('stagewright-block-ms', '${BLOCK_MS}'); return true`,
-            }),
-          )
-          const result = await step(
-            'call on the blocked page',
-            BLOCK_MS - 10_000,
-            dispatcher.dispatch(tool, {
-              sessionId,
-              readyTimeoutMs: 1000,
-              waitForSelector: '#never-there',
-              ...args,
-            }),
-          )
-          // A slow machine may block before the new page is confirmed; the answer is the same kind.
-          expect(result, JSON.stringify(result)).toMatchObject({
-            ok: false,
-            code: 'WAIT_TIMEOUT',
-            details: { unresponsive: true },
-          })
-        } finally {
-          // A graceful close would wait for the blocked page.
-          await step(
-            'force stop',
-            30_000,
-            dispatcher.dispatch('electron_stop', { sessionId, force: true }),
-          )
-        }
-        // Best effort: on Windows an exiting Electron may keep the profile locked.
-        await rm(profile, { recursive: true, force: true }).catch(() => undefined)
-      }
-    },
-    150_000,
   )
 
   it.skipIf(!RUN_E2E)(

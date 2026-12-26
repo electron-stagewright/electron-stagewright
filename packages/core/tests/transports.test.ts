@@ -1998,42 +1998,6 @@ describe('PlaywrightSession network stubbing', () => {
   })
 })
 
-describe('PlaywrightSession active surface', () => {
-  it('reports the URL the page is on now, without asking the page', async () => {
-    const page = createFakePage('A')
-    const app = createFakeElectronApp([page])
-    const transport = new PlaywrightElectronTransport({
-      loadElectron: async () => ({ launch: async () => app }),
-    })
-    const session = await transport.launch({ appPath: '/abs/main.js' })
-    await expect(session.activeSurface()).resolves.toMatchObject({ url: 'app:///A' })
-    const never = (): Promise<never> => new Promise(() => undefined)
-    Object.assign(page, { url: () => 'app:///B', title: never, evaluate: never })
-    await expect(session.activeSurface()).resolves.toMatchObject({ url: 'app:///B' })
-  })
-})
-
-describe('PlaywrightSession page navigation', () => {
-  it('does not wait for a CDP session whose detach a blocked page never answers', async () => {
-    const page = createFakePage('A')
-    const detach = vi.fn(() => new Promise<never>(() => undefined))
-    Object.assign(page, {
-      context: () => ({ newCDPSession: async () => ({ send: async () => ({}), detach }) }),
-    })
-    const app = createFakeElectronApp([page])
-    const transport = new PlaywrightElectronTransport({
-      loadElectron: async () => ({ launch: async () => app }),
-    })
-    const session = await transport.launch({ appPath: '/abs/main.js' })
-    const target = { kind: 'index', index: 0 } as const
-    await session.reload(target)
-    await expect(
-      session.navigate?.(target, { action: 'goto', url: 'http://localhost/b' }),
-    ).resolves.toEqual({ navigated: true })
-    expect(detach).toHaveBeenCalledTimes(2)
-  })
-})
-
 describe('PlaywrightSession clock control', () => {
   async function launchWithPage() {
     const page = createFakePage('A')
