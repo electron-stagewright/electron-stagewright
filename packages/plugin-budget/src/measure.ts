@@ -99,7 +99,11 @@ await new Promise((resolve) => setTimeout(resolve, 0));
 return true;
 `
 
-const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms))
+const sleep = (ms: number): Promise<void> =>
+  new Promise((resolve) => {
+    const timer = setTimeout(resolve, ms)
+    timer.unref?.()
+  })
 
 async function withTimeout<T>(work: Promise<T>, ms: number, what: string): Promise<T> {
   let timer: NodeJS.Timeout | undefined
@@ -108,6 +112,7 @@ async function withTimeout<T>(work: Promise<T>, ms: number, what: string): Promi
       work,
       new Promise<never>((_, reject) => {
         timer = setTimeout(() => reject(new Error(`${what} timed out after ${ms} ms`)), ms)
+        timer.unref?.()
       }),
     ])
   } finally {
@@ -162,18 +167,23 @@ export function startSampler(
     if (sample !== undefined && (best === undefined || heavierMemory(sample, best))) best = sample
   }
   const loop = (async () => {
-    while (running) {
-      const sample = await sampleMemory(session, source)
-      if (!running) break
-      sampled ||= sample !== undefined
-      keep(sample)
-      await new Promise<void>((resolve) => {
-        const timer = setTimeout(resolve, intervalMs)
-        wake = () => {
-          clearTimeout(timer)
-          resolve()
-        }
-      })
+    try {
+      while (running) {
+        const sample = await sampleMemory(session, source)
+        if (!running) break
+        sampled ||= sample !== undefined
+        keep(sample)
+        await new Promise<void>((resolve) => {
+          const timer = setTimeout(resolve, intervalMs)
+          timer.unref?.()
+          wake = () => {
+            clearTimeout(timer)
+            resolve()
+          }
+        })
+      }
+    } catch {
+      // Sampler errors are best-effort; never surface as unhandled rejections before stop().
     }
   })()
   return {

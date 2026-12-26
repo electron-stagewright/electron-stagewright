@@ -691,6 +691,12 @@ function checkParameterValue(definition: ReplayParameter, value: unknown): strin
         return `must be at most ${definition.maxLength} characters`
       }
       if (definition.pattern !== undefined) {
+        if (!isSafeRegex(definition.pattern)) {
+          return `has an unsafe pattern ${definition.pattern}`
+        }
+        if (value.length > MAX_PARAM_PATTERN_VALUE_CHARS) {
+          return `is too long to validate against pattern (${value.length} > ${MAX_PARAM_PATTERN_VALUE_CHARS} characters)`
+        }
         try {
           if (!new RegExp(definition.pattern, 'u').test(value))
             return `must match ${definition.pattern}`
@@ -873,7 +879,7 @@ function matchesExact(actual: unknown, expected: unknown, tolerance: number | un
 function matchesSubset(actual: unknown, expected: unknown, tolerance: number | undefined): boolean {
   if (!isObject(actual) || !isObject(expected)) return matchesExact(actual, expected, tolerance)
   return Object.keys(expected).every(
-    (key) => key in actual && matchesSubset(actual[key], expected[key], tolerance),
+    (key) => Object.hasOwn(actual, key) && matchesSubset(actual[key], expected[key], tolerance),
   )
 }
 
@@ -932,7 +938,7 @@ function redactPath(
   }
   if (!isObject(value)) return value
   const [head, ...tail] = parts
-  if (head === undefined || !(head in value)) return value
+  if (head === undefined || !Object.hasOwn(value, head)) return value
   return { ...value, [head]: redactPath(value[head], tail, onPlaceholder) }
 }
 
@@ -1028,10 +1034,89 @@ function isAbsolutePath(value: unknown): boolean {
   return typeof value === 'string' && (value.startsWith('/') || /^[A-Za-z]:[\\/]/.test(value))
 }
 
-/** Conservative replay-spec regex guard: reject oversized and nested-quantifier patterns. */
+const MAX_PARAM_PATTERN_VALUE_CHARS = 10_000
+
+function isRepetitionQuantifier(ch: string | undefined): boolean {
+  return ch === '*' || ch === '+' || ch === '{'
+}
+
+function skipQuantifierToken(source: string, index: number): number {
+  let cursor = index
+  if (source[cursor] === '{') {
+    while (cursor < source.length && source[cursor] !== '}') cursor += 1
+    cursor += 1
+  } else {
+    cursor += 1
+  }
+  if (source[cursor] === '?' || source[cursor] === '+') cursor += 1
+  return cursor
+}
+
+/**
+ * Linear-time replay-spec regex guard: reject oversized patterns and groups containing
+ * repetitions or optional tokens inside a repeated group (catastrophic backtracking).
+ */
 function isSafeRegex(source: string): boolean {
   if (source.length > MAX_REGEX_SOURCE_CHARS) return false
-  // The standard catastrophic shape is a quantified group whose body already repeats, such as
-  // `(a+)+` or `([a-z]*){2,}`. Rejecting it keeps a committed spec from freezing a headless run.
-  return !/\((?:\\.|[^()])*[*+](?:\\.|[^()])*\)[*+{]/u.test(source)
+  const stack: { hasRepeatable: boolean }[] = []
+  const markEnclosing = (): void => {
+    const top = stack[stack.length - 1]
+    if (top !== undefined) top.hasRepeatable = true
+  }
+  let i = 0
+  while (i < source.length) {
+    const ch = source[i]
+    if (ch === '\\') {
+      i += 2
+      continue
+    }
+    if (ch === '[') {
+      i += 1
+      while (i < source.length && source[i] !== ']') i += source[i] === '\\' ? 2 : 1
+      i += 1
+      if (isRepetitionQuantifier(source[i])) {
+        markEnclosing()
+        i = skipQuantifierToken(source, i)
+      } else if (source[i] === '?') {
+        markEnclosing()
+        i += 1
+      }
+      continue
+    }
+    if (ch === '(') {
+      stack.push({ hasRepeatable: false })
+      i += 1
+      // Group modifiers like `(?:`, `(?=`, `(?!`, `(?<=`, `(?<!`, `(?<name>` are not quantifiers.
+      if (source[i] === '?') {
+        i += 1
+        if (source[i] === '<' && source[i + 1] !== '=' && source[i + 1] !== '!') {
+          while (i < source.length && source[i] !== '>') i += 1
+          i += 1
+        }
+      }
+      continue
+    }
+    if (ch === ')') {
+      const frame = stack.pop()
+      i += 1
+      const repeated = isRepetitionQuantifier(source[i])
+      if (frame?.hasRepeatable === true && repeated) return false
+      if (frame?.hasRepeatable === true || repeated || source[i] === '?') markEnclosing()
+      if (repeated) i = skipQuantifierToken(source, i)
+      else if (source[i] === '?') i += 1
+      continue
+    }
+    if (isRepetitionQuantifier(ch)) {
+      markEnclosing()
+      i = skipQuantifierToken(source, i)
+      continue
+    }
+    if (ch === '?') {
+      markEnclosing()
+      i += 1
+      continue
+    }
+    i += 1
+  }
+  return true
 }

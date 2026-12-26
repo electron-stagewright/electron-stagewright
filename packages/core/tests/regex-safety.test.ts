@@ -22,6 +22,9 @@ describe('describeRegexSafety', () => {
       '(a+){2,}',
       '(ab+)+c',
       '(.*)*',
+      '(a?)+',
+      '(a?a?)+$',
+      '(?:a?)+',
     ]) {
       expect(describeRegexSafety(evil), evil).not.toBeNull()
     }
@@ -40,6 +43,8 @@ describe('describeRegexSafety', () => {
       '\\d{3}-\\d{4}',
       'a?b?c?',
       'https?://\\S+',
+      '(?:foo|bar)+',
+      '(?<word>abc)+',
     ]) {
       expect(describeRegexSafety(safe), safe).toBeNull()
     }

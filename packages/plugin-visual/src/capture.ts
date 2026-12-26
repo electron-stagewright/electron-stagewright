@@ -95,7 +95,7 @@ try {
         pointerEvents: 'none',
         zIndex: '2147483647',
       });
-      document.body.append(mask);
+      (document.body || document.documentElement).append(mask);
       entry.masks.push(mask);
     }
     if (masksTruncated) break;

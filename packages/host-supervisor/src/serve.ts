@@ -155,19 +155,26 @@ export function serveHost<Ops extends Contract<Ops>, Payload = undefined, Info =
   let lastElu = performance.eventLoopUtilization()
   const heapLimitMb = toMb(getHeapStatistics().heap_size_limit)
   function postStats(): void {
-    const memory = process.memoryUsage()
-    const elu = performance.eventLoopUtilization(lastElu)
-    lastElu = performance.eventLoopUtilization()
-    post({
-      type: 'stats',
-      stats: {
-        rssMb: toMb(memory.rss),
-        heapUsedMb: toMb(memory.heapUsed),
-        heapLimitMb,
-        externalMb: toMb(memory.external + memory.arrayBuffers),
-        eventLoopUtilization: Math.round(elu.utilization * 1000) / 1000,
-      },
-    })
+    try {
+      const memory = process.memoryUsage()
+      const elu = performance.eventLoopUtilization(lastElu)
+      lastElu = performance.eventLoopUtilization()
+      post({
+        type: 'stats',
+        stats: {
+          rssMb: toMb(memory.rss),
+          heapUsedMb: toMb(memory.heapUsed),
+          heapLimitMb,
+          externalMb: toMb(memory.external + memory.arrayBuffers),
+          eventLoopUtilization: Math.round(elu.utilization * 1000) / 1000,
+        },
+      })
+    } catch {
+      if (statsTimer) {
+        clearInterval(statsTimer)
+        statsTimer = null
+      }
+    }
   }
 
   async function start(version: number, payload: unknown): Promise<void> {
@@ -312,6 +319,14 @@ export function serveHost<Ops extends Contract<Ops>, Payload = undefined, Info =
     )
   }
 
+  const onCrash = (error: unknown): void => {
+    try {
+      post({ type: 'crashed', error: failure(error) })
+    } catch {
+      // The host is ending either way.
+    }
+  }
+
   async function stop(): Promise<void> {
     // Close admission before yielding, so a later message cannot reach a closing resource.
     accepting = false
@@ -325,19 +340,19 @@ export function serveHost<Ops extends Contract<Ops>, Payload = undefined, Info =
       stopFailure = error
     }
     handlers = null
-    if (statsTimer) clearInterval(statsTimer)
+    if (statsTimer) {
+      clearInterval(statsTimer)
+      statsTimer = null
+    }
+    if (options.reportCrashes !== false) {
+      process.off('uncaughtExceptionMonitor', onCrash)
+    }
     post(stopFailure ? { type: 'stopped', error: failure(stopFailure) } : { type: 'stopped' })
     port.close()
   }
 
   if (options.reportCrashes !== false) {
-    process.on('uncaughtExceptionMonitor', (error) => {
-      try {
-        post({ type: 'crashed', error: failure(error) })
-      } catch {
-        // The host is ending either way.
-      }
-    })
+    process.on('uncaughtExceptionMonitor', onCrash)
   }
 
   let stopped = false

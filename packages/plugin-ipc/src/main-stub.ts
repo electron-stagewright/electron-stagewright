@@ -205,14 +205,14 @@ const sanitizeForCdp = (val, seen, depth) => {
       return arr;
     }
     if (val instanceof Map) {
-      const obj = {};
+      const obj = Object.create(null);
       for (const [k, v] of val.entries()) {
         obj[String(k)] = sanitizeForCdp(v, seen, depth + 1);
       }
       return obj;
     }
     if (ArrayBuffer.isView(val)) return '[TypedArray:' + val.byteLength + ']';
-    const out = {};
+    const out = Object.create(null);
     const keys = Object.keys(val);
     for (let i = 0; i < keys.length; i += 1) {
       const k = keys[i];

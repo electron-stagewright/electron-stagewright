@@ -104,9 +104,9 @@ if (op === 'install') {
     captureSendToRenderer: !!arg.captureSendToRenderer,
     maxEvents: arg.maxEvents > 0 ? arg.maxEvents : 1000,
     events: [],
-    stubs: {},
+    stubs: Object.create(null),
     wrappedChannels: [],
-    origHandlers: {},
+    origHandlers: Object.create(null),
     wrappedListeners: [],
     origHandle: ipcMain.handle.bind(ipcMain),
     origRemoveHandler:
@@ -265,7 +265,8 @@ if (op === 'invoke') {
   if (!h) return { ok: false, error: 'no handler registered for channel ' + arg.channel };
   const fakeEvent = { sender: null, frameId: 0, processId: 0 };
   const args = Array.isArray(arg.args) ? arg.args : [];
-  const call = Promise.resolve(h(fakeEvent, ...args));
+  // Defer invocation inside Promise.resolve().then(...) so synchronous handler throws are caught below.
+  const call = Promise.resolve().then(() => h(fakeEvent, ...args));
   // If the timeout wins the race the handler Promise is abandoned; swallow its eventual rejection
   // so it never surfaces as an unhandled rejection in the app's main process.
   call.catch(() => {});
@@ -300,17 +301,31 @@ export function filterEvents(events: readonly IpcEvent[], channel?: string): Ipc
   return events.filter((e) => e.channel === channel)
 }
 
+const MAX_REDACT_DEPTH = 32
+
 /** Recursively replace any property whose key is in `keys` with `'[redacted]'`. */
-export function redactValue(value: unknown, keys: ReadonlySet<string>): unknown {
-  if (Array.isArray(value)) return value.map((item) => redactValue(item, keys))
-  if (value !== null && typeof value === 'object') {
-    const out: Record<string, unknown> = {}
+export function redactValue(
+  value: unknown,
+  keys: ReadonlySet<string>,
+  seen: WeakSet<object> = new WeakSet(),
+  depth = 0,
+): unknown {
+  if (value === null || typeof value !== 'object') return value
+  if (depth >= MAX_REDACT_DEPTH) return '[MaxDepth]'
+  if (seen.has(value)) return '[Circular]'
+  seen.add(value)
+  try {
+    if (Array.isArray(value)) {
+      return value.map((item) => redactValue(item, keys, seen, depth + 1))
+    }
+    const out: Record<string, unknown> = Object.create(null) as Record<string, unknown>
     for (const [key, val] of Object.entries(value)) {
-      out[key] = keys.has(key) ? '[redacted]' : redactValue(val, keys)
+      out[key] = keys.has(key) ? '[redacted]' : redactValue(val, keys, seen, depth + 1)
     }
     return out
+  } finally {
+    seen.delete(value)
   }
-  return value
 }
 
 /**

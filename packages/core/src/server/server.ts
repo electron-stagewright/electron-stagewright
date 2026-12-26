@@ -304,6 +304,7 @@ export async function createServer(opts: CreateServerOptions = {}): Promise<Stag
   })
 
   let closing: Promise<void> | undefined
+  let detachStdioListeners: (() => void) | undefined
   let settleClosed!: { resolve: () => void; reject: (error: unknown) => void }
   const closed = new Promise<void>((resolve, reject) => {
     settleClosed = { resolve, reject }
@@ -315,6 +316,8 @@ export async function createServer(opts: CreateServerOptions = {}): Promise<Stag
     // Dispose sessions and tear down plugins even if the MCP close rejects — a failed
     // protocol shutdown must never leave a launched Electron process orphaned or leak
     // a plugin's registered error codes.
+    detachStdioListeners?.()
+    detachStdioListeners = undefined
     try {
       await mcp.close()
     } finally {
@@ -353,8 +356,13 @@ export async function createServer(opts: CreateServerOptions = {}): Promise<Stag
           })
         })
       }
-      stdin.once('end', shutdownOn('stdin closed'))
-      stdin.once('close', shutdownOn('stdin closed'))
+      const onStdinClosed = shutdownOn('stdin closed')
+      stdin.once('end', onStdinClosed)
+      stdin.once('close', onStdinClosed)
+      detachStdioListeners = () => {
+        stdin.off('end', onStdinClosed)
+        stdin.off('close', onStdinClosed)
+      }
       const transport = new StdioServerTransport(stdin, options.stdout ?? process.stdout)
       // Deferred so a close fired from inside teardown's own mcp.close() sees `closing` set.
       const onTransportClosed = shutdownOn('stdio transport closed')

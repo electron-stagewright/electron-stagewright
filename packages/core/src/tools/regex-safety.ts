@@ -68,12 +68,23 @@ function hasNestedQuantifier(source: string): boolean {
       if (isQuantifierStart(source[i])) {
         markEnclosing() // a quantified character class is a quantifier in the enclosing group
         i = skipQuantifier(source, i)
+      } else if (source[i] === '?') {
+        markEnclosing()
+        i += 1
       }
       continue
     }
     if (ch === '(') {
       stack.push({ bodyHasQuantifier: false })
       i += 1
+      // Group modifiers like `(?:`, `(?=`, `(?!`, `(?<=`, `(?<!`, `(?<name>` are not quantifiers.
+      if (source[i] === '?') {
+        i += 1
+        if (source[i] === '<' && source[i + 1] !== '=' && source[i + 1] !== '!') {
+          while (i < source.length && source[i] !== '>') i += 1
+          i += 1
+        }
+      }
       continue
     }
     if (ch === ')') {
@@ -82,14 +93,20 @@ function hasNestedQuantifier(source: string): boolean {
       const quantified = isQuantifierStart(source[i])
       if (frame?.bodyHasQuantifier === true && quantified) return true
       // Propagate: the enclosing group's body now contains a quantifier if this group did, or if
-      // this group is itself a repetition.
-      if (frame?.bodyHasQuantifier === true || quantified) markEnclosing()
+      // this group is itself a repetition or optional token.
+      if (frame?.bodyHasQuantifier === true || quantified || source[i] === '?') markEnclosing()
       if (quantified) i = skipQuantifier(source, i)
+      else if (source[i] === '?') i += 1
       continue
     }
     if (isQuantifierStart(ch)) {
       markEnclosing()
       i = skipQuantifier(source, i)
+      continue
+    }
+    if (ch === '?') {
+      markEnclosing()
+      i += 1
       continue
     }
     i += 1

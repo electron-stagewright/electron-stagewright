@@ -139,21 +139,41 @@ export const INDEXEDDB_BODY = `
       tx.onabort = () => rej(tx.error || new Error('transaction_aborted'));
       tx.onerror = () => rej(tx.error || new Error('transaction_error'));
     });
-    const walk = (v, seen) => {
+    const MAX_WALK_DEPTH = 32;
+    const MAX_RECORDS_BYTES = 2 * 1024 * 1024;
+    const walk = (v, seen, depth) => {
       if (v === undefined) return null;
+      if (typeof v === 'bigint') return v.toString() + 'n';
       if (v === null || typeof v !== 'object') return v;
       if (v instanceof Date) return v.toISOString();
       if (typeof Blob !== 'undefined' && v instanceof Blob) return { __type: 'Blob', byteLength: v.size };
       if (v instanceof ArrayBuffer) return { __type: 'ArrayBuffer', byteLength: v.byteLength };
       if (ArrayBuffer.isView(v)) return { __type: (v.constructor && v.constructor.name) || 'TypedArray', byteLength: v.byteLength };
+      if (depth >= MAX_WALK_DEPTH) return { __type: 'MaxDepth' };
       if (seen.has(v)) return { __type: 'Circular' };
       seen.add(v);
-      if (Array.isArray(v)) return v.map((x) => walk(x, seen));
-      const out = {};
-      for (const k of Object.keys(v)) out[k] = walk(v[k], seen);
-      return out;
+      try {
+        if (Array.isArray(v)) return v.map((x) => walk(x, seen, depth + 1));
+        if (v instanceof Set) {
+          const items = [];
+          for (const item of v) items.push(walk(item, seen, depth + 1));
+          return { __type: 'Set', values: items };
+        }
+        if (v instanceof Map) {
+          const entries = [];
+          for (const [mk, mv] of v.entries()) {
+            entries.push([walk(mk, seen, depth + 1), walk(mv, seen, depth + 1)]);
+          }
+          return { __type: 'Map', entries: entries };
+        }
+        const out = Object.create(null);
+        for (const k of Object.keys(v)) out[k] = walk(v[k], seen, depth + 1);
+        return out;
+      } finally {
+        seen.delete(v);
+      }
     };
-    const norm = (v) => walk(v, new WeakSet());
+    const norm = (v) => walk(v, new WeakSet(), 0);
     const toRange = (r) => {
       if (!r) return undefined;
       const KR = window.IDBKeyRange;
@@ -207,6 +227,9 @@ export const INDEXEDDB_BODY = `
     const tx = db.transaction(req.store, writes ? 'readwrite' : 'readonly');
     const committed = txDone(tx);
     const store = tx.objectStore(req.store);
+    if (req.index && !store.indexNames.contains(req.index)) {
+      return { ok: false, origin: origin, reason: 'index_not_found' };
+    }
     const source = req.index ? store.index(req.index) : store;
 
     let payload;
@@ -237,13 +260,22 @@ export const INDEXEDDB_BODY = `
           const range = toRange(req.range);
           const records = [];
           let truncated = false;
+          let totalBytes = 0;
           await new Promise((res, rej) => {
             const cursorReq = source.openCursor(range);
             cursorReq.onsuccess = () => {
               const cursor = cursorReq.result;
               if (!cursor) { res(); return; }
               if (records.length >= LIMIT) { truncated = true; res(); return; }
-              records.push({ key: norm(cursor.primaryKey), value: norm(cursor.value) });
+              const entry = { key: norm(cursor.primaryKey), value: norm(cursor.value) };
+              const entryBytes = JSON.stringify(entry).length;
+              if (records.length > 0 && totalBytes + entryBytes > MAX_RECORDS_BYTES) {
+                truncated = true;
+                res();
+                return;
+              }
+              totalBytes += entryBytes;
+              records.push(entry);
               cursor.continue();
             };
             cursorReq.onerror = () => rej(cursorReq.error || new Error('cursor_failed'));

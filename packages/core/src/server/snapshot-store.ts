@@ -18,6 +18,9 @@ import type { Snapshot } from '../snapshot/index.js'
 /** Legacy/default key for direct test consumers that do not model surfaces. */
 const DEFAULT_SURFACE_ID = '__default__'
 
+/** Maximum per-session surface snapshots retained in memory (LRU eviction for closed surfaces). */
+const MAX_SURFACES_PER_SESSION = 32
+
 /** How long one holder may keep a ref lock before queued callers fail; mirrors the max wait clamp. */
 export const DEFAULT_REF_LOCK_BUDGET_MS = 60_000
 
@@ -114,7 +117,14 @@ export class SnapshotStore {
 
   /** The last stored snapshot for `(sessionId, surfaceId)`, or `undefined` if none. */
   get(sessionId: string, surfaceId: string = DEFAULT_SURFACE_ID): Snapshot | undefined {
-    return this.#last.get(sessionId)?.get(surfaceId)
+    const bySurface = this.#last.get(sessionId)
+    if (bySurface === undefined) return undefined
+    const snapshot = bySurface.get(surfaceId)
+    if (snapshot !== undefined) {
+      bySurface.delete(surfaceId)
+      bySurface.set(surfaceId, snapshot)
+    }
+    return snapshot
   }
 
   /** Record `snapshot` as the latest for `(sessionId, surfaceId)`. */
@@ -124,7 +134,13 @@ export class SnapshotStore {
       bySurface = new Map()
       this.#last.set(sessionId, bySurface)
     }
+    bySurface.delete(surfaceId)
     bySurface.set(surfaceId, snapshot)
+    while (bySurface.size > MAX_SURFACES_PER_SESSION) {
+      const oldest = bySurface.keys().next().value
+      if (oldest === undefined) break
+      bySurface.delete(oldest)
+    }
   }
 
   /** Forget the stored snapshot for `sessionId` (e.g. on session teardown). */
