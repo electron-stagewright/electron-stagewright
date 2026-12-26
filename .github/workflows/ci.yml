@@ -13,10 +13,15 @@ concurrency:
 permissions:
   contents: read
 
+env:
+  # Unit tests, lint, typecheck, manifest checks, and coverage never launch Electron.
+  ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+
 jobs:
   lint-and-typecheck:
     name: Lint + Typecheck
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v6
       - uses: pnpm/action-setup@v6
@@ -42,6 +47,7 @@ jobs:
   test:
     name: Test (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
@@ -63,6 +69,7 @@ jobs:
   coverage:
     name: Coverage thresholds
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v6
       - uses: pnpm/action-setup@v6
@@ -81,6 +88,7 @@ jobs:
   build:
     name: Build
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     needs: [lint-and-typecheck, test]
     if: ${{ always() }}
     steps:

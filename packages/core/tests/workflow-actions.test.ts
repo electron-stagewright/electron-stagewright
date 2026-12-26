@@ -86,12 +86,15 @@ describe('GitHub Actions runtime policy', () => {
 
     expect(workflow).toContain('node-version-file: .nvmrc')
     expect(workflow).toContain('check-latest: true')
+    expect(workflow).toContain("ELECTRON_SKIP_BINARY_DOWNLOAD: '1'")
+    expect(workflow).toContain('timeout-minutes:')
   })
 
   it('runs the freshness warning on main and schedule but deploys Pages only from a main push', async () => {
     const workflow = await readFile(path.join(WORKFLOWS_DIRECTORY, 'docs-site.yml'), 'utf8')
 
     expect(workflow).toContain('run: pnpm docs:freshness')
+    expect(workflow).toContain("ELECTRON_SKIP_BINARY_DOWNLOAD: '1'")
     expect(workflow).toContain(
       "if: vars.DOCS_SITE_DEPLOY_ENABLED == 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main'",
     )
