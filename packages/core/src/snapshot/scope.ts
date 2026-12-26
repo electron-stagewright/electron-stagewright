@@ -68,7 +68,15 @@ function pairedPrevIndices(prev: Snapshot, curr: Snapshot): (number | undefined)
     if (queue === undefined) queues.set(entry.fingerprint, [index])
     else queue.push(index)
   })
-  return curr.entries.map((entry: SnapshotEntry) => queues.get(entry.fingerprint)?.shift())
+  const cursors = new Map<string, number>()
+  return curr.entries.map((entry: SnapshotEntry) => {
+    const queue = queues.get(entry.fingerprint)
+    if (queue === undefined) return undefined
+    const next = cursors.get(entry.fingerprint) ?? 0
+    if (next >= queue.length) return undefined
+    cursors.set(entry.fingerprint, next + 1)
+    return queue[next]
+  })
 }
 
 /**

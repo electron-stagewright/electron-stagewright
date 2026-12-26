@@ -244,6 +244,7 @@ function computeNameFromContent(element: Element, ctx: NameContext): string {
 }
 
 function computeContentRecursive(node: Node, ctx: NameContext): string {
+  if (ctx.depth >= MAX_RECURSION_DEPTH) return ''
   // Text node: emit its text content.
   if (node.nodeType === 3 /* TEXT_NODE */) {
     return node.textContent ?? ''
@@ -260,12 +261,13 @@ function computeContentRecursive(node: Node, ctx: NameContext): string {
     // Embedded content with its own accessible name: use that name.
     const ownName = computeNameInner(el, ctx)
     if (ownName) return ownName
-    // Otherwise recurse into children.
+    // Otherwise recurse into children with incremented depth so deeply nested wrappers stay bounded.
+    const childCtx: NameContext = { visited: ctx.visited, depth: ctx.depth + 1 }
     const parts: string[] = []
     for (let i = 0; i < el.childNodes.length; i++) {
       const child = el.childNodes.item(i)
       if (child === null) continue
-      const childText = computeContentRecursive(child, ctx)
+      const childText = computeContentRecursive(child, childCtx)
       if (childText) parts.push(childText)
     }
     return parts.join(' ')

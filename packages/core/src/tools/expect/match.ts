@@ -158,7 +158,11 @@ function __swMatchString(actual, m) {
     case 'not_equals': return s !== m.value;
     case 'contains': return s.indexOf(m.value) !== -1;
     case 'not_contains': return s.indexOf(m.value) === -1;
-    case 'regex': try { return new RegExp(m.value, m.flags || '').test(s); } catch (e) { return false; }
+    case 'regex': try {
+      const re = m._re || (m._re = new RegExp(m.value, m.flags || ''));
+      re.lastIndex = 0;
+      return re.test(s);
+    } catch (e) { return false; }
     default: return false;
   }
 }`

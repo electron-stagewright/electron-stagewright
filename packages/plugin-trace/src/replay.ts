@@ -288,7 +288,8 @@ export async function replayTrace(
 
     let replayedOk: boolean
     let replayedCode: string | undefined
-    let diffs: ResultDiff[] = []
+    let replayedResult: unknown
+    const diffs: ResultDiff[] = []
 
     if (dryRun) {
       // Schema re-validation only: no dispatch, no session remap (a recorded sessionId is still a
@@ -298,9 +299,9 @@ export async function replayTrace(
       replayedCode = error !== null ? codeOf(error) : undefined
     } else {
       const args = remapSessionId(call.args, sessionMap)
-      const result = await deps.dispatch(call.tool, args)
-      replayedOk = okOf(result)
-      replayedCode = codeOf(result)
+      replayedResult = await deps.dispatch(call.tool, args)
+      replayedOk = okOf(replayedResult)
+      replayedCode = codeOf(replayedResult)
       // Learn this call's session remapping (e.g. launch/attach returns a new session id). This
       // assumes a result's session id identifies the SAME logical session the call addressed — true
       // for every current tool (they either echo their input session id or, like launch, create
@@ -308,20 +309,23 @@ export async function replayTrace(
       // would need explicit handling here (the recorded key would be the pre-migration id, not the
       // live one). No such tool exists today.
       const recordedId = sessionIdOf(call.result)
-      const newId = sessionIdOf(result)
+      const newId = sessionIdOf(replayedResult)
       if (recordedId !== undefined && newId !== undefined && recordedId !== newId) {
         sessionMap.set(recordedId, newId)
       }
-      if (diffLimit > 0) collectDiffs(call.result, result, '', diffs, diffLimit)
     }
 
     const callDiverged = replayedOk !== call.ok || replayedCode !== call.code
     replayed += 1
-    if (callDiverged) diverged += 1
-    else matched += 1
-
-    // Diffs only illuminate a real divergence; drop them otherwise to keep the report lean.
-    if (!callDiverged) diffs = []
+    if (callDiverged) {
+      diverged += 1
+      // Diffs only illuminate a real divergence; avoid walking/stringifying matching payloads.
+      if (!dryRun && diffLimit > 0) {
+        collectDiffs(call.result, replayedResult, '', diffs, diffLimit)
+      }
+    } else {
+      matched += 1
+    }
 
     outcomes.push({
       index,
