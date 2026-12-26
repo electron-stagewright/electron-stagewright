@@ -19,10 +19,10 @@
 
 <!-- How did you confirm the change works? Tests added/updated? Manual smoke? -->
 
-- [ ] `pnpm lint` passes
-- [ ] `pnpm typecheck` passes
-- [ ] `pnpm test` passes
-- [ ] `pnpm build` passes
+- [ ] `pnpm verify` passes (build + lint + typecheck + unit tests + format check)
+- [ ] `pnpm docs:site` passes (if documentation or site generator changed)
+- [ ] `pnpm docs:tools` synced `TOOL-REFERENCE.md` (if core tool schemas changed)
+- [ ] No internal planning shorthand in committed files, commits, or PR text (see `.github/CONTRIBUTING.md`)
 - [ ] CI is green
 
 ## Notes for reviewers

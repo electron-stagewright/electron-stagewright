@@ -90,8 +90,22 @@ Cursor:
 {
   "mcpServers": {
     "electron-stagewright-demo": {
-      "command": "node",
-      "args": ["/absolute/path/to/electron-stagewright/packages/core/dist/cli.js", "--demo"]
+      "command": "npx",
+      "args": [
+        "-y",
+        "--prefix",
+        "~/",
+        "--package",
+        "@electron-stagewright/core@0.12.0",
+        "--package",
+        "@electron-stagewright/demo@0.2.0",
+        "--package",
+        "playwright@1.66.0",
+        "--package",
+        "electron@45.7.0",
+        "electron-stagewright",
+        "--demo"
+      ]
     }
   }
 }
@@ -100,7 +114,8 @@ Cursor:
 ### Any other MCP host
 
 Configure the same `command` and `args` in the host's stdio-server format. With a built checkout,
-replace the command and arguments with the absolute `node …/dist/cli.js --demo` form above.
+replace `command` with `"node"` and `args` with
+`["/absolute/path/to/electron-stagewright/packages/core/dist/cli.js", "--demo"]`.
 
 ## Drive the flow
 

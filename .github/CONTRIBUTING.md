@@ -3,7 +3,7 @@
 This project is pre-1.0. The core server can already launch and drive real
 Electron apps, and first-party plugin packages cover accessibility audits,
 visual baselines, traces, IPC, network capture, storage, virtual time, native UI,
-and production checks. Packages are
+performance budgets, WebMCP, and production checks. Packages are
 published to npm; feedback through GitHub Discussions and Issues still shapes the
 next capabilities and documentation.
 
@@ -28,6 +28,8 @@ If you are new to the codebase, the most useful first step is often opening a di
 
 ## Local development
 
+Requires **Node.js 26.15.0 or newer** (see `.nvmrc`) and pnpm 11 (`packageManager` in `package.json`).
+
 ```bash
 git clone https://github.com/electron-stagewright/electron-stagewright.git
 cd electron-stagewright
@@ -36,7 +38,7 @@ cd electron-stagewright
 corepack enable
 
 pnpm install
-pnpm verify  # lint + typecheck + test + build + format check
+pnpm verify  # build + lint + typecheck + test + format check
 ```
 
 `pnpm install` sets `core.hooksPath` to `.vite-hooks/_`, so `.vite-hooks/pre-push` runs `pnpm verify`
@@ -54,14 +56,18 @@ major Electron, Playwright, TypeScript, or framework update, run `pnpm verify`, 
 
 ```
 electron-stagewright/
-├── examples/                 # Example Electron apps + scripted scenarios
+├── .claude-plugin/           # Claude Code plugin manifest
+├── .github/workflows/        # CI, real-Electron E2E, docs site, and release workflows
+├── docs/                     # Public guides and Architecture Decision Records (docs/adr/)
+├── examples/                 # Example Electron apps + cross-framework matrix
 ├── packages/
-│   └── core/                 # @electron-stagewright/core — MCP server
-│       └── scripts/          # Package-local build helpers
-└── .github/workflows/        # CI
+│   ├── core/                 # @electron-stagewright/core — MCP server & CLI
+│   ├── demo/                 # @electron-stagewright/demo — packaged demo Electron app
+│   ├── host-supervisor/      # @electron-stagewright/host-supervisor — isolated host runner
+│   ├── origin-migration/     # @electron-stagewright/origin-migration — file:// migration helper
+│   └── plugin-*/             # First-party @electron-stagewright/plugin-* packages
+└── skills/                   # Reusable agent skill definitions
 ```
-
-First-party plugin packages live under `packages/plugin-*/` and publish as `@electron-stagewright/plugin-*`.
 
 ## Code style
 

@@ -164,12 +164,24 @@ describe('buildDocsSite (full build against the real docs)', () => {
       'adr/index.html',
       'tool-reference.html',
       'sitemap.xml',
+      'robots.txt',
       'llms.txt',
       'brand-mark.svg',
       'favicon.svg',
     ]) {
-      await expect(readFile(path.join(outDir, rel), 'utf8')).resolves.toBeTruthy()
+      const text = await readFile(path.join(outDir, rel), 'utf8')
+      expect(text.length, rel).toBeGreaterThan(0)
     }
+
+    const sitemap = await readFile(path.join(outDir, 'sitemap.xml'), 'utf8')
+    expect(sitemap).toContain(
+      '<loc>https://electron-stagewright.github.io/electron-stagewright/</loc>',
+    )
+    expect(sitemap).not.toContain('electron-stagewright/index.html</loc>')
+    const robots = await readFile(path.join(outDir, 'robots.txt'), 'utf8')
+    expect(robots).toContain(
+      'Sitemap: https://electron-stagewright.github.io/electron-stagewright/sitemap.xml',
+    )
 
     const home = await readFile(path.join(outDir, 'index.html'), 'utf8')
     expect(home).toContain('class="page-home"')
@@ -199,6 +211,14 @@ describe('buildDocsSite (full build against the real docs)', () => {
     expect(home).toContain('Load, configure, and diagnose plugins')
     expect(home).toContain('Choose an Electron MCP server')
     expect(home).toContain('Compatibility')
+    expect(home).toContain('<title>Electron Stagewright — Agentic UX testing for Electron</title>')
+    expect(home).toContain('og:image:alt')
+    expect(home).toContain('11 opt-in plugins')
+    expect(home).toContain('<details class="sidebar-group">')
+    expect(home).toContain('href="guides/connect-your-mcp-client.html">Get started</a>')
+    expect(home).not.toContain(
+      'pnpm add -D -E @electron-stagewright/core@0.12.0 playwright@1.66.0 electron@',
+    )
     // No unresolved RELATIVE `.md` href survives (GitHub-blob `.md` URLs start with https and are ok).
     expect(home).not.toMatch(/href="(?!https?:\/\/)[^"]*\.md"/)
 
@@ -216,9 +236,13 @@ describe('buildDocsSite (full build against the real docs)', () => {
     const nested = await readFile(path.join(outDir, 'guides/concepts.html'), 'utf8')
     expect(nested).toContain('href="../favicon.svg"')
     expect(nested).not.toContain('class="home-hero"')
+    expect(nested).toContain('class="heading-anchor"')
+    expect(nested).not.toContain(
+      '<meta name="description" content="Agentic UX testing for real Electron apps: launch or attach',
+    )
     // Styled surfaces use background tints and full borders rather than leading accent bars.
     const styleMatch = nested.match(/<style>([\s\S]*?)<\/style>/)
-    expect(styleMatch?.[1]).toBeTruthy()
+    expect((styleMatch?.[1] ?? '').length).toBeGreaterThan(100)
     const css = styleMatch?.[1] ?? ''
     expect(css).not.toMatch(/border-(?:left|inline-start)\s*:/)
     expect(css).not.toMatch(/border-(?:left|inline-start)-color/)

@@ -68,7 +68,7 @@ Useful CLI subcommands and flags:
   provisions Electron quietly, runs `doctor`, and prints or atomically writes the client config.
 - `call <tool> [args-json]` / `exec <script.json>` drives Electron directly from the shell through
   the same dispatcher and `--app-root` confinement without loading an MCP tool manifest.
-- `--tool-profile <essential|testing|debug|full>` selects the core tool surface. `essential` is the
+- `--tool-profile <minimal|essential|testing|debug|full>` selects the core tool surface. `essential` is the
   default (compact manifest under 12K BPE tokens covering launch/attach, windows, snapshot/find,
   interact, wait, assert, screenshot, console logs, and dialogs); eval and explicitly loaded plugins
   compose independently.
@@ -97,4 +97,4 @@ Run `claude mcp list` to confirm the server is connected; its tools appear as
 
 ## License
 
-MIT. See [LICENSE](../../LICENSE) at the repository root.
+MIT. See [LICENSE](./LICENSE).

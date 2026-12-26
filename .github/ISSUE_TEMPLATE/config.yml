@@ -1,0 +1,11 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Documentation & Guides
+    url: https://electron-stagewright.github.io/electron-stagewright/
+    about: Quickstart, client setup, security model, and tool reference.
+  - name: Troubleshooting Guide
+    url: https://github.com/electron-stagewright/electron-stagewright/blob/main/docs/guides/connect-your-mcp-client.md#troubleshooting
+    about: Common MCP host, Electron binary, and transport diagnostics.
+  - name: Security Vulnerability (Private Report)
+    url: https://github.com/electron-stagewright/electron-stagewright/blob/main/.github/SECURITY.md
+    about: Do not open public issues for security vulnerabilities.
