@@ -101,9 +101,21 @@ describe('visual plugin (real Electron)', () => {
           ),
       ).resolves.toBe(0)
 
-      await server.sessions
-        .resolve(sessionId)
-        .session.evaluate('renderer', "document.querySelector('#status').textContent = 'Changed';")
+      const { session } = server.sessions.resolve(sessionId)
+      await session.installClock()
+      await session.setFixedTime(Date.now() + 60_000)
+      await expect(
+        server.dispatcher.dispatch('visual_expect', {
+          sessionId,
+          name: 'checkout',
+          masks: ['#child-frame'],
+        }),
+      ).resolves.toMatchObject({ ok: true, matched: true })
+
+      await session.evaluate(
+        'renderer',
+        "document.querySelector('#status').textContent = 'Changed';",
+      )
       await expect(
         server.dispatcher.dispatch('visual_expect', {
           sessionId,
@@ -129,6 +141,10 @@ describe('visual plugin (real Electron)', () => {
       await expect(
         server.dispatcher.dispatch('visual_capture', { sessionId, name: 'checkout' }),
       ).resolves.toMatchObject({ ok: false, code: 'visual.SURFACE_UNSUPPORTED' })
+      // Stop here: a loaded host can spend the whole graceful budget, which outlasts the hook timeout.
+      await expect(
+        server.dispatcher.dispatch('electron_stop', { sessionId }),
+      ).resolves.toMatchObject({ ok: true })
     },
     90_000,
   )

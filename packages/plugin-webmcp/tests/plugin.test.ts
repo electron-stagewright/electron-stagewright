@@ -1000,6 +1000,25 @@ describe('webmcp plugin — review hardening', () => {
     expect(pins.at(-1)).toEqual({ expectedSurfaceId: 'host' })
   })
 
+  it('runs only the invocation on real timers, so a frozen page clock cannot stall its timeout', async () => {
+    const renderer = makeRendererEvaluator({ tools: () => [{ name: 'act', execute: () => 'ran' }] })
+    const realTimers: unknown[] = []
+    const session = new FakeSession({
+      evaluate: async (target, body, arg, opts) => {
+        realTimers.push(opts?.realTimers)
+        return renderer(target, body, arg)
+      },
+    })
+    const server = await open(session)
+    const sid = await launch(server)
+    realTimers.length = 0
+    expect(
+      await server.dispatcher.dispatch('webmcp_invoke', { sessionId: sid, name: 'act' }),
+    ).toMatchObject({ ok: true })
+    // The lookup does not wait; the invocation does.
+    expect(realTimers).toEqual([undefined, true])
+  })
+
   it('re-checks the surface itself when the transport does not honour a pin', async () => {
     const execute = vi.fn(async () => 'ran')
     const surface = (id: string, active: boolean) => ({
@@ -1013,7 +1032,7 @@ describe('webmcp plugin — review hardening', () => {
     const session: FakeSession = new FakeSession({
       surfaces: [surface('host', true), surface('child', false)],
       evaluate: async (target, body, arg, opts) => {
-        pins.push(opts)
+        pins.push(opts?.expectedSurfaceId)
         const result = await renderer(target, body, arg)
         if ((arg as Record<string, unknown>)['includeCanonicalSchema'] === true) {
           await session.activateSurface('child')
@@ -1033,7 +1052,7 @@ describe('webmcp plugin — review hardening', () => {
     expect(execute).not.toHaveBeenCalled()
     // No call carries a pin the transport would silently ignore.
     expect(pins.length).toBeGreaterThan(0)
-    expect(pins.every((opts) => opts === undefined)).toBe(true)
+    expect(pins.every((pin) => pin === undefined)).toBe(true)
   })
 
   it.each(['SURFACE_CLOSED', 'SURFACE_NOT_FOUND', 'SURFACE_UNSUPPORTED'] as const)(

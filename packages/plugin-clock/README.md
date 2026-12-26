@@ -66,6 +66,9 @@ the plugin is not `--allow-eval` gated. It is not a secret surface — there is 
 - **Freezing vs firing.** `clock_control({ action: "set_fixed" })` freezes `Date.now()` but does not
   fire pending timers; `clock_advance` (`fast_forward` or `run_for`) fires them. This split is
   deliberate — freeze to inspect, advance to trigger.
+- **Stagewright waits on real time.** While the clock is frozen, Stagewright's own waits, readiness
+  checks and frame waits still run on real time, so their timeouts hold. `electron_eval_renderer` sees
+  the clock the app sees.
 - **One clock per session.** Each running app session controls its clock independently, keyed by the
   unique session id. The install registry is process-global, like the other first-party plugins; run
   independent server lifecycles in separate Node processes. Requires a transport whose `canControlClock`

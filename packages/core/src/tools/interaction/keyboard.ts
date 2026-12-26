@@ -188,10 +188,12 @@ async function readEditorSignature(
   selector: string,
   settleMs: number,
 ): Promise<string | null> {
-  const value = await session.evaluate<unknown>('renderer', EDITOR_SIGNATURE_BODY, {
-    selector,
-    settleMs,
-  })
+  const value = await session.evaluate<unknown>(
+    'renderer',
+    EDITOR_SIGNATURE_BODY,
+    { selector, settleMs },
+    { realTimers: true },
+  )
   return typeof value === 'string' ? value : null
 }
 

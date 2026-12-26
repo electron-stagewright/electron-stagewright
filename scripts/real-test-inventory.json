@@ -113,7 +113,7 @@
   },
   {
     "path": "packages/plugin-clock/tests/clock-smoke.test.ts",
-    "tests": 1
+    "tests": 2
   },
   {
     "path": "packages/plugin-ipc/tests/ipc-smoke.test.ts",

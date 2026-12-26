@@ -29,8 +29,8 @@ export const MAX_READY_TIMEOUT_MS = 60_000
  * Renderer-evaluable, self-bounded poll: resolve as soon as the document has finished its
  * initial parse AND its body contains meaningful rendered content (not just an empty app
  * root container), or `{ ready: false }` once the `arg.timeoutMs` budget elapses. Runs
- * inside the transport's `(async () => { … })()` wrapper, so `await` / `return` work and
- * Date.now/setTimeout are the renderer's.
+ * inside the transport's `(async () => { … })()` wrapper, so `await` / `return` work, on the
+ * renderer's real Date.now/setTimeout even while the page clock is frozen.
  */
 const RENDERER_READY_BODY = `
 const deadline = Date.now() + (typeof arg.timeoutMs === 'number' ? arg.timeoutMs : 0);
@@ -112,9 +112,8 @@ async function awaitFrames(
       const frames = await session.evaluate<{ painted?: boolean }>(
         'renderer',
         RENDERER_FRAME_BODY,
-        {
-          timeoutMs: sliceMs,
-        },
+        { timeoutMs: sliceMs },
+        { realTimers: true },
       )
       // Only an explicit `painted: false` keeps waiting.
       if (frames?.painted !== false) return
@@ -143,9 +142,12 @@ export async function awaitRendererReady(
     signal?.throwIfAborted()
     const remainingMs = Math.max(0, deadline - Date.now())
     try {
-      const result = await session.evaluate<{ ready?: boolean }>('renderer', RENDERER_READY_BODY, {
-        timeoutMs: remainingMs,
-      })
+      const result = await session.evaluate<{ ready?: boolean }>(
+        'renderer',
+        RENDERER_READY_BODY,
+        { timeoutMs: remainingMs },
+        { realTimers: true },
+      )
       if (result?.ready !== true) return false
       // Chromium paints nothing before its first frame, and click actionability waits on frames.
       await awaitFrames(session, deadline, signal)

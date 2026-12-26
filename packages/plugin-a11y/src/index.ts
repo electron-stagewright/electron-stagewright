@@ -194,7 +194,13 @@ export function createA11yPlugin(): StagewrightPlugin {
         async function installEngine(): Promise<EngineInstallFailure | undefined> {
           phase('Installing accessibility audit engine')
           const install = buildAxeInstallBody()
-          const installed = await session.evaluate<EngineInstallResult>('renderer', install.body)
+          // axe captures the timers it is installed with, and must outlive a later clock freeze.
+          const installed = await session.evaluate<EngineInstallResult>(
+            'renderer',
+            install.body,
+            undefined,
+            { realTimers: true },
+          )
           if (installed.kind === 'engine_error') return installed
           installedForSession.add(surface.id)
           cacheHit = false
@@ -213,7 +219,11 @@ export function createA11yPlugin(): StagewrightPlugin {
         }
 
         phase('Running accessibility audit')
-        let result = await session.evaluate<AuditResult>('renderer', buildAxeAuditBody(), request)
+        const audit = (): Promise<AuditResult> =>
+          session.evaluate<AuditResult>('renderer', buildAxeAuditBody(), request, {
+            realTimers: true,
+          })
+        let result = await audit()
         if (result.kind === 'engine_missing') {
           const failure = await installEngine()
           if (failure !== undefined) {
@@ -223,7 +233,7 @@ export function createA11yPlugin(): StagewrightPlugin {
             })
           }
           phase('Retrying accessibility audit')
-          result = await session.evaluate<AuditResult>('renderer', buildAxeAuditBody(), request)
+          result = await audit()
         }
         if (result.kind === 'invalid_selector') {
           return makePluginError('a11y.INVALID_SELECTOR', {

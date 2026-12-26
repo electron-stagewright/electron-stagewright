@@ -78,6 +78,11 @@ export interface EvaluateOptions {
    * Honoured only where `capabilities.supportsPinnedEvaluate` is `true`.
    */
   readonly expectedSurfaceId?: string
+  /**
+   * Renderer only: use real timers and `Date` under a frozen page clock, where a waiting body would
+   * hang. Never set it for user code. Ignored by transports that cannot control the clock.
+   */
+  readonly realTimers?: boolean
 }
 
 /**

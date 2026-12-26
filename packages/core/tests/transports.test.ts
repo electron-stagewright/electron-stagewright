@@ -15,6 +15,7 @@
  */
 
 import { existsSync } from 'node:fs'
+import vm from 'node:vm'
 
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test'
 
@@ -2041,6 +2042,137 @@ describe('PlaywrightSession clock control', () => {
     await session.dispose()
     await expect(session.installClock()).rejects.toMatchObject({ code: 'NOT_RUNNING' })
     await expect(session.advanceClock(1)).rejects.toMatchObject({ code: 'NOT_RUNNING' })
+  })
+})
+
+describe('PlaywrightSession real timers under a frozen clock', () => {
+  const FROZEN_MS = 1_700_000_000_000
+  const WAIT_BODY = 'await new Promise((r) => setTimeout(r, 1)); return Date.now()'
+
+  /** A page whose evaluations run from source in their own realm, as Playwright runs them. */
+  async function launchInRealm(globals: Record<string, unknown> = {}) {
+    const realm = vm.createContext({ setTimeout, clearTimeout, ...globals })
+    const page = createFakePage('A')
+    Object.assign(page, {
+      evaluate: async (fn: unknown, arg: unknown) => vm.runInContext(`(${String(fn)})`, realm)(arg),
+    })
+    const app = createFakeElectronApp([page])
+    const transport = new PlaywrightElectronTransport({
+      loadElectron: async () => ({ launch: async () => app }),
+    })
+    const session = await transport.launch({ appPath: '/abs/main.js' })
+    /** Replace the page timers with ones that never fire, keeping the originals under `key`. */
+    const freeze = (key: 'builtins' | 'builtin' = 'builtins'): void => {
+      const RealDate = vm.runInContext('Date', realm) as DateConstructor
+      Object.assign(realm, {
+        __pwClock: { [key]: { setTimeout, clearTimeout, Date: RealDate } },
+        setTimeout: () => 0,
+        Date: class extends RealDate {
+          static override now = (): number => FROZEN_MS
+        },
+      })
+    }
+    return { page, session, freeze }
+  }
+
+  it.each(['builtins', 'builtin'] as const)(
+    'finishes a wait on the real clock saved under %s',
+    async (key) => {
+      const { session, freeze } = await launchInRealm()
+      freeze(key)
+      const now = await session.evaluate<number>('renderer', WAIT_BODY, undefined, {
+        realTimers: true,
+      })
+      expect(now).toBeGreaterThan(FROZEN_MS)
+    },
+  )
+
+  it('keeps real timers for code installed before the clock froze', async () => {
+    const { session, freeze } = await launchInRealm()
+    await session.evaluate(
+      'renderer',
+      'globalThis.engine = async () => { await new Promise((r) => setTimeout(r, 1)); return "ran" }',
+      undefined,
+      { realTimers: true },
+    )
+    freeze()
+    await expect(
+      session.evaluate('renderer', 'return globalThis.engine()', undefined, { realTimers: true }),
+    ).resolves.toBe('ran')
+  })
+
+  it('runs with the page timers when no clock is installed', async () => {
+    const { session } = await launchInRealm()
+    await expect(
+      session.evaluate('renderer', `${WAIT_BODY} > arg.since`, { since: 0 }, { realTimers: true }),
+    ).resolves.toBe(true)
+  })
+
+  it('shows the frozen clock to a body that does not ask for real timers', async () => {
+    const { session, freeze } = await launchInRealm()
+    freeze()
+    await expect(session.evaluate('renderer', 'return Date.now()')).resolves.toBe(FROZEN_MS)
+  })
+
+  it.each(['builtins', 'builtin'])('installs when the originals are under %s', async (key) => {
+    const { session } = await launchInRealm({ __pwClock: { [key]: { setTimeout } } })
+    await expect(session.installClock()).resolves.toBeUndefined()
+  })
+
+  it('refuses to install when the originals cannot be found, leaving the current time running', async () => {
+    const { page, session } = await launchInRealm({ __pwClock: { originals: { setTimeout } } })
+    vi.useFakeTimers({ toFake: ['Date'], now: FROZEN_MS })
+    try {
+      await expect(session.installClock({ time: 0 })).rejects.toMatchObject({
+        code: 'TRANSPORT_UNSUPPORTED',
+        message: expect.stringContaining('Relaunch the app to restore its native clock.'),
+        details: { transport: 'playwright-electron', capability: 'canControlClock' },
+      })
+    } finally {
+      vi.useRealTimers()
+    }
+    expect(page.clockCalls).toEqual([
+      { method: 'install', arg: 0 },
+      { method: 'setSystemTime', arg: FROZEN_MS },
+      { method: 'resume' },
+    ])
+  })
+
+  it('keeps the refusal when the clock cannot be put back', async () => {
+    const { page, session } = await launchInRealm({ __pwClock: {} })
+    const failing = async () => Promise.reject(new Error('page closed'))
+    Object.assign(page.clock, { setSystemTime: failing, resume: failing })
+    await expect(session.installClock()).rejects.toMatchObject({ code: 'TRANSPORT_UNSUPPORTED' })
+  })
+
+  it('installs when the page is navigating and the originals cannot be checked', async () => {
+    const { page, session } = await launchInRealm()
+    Object.assign(page, { evaluate: async () => Promise.reject(new Error('context destroyed')) })
+    await expect(session.installClock()).resolves.toBeUndefined()
+  })
+
+  it('ends a scroll to a missing selector on its own budget', async () => {
+    const { session, freeze } = await launchInRealm({ document: { querySelector: () => null } })
+    freeze()
+    await expect(session.scroll({ selector: '#nope', timeoutMs: 20 })).rejects.toMatchObject({
+      code: 'SELECTOR_NO_MATCH',
+    })
+  })
+
+  it('verifies filled and typed text', async () => {
+    const element = { value: '' }
+    const { page, session, freeze } = await launchInRealm({
+      document: { querySelector: () => element },
+    })
+    const write = async (_selector: string, value: string): Promise<void> => {
+      element.value = value
+    }
+    Object.assign(page, { fill: write, type: write })
+    freeze()
+    await expect(session.fill('#name', 'Ada')).resolves.toBeUndefined()
+    await expect(session.typeText('Grace', { selector: '#name' })).resolves.toBeUndefined()
+    Object.assign(page, { fill: async () => undefined })
+    await expect(session.fill('#name', 'Alan')).rejects.toMatchObject({ code: 'TYPE_NO_EFFECT' })
   })
 })
 

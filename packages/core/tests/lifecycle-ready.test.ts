@@ -138,3 +138,20 @@ describe('awaitRendererReady first frame', () => {
     expect(frames).toHaveLength(0)
   })
 })
+
+describe('awaitRendererReady under a frozen page clock', () => {
+  it('runs the ready and frame probes on real timers', async () => {
+    const probes: unknown[] = []
+    const session = {
+      evaluate: async (_target: string, body: string, _arg: unknown, opts: unknown) => {
+        probes.push([body.includes('requestAnimationFrame') ? 'frames' : 'ready', opts])
+        return { ready: true, painted: true }
+      },
+    } as unknown as TransportSession
+    await expect(awaitRendererReady(session, 1000)).resolves.toBe(true)
+    expect(probes).toEqual([
+      ['ready', { realTimers: true }],
+      ['frames', { realTimers: true }],
+    ])
+  })
+})

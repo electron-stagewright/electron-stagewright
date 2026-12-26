@@ -33,6 +33,8 @@ import {
   EDITABLE_SIGNATURE_BODY,
   TYPE_EFFECT_SETTLE_MS,
   buildScrollIntoViewBody,
+  hasRealTimers,
+  runWithRealTimers,
 } from './playwright-electron-bodies.js'
 import { killProcessTree, type KillProcessTree } from './process-tree.js'
 import {
@@ -605,8 +607,21 @@ export class PlaywrightSession implements TransportSession {
 
   async installClock(options: ClockInstallOptions = {}): Promise<void> {
     this.requireRunning()
-    const clock = (await this.activePage()).clock
-    await clock.install(options.time !== undefined ? { time: options.time } : {})
+    const page = await this.activePage()
+    await page.clock.install(options.time !== undefined ? { time: options.time } : {})
+    // The originals live in a Playwright internal: refuse clock control rather than hang later.
+    // A check that cannot run (the page is navigating) proves nothing.
+    if ((await page.evaluate<boolean>(hasRealTimers).catch(() => undefined)) === false) {
+      // Playwright cannot uninstall its clock, so leave it at the current time and running.
+      await page.clock.setSystemTime(Date.now()).catch(() => undefined)
+      await page.clock.resume().catch(() => undefined)
+      throw new StagewrightError(
+        'TRANSPORT_UNSUPPORTED',
+        'This Playwright build cannot keep real timers available while the page clock is controlled. ' +
+          'Relaunch the app to restore its native clock.',
+        { transport: TRANSPORT_ID, capability: 'canControlClock' },
+      )
+    }
   }
 
   async setFixedTime(time: ClockTime): Promise<void> {
@@ -900,6 +915,7 @@ export class PlaywrightSession implements TransportSession {
     // awaits, so re-read the live selection too.
     assertExpectedSurface(TRANSPORT_ID, opts.expectedSurfaceId, surfaceId)
     this.assertPinned(opts.expectedSurfaceId)
+    if (opts.realTimers === true) return renderer.evaluate<T>(runWithRealTimers, payload)
     return renderer.evaluate<T>(
       (input) =>
         // oxlint-disable-next-line typescript/no-implied-eval
@@ -1375,7 +1391,12 @@ export class PlaywrightSession implements TransportSession {
 
   /** Read an element's editable content (value or textContent), or null when absent. */
   private async readEditableSignature(selector: string, settleMs: number): Promise<string | null> {
-    return this.evaluate<string | null>('renderer', EDITABLE_SIGNATURE_BODY, { selector, settleMs })
+    return this.evaluate<string | null>(
+      'renderer',
+      EDITABLE_SIGNATURE_BODY,
+      { selector, settleMs },
+      { realTimers: true },
+    )
   }
 
   /**
@@ -1460,15 +1481,10 @@ export class PlaywrightSession implements TransportSession {
       // instead of resolving silently — every other interaction method rejects on
       // a missing target, and scroll must not diverge or the tool layer would
       // report a phantom success it cannot diagnose.
-      const found = await target.evaluate<boolean>(
-        (input) =>
-          // oxlint-disable-next-line typescript/no-implied-eval
-          Function('arg', `"use strict"; return (async () => { ${input.body} })()`)(input.arg),
-        {
-          body: buildScrollIntoViewBody(),
-          arg: { selector: opts.selector, timeoutMs: opts.timeoutMs },
-        },
-      )
+      const found = await target.evaluate<boolean>(runWithRealTimers, {
+        body: buildScrollIntoViewBody(),
+        arg: { selector: opts.selector, timeoutMs: opts.timeoutMs },
+      })
       if (!found) {
         throw new StagewrightError(
           'SELECTOR_NO_MATCH',

@@ -2,15 +2,17 @@
  * Real-Electron clock smoke (ADR-017) — drives the actual Playwright transport clock seam
  * (`page.clock`) end to end: install a fake clock, freeze it at a known instant, read it back from the
  * page (proving Date.now() is frozen), then arm a 60s timer and advance the clock to fire it
- * deterministically (proving timers fire on demand, not on real wall-clock time).
+ * deterministically (proving timers fire on demand, not on real wall-clock time). A second case checks
+ * that Stagewright's own waits still end while the page clock is frozen.
  *
  * Opt-in: runs only when `STAGEWRIGHT_E2E=1` (with `electron` + `playwright` installed). Skipped by
- * default so `pnpm test` stays fast and headless-CI-safe. No eval opt-in is needed — clock control
- * rides the transport seam, not main-process eval.
+ * default so `pnpm test` stays fast and headless-CI-safe. Clock control needs no eval opt-in — it rides
+ * the transport seam; the second case opts in only to read the clock user code sees.
  *
  * @module
  */
 
+import { rm } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -28,6 +30,8 @@ const FIXTURE_MAIN = path.join(
 )
 /** A fixed instant the smoke freezes to and asserts (epoch ms). */
 const FROZEN_MS = 1_700_000_000_000
+/** Hang cap per call, far above every budget the frozen-clock case passes. */
+const HANG_CAP_MS = 15_000
 
 type Server = Awaited<ReturnType<typeof createServer>>
 
@@ -118,5 +122,84 @@ describe('clock plugin smoke (real Electron)', () => {
       expect((await server.dispatcher.dispatch('electron_stop', { sessionId })).ok).toBe(true)
     },
     60_000,
+  )
+
+  it.skipIf(!RUN_E2E)(
+    'keeps Stagewright waits ending on real time while the page clock is frozen',
+    async () => {
+      const server = await createServer({
+        plugins: [clockPlugin],
+        toolProfile: 'full',
+        allowEval: true,
+      })
+      closers.push(() => server.close())
+      const launched = (await server.dispatcher.dispatch('electron_launch', {
+        main: FIXTURE_MAIN,
+      })) as { session_id?: string; _meta?: { session_id?: string } }
+      const sessionId = launched.session_id ?? launched._meta?.session_id
+      if (typeof sessionId !== 'string') throw new Error('launch returned no session id')
+
+      const call = async (tool: string, args: Record<string, unknown>): Promise<Envelope> => {
+        let timer: ReturnType<typeof setTimeout> | undefined
+        const hung = new Promise<never>((_resolve, reject) => {
+          timer = setTimeout(
+            () => reject(new Error(`${tool} hung: ${JSON.stringify(args)}`)),
+            HANG_CAP_MS,
+          )
+        })
+        try {
+          const result = server.dispatcher.dispatch(tool, { sessionId, ...args })
+          return (await Promise.race([result, hung])) as Envelope
+        } finally {
+          clearTimeout(timer)
+        }
+      }
+      const appClock = async (): Promise<unknown> =>
+        (await call('electron_eval_renderer', { code: 'return Date.now()' }))['result']
+
+      expect(await call('clock_control', { action: 'install' })).toMatchObject({ ok: true })
+      // Playwright refuses to pause at an instant the clock has already passed.
+      for (const [action, time] of [
+        ['set_fixed', FROZEN_MS],
+        ['pause', FROZEN_MS + 86_400_000],
+      ] as const) {
+        expect(await call('clock_control', { action, time })).toMatchObject({ ok: true })
+        expect(await appClock()).toBe(time)
+
+        const ready = { ok: true, renderer_ready: true }
+        expect(await call('electron_reload', {})).toMatchObject(ready)
+        expect(await appClock()).toBe(time)
+        expect(await call('electron_navigate', { path: `?q=${action}` })).toMatchObject(ready)
+
+        const timedOut = { ok: false, code: 'WAIT_TIMEOUT' }
+        const miss = { selector: '#nope', timeoutMs: 500 }
+        expect(
+          await call('electron_reload', { waitForSelector: '#nope', readyTimeoutMs: 1000 }),
+        ).toMatchObject(timedOut)
+        expect(await call('electron_wait_for_selector', miss)).toMatchObject(timedOut)
+        expect(
+          await call('electron_wait_for_event', { eventName: 'never', timeoutMs: 500 }),
+        ).toMatchObject(timedOut)
+        expect(
+          await call('electron_expect_text', {
+            selector: '#now',
+            contains: 'never',
+            timeoutMs: 500,
+          }),
+        ).toMatchObject({ ok: false, code: 'EXPECTATION_FAILED' })
+        expect(await call('electron_scroll', miss)).toMatchObject({
+          ok: false,
+          code: 'SELECTOR_NO_MATCH',
+        })
+        const shot = await call('electron_screenshot', {})
+        expect(shot).toMatchObject({ ok: true })
+        await rm(String(shot['path']), { force: true })
+        // A button ignores typed text, so only an answer is expected.
+        await call('electron_type_into_editor', { selector: '#read', text: 'x' })
+      }
+
+      expect((await server.dispatcher.dispatch('electron_stop', { sessionId })).ok).toBe(true)
+    },
+    120_000,
   )
 })
