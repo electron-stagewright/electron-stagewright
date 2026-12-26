@@ -260,7 +260,7 @@ describe('dispatcher MCP binding', () => {
       { name: 'test_cancel', arguments: {} },
       { signal: controller.signal },
     )
-    const rejected = expect(pending).rejects.toBeDefined()
+    const rejected = expect(pending).rejects.toThrow()
     await entered
     controller.abort()
     await rejected
@@ -296,7 +296,7 @@ describe('dispatcher MCP binding', () => {
       name: 'test_echo',
       arguments: { value: 'hi' },
     })) as CallToolResult
-    expect(result.isError).toBeFalsy()
+    expect(result.isError).not.toBe(true)
     expect(envelopeOf(result)).toMatchObject({ ok: true, echo: 'hi' })
   })
 

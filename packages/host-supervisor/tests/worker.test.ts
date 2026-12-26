@@ -60,6 +60,7 @@ describe('workerThreadTransport', { timeout: 30_000 }, () => {
       limits: { abortGraceMs: 5_000 },
       onStarted: (event) => void started.push(event.launches),
     })
+    hosts.push(host as unknown as Host<TestOps>)
     const info = await host.start()
     expect(info?.threadId).toBeGreaterThan(0)
     expect(host.info).toEqual(info)

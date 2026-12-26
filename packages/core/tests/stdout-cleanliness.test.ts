@@ -128,7 +128,8 @@ describe('stdout cleanliness (MCP protocol safety)', () => {
     // tools/list returned the real (non-empty) core tool surface.
     const list = frames.find((f) => f['id'] === 2)
     const tools = (list?.['result'] as { tools?: unknown[] } | undefined)?.tools
-    expect(Array.isArray(tools) && tools.length).toBeTruthy()
+    expect(Array.isArray(tools)).toBe(true)
+    expect(tools?.length).toBeGreaterThan(0)
     // The load-bearing assertion: the server never wrote to the process's real stdout. A stray
     // console.log / process.stdout.write anywhere in the dispatch path would trip this.
     expect(realStdout).not.toHaveBeenCalled()
