@@ -21,7 +21,7 @@ const DEFAULT_LIST_LIMIT = 50
 const MAX_LIST_LIMIT = 200
 
 /** Build `electron_focused_element`. */
-export function makeFocusedElementTool(deps: ReadProbeDeps = {}): AnyToolDefinition {
+function makeFocusedElementTool(deps: ReadProbeDeps = {}): AnyToolDefinition {
   const loadBundle = deps.loadBundle ?? loadInjectedWalker
   return defineTool({
     name: 'electron_focused_element',
@@ -57,7 +57,7 @@ export function makeFocusedElementTool(deps: ReadProbeDeps = {}): AnyToolDefinit
 }
 
 /** Build `electron_elements_list`. */
-export function makeElementsListTool(deps: ReadProbeDeps = {}): AnyToolDefinition {
+function makeElementsListTool(deps: ReadProbeDeps = {}): AnyToolDefinition {
   const loadBundle = deps.loadBundle ?? loadInjectedWalker
   return defineTool({
     name: 'electron_elements_list',

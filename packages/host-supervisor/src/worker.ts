@@ -6,23 +6,13 @@
 import { Worker, type ResourceLimits, type WorkerOptions } from 'node:worker_threads'
 
 import type { ChannelExit, HostChannel, HostTransport } from './contract.js'
+import { checkTimerMs, unref } from './timers.js'
 
 /** Default bound on how long `kill()` waits for `worker.terminate()` to settle. */
 export const DEFAULT_WORKER_KILL_GRACE_MS = 2_000
 
-const MAX_TIMER_MS = 2_147_483_647
-
-function unref(timer: ReturnType<typeof setTimeout>): ReturnType<typeof setTimeout> {
-  ;(timer as { unref?: () => void }).unref?.()
-  return timer
-}
-
-function checkKillGraceMs(value: number | undefined): number | undefined {
-  if (value === undefined || (Number.isFinite(value) && value >= 0 && value <= MAX_TIMER_MS)) {
-    return value
-  }
-  throw new RangeError(`killGraceMs must be between 0 and ${MAX_TIMER_MS} ms, not ${value}`)
-}
+const checkKillGraceMs = (value: number | undefined): number | undefined =>
+  checkTimerMs('killGraceMs', value)
 
 function toError(cause: unknown): Error {
   return cause instanceof Error

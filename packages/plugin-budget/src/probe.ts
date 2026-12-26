@@ -8,8 +8,8 @@
 import type { StallSummary } from './run.js'
 
 /** Timer lateness below this is scheduler jitter, not a blocked main thread. */
-export const MIN_STALL_MS = 10
-export const SAMPLE_INTERVAL_MS = 10
+const MIN_STALL_MS = 10
+const SAMPLE_INTERVAL_MS = 10
 export const DEFAULT_IPC_INTERVAL_MS = 25
 export const DEFAULT_WINDOW_MS = 2_000
 /** An unread window stops itself after this, so a detached or abandoned app keeps no timer. */
@@ -30,8 +30,6 @@ export interface MainFacts {
     readonly privateKb: number | null
   }[]
 }
-
-export type MainOp = 'facts' | 'start' | 'read' | 'startup'
 
 /** What the renderer memory probe body returns. */
 export interface RendererMetrics {

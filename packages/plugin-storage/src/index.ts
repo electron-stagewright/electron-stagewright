@@ -58,6 +58,12 @@ import {
 } from '@electron-stagewright/core/plugin-sdk'
 import { z } from 'zod'
 
+import {
+  idbKeySchema,
+  idbRangeSchema,
+  isUsableIdbSuccess,
+  type RawIdbResult,
+} from './idb-validate.js'
 import { INDEXEDDB_BODY, type IdbRequest, type IdbResult } from './indexeddb.js'
 
 /** Which Web Storage area a per-key tool targets. */
@@ -478,13 +484,8 @@ export function createStoragePlugin(): StagewrightPlugin {
               sessionMeta,
             )
           }
-          const key = args.key
-          if (key === undefined) {
-            return makeError('BAD_ARGUMENT', {
-              ...errMeta,
-              message: 'storage_kv action "get" requires key or keys.',
-            })
-          }
+          // Guaranteed defined: the XOR check above returned when both key and keys were absent.
+          const key = args.key as string
           return makeSuccess({ scope, origin: read.origin, key, value: valueOf(key) }, sessionMeta)
         }
         case 'set': {
@@ -647,122 +648,6 @@ export function createStoragePlugin(): StagewrightPlugin {
     return { result: raw }
   }
 
-  /**
-   * The raw, UNTRUSTED shape of whatever `evaluate('renderer', INDEXEDDB_BODY)` returns. The body is fixed,
-   * but `evaluate<T>` is still an unchecked process-boundary cast, so the plugin revalidates op-specific
-   * success payloads before turning them into wire-visible success envelopes.
-   */
-  interface RawIdbResult {
-    readonly ok?: unknown
-    readonly origin?: unknown
-    readonly reason?: unknown
-    readonly databases?: unknown
-    readonly stores?: unknown
-    readonly record?: unknown
-    readonly records?: unknown
-    readonly keys?: unknown
-    readonly count?: unknown
-    readonly truncated?: unknown
-    readonly key?: unknown
-    readonly deleted?: unknown
-    readonly cleared?: unknown
-  }
-
-  function hasOwn(value: object, key: string): boolean {
-    return Object.prototype.hasOwnProperty.call(value, key)
-  }
-
-  function isIdbDatabaseInfo(
-    value: unknown,
-  ): value is { readonly name?: string | undefined; readonly version?: number | undefined } {
-    if (typeof value !== 'object' || value === null) return false
-    const info = value as { readonly name?: unknown; readonly version?: unknown }
-    return (
-      (info.name === undefined || typeof info.name === 'string') &&
-      (info.version === undefined ||
-        (typeof info.version === 'number' && Number.isFinite(info.version)))
-    )
-  }
-
-  function isIdbKeyPath(value: unknown): value is string | readonly string[] | null {
-    return (
-      value === null ||
-      typeof value === 'string' ||
-      (Array.isArray(value) && value.every((entry) => typeof entry === 'string'))
-    )
-  }
-
-  function isIdbStoreInfo(value: unknown): value is {
-    readonly name: string
-    readonly keyPath: string | readonly string[] | null
-    readonly autoIncrement: boolean
-    readonly indexes: readonly string[]
-  } {
-    if (typeof value !== 'object' || value === null) return false
-    const store = value as {
-      readonly name?: unknown
-      readonly keyPath?: unknown
-      readonly autoIncrement?: unknown
-      readonly indexes?: unknown
-    }
-    return (
-      typeof store.name === 'string' &&
-      isIdbKeyPath(store.keyPath) &&
-      typeof store.autoIncrement === 'boolean' &&
-      Array.isArray(store.indexes) &&
-      store.indexes.every((index) => typeof index === 'string')
-    )
-  }
-
-  function isIdbRecord(
-    value: unknown,
-  ): value is { readonly key: unknown; readonly value: unknown } {
-    return (
-      typeof value === 'object' && value !== null && hasOwn(value, 'key') && hasOwn(value, 'value')
-    )
-  }
-
-  function isFiniteNumber(value: unknown): value is number {
-    return typeof value === 'number' && Number.isFinite(value)
-  }
-
-  function isUsableIdbSuccess(
-    req: IdbRequest,
-    result: RawIdbResult,
-  ): result is Extract<IdbResult, { ok: true }> {
-    if (result.ok !== true || typeof result.origin !== 'string') return false
-    switch (req.op) {
-      case 'schema':
-        return req.database === undefined
-          ? Array.isArray(result.databases) && result.databases.every(isIdbDatabaseInfo)
-          : Array.isArray(result.stores) && result.stores.every(isIdbStoreInfo)
-      case 'get':
-        if (req.key !== undefined && req.key !== null) {
-          return result.record === null || isIdbRecord(result.record)
-        }
-        return (
-          Array.isArray(result.records) &&
-          result.records.every(isIdbRecord) &&
-          typeof result.truncated === 'boolean'
-        )
-      case 'keys':
-        return (
-          Array.isArray(result.keys) &&
-          isFiniteNumber(result.count) &&
-          typeof result.truncated === 'boolean'
-        )
-      case 'count':
-        return isFiniteNumber(result.count)
-      case 'set':
-        return hasOwn(result, 'key') && result.key !== undefined && result.key !== null
-      case 'delete':
-        return hasOwn(result, 'deleted') && result.deleted !== undefined
-      case 'clear':
-        return result.cleared === true
-    }
-    return false
-  }
-
   /** Replace a record's value with `[redacted]` when the `redactValues` config is on. */
   function redactRecord(record: { readonly key: unknown; readonly value: unknown }): {
     readonly key: unknown
@@ -772,34 +657,6 @@ export function createStoragePlugin(): StagewrightPlugin {
       ? { key: record.key, value: '[redacted]' }
       : { key: record.key, value: record.value }
   }
-
-  /** A JSON key (string / finite number / composite array) the agent can name a record by. */
-  const idbKeySchema = z.union([
-    z.string(),
-    z.number().finite(),
-    z.array(z.union([z.string(), z.number().finite()])),
-  ])
-
-  /** A key range for the multi-record read / keys / count ops. */
-  const idbRangeSchema = z
-    .object({
-      lower: idbKeySchema.optional(),
-      upper: idbKeySchema.optional(),
-      lowerOpen: z.boolean().optional(),
-      upperOpen: z.boolean().optional(),
-    })
-    .refine(
-      (range) => range.lower !== undefined || range.upper !== undefined,
-      'range requires at least one of lower or upper.',
-    )
-    .refine(
-      (range) => range.lowerOpen === undefined || range.lower !== undefined,
-      'lowerOpen requires lower.',
-    )
-    .refine(
-      (range) => range.upperOpen === undefined || range.upper !== undefined,
-      'upperOpen requires upper.',
-    )
 
   const idbStoreField = {
     database: z.string().min(1).describe('The IndexedDB database name (must already exist).'),

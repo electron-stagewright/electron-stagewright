@@ -12,9 +12,7 @@ import { consoleLogsTool } from './console.js'
 import { dialogHandlerTool } from './dialog.js'
 import { screenshotTool } from './screenshot.js'
 
-export { consoleLogsTool } from './console.js'
-export { dialogHandlerTool } from './dialog.js'
-export { screenshotTool, makeScreenshotTool, type ScreenshotToolDeps } from './screenshot.js'
+export { screenshotTool, makeScreenshotTool } from './screenshot.js'
 
 /** The observe tools registered with the dispatcher by default. */
 export const OBSERVE_TOOLS: readonly AnyToolDefinition[] = [

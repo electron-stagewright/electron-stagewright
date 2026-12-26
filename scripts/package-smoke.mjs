@@ -352,84 +352,16 @@ export async function assertInstalledMcpSdkParity(scratchDir) {
   return { server, client }
 }
 
-async function packTracePlugin(packDir) {
+async function packWorkspacePackage(packageName, tarballPrefix, label, packDir) {
   await execPackageCommand(
     'pnpm',
-    ['--filter', '@electron-stagewright/plugin-trace', 'pack', '--pack-destination', packDir],
+    ['--filter', packageName, 'pack', '--pack-destination', packDir],
     { cwd: ROOT, maxBuffer: 8 * 1024 * 1024 },
   )
   const filename = (await readdir(packDir)).find(
-    (entry) => entry.startsWith('electron-stagewright-plugin-trace-') && entry.endsWith('.tgz'),
+    (entry) => entry.startsWith(tarballPrefix) && entry.endsWith('.tgz'),
   )
-  if (filename === undefined) throw new Error('pnpm pack did not produce the trace plugin tarball')
-  return path.join(packDir, filename)
-}
-
-async function packA11yPlugin(packDir) {
-  await execPackageCommand(
-    'pnpm',
-    ['--filter', '@electron-stagewright/plugin-a11y', 'pack', '--pack-destination', packDir],
-    { cwd: ROOT, maxBuffer: 8 * 1024 * 1024 },
-  )
-  const filename = (await readdir(packDir)).find(
-    (entry) => entry.startsWith('electron-stagewright-plugin-a11y-') && entry.endsWith('.tgz'),
-  )
-  if (filename === undefined) throw new Error('pnpm pack did not produce the a11y plugin tarball')
-  return path.join(packDir, filename)
-}
-
-async function packVisualPlugin(packDir) {
-  await execPackageCommand(
-    'pnpm',
-    ['--filter', '@electron-stagewright/plugin-visual', 'pack', '--pack-destination', packDir],
-    { cwd: ROOT, maxBuffer: 8 * 1024 * 1024 },
-  )
-  const filename = (await readdir(packDir)).find(
-    (entry) => entry.startsWith('electron-stagewright-plugin-visual-') && entry.endsWith('.tgz'),
-  )
-  if (filename === undefined) throw new Error('pnpm pack did not produce the visual plugin tarball')
-  return path.join(packDir, filename)
-}
-
-async function packProductionPlugin(packDir) {
-  await execPackageCommand(
-    'pnpm',
-    ['--filter', '@electron-stagewright/plugin-production', 'pack', '--pack-destination', packDir],
-    { cwd: ROOT, maxBuffer: 8 * 1024 * 1024 },
-  )
-  const filename = (await readdir(packDir)).find(
-    (entry) =>
-      entry.startsWith('electron-stagewright-plugin-production-') && entry.endsWith('.tgz'),
-  )
-  if (filename === undefined) {
-    throw new Error('pnpm pack did not produce the production plugin tarball')
-  }
-  return path.join(packDir, filename)
-}
-
-async function packWebMcpPlugin(packDir) {
-  await execPackageCommand(
-    'pnpm',
-    ['--filter', '@electron-stagewright/plugin-webmcp', 'pack', '--pack-destination', packDir],
-    { cwd: ROOT, maxBuffer: 8 * 1024 * 1024 },
-  )
-  const filename = (await readdir(packDir)).find(
-    (entry) => entry.startsWith('electron-stagewright-plugin-webmcp-') && entry.endsWith('.tgz'),
-  )
-  if (filename === undefined) throw new Error('pnpm pack did not produce the webmcp plugin tarball')
-  return path.join(packDir, filename)
-}
-
-async function packDemo(packDir) {
-  await execPackageCommand(
-    'pnpm',
-    ['--filter', '@electron-stagewright/demo', 'pack', '--pack-destination', packDir],
-    { cwd: ROOT, maxBuffer: 8 * 1024 * 1024 },
-  )
-  const filename = (await readdir(packDir)).find(
-    (entry) => entry.startsWith('electron-stagewright-demo-') && entry.endsWith('.tgz'),
-  )
-  if (filename === undefined) throw new Error('pnpm pack did not produce the demo tarball')
+  if (filename === undefined) throw new Error(`pnpm pack did not produce the ${label} tarball`)
   return path.join(packDir, filename)
 }
 
@@ -475,12 +407,42 @@ async function main() {
       )
     }
     const coreTarball = path.join(packDir, filename)
-    const a11yTarball = await packA11yPlugin(a11yPackDir)
-    const visualTarball = await packVisualPlugin(visualPackDir)
-    const productionTarball = await packProductionPlugin(productionPackDir)
-    const traceTarball = await packTracePlugin(tracePackDir)
-    const webmcpTarball = await packWebMcpPlugin(webmcpPackDir)
-    const demoTarball = await packDemo(demoPackDir)
+    const a11yTarball = await packWorkspacePackage(
+      '@electron-stagewright/plugin-a11y',
+      'electron-stagewright-plugin-a11y-',
+      'a11y plugin',
+      a11yPackDir,
+    )
+    const visualTarball = await packWorkspacePackage(
+      '@electron-stagewright/plugin-visual',
+      'electron-stagewright-plugin-visual-',
+      'visual plugin',
+      visualPackDir,
+    )
+    const productionTarball = await packWorkspacePackage(
+      '@electron-stagewright/plugin-production',
+      'electron-stagewright-plugin-production-',
+      'production plugin',
+      productionPackDir,
+    )
+    const traceTarball = await packWorkspacePackage(
+      '@electron-stagewright/plugin-trace',
+      'electron-stagewright-plugin-trace-',
+      'trace plugin',
+      tracePackDir,
+    )
+    const webmcpTarball = await packWorkspacePackage(
+      '@electron-stagewright/plugin-webmcp',
+      'electron-stagewright-plugin-webmcp-',
+      'webmcp plugin',
+      webmcpPackDir,
+    )
+    const demoTarball = await packWorkspacePackage(
+      '@electron-stagewright/demo',
+      'electron-stagewright-demo-',
+      'demo',
+      demoPackDir,
+    )
     const [playwrightVersion, electronVersion] = await Promise.all([
       packageVersion('playwright'),
       packageVersion('electron'),
