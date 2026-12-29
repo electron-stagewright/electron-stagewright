@@ -4,11 +4,11 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-import { describe, expect, it } from 'vite-plus/test'
+import { describe, expect, it, vi } from 'vite-plus/test'
 
 import {
+  ensureLinuxElectronBinary,
   isExtractedBinaryValid,
-  parseSha256Sums,
   resolveWorkspaceElectron,
   verifyFileSha256,
 } from '../../../scripts/ensure-linux-electron-binary.mjs'
@@ -208,18 +208,60 @@ describe('reviewed real-runtime inventory', () => {
     }
   })
 
-  it('verifies Linux Electron SHA-256 sums, extracted binaries, and full-workspace alignment', async () => {
+  it('verifies the Electron zip against the installed package, not a sums file beside it', async () => {
+    const zipName = 'electron-v45.7.0-linux-x64.zip'
+    const forged = Buffer.from('forged-electron-zip')
+    const forgedHash = createHash('sha256').update(forged).digest('hex')
+    const officialHash = createHash('sha256').update('official-electron-zip').digest('hex')
+    const fetchMock = vi.fn(async (_url: string) => new Response(forged))
+    vi.stubGlobal('fetch', fetchMock)
+    const dir = await mkdtemp(path.join(tmpdir(), 'sw-electron-sums-'))
+    try {
+      const electronDir = path.join(dir, 'packages', 'core', 'node_modules', 'electron')
+      const cacheDir = path.join(dir, 'cache')
+      await mkdir(electronDir, { recursive: true })
+      await mkdir(cacheDir)
+      await writeFile(path.join(dir, 'packages', 'core', 'package.json'), '{"name":"core"}')
+      await writeFile(path.join(electronDir, 'package.json'), '{"name":"electron"}')
+      const writeChecksums = (checksums: Record<string, string>) =>
+        writeFile(path.join(electronDir, 'checksums.json'), JSON.stringify(checksums))
+
+      // A forged zip and its matching sums file, as a restored cache would supply them.
+      await writeFile(path.join(cacheDir, zipName), forged)
+      await writeFile(path.join(cacheDir, 'SHASUMS256-v45.7.0.txt'), `${forgedHash} *${zipName}\n`)
+
+      // No usable entry fails closed before any download.
+      for (const checksums of [
+        {},
+        { 'electron-v45.7.0-linux-arm64.zip': forgedHash },
+        { [zipName]: 'not-a-digest' },
+      ]) {
+        await writeChecksums(checksums)
+        await expect(ensureLinuxElectronBinary(dir, '45.7.0', { cacheDir })).rejects.toThrow(
+          `no SHA-256 for ${zipName}`,
+        )
+      }
+      expect(fetchMock).not.toHaveBeenCalled()
+
+      // The cached zip is rejected, and so is a download that does not match.
+      await writeChecksums({ [zipName]: officialHash })
+      await expect(ensureLinuxElectronBinary(dir, '45.7.0', { cacheDir })).rejects.toThrow(
+        `SHA-256 verification failed for downloaded ${zipName}`,
+      )
+      expect(fetchMock.mock.calls).toEqual([
+        [`https://github.com/electron/electron/releases/download/v45.7.0/${zipName}`],
+      ])
+      expect(await readdir(cacheDir)).toEqual(['SHASUMS256-v45.7.0.txt'])
+      expect(await readdir(electronDir)).not.toContain('dist')
+    } finally {
+      vi.unstubAllGlobals()
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('verifies file SHA-256 digests, extracted binaries, and full-workspace alignment', async () => {
     const payload = Buffer.from('stagewright-electron-zip-fixture')
     const expectedHash = createHash('sha256').update(payload).digest('hex')
-    const sums = [
-      `${'0'.repeat(64)} *electron-v45.7.0-darwin-arm64.zip`,
-      `${expectedHash} *electron-v45.7.0-linux-x64.zip`,
-    ].join('\n')
-    expect(parseSha256Sums(sums, 'electron-v45.7.0-linux-x64.zip')).toBe(expectedHash)
-    expect(() => parseSha256Sums(sums, 'electron-v45.7.0-win32-x64.zip')).toThrow(
-      'did not contain a checksum',
-    )
-
     const dir = await mkdtemp(path.join(tmpdir(), 'sw-linux-bin-'))
     try {
       const zipPath = path.join(dir, 'electron-v45.7.0-linux-x64.zip')

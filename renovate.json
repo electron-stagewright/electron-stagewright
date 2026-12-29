@@ -79,6 +79,11 @@
       "groupName": "Vite+ toolchain",
       "groupSlug": "vite-plus-toolchain",
       "labels": ["dependencies", "toolchain"]
+    },
+    {
+      "description": "Dependabot owns GitHub Actions updates",
+      "matchManagers": ["github-actions"],
+      "enabled": false
     }
   ]
 }

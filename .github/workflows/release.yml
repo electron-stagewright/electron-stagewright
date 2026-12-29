@@ -32,12 +32,12 @@ jobs:
       ELECTRON_DISABLE_SANDBOX: '1'
       RELEASE_PACKAGES: ${{ inputs.packages || 'all' }}
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           ref: ${{ github.sha }}
 
-      - uses: pnpm/action-setup@v6
-      - uses: actions/setup-node@v6
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version-file: .nvmrc
           check-latest: true
@@ -57,36 +57,10 @@ jobs:
           version="$(grep -oE 'electron@[0-9]+\.[0-9]+\.[0-9]+' pnpm-lock.yaml | head -1 | cut -d@ -f2)"
           echo "version=${version}" >> "$GITHUB_OUTPUT"
 
-      - name: Cache the Electron release zip
-        uses: actions/cache@v5
-        with:
-          path: ~/.cache/electron
-          key: electron-binary-${{ runner.os }}-${{ steps.electron.outputs.version }}
-
       - name: Ensure the Electron binary is present
-        shell: bash
         env:
           ELECTRON_VERSION: ${{ steps.electron.outputs.version }}
-        run: |
-          electron_dir="$(node -p "require('path').dirname(require.resolve('electron/package.json'))")"
-          if node -e "require('electron')" 2>/dev/null; then
-            echo "Electron binary already present."
-          else
-            zip="electron-v${ELECTRON_VERSION}-linux-x64.zip"
-            cache_zip="${HOME}/.cache/electron/${zip}"
-            if [ ! -s "${cache_zip}" ]; then
-              mkdir -p "${HOME}/.cache/electron"
-              curl -fsSL --retry 3 --retry-all-errors \
-                "https://github.com/electron/electron/releases/download/v${ELECTRON_VERSION}/${zip}" \
-                -o "${cache_zip}"
-            fi
-            rm -rf "${electron_dir}/dist" "${electron_dir}/path.txt"
-            mkdir -p "${electron_dir}/dist"
-            unzip -q "${cache_zip}" -d "${electron_dir}/dist"
-            printf 'electron' > "${electron_dir}/path.txt"
-          fi
-          node -e "console.log('Electron resolved to:', require('electron'))"
-        working-directory: packages/core
+        run: node scripts/ensure-linux-electron-binary.mjs ensure --version "${ELECTRON_VERSION}"
 
       - name: Validate source and package tarballs
         run: |
@@ -100,7 +74,7 @@ jobs:
 
       - name: Preserve per-framework qualification evidence
         if: always()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: framework-matrix-${{ github.sha }}-${{ github.run_attempt }}
           path: output/framework-matrix/results.json
@@ -115,7 +89,7 @@ jobs:
 
       - name: Preserve the release summary
         if: always()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: npm-release-summary-${{ github.run_id }}-${{ github.run_attempt }}
           path: output/release/release-summary.json

@@ -123,6 +123,8 @@ inside the `electron-stagewright` org's own repository.
   namespace, so it returns `403` for the org server. The only local alternative is a GitHub PAT with
   `read:org` and `read:user` passed to `mcp-publisher login github --token`; the OIDC workflow is
   preferred.
+- **`mcp-publisher` is pinned** by version and SHA-256 in `mcp-registry.yml`, and no bot updates it. Bump
+  both together, taking the digest from that release's `registry_<version>_checksums.txt`.
 - **Bumping core** re-runs this: update `server.json` + the `core` `mcpName` version, republish npm,
   then dispatch the workflow again.
 
@@ -151,8 +153,9 @@ only. The MCP Registry step is safe to re-dispatch; it only adds the server vers
 
 This is **not** the default — it exists for when CI should publish npm without a maintainer running
 commands locally. Publishing then runs through `.github/workflows/release.yml` (dispatch-only), whose
-protected `npm-publish` environment gates who may approve a run. The job has `id-token: write`, uses a
-recent npm, receives no long-lived credential, and npm attaches provenance automatically.
+`npm-publish` environment asks for approval only if a maintainer has added required reviewers to it.
+The job has `id-token: write`, uses a recent npm, receives no long-lived credential, and npm attaches
+provenance automatically.
 
 Before a package can publish this way, a maintainer configures a trusted publisher for it in the npm
 web UI (package **Settings → Trusted Publisher → GitHub Actions**), with exactly:
@@ -177,7 +180,8 @@ history-expands a bare `!`. A never-published package cannot get a trusted publi
 so publish its first version manually (step 4 above) and then configure trust. Until a package's
 trusted publisher is in place, the workflow's publish step fails on it with a masked `npm error code
 E404` (`could not be found or you do not have permission`) on the `PUT` — configure it, then dispatch
-`release.yml` with `packages=all` and `publish=true` from the Actions tab and approve the environment.
+`release.yml` with `packages=all` and `publish=true` from the Actions tab, and approve the environment
+if it has required reviewers.
 
 See also [CONTRIBUTING.md](./CONTRIBUTING.md) for the development workflow and
 [GOVERNANCE.md](./GOVERNANCE.md) for who can cut a release.
