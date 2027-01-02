@@ -201,6 +201,44 @@ the median is taken over the rounds' peaks. Sampling through main adds a little 
 of its own, and a `memoryProbe` adds IPC round trips, so calibrate blocking and IPC budgets with
 the same setting. A round where no sample succeeded leaves `memoryPeak` unmeasured.
 
+## Heap-snapshot memory leak check (`budget_memory_leak_check`)
+
+`budget_memory_leak_check` detects retained V8 constructors and detached DOM nodes across repeated
+user flows in the renderer, main process, or both:
+
+1. Runs `warmup` cycles of `action` (`click`, `click_sequence` of 2–5 CSS selectors, `reload`,
+   `renderer_eval`, or `main_eval`) to prime V8 inline caches and one-time lazy allocations.
+2. Waits `settleMs`, discards DevTools console handles, forces GC, checks live heap size, and
+   streams a baseline `.heapsnapshot` to a private temporary file.
+3. Repeats `action` `repetitions` times, waits `settleMs`, forces GC, and captures a second snapshot.
+4. Streams both files with a zero-dependency parser and reports constructors whose retained count
+   grew by at least `minCountDelta` (default `max(4, ceil(repetitions * 0.8))`), sorted by
+   `size_delta_bytes` then `count_delta` (capped at `maxCandidates`).
+
+**Key parameters & defaults:**
+
+- `target`: `'renderer'` (default), `'main'`, or `'both'`.
+- `action`: `{ kind: 'click', selector }` | `{ kind: 'click_sequence', selectors, delayMs? }` |
+  `{ kind: 'reload', ignoreCache? }` | `{ kind: 'renderer_eval', code }` | `{ kind: 'main_eval', code }`
+  (selectors are CSS selectors, not snapshot refs).
+- `warmup` (`2`, 0–10), `repetitions` (`8`, 3–50), `settleMs` (`100`, 0–5000).
+- `timeoutMs` (`90000`, 5000–115000, must fit under `--operation-timeout-ms`), `snapshotTimeoutMs`
+  (`30000`, 1000–60000), `maxSnapshotMb` (`128`, 1–256).
+- `keepSnapshots` (`false` by default — deletes temp files on exit) and `snapshotDir` (optional
+  absolute directory inside `--app-root` when `keepSnapshots: true`; creates a private `0o700`
+  child directory).
+
+**Security & transport posture:**
+
+- Renderer summary-only mode (`target: 'renderer'`, `keepSnapshots: false`) requires no `--allow-eval`.
+- `target: 'main' | 'both'` and `main_eval` require `--allow-eval=main`; `renderer_eval` and
+  `keepSnapshots: true` on renderer targets require `--allow-eval=renderer` (raw `.heapsnapshot`
+  files contain unredacted strings, tokens, and cookies).
+- `PlaywrightElectronTransport` supports both targets; `CDPTransport` supports renderer only;
+  `InjectorTransport` supports main only.
+- Snapshots pause V8 and can OOM very large heaps; `maxSnapshotMb` bounds disk and memory usage.
+  Because GC is non-deterministic, reported rows are leak candidates rather than confirmed leaks.
+
 ## Library
 
 `@electron-stagewright/plugin-budget/check` holds the budget and run formats, `checkRun`, and the

@@ -282,3 +282,10 @@ alongside `onSessionEnd`.
 - `packages/core/src/server/server.ts` — `createServer({ plugins, pluginConfigs })`.
 - `packages/core/src/cli.ts` — `--plugin` / `--plugin-config` flags, `parseCliArgs`.
 - `examples/plugin-sample/` — a runnable authoring example loaded over the real MCP protocol.
+
+## Status Update — `reloadWindowAndWait` in `@electron-stagewright/core/plugin-sdk`
+
+`@electron-stagewright/core/plugin-sdk` now re-exports `reloadWindowAndWait` (plus its
+`ReloadWindowOptions` / `ReloadWindowResult` types) from `packages/core/src/tools/lifecycle/reload-window.ts`,
+so first-party plugins such as `@electron-stagewright/plugin-budget` can reuse the same mark-poll +
+readiness reload primitive as `electron_reload` without importing core tool definitions.

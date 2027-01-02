@@ -50,6 +50,7 @@ import {
 } from './cdp-network.js'
 import { copyDialogPolicy, resolveDialogResponse } from './dialog-policy.js'
 import { runDomStorage } from './dom-storage.js'
+import { captureCdpHeapSnapshot, cdpConnectionHeapAdapter } from './heap-snapshot.js'
 import {
   bodyCapturePlan,
   bodyContentTypeAllowed,
@@ -124,6 +125,9 @@ import type {
   DialogPolicy,
   FileDialogArmResult,
   FileDialogState,
+  HeapSnapshotOptions,
+  HeapSnapshotResult,
+  HeapSnapshotTarget,
   InteractionOptions,
   IpcChannel,
   MenuInvokeResult,
@@ -1157,6 +1161,24 @@ export class CdpSession implements TransportSession {
     assertExpectedSurface(TRANSPORT_ID, opts.expectedSurfaceId, renderer.record.id)
     this.#assertPinned(opts.expectedSurfaceId)
     return this.#evalIn<T>(renderer, body, arg)
+  }
+
+  async takeHeapSnapshot(
+    target: HeapSnapshotTarget,
+    opts: HeapSnapshotOptions,
+  ): Promise<HeapSnapshotResult> {
+    assertRendererPin(TRANSPORT_ID, target, opts.expectedSurfaceId)
+    if (target === 'main') {
+      throw unsupported('takeHeapSnapshot(main)', 'supportsMainHeapSnapshot')
+    }
+    await this.#ensureConnected()
+    const renderer = await this.#activeRenderer(opts.expectedSurfaceId)
+    assertExpectedSurface(TRANSPORT_ID, opts.expectedSurfaceId, renderer.record.id)
+    this.#assertPinned(opts.expectedSurfaceId)
+    return captureCdpHeapSnapshot(cdpConnectionHeapAdapter(renderer.conn), {
+      ...opts,
+      transport: TRANSPORT_ID,
+    })
   }
 
   /** The pooled connection for the selected window target. */

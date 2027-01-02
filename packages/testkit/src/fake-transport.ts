@@ -30,6 +30,9 @@ import type {
   EvaluateOptions,
   DialogEventsResult,
   DialogPolicy,
+  HeapSnapshotOptions,
+  HeapSnapshotResult,
+  HeapSnapshotTarget,
   ITransport,
   InteractionOptions,
   LaunchOptions,
@@ -88,7 +91,13 @@ export interface FakeSessionOptions {
   readonly ownsProcess?: boolean
   /** Switches reported as added by the transport at launch. */
   readonly launchSwitches?: readonly string[]
+  /** Evaluate implementation: receives target/body/arg, returns the probe result. */
   readonly evaluate?: FakeEvaluate
+  /** Optional heap-snapshot capture seam for tests. */
+  readonly takeHeapSnapshot?: (
+    target: HeapSnapshotTarget,
+    opts: HeapSnapshotOptions,
+  ) => Promise<HeapSnapshotResult>
   readonly windows?: readonly WindowDescriptor[]
   readonly surfaces?: readonly SurfaceDescriptor[]
   /** When set, `windowsList` rejects with this error (to exercise post-register cleanup). */
@@ -128,6 +137,10 @@ export class FakeSession implements TransportSession {
 
   disposeCount = 0
   readonly #evaluate: FakeEvaluate
+  readonly #takeHeapSnapshot?: (
+    target: HeapSnapshotTarget,
+    opts: HeapSnapshotOptions,
+  ) => Promise<HeapSnapshotResult>
   readonly #windows: WindowDescriptor[]
   readonly #surfaces: SurfaceDescriptor[]
   readonly #windowsError?: Error
@@ -164,6 +177,7 @@ export class FakeSession implements TransportSession {
     this.ipc = { transport: this.transport }
     this.console = { transport: this.transport }
     this.#evaluate = opts.evaluate ?? (async () => undefined)
+    if (opts.takeHeapSnapshot !== undefined) this.#takeHeapSnapshot = opts.takeHeapSnapshot
     this.#windows = [...(opts.windows ?? [])]
     this.#activeWindowId =
       this.#windows.find((window) => window.focused)?.id ?? this.#windows[0]?.id
@@ -490,6 +504,24 @@ export class FakeSession implements TransportSession {
       assertExpectedSurface('fake', opts.expectedSurfaceId, (await this.activeSurface()).id)
     }
     return (await this.#evaluate(target, body, arg, opts)) as T
+  }
+
+  async takeHeapSnapshot(
+    target: HeapSnapshotTarget,
+    opts: HeapSnapshotOptions,
+  ): Promise<HeapSnapshotResult> {
+    if (this.#takeHeapSnapshot !== undefined) {
+      return this.#takeHeapSnapshot(target, opts)
+    }
+    assertRendererPin('fake', target, opts.expectedSurfaceId)
+    if (target === 'renderer' && opts.expectedSurfaceId !== undefined) {
+      assertExpectedSurface('fake', opts.expectedSurfaceId, (await this.activeSurface()).id)
+    }
+    throw new StagewrightError(
+      'TRANSPORT_UNSUPPORTED',
+      `FakeSession has no takeHeapSnapshot handler configured for ${target}.`,
+      { transport: this.transport, target },
+    )
   }
 
   /** Recorded reload calls, for asserting window targeting and cache bypass. */

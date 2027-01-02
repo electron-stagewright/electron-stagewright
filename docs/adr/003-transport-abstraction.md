@@ -710,3 +710,22 @@ and the injector has no renderer evaluation.
 A page that paints on its own timers still cannot show input while the clock is held. `fill` and
 `typeText` may therefore resolve with `{ effectVerified: false }` where they would otherwise reject with
 `TYPE_NO_EFFECT`, and the typing tools report it as `effect_verified: false`.
+
+## Status Update — optional `takeHeapSnapshot?` and heap-snapshot capabilities
+
+`TransportCapabilities` adds two optional booleans (`supportsMainHeapSnapshot?` and
+`supportsRendererHeapSnapshot?`), and `TransportSession` adds optional
+`takeHeapSnapshot?(target, opts)` streaming V8 `.heapsnapshot` JSON directly to a server-owned file:
+
+- `PlaywrightElectronTransport`: `supportsMainHeapSnapshot: true` (via `node:inspector` inside
+  `electronApp.evaluate` streaming to a private `0o600` file without disconnecting inside the chunk
+  callback), `supportsRendererHeapSnapshot: true` (via `context.newCDPSession` on the pinned active
+  surface, with out-of-process iframe fallback to `rootPage`).
+- `CDPTransport`: `supportsMainHeapSnapshot: false`, `supportsRendererHeapSnapshot: true` (over the
+  pooled renderer `CdpConnection`, honouring `expectedSurfaceId`).
+- `InjectorTransport`: `supportsMainHeapSnapshot: true` (over the Node Inspector `CdpConnection`),
+  `supportsRendererHeapSnapshot: false`.
+
+Every capture enforces the same sequence: `Runtime.discardConsoleEntries` (best-effort) ->
+`HeapProfiler.enable` -> `HeapProfiler.collectGarbage` -> pre-flight live-heap check -> bounded
+`HeapProfiler.takeHeapSnapshot` -> `HeapProfiler.disable` in `finally` with a fixed 1,000 ms timeout.

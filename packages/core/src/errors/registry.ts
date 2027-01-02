@@ -221,6 +221,11 @@ export const ERROR_CODES = {
     retryable: true,
     hint: 'The CDP method did not respond within its timeout; the target may be busy or hung.',
   },
+  HEAP_SNAPSHOT_TOO_LARGE: {
+    http: 413,
+    retryable: false,
+    hint: 'The heap snapshot exceeded maxSnapshotMb. Raise maxSnapshotMb (up to 256) or reduce app memory before capturing.',
+  },
   MAIN_THREAD_BUSY: {
     http: 503,
     retryable: true,

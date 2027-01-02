@@ -298,3 +298,39 @@ export interface NetworkStub {
   /** Delay before fulfilling/aborting, in ms, to simulate a slow endpoint. */
   readonly delayMs?: number
 }
+
+/** Target process for a V8 heap snapshot captured via {@link TransportSession.takeHeapSnapshot}. */
+export type HeapSnapshotTarget = 'main' | 'renderer'
+
+/** Options for {@link TransportSession.takeHeapSnapshot}. */
+export interface HeapSnapshotOptions {
+  /** Absolute path to a server-owned file to write the `.heapsnapshot` JSON into (must not exist yet). */
+  readonly outputPath: string
+  /** Maximum snapshot size in bytes; capture aborts with `HEAP_SNAPSHOT_TOO_LARGE` when exceeded. */
+  readonly maxBytes: number
+  /** Maximum capture budget in ms; rejects with `CDP_TIMEOUT` when exceeded. */
+  readonly timeoutMs: number
+  /** Optional cancellation signal. */
+  readonly signal?: AbortSignal
+  /**
+   * Renderer only: capture only while this surface is still active, else reject with
+   * `SURFACE_NOT_ACTIVE` (or `SURFACE_CLOSED` / `SURFACE_NOT_FOUND`). Never changes the selection.
+   */
+  readonly expectedSurfaceId?: string
+  /**
+   * Notified if a timed-out/aborted capture leaves underlying target work still settling.
+   * `settled` resolves once the underlying capture finishes (or disconnects) and any partial file
+   * is unlinked, so callers can delay temp-dir cleanup and block overlapping captures until then.
+   */
+  readonly onAbandoned?: (settled: Promise<void>) => void
+}
+
+/** Result of {@link TransportSession.takeHeapSnapshot}. */
+export interface HeapSnapshotResult {
+  /** Absolute path of the written `.heapsnapshot` JSON file. */
+  readonly path: string
+  /** Final byte length of the written file. */
+  readonly bytes: number
+  /** Total capture duration in ms (GC + heap snapshot streaming). */
+  readonly durationMs: number
+}

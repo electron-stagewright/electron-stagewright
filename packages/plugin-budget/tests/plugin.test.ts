@@ -285,13 +285,19 @@ describe('budget plugin', () => {
     const withEval = await setup(true)
     const names = withEval.server.dispatcher.list().map((tool) => tool.name)
     expect(names).toEqual(
-      expect.arrayContaining(['budget_start', 'budget_measure', 'budget_check']),
+      expect.arrayContaining([
+        'budget_start',
+        'budget_measure',
+        'budget_check',
+        'budget_memory_leak_check',
+      ]),
     )
     expect(budgetPlugin.version).toBe(packageJson.version)
 
     const without = await setup(false)
     const visible = without.server.dispatcher.list().map((tool) => tool.name)
     expect(visible).toContain('budget_check')
+    expect(visible).toContain('budget_memory_leak_check')
     expect(visible).not.toContain('budget_measure')
     expect(visible).not.toContain('budget_start')
   })

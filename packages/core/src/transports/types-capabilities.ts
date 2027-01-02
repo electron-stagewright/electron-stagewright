@@ -60,6 +60,10 @@ export interface TransportCapabilities {
    * transport written before the option is never trusted to enforce a pin it would ignore.
    */
   readonly supportsPinnedEvaluate?: boolean
+  /** The transport can capture V8 heap snapshots of the Electron main process. */
+  readonly supportsMainHeapSnapshot?: boolean
+  /** The transport can capture V8 heap snapshots of the active renderer process. */
+  readonly supportsRendererHeapSnapshot?: boolean
 }
 
 /**
@@ -80,6 +84,8 @@ const TRANSPORT_CAPABILITY_REGISTRY = {
   supportsInteraction: true,
   supportsSurfaceTargeting: true,
   supportsPinnedEvaluate: true,
+  supportsMainHeapSnapshot: true,
+  supportsRendererHeapSnapshot: true,
 } as const satisfies Record<keyof TransportCapabilities, true>
 
 /** Runtime capability names accepted by declarative plugin requirements. */
