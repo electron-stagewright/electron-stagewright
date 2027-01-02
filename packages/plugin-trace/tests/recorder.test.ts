@@ -195,12 +195,41 @@ describe('Recorder v2', () => {
         args: { text: 'secret', name: 'ok', nested: { token: 'abc', keep: 1 } },
       }),
     )
+    recorder.record(
+      record('electron_keyboard_type', 2, {
+        args: { text: 'my-secret', verify: true },
+        result: {
+          ok: false,
+          code: 'TEXT_DROPPED',
+          retryable: false,
+          hint: 'dropped',
+          details: {
+            expected_length: 9,
+            verified_length: 4,
+            expected_tail: 'ecret',
+            observed_tail: 'ec',
+            retried: true,
+          },
+          _meta: { estimated_tokens: 1, elapsed_ms: 1 },
+        } as unknown as DispatchRecord['result'],
+      }),
+    )
     await recorder.stop()
     const { calls } = await readTrace(file)
     expect(calls[0]?.args).toEqual({
       text: '[redacted]',
       name: 'ok',
       nested: { token: '[redacted]', keep: 1 },
+    })
+    expect(calls[1]?.result).toMatchObject({
+      code: 'TEXT_DROPPED',
+      details: {
+        expected_length: 9,
+        verified_length: 4,
+        expected_tail: '[redacted]',
+        observed_tail: '[redacted]',
+        retried: true,
+      },
     })
   })
 

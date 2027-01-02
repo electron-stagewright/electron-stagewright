@@ -164,4 +164,97 @@ describe('interaction smoke (real Electron)', () => {
     },
     60_000,
   )
+
+  it.skipIf(!RUN_E2E)(
+    'verifies typed text with verify: true across inputs, passwords, multi-line contenteditable, and delayed editors',
+    async () => {
+      const snapshots = new SnapshotStore()
+      const transports = new TransportRegistry({ transports: [new PlaywrightElectronTransport()] })
+      const dispatcher = new Dispatcher({ sessions, snapshots, transports })
+      dispatcher.registerAll([
+        launchTool,
+        snapshotTool,
+        keyboardTypeTool,
+        typeIntoEditorTool,
+        getTextTool,
+        stopTool,
+      ])
+
+      const launched = await dispatcher.dispatch('electron_launch', { main: FIXTURE_MAIN })
+      const sessionId = (launched as SuccessResponse & { session_id: string }).session_id
+      const session = sessions.get(sessionId)?.session
+      if (session === undefined) throw new Error('launch returned no session')
+
+      // Inject a password input and a 60ms delayed-render editor into the live fixture DOM.
+      await session.evaluate(
+        'renderer',
+        `const pw = document.createElement('input');
+        pw.id = 'pw';
+        pw.type = 'password';
+        document.body.appendChild(pw);
+        const delayed = document.createElement('div');
+        delayed.id = 'delayed-editor';
+        delayed.tabIndex = 0;
+        delayed.setAttribute('role', 'textbox');
+        delayed.style.cssText = 'border: 1px solid #ccc; min-height: 2em';
+        let buf = '';
+        delayed.addEventListener('keydown', (e) => {
+          if (e.key.length === 1) {
+            e.preventDefault();
+            buf += e.key;
+            const snap = buf;
+            setTimeout(() => { delayed.textContent = snap; }, 60);
+          }
+        });
+        document.body.appendChild(delayed);
+        return true;`,
+      )
+
+      // 1. Exact input typing with verify: true
+      const exact = await dispatcher.dispatch('electron_keyboard_type', {
+        sessionId,
+        selector: '#name',
+        text: 'Ada Lovelace',
+        verify: true,
+      })
+      expect(exact).toMatchObject({ ok: true, typed: 12 })
+      expect((exact as Record<string, unknown>)['effect_verified']).toBeUndefined()
+
+      // 2. Password input falls back to effect_verified: false without reading value
+      const pw = await dispatcher.dispatch('electron_keyboard_type', {
+        sessionId,
+        selector: '#pw',
+        text: 's3cr3t',
+        verify: true,
+      })
+      expect(pw).toMatchObject({ ok: true, typed: 6, effect_verified: false })
+
+      // 3. Multi-line contenteditable via electron_type_into_editor with verify: true
+      const multi = await dispatcher.dispatch('electron_type_into_editor', {
+        sessionId,
+        selector: '#editor',
+        text: 'line1\nline2',
+        verify: true,
+      })
+      expect(multi).toMatchObject({ ok: true, typed: 11 })
+
+      // 4. Delayed-render editor settles via mismatch poll without duplicating text
+      const delayed = await dispatcher.dispatch('electron_type_into_editor', {
+        sessionId,
+        selector: '#delayed-editor',
+        text: 'async',
+        verify: true,
+      })
+      expect(delayed).toMatchObject({ ok: true, typed: 5 })
+      const content = (await dispatcher.dispatch('electron_get_text', {
+        sessionId,
+        selector: '#delayed-editor',
+      })) as SuccessResponse & { text: string }
+      expect(content.text).toBe('async')
+
+      const stopped = await dispatcher.dispatch('electron_stop', { sessionId })
+      expect(stopped.ok).toBe(true)
+    },
+    60_000,
+  )
 })

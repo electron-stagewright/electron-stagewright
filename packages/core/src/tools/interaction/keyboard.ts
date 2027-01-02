@@ -19,6 +19,12 @@ import { TARGET_RESOLVER_FN } from '../../snapshot/resolve-target.js'
 import { makeError } from '../../errors/envelope.js'
 import { StagewrightError } from '../../errors/registry.js'
 import type { PressOptions, TransportSession, TypeOutcome } from '../../transports/index.js'
+import {
+  cleanupEchoTarget,
+  createEchoToken,
+  readEchoTarget,
+  runEchoVerifiedType,
+} from '../../transports/echo-type.js'
 import { isPageClockHeld } from '../../transports/page-clock.js'
 import { loadInjectedWalker, runProbe } from '../snapshot/inject.js'
 import { type AnyToolDefinition, type ToolContext, defineTool } from '../types.js'
@@ -31,19 +37,25 @@ import {
   runTargetedInteraction,
 } from './target.js'
 
-/** Build {@link PressOptions} (optional focus target + bounded timeout + force) for keyboard tools. */
-function pressOptionsFor(args: {
-  readonly ref?: number | undefined
-  readonly selector?: string | undefined
-  readonly force?: boolean | undefined
-  readonly timeoutMs?: number | undefined
-}): PressOptions {
+/** Build {@link PressOptions} (optional focus target + bounded timeout + force + verify/signal) for keyboard tools. */
+function pressOptionsFor(
+  args: {
+    readonly ref?: number | undefined
+    readonly selector?: string | undefined
+    readonly force?: boolean | undefined
+    readonly timeoutMs?: number | undefined
+    readonly verify?: boolean | undefined
+  },
+  signal?: AbortSignal,
+): PressOptions {
   const selector = resolveOptionalTarget(args)
   const { force, timeoutMs } = resolveActionOptions(args)
   return {
     ...(selector !== undefined ? { selector } : {}),
     ...(force !== undefined ? { force } : {}),
     ...(timeoutMs !== undefined ? { timeoutMs } : {}),
+    ...(args.verify !== undefined ? { verify: args.verify } : {}),
+    ...(args.verify === true && signal !== undefined ? { signal } : {}),
   }
 }
 
@@ -174,6 +186,17 @@ const MAX_KEY_SEQUENCE = 100
 const UNVERIFIED_NOTE =
   'effect_verified: false = the page clock is held, so the text may not show yet; do not retype, advance it and read.'
 
+/** Tells the agent what `effect_verified: false` means on echo-verifiable typing tools. */
+const ECHO_UNVERIFIED_NOTE =
+  'effect_verified: false = held page clock, or masked/unreadable/shifted target under verify: true; do not retype blindly.'
+
+const verifyField = z
+  .boolean()
+  .optional()
+  .describe(
+    'Chunked read-back verification; retries a dropped tail once or fails with TEXT_DROPPED.',
+  )
+
 /** Renderer body returning a visible editor area's text signature, or null if it cannot be read. */
 const EDITOR_SIGNATURE_BODY = `${TARGET_RESOLVER_FN}
 const settleMs = typeof arg.settleMs === 'number' ? arg.settleMs : 0;
@@ -286,11 +309,11 @@ export function makeKeyboardTypeTool(deps: KeyboardToolDeps = {}): AnyToolDefini
     description: [
       'Type real per-character keystrokes into ref/selector or the active element. For code editors',
       '(Monaco/EditContext), use electron_type_into_editor instead of hidden textareas.',
-      'Options: force, timeoutMs, waitForFocusMs, requireEditable.',
+      'Options: force, timeoutMs, waitForFocusMs, requireEditable, verify.',
       'Returns: { ok, session_id, typed, focused: { role, name, editable } | null, effect_verified? }.',
-      UNVERIFIED_NOTE,
+      ECHO_UNVERIFIED_NOTE,
       'Errors: SELECTOR_NO_MATCH / REF_NOT_FOUND (similar_refs), ELEMENT_NOT_VISIBLE (retryable),',
-      'TYPE_NO_EFFECT, NO_FOCUSED_EDITABLE, NOT_RUNNING, BAD_ARGUMENT.',
+      'TYPE_NO_EFFECT, TEXT_DROPPED, NO_FOCUSED_EDITABLE, NOT_RUNNING, BAD_ARGUMENT.',
     ].join(' '),
     inputSchema: z.object({
       ref: refField,
@@ -302,12 +325,13 @@ export function makeKeyboardTypeTool(deps: KeyboardToolDeps = {}): AnyToolDefini
       force: forceField,
       timeoutMs: timeoutField,
       ...focusOptionFields,
+      verify: verifyField,
       sessionId: sessionIdField,
     }),
     operationType: 'command',
     handler: (args, ctx) =>
       runInteraction(ctx, args, async (session) => {
-        const opts = pressOptionsFor(args)
+        const opts = pressOptionsFor(args, ctx.signal)
         const focused = await resolveKeyFocus(ctx, session, loadBundle(), opts.selector, args)
         ctx.signal?.throwIfAborted()
         const outcome = await session.typeText(args.text, opts)
@@ -334,11 +358,11 @@ export const typeIntoEditorTool: AnyToolDefinition = defineTool({
   description: [
     'Click a code editor content area (ref/selector, e.g. ".monaco-editor .view-lines") and type real',
     'keystrokes into the focused editor (Monaco/EditContext, CodeMirror, contenteditable). Pass replace: true',
-    'to select-all before typing (or clear when text is ""). Caveat: real keystrokes trigger editor',
-    'auto-pairing of quotes/brackets, so type pairing-safe fragments or pass replace: true with full text.',
+    'to select-all before typing (or clear when text is ""). Options: replace, verify, timeoutMs. Caveat: real',
+    'keystrokes trigger auto-pairing of quotes/brackets, so type pairing-safe fragments or pass replace: true.',
     'Returns: { ok, session_id, target, typed, replaced, effect_verified? }.',
-    UNVERIFIED_NOTE,
-    'Errors: REF_NOT_FOUND / SELECTOR_NO_MATCH (similar_refs), ELEMENT_NOT_VISIBLE (retryable), TYPE_NO_EFFECT, NOT_RUNNING, BAD_ARGUMENT.',
+    ECHO_UNVERIFIED_NOTE,
+    'Errors: REF_NOT_FOUND / SELECTOR_NO_MATCH (similar_refs), ELEMENT_NOT_VISIBLE (retryable), TYPE_NO_EFFECT, TEXT_DROPPED, NOT_RUNNING, BAD_ARGUMENT.',
   ].join(' '),
   inputSchema: z.object({
     ref: refField,
@@ -351,6 +375,7 @@ export const typeIntoEditorTool: AnyToolDefinition = defineTool({
       .boolean()
       .optional()
       .describe('Select all before typing, replacing the editor contents instead of appending.'),
+    verify: verifyField,
     timeoutMs: timeoutField,
     sessionId: sessionIdField,
   }),
@@ -359,7 +384,8 @@ export const typeIntoEditorTool: AnyToolDefinition = defineTool({
     runTargetedInteraction(ctx, args, async (session, selector, opts) => {
       // Click the visible content area to focus the editor's real input (the path that engages
       // an EditContext editor), then type into the active element with no selector.
-      const before = await readEditorSignature(session, selector, 0)
+      const needsPreRead = args.verify !== true || (args.replace === true && args.text.length === 0)
+      const before = needsPreRead ? await readEditorSignature(session, selector, 0) : null
       ctx.signal?.throwIfAborted()
       await session.click(selector, opts)
       ctx.signal?.throwIfAborted()
@@ -375,6 +401,32 @@ export const typeIntoEditorTool: AnyToolDefinition = defineTool({
           ctx.signal?.throwIfAborted()
           const outcome = await assertEditorChanged(session, selector, before)
           return { target: selector, typed: 0, replaced: true, ...unverified(outcome) }
+        }
+      }
+      if (args.verify === true) {
+        const managed = ctx.sessions.resolve(args.sessionId)
+        const token = createEchoToken()
+        const outcome = await runEchoVerifiedType({
+          text: args.text,
+          selector,
+          allowIdempotentReplace: args.replace === true,
+          signal: ctx.signal,
+          readTarget: (settleMs, pinInitial) =>
+            readEchoTarget(session, { selector, settleMs, token, pinInitial }),
+          cleanupTarget: () => cleanupEchoTarget(session, token),
+          emitChunk: async (chunk) => {
+            await session.typeText(chunk)
+          },
+          isClockHeld: () =>
+            managed.transport.capabilities.canControlClock
+              ? isPageClockHeld(session)
+              : Promise.resolve(false),
+        })
+        return {
+          target: selector,
+          typed: args.text.length,
+          replaced: args.replace === true,
+          ...unverified(outcome),
         }
       }
       await session.typeText(args.text)

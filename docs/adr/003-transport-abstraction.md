@@ -710,3 +710,14 @@ and the injector has no renderer evaluation.
 A page that paints on its own timers still cannot show input while the clock is held. `fill` and
 `typeText` may therefore resolve with `{ effectVerified: false }` where they would otherwise reject with
 `TYPE_NO_EFFECT`, and the typing tools report it as `effect_verified: false`.
+
+## Status Update — 2027-01-02: opt-in echo verification on `PressOptions`
+
+`PressOptions` gains two additive optional fields: `verify?: boolean` (default `false`) and
+`signal?: AbortSignal`. When `verify: true` is passed to `TransportSession.typeText`, both
+Playwright and CDP transports dispatch text in bounded chunks and read back the target via a
+shared renderer probe (`realTimers: true` on Playwright so a held page clock never hangs),
+retrying a clean dropped tail once before throwing `TEXT_DROPPED` (ADR-006). Masked/password
+targets, unreadable elements, shifted targets, and held clocks fall back to resolving with
+`{ effectVerified: false }` without reading sensitive values. `CDPTransport`'s `typeText`
+signature widens to `Promise<void | TypeOutcome>` to match `TransportSession.typeText`.

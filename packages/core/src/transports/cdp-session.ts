@@ -51,6 +51,12 @@ import {
 import { copyDialogPolicy, resolveDialogResponse } from './dialog-policy.js'
 import { runDomStorage } from './dom-storage.js'
 import {
+  cleanupEchoTarget,
+  createEchoToken,
+  readEchoTarget,
+  runEchoVerifiedType,
+} from './echo-type.js'
+import {
   bodyCapturePlan,
   bodyContentTypeAllowed,
   captureBodyField,
@@ -153,6 +159,7 @@ import type {
   TransportSession,
   TrayEventName,
   TrayInvokeResult,
+  TypeOutcome,
   WebStorageRequest,
   WebStorageResponse,
   WindowDescriptor,
@@ -2099,12 +2106,34 @@ export class CdpSession implements TransportSession {
     await this.#pressParsed(renderer.input, parseKeyChord(key, this.#deps.platform))
   }
 
-  async typeText(text: string, opts: PressOptions = {}): Promise<void> {
+  async typeText(text: string, opts: PressOptions = {}): Promise<void | TypeOutcome> {
     await this.#ensureConnected()
     const renderer = await this.#activeRenderer()
+    if (opts.verify === true) {
+      const token = createEchoToken()
+      return runEchoVerifiedType({
+        text,
+        selector: opts.selector,
+        signal: opts.signal,
+        readTarget: (settleMs, pinInitial) =>
+          readEchoTarget(this, { selector: opts.selector, settleMs, token, pinInitial }),
+        cleanupTarget: () => cleanupEchoTarget(this, token),
+        emitChunk: async (chunk, isFirstEmission) => {
+          if (isFirstEmission) {
+            if (opts.selector !== undefined) await this.#focus(renderer, opts.selector)
+            else await this.#focusFrame(renderer)
+          }
+          await this.#dispatchText(renderer.input, chunk)
+        },
+        isClockHeld: async () => false,
+      })
+    }
     if (opts.selector !== undefined) await this.#focus(renderer, opts.selector)
     else await this.#focusFrame(renderer)
-    const conn = renderer.input
+    await this.#dispatchText(renderer.input, text)
+  }
+
+  async #dispatchText(conn: CdpConnection, text: string): Promise<void> {
     for (const ch of text) {
       if (ch === '\n' || ch === '\r') {
         await this.#pressParsed(conn, parseKeyChord('Enter', this.#deps.platform))

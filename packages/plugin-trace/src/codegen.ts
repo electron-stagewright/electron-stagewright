@@ -1063,6 +1063,7 @@ function translateTool(
       session.pageUsed = true
       const replaces = isEditor && args['replace'] === true
       if (isEditor && typeof args['replace'] === 'boolean') handled.add('replace')
+      if (args['verify'] === false) handled.add('verify')
       if (replaces) {
         lines.push(
           `await ${session.page}.keyboard.press(process.platform === 'darwin' ? 'Meta+a' : 'Control+a')`,

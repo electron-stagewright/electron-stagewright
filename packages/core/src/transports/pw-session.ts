@@ -10,6 +10,12 @@ import { randomUUID } from 'node:crypto'
 import { StagewrightError } from '../errors/registry.js'
 import { copyDialogPolicy, resolveDialogResponse } from './dialog-policy.js'
 import { runDomStorage } from './dom-storage.js'
+import {
+  cleanupEchoTarget,
+  createEchoToken,
+  readEchoTarget,
+  runEchoVerifiedType,
+} from './echo-type.js'
 import { ARM_FILE_DIALOGS_BODY, FILE_DIALOG_STATE_BODY } from './native-instrumentation.js'
 import { assertSafeNavigationUrl } from './navigation.js'
 import {
@@ -1373,6 +1379,33 @@ export class PlaywrightSession implements TransportSession {
 
   async typeText(text: string, opts: PressOptions = {}): Promise<void | TypeOutcome> {
     const { target, rootPage } = await this.activeRenderer('interaction')
+    if (opts.verify === true) {
+      if (opts.selector === undefined && target !== rootPage) {
+        await target.evaluate(() => window.focus())
+      }
+      const token = createEchoToken()
+      return runEchoVerifiedType({
+        text,
+        selector: opts.selector,
+        signal: opts.signal,
+        readTarget: (settleMs, pinInitial) =>
+          readEchoTarget(this, { selector: opts.selector, settleMs, token, pinInitial }),
+        cleanupTarget: () => cleanupEchoTarget(this, token),
+        emitChunk: async (chunk, isFirstEmission) => {
+          if (isFirstEmission && opts.selector !== undefined) {
+            if (opts.force === true) {
+              await target.focus(opts.selector, toTimeoutOptions(opts))
+              await rootPage.keyboard.type(chunk)
+            } else {
+              await target.type(opts.selector, chunk, toTimeoutOptions(opts))
+            }
+            return
+          }
+          await rootPage.keyboard.type(chunk)
+        },
+        isClockHeld: () => isPageClockHeld(this),
+      })
+    }
     if (opts.selector === undefined) {
       if (target !== rootPage) await target.evaluate(() => window.focus())
       await rootPage.keyboard.type(text)

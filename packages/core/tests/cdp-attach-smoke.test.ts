@@ -671,4 +671,42 @@ describe('CDP attach smoke (real Electron)', () => {
     },
     60_000,
   )
+
+  it.skipIf(!RUN_E2E)(
+    'verifies CDP typeText with verify: true on plain inputs, password inputs, and contenteditable',
+    async () => {
+      const { cdpUrl, proc } = await spawnWithCdp()
+      const session = await new CDPTransport().attach({ cdpUrl })
+      try {
+        await waitForFixturePage(session)
+        await session.evaluate(
+          'renderer',
+          `const pw = document.createElement('input');
+          pw.id = 'cdp-pw';
+          pw.type = 'password';
+          document.body.appendChild(pw);
+          return true;`,
+        )
+
+        await expect(
+          session.typeText('Grace Hopper', { selector: '#name', verify: true }),
+        ).resolves.toBeUndefined()
+        await expect(
+          session.evaluate('renderer', 'return document.querySelector("#name").value;'),
+        ).resolves.toBe('Grace Hopper')
+
+        await expect(
+          session.typeText('top-secret', { selector: '#cdp-pw', verify: true }),
+        ).resolves.toEqual({ effectVerified: false })
+
+        await expect(
+          session.typeText('first\nsecond', { selector: '#editor', verify: true }),
+        ).resolves.toBeUndefined()
+      } finally {
+        await session.detach().catch(() => {})
+        if (proc.exitCode === null) proc.kill('SIGKILL')
+      }
+    },
+    60_000,
+  )
 })

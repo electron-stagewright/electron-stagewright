@@ -183,6 +183,12 @@ export const ERROR_CODES = {
     hint: "Typing changed nothing — the target ignored the input (e.g. a code editor's hidden textarea). Use electron_type_into_editor on the editor's content area.",
     defaultNextActions: ['electron_type_into_editor({ selector: "<editor>", text: "<text>" })'],
   },
+  TEXT_DROPPED: {
+    http: 422,
+    retryable: false,
+    hint: 'Typed text did not fully land in the target after verification. Inspect details.expected_tail and details.observed_tail, check focus/input state, or clear and retry with electron_type / replace: true.',
+    defaultNextActions: ['electron_focused_element()', 'electron_snapshot({ format: "text" })'],
+  },
 
   // Waits
   WAIT_TIMEOUT: {
