@@ -25,10 +25,6 @@ on:
 permissions:
   contents: read
 
-env:
-  # Startup benchmark measures MCP initialize + tools/list without launching the workspace Electron binary.
-  ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
-
 jobs:
   startup:
     name: Startup observations (${{ matrix.os }})

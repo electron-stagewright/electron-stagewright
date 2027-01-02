@@ -22,21 +22,8 @@ name: E2E (real Electron)
 on:
   push:
     branches: [main]
-  # Also validate stacked PRs whose base is another review branch, skipping docs-only edits.
+  # Also validate stacked PRs whose base is another review branch.
   pull_request:
-    paths-ignore:
-      - 'docs/**'
-      - 'site/**'
-      - '*.md'
-      - 'llms.txt'
-      - '.github/ISSUE_TEMPLATE/**'
-      - '.github/PULL_REQUEST_TEMPLATE.md'
-      - '.github/*.md'
-      - '.github/FUNDING.yml'
-      - 'LICENSE'
-      - 'renovate.json'
-  schedule:
-    - cron: '0 8 * * 2'
   workflow_dispatch:
 
 concurrency:
@@ -53,7 +40,6 @@ jobs:
     timeout-minutes: 30
     env:
       ELECTRON_DISABLE_SANDBOX: '1'
-      ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
     steps:
       - uses: actions/checkout@v6
       - uses: pnpm/action-setup@v6
@@ -146,18 +132,6 @@ jobs:
           check-latest: true
           cache: pnpm
 
-      - name: Resolve locked Electron version
-        id: electron
-        run: |
-          version="$(grep -oE 'electron@[0-9]+\.[0-9]+\.[0-9]+' pnpm-lock.yaml | head -1 | cut -d@ -f2)"
-          echo "version=${version}" >> "$GITHUB_OUTPUT"
-
-      - name: Cache the Electron release zip
-        uses: actions/cache@v5
-        with:
-          path: ~/Library/Caches/electron
-          key: electron-binary-${{ runner.os }}-${{ steps.electron.outputs.version }}
-
       - name: Cache native addon fixture inputs
         uses: actions/cache@v5
         with:
@@ -213,19 +187,6 @@ jobs:
           check-latest: true
           cache: pnpm
 
-      - name: Resolve locked Electron version
-        id: electron
-        shell: bash
-        run: |
-          version="$(grep -oE 'electron@[0-9]+\.[0-9]+\.[0-9]+' pnpm-lock.yaml | head -1 | cut -d@ -f2)"
-          echo "version=${version}" >> "$GITHUB_OUTPUT"
-
-      - name: Cache the Electron release zip
-        uses: actions/cache@v5
-        with:
-          path: ~/AppData/Local/electron/Cache
-          key: electron-binary-${{ runner.os }}-${{ steps.electron.outputs.version }}
-
       - name: Cache native addon fixture inputs
         uses: actions/cache@v5
         with:
@@ -274,7 +235,6 @@ jobs:
     timeout-minutes: 15
     env:
       ELECTRON_DISABLE_SANDBOX: '1'
-      ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
     steps:
       - uses: actions/checkout@v6
       - uses: pnpm/action-setup@v6
@@ -397,7 +357,7 @@ jobs:
           retention-days: 14
 
   # Non-blocking early warning for the next Electron prerelease channel (electron@beta).
-  # Runs on main pushes, weekly schedule, and manual dispatch to avoid redundant PR downloads.
+  # Skipped on pull requests; runs on main pushes and manual dispatch.
   e2e-electron-beta:
     name: Real-Electron beta watch (ubuntu, electron@beta)
     if: github.event_name != 'pull_request'

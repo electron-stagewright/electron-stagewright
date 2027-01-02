@@ -3,24 +3,10 @@ name: Docs site
 on:
   push:
     branches: [main]
-  # Also validate stacked PRs whose base is another review branch, only when site inputs change.
+  # Also validate stacked PRs whose base is another review branch.
   pull_request:
-    paths:
-      - 'README.md'
-      - 'TOOL-REFERENCE.md'
-      - 'llms.txt'
-      - 'docs/**'
-      - '.github/*.md'
-      - 'packages/core/scripts/build-docs-site.ts'
-      - 'packages/core/scripts/check-comparison-freshness.ts'
-      - 'packages/core/package.json'
-      - 'package.json'
-      - 'pnpm-lock.yaml'
-      - '.nvmrc'
-      - '.github/workflows/docs-site.yml'
   schedule:
     - cron: '0 9 * * 1'
-  workflow_dispatch:
 
 concurrency:
   group: docs-site-${{ github.ref }}
@@ -28,10 +14,6 @@ concurrency:
 
 permissions:
   contents: read
-
-env:
-  # Docs build and freshness checks never launch Electron.
-  ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
 
 jobs:
   build:
