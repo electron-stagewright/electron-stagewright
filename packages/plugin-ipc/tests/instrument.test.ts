@@ -47,6 +47,14 @@ describe('redactEvents', () => {
     // The original is not mutated.
     expect((events[0]?.args[0] as { token?: string } | undefined)?.token).toBe('secret')
   })
+
+  it('keeps a payload field named __proto__', () => {
+    const payload: unknown = JSON.parse('{"__proto__":{"token":"secret"},"keep":1}')
+    const redacted = redactEvents([ev('save', [payload])], ['token'])
+    expect(JSON.stringify(redacted[0]?.args[0])).toBe(
+      '{"__proto__":{"token":"[redacted]"},"keep":1}',
+    )
+  })
 })
 
 /**
@@ -323,6 +331,29 @@ describe('INSTRUMENT_BODY clean reinstall (real shim, mock ipcMain + webContents
     expect(await shim(ipcMain, { op: 'read' })).toMatchObject({
       events: [{ channel: 'open', type: 'invoke', args: ['doc'] }],
     })
+  })
+
+  it('reports a synchronous handler throw as a failed invoke', async () => {
+    const ipcMain = makeIpcMain()
+    ipcMain.handle('boom', () => {
+      throw new Error('sync explosion')
+    })
+    expect(await shim(ipcMain, { op: 'invoke', channel: 'boom', args: [] })).toEqual({
+      ok: false,
+      error: 'sync explosion',
+    })
+  })
+
+  it('reads back a placeholder for args JSON cannot carry and keeps the rest', async () => {
+    const ipcMain = makeIpcMain()
+    ipcMain.handle('save', () => 'saved')
+    await shim(ipcMain, { op: 'install', allow: ['save'], maxEvents: 1000 })
+    const circular: Record<string, unknown> = {}
+    circular['self'] = circular
+    await shim(ipcMain, { op: 'invoke', channel: 'save', args: [circular, 1n, { id: 7 }] })
+
+    const read = (await shim(ipcMain, { op: 'read' })) as { events: IpcEvent[] }
+    expect(read.events[0]?.args).toEqual(['[unserialisable]', '[unserialisable]', { id: 7 }])
   })
 
   it('clears stubs even when reinstalling with the same channel allowlist', async () => {

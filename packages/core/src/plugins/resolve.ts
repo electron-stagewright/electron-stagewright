@@ -66,7 +66,9 @@ function isPathSpec(spec: string): boolean {
  * and third-party bare package names pass through unchanged.
  */
 export function resolvePluginSpecifier(spec: string): string {
-  return FIRST_PARTY_PLUGIN_PACKAGES[spec as keyof typeof FIRST_PARTY_PLUGIN_PACKAGES] ?? spec
+  return Object.hasOwn(FIRST_PARTY_PLUGIN_PACKAGES, spec)
+    ? FIRST_PARTY_PLUGIN_PACKAGES[spec as keyof typeof FIRST_PARTY_PLUGIN_PACKAGES]
+    : spec
 }
 
 /**

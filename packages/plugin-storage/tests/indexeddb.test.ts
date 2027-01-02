@@ -73,6 +73,25 @@ async function seedAppDb(docs: readonly SeedDoc[] = DEFAULT_DOCS): Promise<IDBFa
   return factory
 }
 
+/** Put out-of-line records into the "blobs" store. */
+async function putBlobs(
+  factory: IDBFactory,
+  entries: readonly (readonly [string, unknown])[],
+): Promise<void> {
+  const db = await new Promise<IDBDatabase>((resolve, reject) => {
+    const open = factory.open('appdb')
+    open.onsuccess = () => resolve(open.result)
+    open.onerror = () => reject(open.error)
+  })
+  const tx = db.transaction('blobs', 'readwrite')
+  for (const [key, value] of entries) tx.objectStore('blobs').put(value, key)
+  await new Promise<void>((resolve, reject) => {
+    tx.oncomplete = () => resolve()
+    tx.onerror = () => reject(tx.error)
+  })
+  db.close()
+}
+
 const DEFAULT_DOCS: readonly SeedDoc[] = [
   { id: 'a', kind: 'note', title: 'Alpha' },
   { id: 'b', kind: 'task', title: 'Beta' },
@@ -256,6 +275,109 @@ describe('INDEXEDDB_BODY', () => {
       databases: Array<{ name: string }>
     }
     expect(dbs.databases.map((d) => d.name)).not.toContain('no-such-db')
+  })
+
+  it('reports a missing index as index_not_found', async () => {
+    const factory = await seedAppDb()
+    expect(
+      await run(
+        { op: 'count', database: 'appdb', store: 'docs', index: 'nope' },
+        makeWindow(factory),
+      ),
+    ).toMatchObject({ ok: false, reason: 'index_not_found' })
+  })
+
+  it('keeps shared references and encodes BigInt, Map, and Set as JSON-safe values', async () => {
+    const factory = await seedAppDb()
+    const owner: Record<string, unknown> = { name: 'Ada' }
+    const value: Record<string, unknown> = {
+      author: owner,
+      editor: owner,
+      size: 42n,
+      hugeSize: 1n << 100_000n,
+      tags: new Set(['x']),
+      counts: new Map([['k', 1n]]),
+    }
+    value['self'] = value
+    await putBlobs(factory, [['rich', value]])
+
+    const res = await run(
+      { op: 'get', database: 'appdb', store: 'blobs', key: 'rich' },
+      makeWindow(factory),
+    )
+    expect(res).toMatchObject({ ok: true })
+    expect((res as unknown as { record: { value: unknown } }).record.value).toEqual({
+      author: { name: 'Ada' },
+      editor: { name: 'Ada' },
+      size: { __type: 'BigInt', value: '42' },
+      hugeSize: { __type: 'BigInt' },
+      tags: { __type: 'Set', values: ['x'] },
+      counts: { __type: 'Map', entries: [['k', { __type: 'BigInt', value: '1' }]] },
+      self: { __type: 'Circular' },
+    })
+  })
+
+  it('keeps a stored field named __proto__', async () => {
+    const factory = await seedAppDb()
+    await putBlobs(factory, [['proto', JSON.parse('{"__proto__":"own"}')]])
+    const res = await run(
+      { op: 'get', database: 'appdb', store: 'blobs', key: 'proto' },
+      makeWindow(factory),
+    )
+    expect(JSON.stringify(res)).toContain('{"__proto__":"own"}')
+  })
+
+  it('bounds how much page data one read returns', async () => {
+    const factory = await seedAppDb()
+    const big = 'x'.repeat(5 * 1024 * 1024)
+    await putBlobs(factory, [
+      ['big1', big],
+      ['big2', big],
+      ['huge', big + big],
+      [`k1${big}`, 1],
+      [`k2${big}`, 1],
+    ])
+    const keys = (await run(
+      { op: 'keys', database: 'appdb', store: 'blobs' },
+      makeWindow(factory),
+    )) as unknown as { keys: string[]; count: number; truncated: boolean }
+    expect(keys).toMatchObject({ ok: true, count: 5, truncated: true })
+    expect(keys.keys.map((key) => key.slice(0, 4))).toEqual(['big1', 'big2', 'huge', 'k1', 'k1xx'])
+    const all = (await run(
+      { op: 'get', database: 'appdb', store: 'blobs' },
+      makeWindow(factory),
+    )) as unknown as { records: { key: string }[]; truncated: boolean }
+    expect(all.truncated).toBe(true)
+    expect(all.records.map((record) => record.key)).toEqual(['big1'])
+
+    expect(
+      await run({ op: 'get', database: 'appdb', store: 'blobs', key: 'huge' }, makeWindow(factory)),
+    ).toMatchObject({ ok: false, reason: expect.stringMatching(/read limit/) })
+  })
+
+  it('stops expanding shared references and deep nesting', async () => {
+    const factory = await seedAppDb()
+    let shared: unknown = 'leaf'
+    for (let i = 0; i < 24; i += 1) shared = [shared, shared]
+    let deep: unknown = 'leaf'
+    for (let i = 0; i < 300; i += 1) deep = { deep }
+    await putBlobs(factory, [
+      ['shared', shared],
+      ['deep', deep],
+      ['sparse', new Array(9 * 1024 * 1024)],
+    ])
+    for (const key of ['shared', 'sparse']) {
+      expect(
+        await run({ op: 'get', database: 'appdb', store: 'blobs', key }, makeWindow(factory)),
+        key,
+      ).toMatchObject({ ok: false, reason: expect.stringMatching(/read limit/) })
+    }
+    const read = await run(
+      { op: 'get', database: 'appdb', store: 'blobs', key: 'deep' },
+      makeWindow(factory),
+    )
+    expect(read).toMatchObject({ ok: true })
+    expect(JSON.stringify(read)).toContain('{"__type":"MaxDepth"}')
   })
 
   it('reports a missing store as store_not_found', async () => {

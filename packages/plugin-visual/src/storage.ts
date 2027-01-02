@@ -1,8 +1,11 @@
 /** Root-confined filesystem operations for visual baselines and diagnostic artifacts. */
 
 import { randomUUID } from 'node:crypto'
-import { mkdir, lstat, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises'
+import { constants as fsConstants } from 'node:fs'
+import { mkdir, lstat, open, realpath, rename, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
+
+import { MAX_PNG_BYTES, VisualImageLimitError } from './image.js'
 
 export class VisualPathError extends Error {
   override readonly name = 'VisualPathError'
@@ -50,7 +53,7 @@ export async function readConfinedFile(root: string, filename: string): Promise<
   const target = containedPath(root, filename)
   let stat
   try {
-    stat = await lstat(target)
+    stat = await lstat(target, { bigint: true })
   } catch (cause) {
     if (isNotFound(cause))
       throw new VisualBaselineMissingError(`No baseline exists at ${filename}.`)
@@ -61,7 +64,29 @@ export async function readConfinedFile(root: string, filename: string): Promise<
   }
   const canonical = await realpath(target)
   assertContained(root, canonical)
-  return readFile(canonical)
+  // Check and read one handle, so a file swapped in after the checks above is not read. Windows has
+  // neither flag; there the `ino` comparison alone catches the swap.
+  const flags = (fsConstants.O_NOFOLLOW ?? 0) | (fsConstants.O_NONBLOCK ?? 0)
+  const handle = await open(canonical, fsConstants.O_RDONLY | flags).catch(
+    (cause: NodeJS.ErrnoException) => {
+      if (cause.code !== 'ELOOP') throw cause
+      throw new VisualPathError(`Visual file must be a regular non-symlink file: ${filename}`)
+    },
+  )
+  try {
+    const opened = await handle.stat({ bigint: true })
+    if (!opened.isFile() || opened.ino !== stat.ino) {
+      throw new VisualPathError(`Visual file changed while it was being opened: ${filename}`)
+    }
+    if (opened.size > MAX_PNG_BYTES) {
+      throw new VisualImageLimitError(
+        `${filename} is larger than the ${MAX_PNG_BYTES}-byte visual limit.`,
+      )
+    }
+    return await handle.readFile()
+  } finally {
+    await handle.close()
+  }
 }
 
 /** Write a complete file through a unique sibling temporary and atomic rename. */

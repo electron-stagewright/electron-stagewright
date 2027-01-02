@@ -73,12 +73,15 @@ These require `--allow-eval=renderer` (or bare `--allow-eval`) and the `supports
 capability. They operate on **existing** databases and object stores — they never create or upgrade
 a schema (a missing one is `storage.NOT_FOUND`). Record values are returned verbatim (set
 `redactValues` to mask them); structured-clone values that are not JSON come back as a typed
-placeholder (`{ __type, byteLength? }`).
+placeholder (`{ __type, byteLength? }`; `BigInt`, `Map`, and `Set` also carry their contents, except a `BigInt`
+over 4096 bits).
 
 - **`storage_idb_read`** `{ action, database?, store?, key?, index?, range?, limit?, sessionId? }`:
   - `action: "schema"` — omit `database` to list databases; pass `database` to list its object stores.
   - `action: "get"` — read one record by `key`, a `range`, or all records (bounded by `limit`, default 1000).
-  - `action: "keys"` — list primary keys (no values).
+  - `action: "keys"` — list primary keys (no values), bounded by `limit`, default 1000.
+  - One `get` or `keys` returns at most 8 MiB. Past `limit` or that size it returns what it read with
+    `truncated: true`; a first record or key over that size is `storage.ACCESS_FAILED`.
   - `action: "count"` — count records in `store` (optionally filtered by `index` / `range`).
 - **`storage_idb_write`** `{ action, database, store, key?, value?, sessionId? }`:
   - `action: "set"` — put a record (`value` required; `key` optional for in-line/autoIncrement stores).

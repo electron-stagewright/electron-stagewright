@@ -23,6 +23,7 @@
 
 import {
   defineTool,
+  makeError,
   makePluginError,
   makeSuccess,
   readPackageVersion,
@@ -135,7 +136,8 @@ function redactHeaderMap(
   headers: Record<string, string>,
   names: ReadonlySet<string>,
 ): Record<string, string> {
-  const out: Record<string, string> = {}
+  // A null prototype keeps a header named `__proto__`.
+  const out: Record<string, string> = Object.create(null) as Record<string, string>
   for (const [key, value] of Object.entries(headers)) {
     out[key] = names.has(key.toLowerCase()) ? '[redacted]' : value
   }
@@ -188,6 +190,7 @@ export function redactEvents(
 export function createNetworkPlugin(): StagewrightPlugin {
   const config = createPluginConfigState(DEFAULT_CONFIG)
   const captures = new Map<string, SessionCapture>()
+  const pendingStarts = new Set<string>()
   const sessionCleanup = createSessionCleanup(
     (sessionId) => captures.delete(sessionId),
     () => {
@@ -339,7 +342,7 @@ export function createNetworkPlugin(): StagewrightPlugin {
       // judged per the resolved session rather than against a single global flag.
       const guard = requireIntercept(ctx, args.sessionId, meta)
       if ('error' in guard) return guard.error
-      if (captures.has(guard.sessionId)) {
+      if (captures.has(guard.sessionId) || pendingStarts.has(guard.sessionId)) {
         return makePluginError('network.ALREADY_CAPTURING', {
           ...meta,
           message: `Already capturing on session ${guard.sessionId}; call network_capture_stop first.`,
@@ -353,7 +356,19 @@ export function createNetworkPlugin(): StagewrightPlugin {
         ...(args.maxBodyBytes !== undefined ? { maxBodyBytes: args.maxBodyBytes } : {}),
         ...(args.bodyContentTypes !== undefined ? { bodyContentTypes: args.bodyContentTypes } : {}),
       }
-      await guard.session.startNetworkCapture(filter)
+      pendingStarts.add(guard.sessionId)
+      try {
+        await guard.session.startNetworkCapture(filter)
+      } finally {
+        pendingStarts.delete(guard.sessionId)
+      }
+      if (!ctx.sessions.has(guard.sessionId)) {
+        return makeError('NOT_RUNNING', {
+          ...meta,
+          message: `Session "${guard.sessionId}" ended while starting network capture.`,
+          details: { sessionId: guard.sessionId },
+        })
+      }
       captures.set(guard.sessionId, filter)
       return makeSuccess(
         {

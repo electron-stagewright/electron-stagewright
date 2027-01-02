@@ -83,9 +83,9 @@ export interface IdbRecord {
 /**
  * The discriminated result {@link INDEXEDDB_BODY} returns. On success it carries only the fields
  * relevant to the op (the plugin reshapes it into the tool envelope); on failure it carries a `reason`
- * — `database_not_found` / `store_not_found` (mapped to `storage.NOT_FOUND`), `key_required`, or a
- * renderer transaction error (mapped to `storage.ACCESS_FAILED`). `origin` is the active page's
- * `location.origin`, `null` only when reading the origin itself threw.
+ * — `database_not_found` / `store_not_found` / `index_not_found` (mapped to `storage.NOT_FOUND`),
+ * `key_required`, or a renderer transaction error (mapped to `storage.ACCESS_FAILED`). `origin` is the
+ * active page's `location.origin`, `null` only when reading the origin itself threw.
  */
 export type IdbResult =
   | {
@@ -139,21 +139,53 @@ export const INDEXEDDB_BODY = `
       tx.onabort = () => rej(tx.error || new Error('transaction_aborted'));
       tx.onerror = () => rej(tx.error || new Error('transaction_error'));
     });
-    const walk = (v, seen) => {
+    // The page controls these values, so bound what one read may send back. \`left\` counts characters
+    // plus a flat cost per value, which also stops shared references from expanding exponentially.
+    const MAX_DEPTH = 100;
+    let left = 8 * 1024 * 1024;
+    const charge = (size) => {
+      left -= size;
+      if (left < 0) throw new Error('the result exceeds the 8 MiB read limit');
+    };
+    const walk = (v, seen, depth) => {
+      charge(typeof v === 'string' ? v.length + 8 : 8);
       if (v === undefined) return null;
+      if (typeof v === 'bigint') {
+        // Converting a huge BigInt is slow and its text is long; past 4096 bits report only the type.
+        if (BigInt.asIntN(4096, v) !== v) return { __type: 'BigInt' };
+        const value = String(v);
+        charge(value.length);
+        return { __type: 'BigInt', value: value };
+      }
       if (v === null || typeof v !== 'object') return v;
       if (v instanceof Date) return v.toISOString();
       if (typeof Blob !== 'undefined' && v instanceof Blob) return { __type: 'Blob', byteLength: v.size };
       if (v instanceof ArrayBuffer) return { __type: 'ArrayBuffer', byteLength: v.byteLength };
       if (ArrayBuffer.isView(v)) return { __type: (v.constructor && v.constructor.name) || 'TypedArray', byteLength: v.byteLength };
       if (seen.has(v)) return { __type: 'Circular' };
+      if (depth >= MAX_DEPTH) return { __type: 'MaxDepth' };
       seen.add(v);
-      if (Array.isArray(v)) return v.map((x) => walk(x, seen));
-      const out = {};
-      for (const k of Object.keys(v)) out[k] = walk(v[k], seen);
-      return out;
+      try {
+        const each = (x) => walk(x, seen, depth + 1);
+        if (Array.isArray(v)) {
+          charge(v.length); // holes are skipped by map but sent as null
+          return v.map(each);
+        }
+        if (v instanceof Set) return { __type: 'Set', values: Array.from(v, each) };
+        if (v instanceof Map) {
+          return { __type: 'Map', entries: Array.from(v, (pair) => pair.map(each)) };
+        }
+        const out = Object.create(null); // keeps a field named __proto__
+        for (const k of Object.keys(v)) {
+          charge(k.length);
+          out[k] = walk(v[k], seen, depth + 1);
+        }
+        return out;
+      } finally {
+        seen.delete(v); // only an ancestor is a cycle; a sibling may share the reference
+      }
     };
-    const norm = (v) => walk(v, new WeakSet());
+    const norm = (v) => walk(v, new WeakSet(), 0);
     const toRange = (r) => {
       if (!r) return undefined;
       const KR = window.IDBKeyRange;
@@ -207,6 +239,9 @@ export const INDEXEDDB_BODY = `
     const tx = db.transaction(req.store, writes ? 'readwrite' : 'readonly');
     const committed = txDone(tx);
     const store = tx.objectStore(req.store);
+    if (req.index && !store.indexNames.contains(req.index)) {
+      return { ok: false, origin: origin, reason: 'index_not_found' };
+    }
     const source = req.index ? store.index(req.index) : store;
 
     let payload;
@@ -217,8 +252,17 @@ export const INDEXEDDB_BODY = `
       }
       case 'keys': {
         const all = await reqP(source.getAllKeys(toRange(req.range), LIMIT + 1));
-        const truncated = all.length > LIMIT;
-        const keys = all.slice(0, LIMIT).map(norm);
+        let truncated = all.length > LIMIT;
+        const keys = [];
+        for (const key of all.slice(0, LIMIT)) {
+          try {
+            keys.push(norm(key));
+          } catch (err) {
+            if (left >= 0 || keys.length === 0) throw err;
+            truncated = true;
+            break;
+          }
+        }
         payload = { keys: keys, count: keys.length, truncated: truncated };
         break;
       }
@@ -243,7 +287,14 @@ export const INDEXEDDB_BODY = `
               const cursor = cursorReq.result;
               if (!cursor) { res(); return; }
               if (records.length >= LIMIT) { truncated = true; res(); return; }
-              records.push({ key: norm(cursor.primaryKey), value: norm(cursor.value) });
+              try {
+                records.push({ key: norm(cursor.primaryKey), value: norm(cursor.value) });
+              } catch (err) {
+                if (left >= 0 || records.length === 0) { rej(err); return; }
+                truncated = true;
+                res();
+                return;
+              }
               cursor.continue();
             };
             cursorReq.onerror = () => rej(cursorReq.error || new Error('cursor_failed'));

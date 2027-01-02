@@ -806,7 +806,8 @@ describe('ipc_main_stub plugin integration', () => {
       sessionId: attached.session_id,
     })
     finishSet()
-    await Promise.all([setPromise, detachPromise])
+    const [setResult] = await Promise.all([setPromise, detachPromise])
+    expect(setResult).toMatchObject({ ok: false, code: 'NOT_RUNNING' })
 
     // Original app.getPath must be restored after both complete.
     expect(electron.app.getPath('userData')).toBe('/real/userData')
@@ -840,6 +841,31 @@ describe('ipc_main_stub plugin integration', () => {
     expect(mainOps).toEqual(['set'])
   })
 
+  it('reports NOT_RUNNING when set settles after the session is gone', async () => {
+    let finishSet!: (value: unknown) => void
+    const { server } = await lifecycle.createPluginTestServer(ipcPlugin, {
+      session: new FakeSession({
+        evaluate: (_t, _b, arg) =>
+          (arg as { op?: string }).op === 'set'
+            ? new Promise((resolve) => {
+                finishSet = resolve
+              })
+            : Promise.resolve({ ok: true, restored: [] }),
+      }),
+      allowEval: { main: true, renderer: false },
+    })
+    await lifecycle.launch(server)
+    const pending = server.dispatcher.dispatch('ipc_main_stub', {
+      module: 'app',
+      method: 'getPath',
+      response: '/late',
+    })
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    await server.dispatcher.dispatch('electron_stop', {})
+    finishSet({ ok: true, stubbed: 'app.getPath' })
+    expect(await pending).toMatchObject({ ok: false, code: 'NOT_RUNNING' })
+  })
+
   it('restores remaining stubs when plugin teardown runs directly', async () => {
     const { electron, realCalls } = makeMockElectron()
     const instance = ipcPlugin.createInstance?.()
@@ -852,7 +878,10 @@ describe('ipc_main_stub plugin integration', () => {
     const tool = instance.tools?.find((t) => t.name === 'main_stub')
     if (tool === undefined) throw new Error('expected main_stub tool')
     const ctx = {
-      sessions: { resolve: () => ({ id: 'direct-s1', session, transport: new FakeTransport() }) },
+      sessions: {
+        has: () => true,
+        resolve: () => ({ id: 'direct-s1', session, transport: new FakeTransport() }),
+      },
       allowEval: true,
       startedAt: 0,
       now: () => 0,

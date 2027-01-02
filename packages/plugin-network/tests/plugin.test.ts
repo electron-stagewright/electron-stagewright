@@ -22,7 +22,7 @@ import {
 import { afterEach, describe, expect, it } from 'vite-plus/test'
 
 import packageJson from '../package.json' with { type: 'json' }
-import networkPlugin from '../src/index.js'
+import networkPlugin, { redactEvents } from '../src/index.js'
 
 /** A NetworkEvent with sensible defaults; override the fields a test cares about. */
 function event(partial: Partial<NetworkEvent> & { url: string; method: string }): NetworkEvent {
@@ -160,6 +160,43 @@ describe('network plugin (in-process, simulated capture)', () => {
     ).toMatchObject({ ok: false, code: 'network.ALREADY_CAPTURING' })
   })
 
+  it('lets only one of two concurrent starts arm the capture', async () => {
+    const session = new FakeSession()
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const armed: unknown[] = []
+    session.startNetworkCapture = async (filter) => {
+      armed.push(filter.urls)
+      await gate
+    }
+    const server = await open(session)
+    const sessionId = await launch(server)
+
+    const starts = ['/first', '/second'].map((url) =>
+      server.dispatcher.dispatch('network_capture_start', { sessionId, urls: [url] }),
+    )
+    release()
+    expect(await Promise.all(starts)).toMatchObject([
+      { ok: true },
+      { ok: false, code: 'network.ALREADY_CAPTURING' },
+    ])
+    expect(armed).toEqual([['/first']])
+  })
+
+  it('reports NOT_RUNNING when the session ends while the capture is starting', async () => {
+    const session = new FakeSession()
+    const server = await open(session)
+    const sessionId = await launch(server)
+    session.startNetworkCapture = async () => {
+      await server.dispatcher.dispatch('electron_stop', { sessionId })
+    }
+    expect(
+      await server.dispatcher.dispatch('network_capture_start', { sessionId, urls: ['/api/'] }),
+    ).toMatchObject({ ok: false, code: 'NOT_RUNNING' })
+  })
+
   it('reports NOT_CAPTURING when stopping a session that never started', async () => {
     const server = await open(new FakeSession())
     const sessionId = await launch(server)
@@ -232,6 +269,15 @@ describe('network plugin (redaction, simulated capture)', () => {
       'set-cookie': 'sid=abc',
       'content-type': 'application/json',
     },
+  })
+
+  it('keeps a header named __proto__ in the redacted map', () => {
+    const requestHeaders = JSON.parse('{"__proto__":"x","cookie":"s"}') as Record<string, string>
+    const [redacted] = redactEvents(
+      [event({ url: 'https://app.test', method: 'GET', requestHeaders })],
+      new Set(['cookie']),
+    )
+    expect(JSON.stringify(redacted?.requestHeaders)).toBe('{"__proto__":"x","cookie":"[redacted]"}')
   })
 
   it('redacts default auth and cookie headers by default', async () => {

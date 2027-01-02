@@ -54,6 +54,7 @@ describe('importPlugin', () => {
 
   it('does not rewrite paths or third-party package names', () => {
     expect(resolvePluginSpecifier('@acme/stagewright-plugin')).toBe('@acme/stagewright-plugin')
+    expect(resolvePluginSpecifier('constructor')).toBe('constructor')
     expect(resolvePluginSpecifier('./local-plugin.mjs')).toBe('./local-plugin.mjs')
   })
 

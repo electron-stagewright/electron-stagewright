@@ -465,13 +465,14 @@ export function createIpcPlugin(): StagewrightPlugin {
       const meta = { startedAt: ctx.startedAt, now: ctx.now }
       const guard = requireMainEval(ctx, args.sessionId, meta)
       if ('error' in guard) return guard.error
-      if (!captures.has(guard.sessionId)) {
+      const capture = captures.get(guard.sessionId)
+      if (capture === undefined) {
         return notCapturing(guard.sessionId, ctx.sessions, meta, 'nothing to stop.')
       }
       const result = await guard.session.evaluate<{ stopped: boolean; events: number }>(
         'main',
         INSTRUMENT_BODY,
-        { op: 'stop' },
+        { op: 'stop', owner: capture.owner },
       )
       captures.delete(guard.sessionId)
       return makeSuccess({ stopped: result.stopped, events: result.events }, meta)
@@ -716,11 +717,16 @@ export function createIpcPlugin(): StagewrightPlugin {
             details: { module: args.module, method: args.method },
           })
         }
-        // If session teardown started while `set` was in flight, immediately undo the stub
+        // If the session started ending while `set` was in flight, immediately undo the stub
         // rather than leaving a detached app patched or retaining a dead session handle.
-        if (mainStubEndingSessions.has(guard.sessionId)) {
+        if (mainStubEndingSessions.has(guard.sessionId) || !ctx.sessions.has(guard.sessionId)) {
           mainStubSessions.delete(guard.sessionId)
           await restoreMainStubsBounded(guard.sessionId, guard.session)
+          return makeError('NOT_RUNNING', {
+            ...meta,
+            message: `Session "${guard.sessionId}" ended while installing the main-process stub.`,
+            details: { sessionId: guard.sessionId },
+          })
         }
         return makeSuccess(
           {

@@ -236,7 +236,20 @@ if (op === 'install') {
 const s = g.__swIpc;
 
 if (op === 'read') {
-  return { installed: !!(s && s.installed), events: s ? s.events.slice() : [] };
+  // structuredClone keeps cycles and BigInt, which JSON cannot carry: one such arg would otherwise
+  // fail the whole read.
+  const jsonSafe = (value) => {
+    try {
+      JSON.stringify(value);
+      return value;
+    } catch {
+      return '[unserialisable]';
+    }
+  };
+  const events = (s ? s.events : []).map((e) =>
+    Array.isArray(e.args) ? Object.assign({}, e, { args: e.args.map(jsonSafe) }) : e,
+  );
+  return { installed: !!(s && s.installed), events: events };
 }
 
 if (op === 'stop') {
@@ -265,7 +278,8 @@ if (op === 'invoke') {
   if (!h) return { ok: false, error: 'no handler registered for channel ' + arg.channel };
   const fakeEvent = { sender: null, frameId: 0, processId: 0 };
   const args = Array.isArray(arg.args) ? arg.args : [];
-  const call = Promise.resolve(h(fakeEvent, ...args));
+  // Async so a synchronous handler throw rejects \`call\` instead of escaping the try below.
+  const call = (async () => h(fakeEvent, ...args))();
   // If the timeout wins the race the handler Promise is abandoned; swallow its eventual rejection
   // so it never surfaces as an unhandled rejection in the app's main process.
   call.catch(() => {});
@@ -304,7 +318,8 @@ export function filterEvents(events: readonly IpcEvent[], channel?: string): Ipc
 export function redactValue(value: unknown, keys: ReadonlySet<string>): unknown {
   if (Array.isArray(value)) return value.map((item) => redactValue(item, keys))
   if (value !== null && typeof value === 'object') {
-    const out: Record<string, unknown> = {}
+    // A null prototype keeps a payload field named `__proto__`.
+    const out: Record<string, unknown> = Object.create(null) as Record<string, unknown>
     for (const [key, val] of Object.entries(value)) {
       out[key] = keys.has(key) ? '[redacted]' : redactValue(val, keys)
     }

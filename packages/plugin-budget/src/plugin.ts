@@ -7,7 +7,7 @@
  * @module
  */
 
-import { realpath } from 'node:fs/promises'
+import { realpath, stat } from 'node:fs/promises'
 import path from 'node:path'
 
 import {
@@ -44,6 +44,7 @@ import {
 } from './session.js'
 
 const BUDGET_NAMESPACE = 'budget'
+const MAX_BUDGET_FILE_BYTES = 1024 * 1024
 const BUDGET_PLUGIN_VERSION = readPackageVersion(import.meta.url)
 const BUDGET_INTROSPECTION = {
   requirements: {
@@ -205,6 +206,15 @@ export function createBudgetPlugin(): StagewrightPlugin {
     const outside = await outsideAppRoot(ctx, target, meta)
     if (outside !== undefined) return { error: outside }
     try {
+      // Reading a FIFO or a device would block or never end; a missing file is reported below.
+      const info = await stat(target).catch(() => undefined)
+      if (info !== undefined && (!info.isFile() || info.size > MAX_BUDGET_FILE_BYTES)) {
+        throw new BudgetFileError(
+          'BUDGET_NOT_FOUND',
+          `Cannot read budget file ${target}: it must be a regular file of at most ${MAX_BUDGET_FILE_BYTES} bytes`,
+          target,
+        )
+      }
       return { budget: await loadBudget(target), budgetPath: target }
     } catch (error) {
       if (!(error instanceof BudgetFileError)) throw error
