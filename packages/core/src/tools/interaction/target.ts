@@ -16,6 +16,7 @@
  */
 
 import { makeSuccess } from '../../errors/envelope.js'
+import { scrubSecret } from '../../server/secret-env.js'
 import {
   assertCapability,
   type InteractionOptions,
@@ -69,6 +70,7 @@ export async function runTargetedInteraction(
     selector: string,
     opts: InteractionOptions,
   ) => Promise<Record<string, unknown>>,
+  runOpts?: { readonly secret?: string | undefined },
 ): Promise<ToolResult> {
   const managed = ctx.sessions.resolve(args.sessionId)
   const meta: ToolMeta = { startedAt: ctx.startedAt, now: ctx.now, session_id: managed.id }
@@ -86,11 +88,16 @@ export async function runTargetedInteraction(
   } catch (err) {
     // The dispatcher already answered a cancelled request; skip the diagnosis round-trips.
     if (ctx.signal?.aborted === true) throw err
+    const rawNameHint = await refNameForActiveSurface(ctx, managed.session, managed.id, args.ref)
+    const nameHint =
+      rawNameHint !== undefined && runOpts?.secret !== undefined && runOpts.secret.length > 0
+        ? scrubSecret(rawNameHint, runOpts.secret)
+        : rawNameHint
     return handleTargetFailure(err, {
       ctx,
       session: managed.session,
       meta,
-      nameHint: await refNameForActiveSurface(ctx, managed.session, managed.id, args.ref),
+      nameHint,
     })
   }
 }

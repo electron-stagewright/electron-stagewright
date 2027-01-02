@@ -20,6 +20,7 @@ import { type ErrorResponse, makeError } from '../../errors/envelope.js'
 import { StagewrightError } from '../../errors/registry.js'
 import {
   createSecretEnvResolver,
+  scrubSecret,
   scrubSecretFromError,
   scrubSecretFromResult,
 } from '../../server/secret-env.js'
@@ -121,6 +122,7 @@ async function resolveKeyFocus(
   bundle: string,
   selector: string | undefined,
   args: FocusArgs,
+  sensitiveSecret?: string,
 ): Promise<KeyFocus | null> {
   const waitMs = selector === undefined ? (args.waitForFocusMs ?? 0) : 0
   const strict = args.requireEditable === true || waitMs > 0
@@ -135,6 +137,13 @@ async function resolveKeyFocus(
   } catch (err) {
     if (strict) throw err
     return null
+  }
+  if (focused !== null && sensitiveSecret !== undefined && sensitiveSecret.length > 0) {
+    focused = {
+      ...focused,
+      role: scrubSecret(focused.role, sensitiveSecret),
+      name: scrubSecret(focused.name, sensitiveSecret),
+    }
   }
   // A missing target is left to the transport, which reports it with similar_refs.
   const missing = focused === null && selector !== undefined
@@ -349,19 +358,21 @@ export const typeTool: AnyToolDefinition = defineTool({
   handler: async (args, ctx) => {
     const resolved = resolveTypingInput(args, ctx, MAX_TYPE_TEXT_LENGTH)
     if ('ok' in resolved) return resolved
-    const result = await runTargetedInteraction(ctx, args, async (session, selector, opts) => {
-      try {
-        const outcome = await session.fill(selector, resolved.text, opts)
-        return { target: selector, ...unverified(outcome) }
-      } catch (err) {
-        throw resolved.sensitive && resolved.text.length > 0
-          ? scrubSecretFromError(err, resolved.text)
-          : err
-      }
-    })
-    return resolved.sensitive && resolved.text.length > 0
-      ? scrubSecretFromResult(result, resolved.text)
-      : result
+    const secret = resolved.sensitive && resolved.text.length > 0 ? resolved.text : undefined
+    const result = await runTargetedInteraction(
+      ctx,
+      args,
+      async (session, selector, opts) => {
+        try {
+          const outcome = await session.fill(selector, resolved.text, opts)
+          return { target: selector, ...unverified(outcome) }
+        } catch (err) {
+          throw secret !== undefined ? scrubSecretFromError(err, secret) : err
+        }
+      },
+      secret !== undefined ? { secret } : undefined,
+    )
+    return secret !== undefined ? scrubSecretFromResult(result, secret) : result
   },
 })
 
@@ -399,22 +410,26 @@ export function makeKeyboardTypeTool(deps: KeyboardToolDeps = {}): AnyToolDefini
     handler: async (args, ctx) => {
       const resolved = resolveTypingInput(args, ctx, MAX_KEYSTROKE_TEXT_LENGTH)
       if ('ok' in resolved) return resolved
+      const secret = resolved.sensitive && resolved.text.length > 0 ? resolved.text : undefined
       const result = await runInteraction(ctx, args, async (session) => {
         try {
           const opts = pressOptionsFor(args)
-          const focused = await resolveKeyFocus(ctx, session, loadBundle(), opts.selector, args)
+          const focused = await resolveKeyFocus(
+            ctx,
+            session,
+            loadBundle(),
+            opts.selector,
+            args,
+            secret,
+          )
           ctx.signal?.throwIfAborted()
           const outcome = await session.typeText(resolved.text, opts)
           return { typed: resolved.text.length, focused, ...unverified(outcome) }
         } catch (err) {
-          throw resolved.sensitive && resolved.text.length > 0
-            ? scrubSecretFromError(err, resolved.text)
-            : err
+          throw secret !== undefined ? scrubSecretFromError(err, secret) : err
         }
       })
-      return resolved.sensitive && resolved.text.length > 0
-        ? scrubSecretFromResult(result, resolved.text)
-        : result
+      return secret !== undefined ? scrubSecretFromResult(result, secret) : result
     },
   })
 }
@@ -464,46 +479,48 @@ export const typeIntoEditorTool: AnyToolDefinition = defineTool({
   handler: async (args, ctx) => {
     const resolved = resolveTypingInput(args, ctx, MAX_KEYSTROKE_TEXT_LENGTH)
     if ('ok' in resolved) return resolved
-    const result = await runTargetedInteraction(ctx, args, async (session, selector, opts) => {
-      try {
-        // Click the visible content area to focus the editor's real input (the path that engages
-        // an EditContext editor), then type into the active element with no selector.
-        const before = await readEditorSignature(session, selector, 0)
-        ctx.signal?.throwIfAborted()
-        await session.click(selector, opts)
-        ctx.signal?.throwIfAborted()
-        if (args.replace === true) {
-          // Select all against the ACTIVE element — re-targeting the selector here
-          // would click again and collapse the selection (the dogfooded failure
-          // this option exists to prevent).
-          await session.press(selectAllChord())
+    const secret = resolved.sensitive && resolved.text.length > 0 ? resolved.text : undefined
+    const result = await runTargetedInteraction(
+      ctx,
+      args,
+      async (session, selector, opts) => {
+        try {
+          // Click the visible content area to focus the editor's real input (the path that engages
+          // an EditContext editor), then type into the active element with no selector.
+          const before = await readEditorSignature(session, selector, 0)
           ctx.signal?.throwIfAborted()
-          if (resolved.text.length === 0) {
-            // replace with empty text = clear the editor.
-            await session.press('Delete')
+          await session.click(selector, opts)
+          ctx.signal?.throwIfAborted()
+          if (args.replace === true) {
+            // Select all against the ACTIVE element — re-targeting the selector here
+            // would click again and collapse the selection (the dogfooded failure
+            // this option exists to prevent).
+            await session.press(selectAllChord())
             ctx.signal?.throwIfAborted()
-            const outcome = await assertEditorChanged(session, selector, before)
-            return { target: selector, typed: 0, replaced: true, ...unverified(outcome) }
+            if (resolved.text.length === 0) {
+              // replace with empty text = clear the editor.
+              await session.press('Delete')
+              ctx.signal?.throwIfAborted()
+              const outcome = await assertEditorChanged(session, selector, before)
+              return { target: selector, typed: 0, replaced: true, ...unverified(outcome) }
+            }
           }
+          await session.typeText(resolved.text)
+          ctx.signal?.throwIfAborted()
+          const outcome = await assertEditorTyped(session, selector, resolved.text, before)
+          return {
+            target: selector,
+            typed: resolved.text.length,
+            replaced: args.replace === true,
+            ...unverified(outcome),
+          }
+        } catch (err) {
+          throw secret !== undefined ? scrubSecretFromError(err, secret) : err
         }
-        await session.typeText(resolved.text)
-        ctx.signal?.throwIfAborted()
-        const outcome = await assertEditorTyped(session, selector, resolved.text, before)
-        return {
-          target: selector,
-          typed: resolved.text.length,
-          replaced: args.replace === true,
-          ...unverified(outcome),
-        }
-      } catch (err) {
-        throw resolved.sensitive && resolved.text.length > 0
-          ? scrubSecretFromError(err, resolved.text)
-          : err
-      }
-    })
-    return resolved.sensitive && resolved.text.length > 0
-      ? scrubSecretFromResult(result, resolved.text)
-      : result
+      },
+      secret !== undefined ? { secret } : undefined,
+    )
+    return secret !== undefined ? scrubSecretFromResult(result, secret) : result
   },
 })
 

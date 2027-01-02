@@ -13,8 +13,11 @@ import { Dispatcher } from '../src/server/dispatcher.js'
 import type { Logger } from '../src/server/logger.js'
 import {
   isSecretEnvAllowed,
+  isValidSecretEnvVarName,
   normalizeSecretEnvPatterns,
   parseSecretEnvSpec,
+  scrubSecret,
+  scrubSecretFromError,
 } from '../src/server/secret-env.js'
 import { SessionManager } from '../src/server/session-manager.js'
 import { SnapshotStore } from '../src/server/snapshot-store.js'
@@ -101,9 +104,21 @@ describe('secret-env allowlist pattern validation', () => {
     '__proto__',
     'constructor',
     'prototype',
+    'toString',
+    'valueOf',
+    'hasOwnProperty',
+    'isPrototypeOf',
+    'toLocaleString',
   ])('rejects invalid allowlist pattern %j fail-closed', (bad) => {
     expect(() => parseSecretEnvSpec(bad)).toThrow()
     expect(() => normalizeSecretEnvPatterns([bad])).toThrow()
+  })
+
+  it('rejects Object.prototype property names in isValidSecretEnvVarName', () => {
+    for (const key of Object.getOwnPropertyNames(Object.prototype)) {
+      expect(isValidSecretEnvVarName(key)).toBe(false)
+    }
+    expect(isValidSecretEnvVarName('prototype')).toBe(false)
   })
 
   it('matches case-sensitively and never permits forbidden prototype keys', () => {
@@ -447,5 +462,143 @@ describe('pre-truncation secret scrubbing in errors, envelopes, and logs', () =>
     const dump = JSON.stringify(res)
     expect(dump).not.toContain(secret)
     expect(dump).toContain('[redacted]')
+  })
+
+  it('scrubs >60-char secrets before truncation in NO_FOCUSED_EDITABLE and SELECTOR_NO_MATCH next_actions', async () => {
+    const longSecret = `synth_tok_${'A'.repeat(70)}`
+    const leakedPrefix = longSecret.slice(0, 40)
+
+    // 1. NO_FOCUSED_EDITABLE when focused non-editable element carries the secret in its accessible name.
+    const { dispatcher: focusDispatcher } = setup({
+      allowSecretEnv: ['E2E_*'],
+      secretEnv: { E2E_TOKEN: longSecret },
+      sessionOpts: {
+        evaluate: async () => ({
+          found: true,
+          role: 'button',
+          name: longSecret,
+          editable: false,
+        }),
+      },
+    })
+    const focusRes = (await focusDispatcher.dispatch('electron_keyboard_type', {
+      textFromEnv: 'E2E_TOKEN',
+      requireEditable: true,
+    })) as ErrorResponse
+    expect(focusRes.ok).toBe(false)
+    expect(focusRes.code).toBe('NO_FOCUSED_EDITABLE')
+    const focusDump = JSON.stringify(focusRes)
+    expect(focusDump).not.toContain(leakedPrefix)
+    expect(focusDump).toContain('[redacted]')
+
+    // 2. SELECTOR_NO_MATCH on a ref whose snapshot accessible name carries the >60-char secret.
+    const { dispatcher: missDispatcher, snapshots } = setup({
+      allowSecretEnv: ['E2E_*'],
+      secretEnv: { E2E_TOKEN: longSecret },
+      sessionOpts: {
+        interactionError: new StagewrightError('SELECTOR_NO_MATCH', 'Element not found'),
+      },
+    })
+    const snapshot = walkAccessibilityTree(
+      new JSDOM(`<input aria-label="${longSecret}">`).window.document,
+      {},
+    )
+    const ref = snapshot.entries.find((e) => e.ref !== null)?.ref ?? 1
+    snapshots.set('sess', snapshot)
+
+    const missRes = (await missDispatcher.dispatch('electron_type', {
+      ref,
+      textFromEnv: 'E2E_TOKEN',
+    })) as ErrorResponse
+    expect(missRes.ok).toBe(false)
+    expect(missRes.code).toBe('SELECTOR_NO_MATCH')
+    const missDump = JSON.stringify(missRes)
+    expect(missDump).not.toContain(leakedPrefix)
+    expect(missDump).toContain('[redacted]')
+  })
+
+  it('fails closed past depth 32, scrubs object keys without mutating __proto__, and scrubs err.name/stack', () => {
+    const secret = 'SynthSecretKey9876'
+
+    // 1. Deeply nested object (depth 35) fails closed to [redacted] instead of returning raw secret.
+    let deep: Record<string, unknown> = { leaf: secret }
+    for (let i = 0; i < 35; i += 1) {
+      deep = { nested: deep }
+    }
+    const scrubbedDeep = scrubSecretFromError(
+      new StagewrightError('INTERNAL_ERROR', 'boom', deep),
+      secret,
+    ) as StagewrightError
+    expect(JSON.stringify(scrubbedDeep.details)).not.toContain(secret)
+    expect(JSON.stringify(scrubbedDeep.details)).toContain('[redacted]')
+
+    // 2. Secret in object keys, key collision, and literal own __proto__ key.
+    const rawDetails: Record<string, unknown> = {
+      [secret]: 'val1',
+      '[redacted]': 'val2',
+    }
+    Object.defineProperty(rawDetails, '__proto__', {
+      value: { secretInsideProto: secret },
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    })
+    const scrubbedKeys = scrubSecretFromError(
+      new StagewrightError('INTERNAL_ERROR', 'boom', rawDetails),
+      secret,
+    ) as StagewrightError
+    expect(scrubbedKeys.details).toBeDefined()
+    expect(Object.getPrototypeOf(scrubbedKeys.details)).toBe(Object.prototype)
+    expect(JSON.stringify(scrubbedKeys.details)).not.toContain(secret)
+    expect(scrubbedKeys.details?.['[redacted]']).toBe('val1')
+    expect(scrubbedKeys.details?.['[redacted]_2']).toBe('val2')
+    expect((scrubbedKeys.details as Record<string, unknown>)['__proto__']).toEqual({
+      secretInsideProto: '[redacted]',
+    })
+
+    // 3. Secret in err.name must be scrubbed from both cloned.name and cloned.stack.
+    const namedErr = Object.assign(new Error('boom'), { name: `Error_${secret}` })
+    const scrubbedNamed = scrubSecretFromError(namedErr, secret) as Error
+    expect(scrubbedNamed.name).not.toContain(secret)
+    expect(scrubbedNamed.name).toContain('[redacted]')
+    expect(scrubbedNamed.stack ?? '').not.toContain(secret)
+  })
+
+  it('scrubs single-quote-escaped and URL-encoded secrets safely (including lone surrogates and 64KB+ inputs)', () => {
+    // Single-quote escaped
+    expect(scrubSecret(`locator.fill("#pw", 'pa\\'ssword123') failed`, "pa'ssword123")).toBe(
+      `locator.fill("#pw", '[redacted]') failed`,
+    )
+
+    // URL-encoded and form-encoded
+    const urlSecret = 'my secret!@#'
+    expect(scrubSecret(`https://example.test/?p=${encodeURIComponent(urlSecret)}`, urlSecret)).toBe(
+      'https://example.test/?p=[redacted]',
+    )
+    expect(
+      scrubSecret(
+        `https://example.test/?${new URLSearchParams({ p: urlSecret }).toString()}`,
+        urlSecret,
+      ),
+    ).toBe('https://example.test/?p=[redacted]')
+
+    // Lone surrogate must not throw URIError
+    const surrogateSecret = 'synth\uD800secret'
+    expect(() => scrubSecret(`failed: ${surrogateSecret}`, surrogateSecret)).not.toThrow()
+    expect(scrubSecret(`failed: ${surrogateSecret}`, surrogateSecret)).toBe('failed: [redacted]')
+
+    // Short (<4 char) secret must not corrupt unrelated URL-encoded text
+    expect(scrubSecret('https://example.test/data%20file', 'a ')).toBe(
+      'https://example.test/data%20file',
+    )
+
+    // Linear-time on 64KB+ secret and 128KB+ input
+    const largeSecret = `big'secret ${'x'.repeat(65_536)}`
+    const largeText = `${'a'.repeat(32_768)} ${largeSecret} ${'b'.repeat(32_768)}`
+    const start = Date.now()
+    const out = scrubSecret(largeText, largeSecret)
+    expect(Date.now() - start).toBeLessThan(1000)
+    expect(out).not.toContain(largeSecret)
+    expect(out).toContain('[redacted]')
   })
 })

@@ -1847,14 +1847,14 @@ export function renderPlaywrightSpec(
     a.localeCompare(b),
   )) {
     preambleLines.push(
-      `const ${id} = process.env[${jsString(envVar)}]`,
-      `if (${id} === undefined || ${id} === "") throw new Error(${jsString(`Missing required environment variable: ${envVar}`)})`,
+      `const ${id} = Object.hasOwn(process.env, ${jsString(envVar)}) ? process.env[${jsString(envVar)}] : undefined`,
+      `if (typeof ${id} !== "string" || ${id} === "") throw new Error(${jsString(`Missing required environment variable: ${envVar}`)})`,
     )
   }
   for (const { id, envVar } of ctx.secretPlaceholders) {
     preambleLines.push(
-      `const ${id} = process.env[${jsString(envVar)}]`,
-      `if (${id} === undefined || ${id} === "") throw new Error(${jsString(`Missing required environment variable: ${envVar}`)})`,
+      `const ${id} = Object.hasOwn(process.env, ${jsString(envVar)}) ? process.env[${jsString(envVar)}] : undefined`,
+      `if (typeof ${id} !== "string" || ${id} === "") throw new Error(${jsString(`Missing required environment variable: ${envVar}`)})`,
     )
   }
   if (ctx.usesTestingCredentialStore) {

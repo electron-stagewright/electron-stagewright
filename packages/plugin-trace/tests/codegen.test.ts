@@ -2057,9 +2057,11 @@ describe('Playwright codegen argument accounting, env safety, and window/visibil
     expect(rendered.translatedSteps).toBe(4)
     expect(rendered.partialSteps).toBe(0)
     expect(rendered.commentedSteps).toBe(1)
-    expect(rendered.code).toContain('const secret_E2E_PASSWORD = process.env["E2E_PASSWORD"]')
     expect(rendered.code).toContain(
-      'if (secret_E2E_PASSWORD === undefined || secret_E2E_PASSWORD === "") throw new Error("Missing required environment variable: E2E_PASSWORD")',
+      'const secret_E2E_PASSWORD = Object.hasOwn(process.env, "E2E_PASSWORD") ? process.env["E2E_PASSWORD"] : undefined',
+    )
+    expect(rendered.code).toContain(
+      'if (typeof secret_E2E_PASSWORD !== "string" || secret_E2E_PASSWORD === "") throw new Error("Missing required environment variable: E2E_PASSWORD")',
     )
     expect(rendered.code.match(/process\.env\["E2E_PASSWORD"\]/g)).toHaveLength(1)
     expect(rendered.code).toContain('await page.locator("#pw").fill(secret_E2E_PASSWORD)')
@@ -2274,5 +2276,35 @@ describe('Playwright codegen argument accounting, env safety, and window/visibil
     expect(edges.code).toContain('textFromEnv cannot disable sensitive mode')
     expect(edges.code).not.toContain('synthetic-default-must-not-write')
     expect(edges.code).toContain('await page.locator("#c").fill(String(param_pw))')
+
+    // Object.prototype property names in textFromEnv must be rejected/skipped instead of emitting live checks.
+    const protoSpec = renderPlaywrightSpec(
+      makeSpec([
+        {
+          tool: 'electron_launch',
+          args: { main: '/app/main.js' },
+          captureSession: '$stagewright.session.1',
+          expect: { ok: true },
+        },
+        {
+          tool: 'electron_type',
+          args: { sessionId: '$stagewright.session.1', selector: '#a', textFromEnv: 'toString' },
+          expect: { ok: true },
+        },
+        {
+          tool: 'electron_type',
+          args: {
+            sessionId: '$stagewright.session.1',
+            selector: '#b',
+            textFromEnv: 'hasOwnProperty',
+          },
+          expect: { ok: true },
+        },
+      ]),
+    )
+    expect(protoSpec.commentedSteps).toBe(2)
+    expect(protoSpec.code).not.toContain('process.env["toString"]')
+    expect(protoSpec.code).not.toContain('process.env["hasOwnProperty"]')
+    expect(protoSpec.code).toContain('has an invalid textFromEnv argument')
   })
 })

@@ -17,7 +17,12 @@ import type { ToolResult } from '../tools/types.js'
 
 const EXACT_ENV_VAR_RE = /^[A-Za-z_][A-Za-z0-9_]*$/
 const PREFIX_WILDCARD_RE = /^[A-Za-z][A-Za-z0-9_]+_\*$/
-const FORBIDDEN_ENV_VAR_NAMES = new Set(['__proto__', 'constructor', 'prototype'])
+const FORBIDDEN_ENV_VAR_NAMES = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+  ...Object.getOwnPropertyNames(Object.prototype),
+])
 const REDACTED = '[redacted]'
 const MIN_SUBSTRING_SCRUB_LENGTH = 4
 const MAX_ENV_VAR_NAME_LENGTH = 256
@@ -170,34 +175,61 @@ export function createSecretEnvResolver(
   }
 }
 
+function safeEncodeURIComponent(value: string): string | undefined {
+  try {
+    return encodeURIComponent(value)
+  } catch {
+    try {
+      const wellFormed = value.replace(
+        /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g,
+        '\uFFFD',
+      )
+      return encodeURIComponent(wellFormed)
+    } catch {
+      return undefined
+    }
+  }
+}
+
 /**
  * Scrub a sensitive typed value from a string in linear time (no regex backtracking).
- * Scrubs exact equality and JSON-quoted representations for any non-empty length, plus raw and
- * escaped substring forms when length >= 4.
+ * Scrubs exact equality and JSON-quoted representations for any non-empty length, plus raw,
+ * JS-escaped (double- and single-quoted), and URL-encoded forms when length >= 4.
  */
 export function scrubSecret(text: string, secret: string): string {
   if (secret.length === 0 || text.length === 0) return text
   if (text === secret) return REDACTED
   const jsonQuoted = JSON.stringify(secret)
   let out = text.replaceAll(jsonQuoted, REDACTED)
-  const jsonInner = jsonQuoted.slice(1, -1)
-  if (jsonInner.length >= MIN_SUBSTRING_SCRUB_LENGTH && jsonInner !== secret) {
-    out = out.replaceAll(jsonInner, REDACTED)
+  if (secret.length < MIN_SUBSTRING_SCRUB_LENGTH) return out
+
+  const candidates = new Set<string>()
+  const addCandidate = (value: string | undefined): void => {
+    if (value !== undefined && value.length >= MIN_SUBSTRING_SCRUB_LENGTH) {
+      candidates.add(value)
+    }
   }
+  const jsonInner = jsonQuoted.slice(1, -1)
   const controlEscaped = secret
     .replaceAll('\\', '\\\\')
     .replaceAll('\n', '\\n')
     .replaceAll('\r', '\\r')
     .replaceAll('\t', '\\t')
-  if (
-    controlEscaped.length >= MIN_SUBSTRING_SCRUB_LENGTH &&
-    controlEscaped !== secret &&
-    controlEscaped !== jsonInner
-  ) {
-    out = out.replaceAll(controlEscaped, REDACTED)
-  }
-  if (secret.length >= MIN_SUBSTRING_SCRUB_LENGTH) {
-    out = out.replaceAll(secret, REDACTED)
+  const singleQuoteEscaped = controlEscaped.replaceAll("'", "\\'")
+  const urlEncoded = safeEncodeURIComponent(secret)
+  const formUrlEncoded = new URLSearchParams([['v', secret]]).toString().slice(2)
+
+  addCandidate(jsonInner)
+  addCandidate(singleQuoteEscaped)
+  addCandidate(controlEscaped)
+  addCandidate(urlEncoded)
+  addCandidate(formUrlEncoded)
+  addCandidate(secret)
+
+  // Replace longest representations first so shorter substrings do not split longer escaped forms.
+  const ordered = [...candidates].sort((a, b) => b.length - a.length)
+  for (const needle of ordered) {
+    out = out.replaceAll(needle, REDACTED)
   }
   return out
 }
@@ -210,7 +242,7 @@ function scrubSecretValue(
 ): unknown {
   if (typeof value === 'string') return scrubSecret(value, secret)
   if (value === null || typeof value !== 'object') return value
-  if (depth >= MAX_SCRUB_DEPTH) return value
+  if (depth >= MAX_SCRUB_DEPTH) return REDACTED
   const existing = seen.get(value)
   if (existing !== undefined) return existing
   if (Array.isArray(value)) {
@@ -222,7 +254,21 @@ function scrubSecretValue(
   const copy: Record<string, unknown> = {}
   seen.set(value, copy)
   for (const [key, entry] of Object.entries(value)) {
-    copy[key] = scrubSecretValue(entry, secret, seen, depth + 1)
+    let targetKey = scrubSecret(key, secret)
+    if (Object.prototype.hasOwnProperty.call(copy, targetKey)) {
+      let suffix = 2
+      while (Object.prototype.hasOwnProperty.call(copy, `${targetKey}_${suffix}`)) {
+        suffix += 1
+      }
+      targetKey = `${targetKey}_${suffix}`
+    }
+    // defineProperty keeps literal "__proto__" as an own data property without mutating prototype.
+    Object.defineProperty(copy, targetKey, {
+      value: scrubSecretValue(entry, secret, seen, depth + 1),
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    })
   }
   return copy
 }
@@ -235,7 +281,7 @@ function scrubSecretValue(
 export function scrubSecretFromError(err: unknown, secret: string): unknown {
   if (secret.length === 0) return err
   if (err instanceof StagewrightError) {
-    return new StagewrightError(
+    const cloned = new StagewrightError(
       err.code,
       scrubSecret(err.message, secret),
       err.details !== undefined
@@ -246,10 +292,13 @@ export function scrubSecretFromError(err: unknown, secret: string): unknown {
         ? err.nextActions.map((action) => scrubSecret(action, secret))
         : undefined,
     )
+    if (typeof cloned.stack === 'string') cloned.stack = scrubSecret(cloned.stack, secret)
+    return cloned
   }
   if (err instanceof Error) {
     const cloned = new Error(scrubSecret(err.message, secret))
-    cloned.name = err.name
+    cloned.name = scrubSecret(err.name, secret)
+    if (typeof cloned.stack === 'string') cloned.stack = scrubSecret(cloned.stack, secret)
     const src = err as Error & { code?: unknown; permission?: unknown; resource?: unknown }
     const dst = cloned as Error & { code?: unknown; permission?: unknown; resource?: unknown }
     if ('code' in src && src.code !== undefined) {
