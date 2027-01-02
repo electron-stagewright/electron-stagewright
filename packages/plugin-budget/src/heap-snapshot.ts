@@ -59,10 +59,17 @@ export interface HeapDiffSummary {
 export interface SummarizeHeapSnapshotOptions {
   /** Stream chunk size in bytes (primarily for testing chunk-boundary handling). */
   readonly highWaterMark?: number
+  /** Cap on buffered integers when `"nodes"` appears before `"snapshot"` (default 2,000,000). */
+  readonly maxBufferedNodes?: number
+  /** Cap on retained UTF-8 string bytes when `"strings"` appears before `"nodes"` (default 16 MiB). */
+  readonly maxPreNodesStringBytes?: number
 }
 
 const INCLUDED_NODE_TYPES = new Set(['object', 'native', 'closure', 'regexp'])
 const MAX_SNAPSHOT_HEADER_CHARS = 1_048_576
+const MAX_BUFFERED_NODES = 2_000_000
+const MAX_PRE_NODES_STRING_BYTES = 16 * 1024 * 1024
+const MAX_RETAINED_STRING_CHARS = 1_048_576
 /** V8 HeapGraphNode detachedness value `kDetached` (`0` = unknown, `1` = attached, `2` = detached). */
 const V8_DETACHED = 2
 
@@ -202,6 +209,10 @@ export async function summarizeHeapSnapshot(
   let skipInString = false
   let skipEscape = false
 
+  const maxBufferedNodes = opts.maxBufferedNodes ?? MAX_BUFFERED_NODES
+  const maxPreNodesStringBytes = opts.maxPreNodesStringBytes ?? MAX_PRE_NODES_STRING_BYTES
+
+  let snapshotSeen = false
   let snapshotMeta: SnapshotMeta | undefined
   let nodesSeen = false
   let nodesDone = false
@@ -209,9 +220,7 @@ export async function summarizeHeapSnapshot(
   let stringsDone = false
 
   // Node streaming state.
-  let nodeSign = 1
   let nodeInt = 0
-  let nodeHasDigits = false
   let fieldPos = 0
   let currentFields: number[] = []
   let bufferedNodes: number[] | undefined
@@ -224,6 +233,8 @@ export async function summarizeHeapSnapshot(
   // String table streaming state.
   let stringIndex = 0
   let keepCurrentString = false
+  let retainingAllPreNodes = false
+  let preNodesStringBytes = 0
   let stringLiteral = ''
   let stringEscape = false
   const strings = new Map<number, string>()
@@ -235,6 +246,9 @@ export async function summarizeHeapSnapshot(
     selfSize: number,
     detachedness: number,
   ): void => {
+    if (typeIdx < 0 || typeIdx >= meta.nodeTypes.length) {
+      throw new HeapSnapshotParseError(`Node type index ${typeIdx} is out of bounds.`)
+    }
     totalNodes += 1
     totalSelfSizeBytes += selfSize
     const typeName = meta.nodeTypes[typeIdx]
@@ -274,6 +288,11 @@ export async function summarizeHeapSnapshot(
   const emitNodeInt = (value: number): void => {
     if (snapshotMeta === undefined) {
       bufferedNodes ??= []
+      if (bufferedNodes.length >= maxBufferedNodes) {
+        throw new HeapSnapshotParseError(
+          `"nodes" appeared before "snapshot" and exceeded maxBufferedNodes (${maxBufferedNodes}).`,
+        )
+      }
       bufferedNodes.push(value)
       return
     }
@@ -293,8 +312,20 @@ export async function summarizeHeapSnapshot(
     }
   }
 
+  const finishNodesArray = (): void => {
+    if (snapshotMeta !== undefined && fieldPos !== 0) {
+      throw new HeapSnapshotParseError('"nodes" array ended with an incomplete node record.')
+    }
+    nodesDone = true
+    state = 'TOP_AFTER_VALUE'
+  }
+
   const startValueForKey = (key: string): State => {
     if (key === 'snapshot') {
+      if (snapshotSeen) {
+        throw new HeapSnapshotParseError('Duplicate "snapshot" section in heap snapshot.')
+      }
+      snapshotSeen = true
       captureChunks = []
       captureChars = 0
       captureDepth = 0
@@ -303,12 +334,18 @@ export async function summarizeHeapSnapshot(
       return 'CAPTURE_BEFORE_OPEN'
     }
     if (key === 'nodes') {
+      if (nodesSeen) {
+        throw new HeapSnapshotParseError('Duplicate "nodes" section in heap snapshot.')
+      }
       nodesSeen = true
       nodesDone = false
       fieldPos = 0
       return 'NODES_BEFORE_OPEN'
     }
     if (key === 'strings') {
+      if (stringsSeen) {
+        throw new HeapSnapshotParseError('Duplicate "strings" section in heap snapshot.')
+      }
       stringsSeen = true
       stringsDone = false
       stringIndex = 0
@@ -501,75 +538,54 @@ export async function summarizeHeapSnapshot(
             continue
           }
           if (code === 0x5d) {
-            nodesDone = true
-            state = 'TOP_AFTER_VALUE'
-            i += 1
-            break
-          }
-          if (code === 0x2d) {
-            nodeSign = -1
-            nodeInt = 0
-            nodeHasDigits = false
-            state = 'NODES_IN_INT'
+            finishNodesArray()
             i += 1
             break
           }
           if (code >= 0x30 && code <= 0x39) {
-            nodeSign = 1
             nodeInt = code - 0x30
-            nodeHasDigits = true
             state = 'NODES_IN_INT'
             i += 1
             break
           }
-          throw new HeapSnapshotParseError('Expected integer in "nodes" array.')
+          throw new HeapSnapshotParseError('Expected non-negative integer in "nodes" array.')
         }
         case 'NODES_EXPECT_INT': {
           if (isWs(code)) {
             i += 1
             continue
           }
-          if (code === 0x2d) {
-            nodeSign = -1
-            nodeInt = 0
-            nodeHasDigits = false
-            state = 'NODES_IN_INT'
-            i += 1
-            break
-          }
           if (code >= 0x30 && code <= 0x39) {
-            nodeSign = 1
             nodeInt = code - 0x30
-            nodeHasDigits = true
             state = 'NODES_IN_INT'
             i += 1
             break
           }
-          throw new HeapSnapshotParseError('Expected integer after comma in "nodes" array.')
+          throw new HeapSnapshotParseError(
+            'Expected non-negative integer after comma in "nodes" array.',
+          )
         }
         case 'NODES_IN_INT': {
           while (i < len) {
             const c = text.charCodeAt(i)
             if (c >= 0x30 && c <= 0x39) {
               nodeInt = nodeInt * 10 + (c - 0x30)
-              nodeHasDigits = true
+              if (!Number.isSafeInteger(nodeInt)) {
+                throw new HeapSnapshotParseError('Node field integer exceeds safe integer range.')
+              }
               i += 1
             } else {
               break
             }
           }
           if (i >= len) break
-          if (!nodeHasDigits) {
-            throw new HeapSnapshotParseError('Invalid number in "nodes" array.')
-          }
           const nextCode = text.charCodeAt(i)
-          emitNodeInt(nodeSign * nodeInt)
+          emitNodeInt(nodeInt)
           if (nextCode === 0x2c) {
             state = 'NODES_EXPECT_INT'
             i += 1
           } else if (nextCode === 0x5d) {
-            nodesDone = true
-            state = 'TOP_AFTER_VALUE'
+            finishNodesArray()
             i += 1
           } else if (isWs(nextCode)) {
             state = 'NODES_EXPECT_COMMA_OR_END'
@@ -590,8 +606,7 @@ export async function summarizeHeapSnapshot(
             break
           }
           if (code === 0x5d) {
-            nodesDone = true
-            state = 'TOP_AFTER_VALUE'
+            finishNodesArray()
             i += 1
             break
           }
@@ -623,8 +638,8 @@ export async function summarizeHeapSnapshot(
           if (code !== 0x22) {
             throw new HeapSnapshotParseError('Expected string in "strings" array.')
           }
-          keepCurrentString =
-            !nodesDone || snapshotMeta === undefined || neededStringIndices.has(stringIndex)
+          retainingAllPreNodes = !nodesDone || snapshotMeta === undefined
+          keepCurrentString = retainingAllPreNodes || neededStringIndices.has(stringIndex)
           stringLiteral = keepCurrentString ? '"' : ''
           stringEscape = false
           state = 'STRINGS_IN_STRING'
@@ -639,8 +654,8 @@ export async function summarizeHeapSnapshot(
           if (code !== 0x22) {
             throw new HeapSnapshotParseError('Expected string after comma in "strings" array.')
           }
-          keepCurrentString =
-            !nodesDone || snapshotMeta === undefined || neededStringIndices.has(stringIndex)
+          retainingAllPreNodes = !nodesDone || snapshotMeta === undefined
+          keepCurrentString = retainingAllPreNodes || neededStringIndices.has(stringIndex)
           stringLiteral = keepCurrentString ? '"' : ''
           stringEscape = false
           state = 'STRINGS_IN_STRING'
@@ -664,16 +679,31 @@ export async function summarizeHeapSnapshot(
           }
           if (keepCurrentString) {
             stringLiteral += text.slice(start, i)
+            if (stringLiteral.length > MAX_RETAINED_STRING_CHARS) {
+              throw new HeapSnapshotParseError(
+                `String literal at strings[${stringIndex}] exceeded size limit.`,
+              )
+            }
           }
           if (finished) {
             if (keepCurrentString) {
+              let decoded: string
               try {
-                strings.set(stringIndex, JSON.parse(stringLiteral) as string)
+                decoded = JSON.parse(stringLiteral) as string
               } catch {
                 throw new HeapSnapshotParseError(
                   `Invalid string literal at strings[${stringIndex}].`,
                 )
               }
+              if (retainingAllPreNodes) {
+                preNodesStringBytes += Buffer.byteLength(decoded, 'utf8')
+                if (preNodesStringBytes > maxPreNodesStringBytes) {
+                  throw new HeapSnapshotParseError(
+                    `"strings" appeared before "nodes" and exceeded maxPreNodesStringBytes (${maxPreNodesStringBytes}).`,
+                  )
+                }
+              }
+              strings.set(stringIndex, decoded)
               stringLiteral = ''
             }
             stringIndex += 1
@@ -802,7 +832,12 @@ export async function summarizeHeapSnapshot(
 
   const constructors = new Map<string, { count: number; selfSizeBytes: number }>()
   for (const bucket of buckets.values()) {
-    const rawName = strings.get(bucket.nameIndex) ?? ''
+    const rawName = strings.get(bucket.nameIndex)
+    if (rawName === undefined) {
+      throw new HeapSnapshotParseError(
+        `Node string index ${bucket.nameIndex} is out of bounds (strings length: ${stringIndex}).`,
+      )
+    }
     const name = normalizeConstructorName(rawName, bucket.isClosure, bucket.isDetached)
     if (name === undefined) continue
     const existing = constructors.get(name)

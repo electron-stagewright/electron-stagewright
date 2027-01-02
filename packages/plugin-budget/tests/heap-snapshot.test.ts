@@ -281,6 +281,76 @@ describe('summarizeHeapSnapshot', () => {
     )
     await expect(summarizeHeapSnapshot(missingSections)).rejects.toThrow(HeapSnapshotParseError)
   })
+
+  it('rejects negative ints, unsafe integer overflow, OOB typeIdx/nameIdx, incomplete node records, duplicate sections, and out-of-order buffer overflow', async () => {
+    const metaJson = JSON.stringify({
+      meta: {
+        node_fields: ['type', 'name', 'id', 'self_size', 'edge_count', 'detachedness'],
+        node_types: [NODE_TYPES_V8],
+      },
+    })
+
+    // Negative integer in nodes.
+    const negFile = await writeSnapshot(
+      `{"snapshot":${metaJson},"nodes":[3,-1,1,64,0,0],"strings":[""]}`,
+    )
+    await expect(summarizeHeapSnapshot(negFile)).rejects.toThrow(HeapSnapshotParseError)
+
+    // Overflow to non-safe integer / Infinity.
+    const overflowFile = await writeSnapshot(
+      `{"snapshot":${metaJson},"nodes":[3,0,1,${'9'.repeat(30)},0,0],"strings":[""]}`,
+    )
+    await expect(summarizeHeapSnapshot(overflowFile)).rejects.toThrow(HeapSnapshotParseError)
+
+    // Out-of-bounds typeIdx.
+    const oobTypeFile = await writeSnapshot(
+      `{"snapshot":${metaJson},"nodes":[999,0,1,64,0,0],"strings":[""]}`,
+    )
+    await expect(summarizeHeapSnapshot(oobTypeFile)).rejects.toThrow(HeapSnapshotParseError)
+
+    // Out-of-bounds nameIdx on closure must NOT fabricate "(closure)".
+    const oobNameFile = await writeSnapshot(
+      `{"snapshot":${metaJson},"nodes":[5,99,1,64,0,0],"strings":[""]}`,
+    )
+    await expect(summarizeHeapSnapshot(oobNameFile)).rejects.toThrow(HeapSnapshotParseError)
+
+    // Incomplete node record when nodes closes with ].
+    const incompleteFile = await writeSnapshot(
+      `{"snapshot":${metaJson},"nodes":[3,0,1],"strings":[""]}`,
+    )
+    await expect(summarizeHeapSnapshot(incompleteFile)).rejects.toThrow(HeapSnapshotParseError)
+
+    // Duplicate required sections ("nodes", "snapshot", "strings").
+    const dupNodes = await writeSnapshot(
+      `{"snapshot":${metaJson},"nodes":[3,1,1,64,0,0],"nodes":[3,1,2,64,0,0],"strings":["","A"]}`,
+    )
+    await expect(summarizeHeapSnapshot(dupNodes)).rejects.toThrow(HeapSnapshotParseError)
+
+    const dupSnapshot = await writeSnapshot(
+      `{"snapshot":${metaJson},"snapshot":${metaJson},"nodes":[],"strings":[""]}`,
+    )
+    await expect(summarizeHeapSnapshot(dupSnapshot)).rejects.toThrow(HeapSnapshotParseError)
+
+    const dupStrings = await writeSnapshot(
+      `{"snapshot":${metaJson},"nodes":[],"strings":[""],"strings":[""]}`,
+    )
+    await expect(summarizeHeapSnapshot(dupStrings)).rejects.toThrow(HeapSnapshotParseError)
+
+    // Out-of-order caps: nodes before snapshot exceeding maxBufferedNodes, and strings before nodes exceeding maxPreNodesStringBytes.
+    const oooNodes = await writeSnapshot(
+      `{"nodes":[3,1,1,64,0,0,3,1,2,64,0,0],"snapshot":${metaJson},"strings":["","A"]}`,
+    )
+    await expect(summarizeHeapSnapshot(oooNodes, { maxBufferedNodes: 6 })).rejects.toThrow(
+      HeapSnapshotParseError,
+    )
+
+    const oooStrings = await writeSnapshot(
+      `{"strings":["","${'x'.repeat(200)}"],"snapshot":${metaJson},"nodes":[3,1,1,64,0,0]}`,
+    )
+    await expect(
+      summarizeHeapSnapshot(oooStrings, { maxPreNodesStringBytes: 100 }),
+    ).rejects.toThrow(HeapSnapshotParseError)
+  })
 })
 
 describe('diffHeapSnapshots', () => {

@@ -208,17 +208,21 @@ export async function runMemoryLeakCheck(
 
   let workDir: string | undefined
   let succeeded = false
+  let inCapture = false
   let ownershipTransferred = false
   let unregisterCancel: (() => void) | undefined
 
   try {
     checkBudget()
 
-    // Reload pre-flight: require a top-level window surface and resolve windowId once.
+    // Reload pre-flight: allow top-level window roots (Playwright 'window' and CDP top-level 'other')
+    // while rejecting child frames and webviews.
     let reloadWindowId: string | undefined
     if (opts.action.kind === 'reload') {
       const surface = await opts.session.activeSurface()
-      if (surface.kind !== 'window') {
+      const isTopLevelWindow =
+        surface.parentId === undefined && surface.kind !== 'frame' && surface.kind !== 'webview'
+      if (!isTopLevelWindow) {
         throw new StagewrightError(
           'SURFACE_UNSUPPORTED',
           `reload action requires a top-level window surface; active surface "${surface.id}" is "${surface.kind}".`,
@@ -230,6 +234,12 @@ export async function runMemoryLeakCheck(
       if (reloadWindowId === undefined) {
         throw new StagewrightError('REF_NOT_FOUND', 'No Electron window available to reload.')
       }
+    }
+
+    // Pin renderer surface up front when renderer_eval runs so every eval cycle stays on it.
+    let pinnedSurfaceId: string | undefined
+    if (opts.action.kind === 'renderer_eval') {
+      pinnedSurfaceId = (await opts.session.activeSurface()).id
     }
 
     // Create a fresh private 0o700 working directory (even inside caller-supplied snapshotDir).
@@ -244,7 +254,7 @@ export async function runMemoryLeakCheck(
     }
     const dirForCleanup = workDir
     unregisterCancel = opts.onCancel?.(() => {
-      if (!ownershipTransferred) {
+      if (!inCapture && !ownershipTransferred) {
         return removeWorkDir(dirForCleanup)
       }
       return undefined
@@ -299,7 +309,12 @@ export async function runMemoryLeakCheck(
         case 'renderer_eval': {
           const stepBudget = Math.min(EVAL_STEP_CAP_MS, left)
           await raceStep(
-            opts.session.evaluate('renderer', opts.action.code),
+            opts.session.evaluate(
+              'renderer',
+              opts.action.code,
+              undefined,
+              pinnedSurfaceId !== undefined ? { expectedSurfaceId: pinnedSurfaceId } : undefined,
+            ),
             stepBudget,
             combinedSignal,
             () =>
@@ -335,8 +350,7 @@ export async function runMemoryLeakCheck(
       const left = checkBudget()
       const stepTimeoutMs = Math.min(opts.snapshotTimeoutMs, left)
       const activeWorkDir = workDir
-      const takeHeapSnapshot = opts.session.takeHeapSnapshot
-      if (activeWorkDir === undefined || takeHeapSnapshot === undefined) {
+      if (activeWorkDir === undefined || opts.session.takeHeapSnapshot === undefined) {
         throw new StagewrightError(
           'TRANSPORT_UNSUPPORTED',
           'Session does not support heap snapshot capture.',
@@ -349,8 +363,12 @@ export async function runMemoryLeakCheck(
       combinedSignal.addEventListener('abort', onBudgetAbort, { once: true })
 
       let settled = false
-      const rawCapture = takeHeapSnapshot
-        .call(opts.session, target, {
+      let abandonedUnderlying: Promise<void> | undefined
+      // Mark synchronously before invoking takeHeapSnapshot so synchronous onCancel callbacks
+      // during abort never race removeWorkDir against an active capture.
+      inCapture = true
+      const rawCapture = opts.session
+        .takeHeapSnapshot(target, {
           outputPath,
           maxBytes,
           timeoutMs: stepTimeoutMs,
@@ -358,6 +376,9 @@ export async function runMemoryLeakCheck(
           ...(target === 'renderer' && expectedSurfaceId !== undefined
             ? { expectedSurfaceId }
             : {}),
+          onAbandoned: (underlying) => {
+            abandonedUnderlying = underlying
+          },
         })
         .finally(() => {
           settled = true
@@ -382,12 +403,13 @@ export async function runMemoryLeakCheck(
           return err
         })
       } catch (err) {
-        if (!settled && workDir !== undefined) {
+        if (abandonedUnderlying !== undefined || !settled) {
           ownershipTransferred = true
-          opts.onAbandonedCapture(rawCapture, workDir)
+          opts.onAbandonedCapture(abandonedUnderlying ?? rawCapture, activeWorkDir)
         }
         throw err
       } finally {
+        inCapture = false
         combinedSignal.removeEventListener('abort', onBudgetAbort)
       }
 
@@ -420,8 +442,7 @@ export async function runMemoryLeakCheck(
     checkBudget()
 
     // 3. Pin renderer surface before baseline capture (re-checked on both snapshots).
-    let pinnedSurfaceId: string | undefined
-    if (targets.includes('renderer')) {
+    if (targets.includes('renderer') && pinnedSurfaceId === undefined) {
       pinnedSurfaceId = (await opts.session.activeSurface()).id
     }
 

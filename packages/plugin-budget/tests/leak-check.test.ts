@@ -9,6 +9,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 
 import {
+  PlaywrightElectronTransport,
   StagewrightError,
   TransportRegistry,
   createServer,
@@ -738,5 +739,246 @@ describe('budget_memory_leak_check', () => {
     const largeDir = createdDirs[0]
     expect(largeDir).toBeDefined()
     if (largeDir !== undefined) await expect(stat(largeDir)).rejects.toThrow()
+  })
+
+  it('holds CAPTURE_IN_PROGRESS and preserves workDir on PlaywrightSession until hung main app.evaluate settles', async () => {
+    let releaseMain: (() => void) | undefined
+    let capturedPath: string | undefined
+    let evalCall = 0
+
+    const fakePage = {
+      url: () => 'http://127.0.0.1/index.html',
+      title: async () => 'App',
+      isClosed: () => false,
+      evaluate: async () => undefined,
+      click: async () => undefined,
+      on: () => undefined,
+      context: () => ({
+        cookies: async () => [],
+        addCookies: async () => undefined,
+        clearCookies: async () => undefined,
+        storageState: async () => ({ cookies: [], origins: [] }),
+      }),
+    }
+    const fakeApp = {
+      windows: () => [fakePage],
+      firstWindow: async () => fakePage,
+      on: () => undefined,
+      evaluate: async (_fn: unknown, payload?: { arg?: { outputPath?: string } }) => {
+        evalCall += 1
+        const out = payload?.arg?.outputPath
+        if (evalCall === 1) {
+          capturedPath = out
+          await new Promise<void>((resolve) => {
+            releaseMain = resolve
+          })
+          if (out !== undefined) {
+            await writeFile(out, buildSnapshotJson([]), { mode: 0o600 })
+          }
+          return { ok: true, bytes: 10 }
+        }
+        if (out !== undefined) {
+          await writeFile(out, buildSnapshotJson([]), { mode: 0o600 })
+        }
+        return { ok: true, bytes: 10 }
+      },
+      close: async () => undefined,
+      process: () => ({ pid: 4242, kill: () => true }),
+    }
+
+    const transport = new PlaywrightElectronTransport({
+      loadElectron: async () => ({ launch: async () => fakeApp as never }),
+    })
+    const server = await createServer({
+      plugins: [budgetPlugin],
+      allowEval: true,
+      transports: new TransportRegistry({ transports: [transport] }),
+    })
+    try {
+      const mainFile = await lifecycle.fixtureMain()
+      const launched = (await server.dispatcher.dispatch('electron_launch', {
+        main: mainFile,
+      })) as Record<string, unknown>
+      expect(launched['ok']).toBe(true)
+
+      const timedOut = await server.dispatcher.dispatch('budget_memory_leak_check', {
+        target: 'main',
+        action: { kind: 'click', selector: '#x' },
+        warmup: 0,
+        repetitions: 3,
+        settleMs: 0,
+        snapshotTimeoutMs: 1_000,
+        timeoutMs: 5_000,
+      })
+      expect(timedOut).toMatchObject({ ok: false, code: 'CDP_TIMEOUT' })
+      expect(capturedPath).toBeDefined()
+      const workDir = path.dirname(capturedPath as string)
+
+      // Work directory must still exist while the hung app.evaluate has not settled.
+      await new Promise((r) => setTimeout(r, 30))
+      expect((await stat(workDir)).isDirectory()).toBe(true)
+
+      // Overlapping call must fail fast with budget.CAPTURE_IN_PROGRESS.
+      const overlapping = await server.dispatcher.dispatch('budget_memory_leak_check', {
+        target: 'main',
+        action: { kind: 'click', selector: '#x' },
+        warmup: 0,
+        repetitions: 3,
+        settleMs: 0,
+      })
+      expect(overlapping).toMatchObject({
+        ok: false,
+        code: 'budget.CAPTURE_IN_PROGRESS',
+        retryable: true,
+      })
+
+      // Release hung app.evaluate; workDir is then deleted and next call succeeds.
+      releaseMain?.()
+      await new Promise((r) => setTimeout(r, 80))
+      await expect(stat(workDir)).rejects.toThrow()
+
+      const next = await server.dispatcher.dispatch('budget_memory_leak_check', {
+        target: 'main',
+        action: { kind: 'click', selector: '#x' },
+        warmup: 0,
+        repetitions: 3,
+        settleMs: 0,
+      })
+      expect(next).toMatchObject({ ok: true, suspect: false })
+    } finally {
+      await server.close()
+    }
+  })
+
+  it('does not delete workDir via onCancel while takeHeapSnapshot is actively in flight', async () => {
+    let releaseCapture: (() => void) | undefined
+    let activeDir: string | undefined
+    const controller = new AbortController()
+
+    const session = new FakeSession({
+      takeHeapSnapshot: async (_t, opts) => {
+        activeDir = path.dirname(opts.outputPath)
+        // Trigger caller cancellation mid-capture; RequestOperation runs onCancel synchronously.
+        setTimeout(() => controller.abort(new Error('cancel mid-capture')), 10)
+        await new Promise<void>((resolve) => {
+          releaseCapture = resolve
+        })
+        await writeFile(opts.outputPath, '{}')
+        return { path: opts.outputPath, bytes: 2, durationMs: 50 }
+      },
+    })
+
+    const { server } = await lifecycle.createPluginTestServer(budgetPlugin, {
+      session,
+      allowEval: false,
+    })
+    await lifecycle.launch(server)
+
+    const res = await server.dispatcher.dispatch(
+      'budget_memory_leak_check',
+      {
+        target: 'renderer',
+        action: { kind: 'click', selector: '#x' },
+        warmup: 0,
+        repetitions: 3,
+        settleMs: 0,
+      },
+      { signal: controller.signal },
+    )
+    expect(res).toMatchObject({ ok: false, code: 'OPERATION_CANCELLED' })
+    expect(activeDir).toBeDefined()
+
+    // Even after a brief delay, workDir must NOT be deleted while capture is still in flight.
+    await new Promise((r) => setTimeout(r, 40))
+    expect((await stat(activeDir as string)).isDirectory()).toBe(true)
+
+    // Once the capture finishes, cleanup deletes workDir.
+    releaseCapture?.()
+    await new Promise((r) => setTimeout(r, 60))
+    await expect(stat(activeDir as string)).rejects.toThrow()
+  })
+
+  it('pins expectedSurfaceId for renderer_eval even when target is main and enforces 100k code cap', async () => {
+    const evalOptsSeen: Array<string | undefined> = []
+    const session = new FakeSession({
+      surfaces: [
+        {
+          id: 'pinned-win',
+          kind: 'window',
+          active: true,
+          capabilities: { snapshot: true, interaction: true, rendererEval: true },
+        },
+      ],
+      evaluate: async (_target, body, _arg, opts) => {
+        if (body === 'window.__tick = 1') evalOptsSeen.push(opts?.expectedSurfaceId)
+        return undefined
+      },
+      takeHeapSnapshot: async (_t, opts) => writeFakeSnapshot(opts, buildSnapshotJson([])),
+    })
+
+    const { server } = await lifecycle.createPluginTestServer(budgetPlugin, {
+      session,
+      allowEval: true,
+    })
+    await lifecycle.launch(server)
+
+    const res = await server.dispatcher.dispatch('budget_memory_leak_check', {
+      target: 'main',
+      action: { kind: 'renderer_eval', code: 'window.__tick = 1' },
+      warmup: 1,
+      repetitions: 3,
+      settleMs: 0,
+    })
+    expect(res).toMatchObject({ ok: true })
+    expect(evalOptsSeen).toEqual(['pinned-win', 'pinned-win', 'pinned-win', 'pinned-win'])
+
+    // Overly large eval code is rejected by Zod schema before AST preflight.
+    const oversized = await server.dispatcher.dispatch('budget_memory_leak_check', {
+      target: 'renderer',
+      action: { kind: 'renderer_eval', code: 'a'.repeat(100_001) },
+      warmup: 0,
+      repetitions: 3,
+      settleMs: 0,
+    })
+    expect(oversized).toMatchObject({ ok: false, code: 'BAD_ARGUMENT' })
+  })
+
+  it('allows reload on CdpSession-shaped top-level surfaces with kind "other" and no parentId', async () => {
+    const evaluate: FakeEvaluate = async (_target, body) => {
+      if (body.includes('__stagewrightReloadMark = arg.mark')) return true
+      if (body.includes('__stagewrightReloadMark === arg.mark')) return false
+      if (body.includes('hasMeaningfulText')) return { ready: true }
+      if (body.includes('__stagewrightFrames')) return { painted: true }
+      return undefined
+    }
+    const session = new FakeSession({
+      transport: 'cdp',
+      windows: [{ id: 'cdp-p1', index: 0, title: 'CDP App', visible: true, focused: true }],
+      surfaces: [
+        {
+          id: 'cdp-surface-1',
+          kind: 'other',
+          active: true,
+          capabilities: { snapshot: true, interaction: true, rendererEval: true },
+        },
+      ],
+      evaluate,
+      takeHeapSnapshot: async (_t, opts) => writeFakeSnapshot(opts, buildSnapshotJson([])),
+    })
+
+    const { server } = await lifecycle.createPluginTestServer(budgetPlugin, {
+      session,
+      allowEval: false,
+    })
+    await lifecycle.launch(server)
+
+    const res = await server.dispatcher.dispatch('budget_memory_leak_check', {
+      target: 'renderer',
+      action: { kind: 'reload' },
+      warmup: 0,
+      repetitions: 3,
+      settleMs: 0,
+    })
+    expect(res).toMatchObject({ ok: true, suspect: false })
   })
 })

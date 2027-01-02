@@ -317,6 +317,12 @@ export interface HeapSnapshotOptions {
    * `SURFACE_NOT_ACTIVE` (or `SURFACE_CLOSED` / `SURFACE_NOT_FOUND`). Never changes the selection.
    */
   readonly expectedSurfaceId?: string
+  /**
+   * Notified if a timed-out/aborted capture leaves underlying target work still settling.
+   * `settled` resolves once the underlying capture finishes (or disconnects) and any partial file
+   * is unlinked, so callers can delay temp-dir cleanup and block overlapping captures until then.
+   */
+  readonly onAbandoned?: (settled: Promise<void>) => void
 }
 
 /** Result of {@link TransportSession.takeHeapSnapshot}. */

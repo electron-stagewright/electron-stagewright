@@ -11,6 +11,7 @@ import { realpath } from 'node:fs/promises'
 import path from 'node:path'
 
 import {
+  StagewrightError,
   defineTool,
   fnv1a32,
   makeError,
@@ -50,6 +51,7 @@ import {
 } from './session.js'
 
 const BUDGET_NAMESPACE = 'budget'
+const MAX_EVAL_CODE_CHARS = 100_000
 const BUDGET_PLUGIN_VERSION = readPackageVersion(import.meta.url)
 const BUDGET_INTROSPECTION = {
   requirements: {
@@ -538,13 +540,13 @@ export function createBudgetPlugin(): StagewrightPlugin {
     z
       .object({
         kind: z.literal('renderer_eval'),
-        code: z.string().min(1).describe('JS body run in renderer.'),
+        code: z.string().min(1).max(MAX_EVAL_CODE_CHARS).describe('JS body run in renderer.'),
       })
       .strict(),
     z
       .object({
         kind: z.literal('main_eval'),
-        code: z.string().min(1).describe('JS body run in main.'),
+        code: z.string().min(1).max(MAX_EVAL_CODE_CHARS).describe('JS body run in main.'),
       })
       .strict(),
   ])
@@ -787,7 +789,11 @@ export function createBudgetPlugin(): StagewrightPlugin {
         })
         return makeSuccess(report as unknown as Record<string, unknown>, sessionMeta)
       } catch (err) {
-        if (err instanceof InFlightCaptureError) {
+        if (
+          err instanceof InFlightCaptureError ||
+          (err instanceof StagewrightError &&
+            err.details?.['reason'] === 'HEAP_CAPTURE_IN_PROGRESS')
+        ) {
           return makePluginError('budget.CAPTURE_IN_PROGRESS', {
             ...sessionMeta,
             message: 'A previous heap snapshot capture on this session is still finishing.',

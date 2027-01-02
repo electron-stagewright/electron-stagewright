@@ -16,12 +16,19 @@ import type { HeapSnapshotOptions, HeapSnapshotResult } from './types-observe.js
 const DISABLE_TIMEOUT_MS = 1_000
 /** Upper bound on best-effort `Runtime.discardConsoleEntries`. */
 const DISCARD_CONSOLE_TIMEOUT_MS = 2_000
+/** Maximum time to wait for a pooled CDP connection to drain after a timed-out capture. */
+const ABANDONED_DRAIN_CAP_MS = 30_000
 
 const EXCLUSIVE_WRITE_FLAGS =
   constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY | (constants.O_NOFOLLOW ?? 0)
 
+/** Per-connection lock preventing overlapping captures on a pooled CDP connection. */
+const activeCdpCaptures = new WeakMap<object, Promise<void>>()
+
 /** Structural CDP adapter shared by `CdpConnection` and `PWCdpSession`. */
 export interface HeapCdpAdapter {
+  /** Optional identity token for pooled connections so abandoned captures block overlaps until drained. */
+  readonly connectionKey?: object
   send<T = unknown>(
     method: string,
     params?: Record<string, unknown>,
@@ -99,6 +106,7 @@ export async function verifySnapshotFile(
 /** Wrap a pooled {@link CdpConnection} as a {@link HeapCdpAdapter}. */
 export function cdpConnectionHeapAdapter(conn: CdpConnection): HeapCdpAdapter {
   return {
+    connectionKey: conn,
     send<T = unknown>(
       method: string,
       params?: Record<string, unknown>,
@@ -223,6 +231,15 @@ export async function captureCdpHeapSnapshot(
   opts: CaptureCdpHeapSnapshotOptions,
 ): Promise<HeapSnapshotResult> {
   opts.signal?.throwIfAborted()
+  const connKey = adapter.connectionKey
+  if (connKey !== undefined && activeCdpCaptures.has(connKey)) {
+    throw new StagewrightError(
+      'RENDERER_BUSY',
+      'A previous heap snapshot capture on this CDP connection is still finishing.',
+      { transport: opts.transport, reason: 'HEAP_CAPTURE_IN_PROGRESS' },
+    )
+  }
+
   const startedAt = Date.now()
   const deadline = startedAt + opts.timeoutMs
 
@@ -243,6 +260,8 @@ export async function captureCdpHeapSnapshot(
   let handle: FileHandle | undefined
   let fileCreated = false
   let succeeded = false
+  let abandoned = false
+  let disconnected = false
   let writeChain: Promise<void> = Promise.resolve()
   let streamError: Error | undefined
   let closed = false
@@ -353,6 +372,7 @@ export async function captureCdpHeapSnapshot(
       })
     })
     unsubscribeDisconnect = adapter.onDisconnect?.(() => {
+      disconnected = true
       streamError ??= new StagewrightError(
         'CDP_DISCONNECTED',
         'CDP connection closed during heap snapshot capture.',
@@ -361,20 +381,65 @@ export async function captureCdpHeapSnapshot(
     })
 
     // 7. Trigger snapshot capture.
+    const takeRaw = adapter.send(
+      'HeapProfiler.takeHeapSnapshot',
+      {
+        reportProgress: false,
+        treatGlobalObjectsAsRoots: true,
+        captureNumericValue: false,
+      },
+      checkRemaining('HeapProfiler.takeHeapSnapshot'),
+    )
+    let takeResolved = false
+    const takeTracked = takeRaw.then(
+      () => {
+        takeResolved = true
+      },
+      () => {
+        takeResolved = true
+      },
+    )
     try {
-      await raceWithAbort(
-        adapter.send(
-          'HeapProfiler.takeHeapSnapshot',
-          {
-            reportProgress: false,
-            treatGlobalObjectsAsRoots: true,
-            captureNumericValue: false,
-          },
-          checkRemaining('HeapProfiler.takeHeapSnapshot'),
-        ),
-        opts.signal,
-      )
+      await raceWithAbort(takeRaw, opts.signal)
     } catch (err) {
+      if (
+        connKey !== undefined &&
+        !disconnected &&
+        (opts.signal?.aborted === true ||
+          (err instanceof StagewrightError && err.code === 'CDP_TIMEOUT') ||
+          !takeResolved)
+      ) {
+        abandoned = true
+        const drainTimeoutMs = Math.max(
+          DISABLE_TIMEOUT_MS,
+          Math.min(opts.timeoutMs, ABANDONED_DRAIN_CAP_MS),
+        )
+        const drainDone = new Promise<void>((resolve) => {
+          let done = false
+          const finish = (): void => {
+            if (done) return
+            done = true
+            unsubDrainDisconnect?.()
+            resolve()
+          }
+          const unsubDrainDisconnect = adapter.onDisconnect?.(finish)
+          void takeTracked
+            .then(() =>
+              adapter
+                .send('HeapProfiler.disable', undefined, drainTimeoutMs)
+                .catch(() => undefined),
+            )
+            .finally(finish)
+        })
+        const drained = drainDone.finally(async () => {
+          await unlink(opts.outputPath).catch(() => undefined)
+          if (activeCdpCaptures.get(connKey) === drained) {
+            activeCdpCaptures.delete(connKey)
+          }
+        })
+        activeCdpCaptures.set(connKey, drained)
+        opts.onAbandoned?.(drained)
+      }
       if (
         streamError instanceof StagewrightError &&
         streamError.code === 'HEAP_SNAPSHOT_TOO_LARGE'
@@ -410,10 +475,10 @@ export async function captureCdpHeapSnapshot(
       await handle.close().catch(() => undefined)
       handle = undefined
     }
-    if (!succeeded && fileCreated) {
+    if (!succeeded && fileCreated && !abandoned) {
       await unlink(opts.outputPath).catch(() => undefined)
     }
-    if (profilerEnabled) {
+    if (profilerEnabled && !abandoned) {
       await adapter
         .send('HeapProfiler.disable', undefined, DISABLE_TIMEOUT_MS)
         .catch(() => undefined)
@@ -456,6 +521,7 @@ const post = (method, params) =>
 
 let fd = null;
 let fileCreated = false;
+let succeeded = false;
 let bytes = 0;
 let abortedCode = null;
 let writeErr = null;
@@ -467,6 +533,20 @@ const closeFdOnce = () => {
     fd = null;
   }
 };
+
+const disableWithTimeout = () =>
+  new Promise((resolve) => {
+    let done = false;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      resolve();
+    };
+    const timer = setTimeout(finish, 1000);
+    timer.unref?.();
+    post('HeapProfiler.disable').then(finish, finish);
+  });
 
 try {
   try { await post('Runtime.discardConsoleEntries'); } catch {}
@@ -530,14 +610,15 @@ try {
   if (writeErr !== null) {
     return { ok: false, code: 'INTERNAL_ERROR', bytes, reason: writeErr };
   }
+  succeeded = true;
   return { ok: true, bytes };
 } finally {
   closeFdOnce();
   if (profilerEnabled) {
-    try { await post('HeapProfiler.disable'); } catch {}
+    try { await disableWithTimeout(); } catch {}
   }
   try { session.disconnect(); } catch {}
-  if (fileCreated && (abortedCode !== null || writeErr !== null)) {
+  if (fileCreated && !succeeded) {
     try { fs.unlinkSync(arg.outputPath); } catch {}
   }
 }

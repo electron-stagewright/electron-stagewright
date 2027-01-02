@@ -162,6 +162,7 @@ export class PlaywrightSession implements TransportSession {
   private activeWindowId: string | undefined
   /** Serializes switches so two agents cannot interleave their target updates. */
   private windowSwitch = Promise.resolve()
+  private mainHeapCaptureInFlight: Promise<void> | undefined = undefined
   /** True when this session was launched with `instrumentNative` (the tray hook is in place). */
   private readonly instrumented: boolean
   /** Temp dir holding the launch shim, removed on dispose; undefined when not instrumented. */
@@ -946,7 +947,26 @@ export class PlaywrightSession implements TransportSession {
     opts.signal?.throwIfAborted()
 
     if (target === 'main') {
+      if (this.mainHeapCaptureInFlight !== undefined) {
+        throw new StagewrightError(
+          'MAIN_THREAD_BUSY',
+          'A previous main-process heap snapshot capture is still finishing.',
+          { transport: TRANSPORT_ID, reason: 'HEAP_CAPTURE_IN_PROGRESS' },
+        )
+      }
       const startedAt = Date.now()
+      let releaseInFlight: (() => void) | undefined
+      const inFlight = new Promise<void>((resolve) => {
+        releaseInFlight = resolve
+      })
+      this.mainHeapCaptureInFlight = inFlight
+      const clearInFlight = (): void => {
+        if (this.mainHeapCaptureInFlight === inFlight) {
+          this.mainHeapCaptureInFlight = undefined
+        }
+        releaseInFlight?.()
+      }
+
       const evalPromise = app.evaluate<MainHeapSnapshotEvalResult>(
         (electronApp, input) =>
           // oxlint-disable-next-line typescript/no-implied-eval
@@ -965,58 +985,69 @@ export class PlaywrightSession implements TransportSession {
         },
       )
       let abandoned = false
-      const raced = await new Promise<MainHeapSnapshotEvalResult>((resolve, reject) => {
-        let settled = false
-        let timer: ReturnType<typeof setTimeout> | undefined
-        const finish = (fn: () => void): void => {
-          if (settled) return
-          settled = true
-          if (timer !== undefined) clearTimeout(timer)
-          opts.signal?.removeEventListener('abort', onAbort)
-          fn()
-        }
-        const onAbort = (): void => {
-          abandoned = true
-          finish(() => reject(opts.signal?.reason ?? new Error('Operation aborted')))
-        }
-        if (opts.signal !== undefined) {
-          if (opts.signal.aborted) {
-            onAbort()
-            return
+      let raced: MainHeapSnapshotEvalResult
+      try {
+        raced = await new Promise<MainHeapSnapshotEvalResult>((resolve, reject) => {
+          let settled = false
+          let timer: ReturnType<typeof setTimeout> | undefined
+          const finish = (fn: () => void): void => {
+            if (settled) return
+            settled = true
+            if (timer !== undefined) clearTimeout(timer)
+            opts.signal?.removeEventListener('abort', onAbort)
+            fn()
           }
-          opts.signal.addEventListener('abort', onAbort, { once: true })
-        }
-        timer = setTimeout(
-          () => {
+          const onAbort = (): void => {
             abandoned = true
-            finish(() =>
-              reject(
-                new StagewrightError(
-                  'CDP_TIMEOUT',
-                  `Main-process heap snapshot did not finish within ${opts.timeoutMs}ms.`,
-                  { transport: TRANSPORT_ID, timeoutMs: opts.timeoutMs },
+            finish(() => reject(opts.signal?.reason ?? new Error('Operation aborted')))
+          }
+          if (opts.signal !== undefined) {
+            if (opts.signal.aborted) {
+              onAbort()
+              return
+            }
+            opts.signal.addEventListener('abort', onAbort, { once: true })
+          }
+          timer = setTimeout(
+            () => {
+              abandoned = true
+              finish(() =>
+                reject(
+                  new StagewrightError(
+                    'CDP_TIMEOUT',
+                    `Main-process heap snapshot did not finish within ${opts.timeoutMs}ms.`,
+                    { transport: TRANSPORT_ID, timeoutMs: opts.timeoutMs },
+                  ),
                 ),
-              ),
-            )
-          },
-          Math.max(1, opts.timeoutMs),
-        )
-        timer.unref?.()
+              )
+            },
+            Math.max(1, opts.timeoutMs),
+          )
+          timer.unref?.()
 
-        evalPromise.then(
-          (value) => finish(() => resolve(value)),
-          (err: unknown) => finish(() => reject(err)),
-        )
-      }).catch((err: unknown) => {
+          evalPromise.then(
+            (value) => finish(() => resolve(value)),
+            (err: unknown) => finish(() => reject(err)),
+          )
+        })
+      } catch (err) {
         if (abandoned) {
-          void evalPromise
-            .catch(() => undefined)
-            .finally(() => {
-              void unlink(opts.outputPath).catch(() => undefined)
+          const drained = evalPromise
+            .then(
+              () => undefined,
+              () => undefined,
+            )
+            .finally(async () => {
+              await unlink(opts.outputPath).catch(() => undefined)
+              clearInFlight()
             })
+          opts.onAbandoned?.(drained)
+        } else {
+          clearInFlight()
         }
         throw err
-      })
+      }
+      clearInFlight()
 
       if (raced?.ok !== true) {
         await unlink(opts.outputPath).catch(() => undefined)

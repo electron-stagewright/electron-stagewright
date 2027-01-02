@@ -417,6 +417,118 @@ describe('PlaywrightSession.takeHeapSnapshot', () => {
     const head = (await readFile(file, 'utf8')).slice(0, 64)
     expect(head).toContain('"snapshot"')
   })
+
+  it('unlinks partial file on takeHeapSnapshot throw and bounds HeapProfiler.disable in MAIN_HEAP_SNAPSHOT_BODY', async () => {
+    const { file } = await makeTempFile('throw-main.heapsnapshot')
+    const { transport } = makePlaywrightSetup({
+      mainEvaluate: async <T = unknown>(
+        fn: (electronApp: unknown, payload: { body: string; arg?: unknown }) => unknown,
+        arg?: { body: string; arg?: unknown },
+      ) => {
+        // Intercept process.getBuiltinModule('inspector') so takeHeapSnapshot throws after writing
+        // a chunk and HeapProfiler.disable never invokes its callback.
+        const proc = process as unknown as {
+          getBuiltinModule?: ((name: string) => unknown) | undefined
+        }
+        const origGetBuiltin = proc.getBuiltinModule
+        const fakeInspector = {
+          Session: class {
+            #listeners = new Map<string, Array<(msg: unknown) => void>>()
+            connect() {}
+            disconnect() {}
+            on(event: string, listener: (msg: unknown) => void) {
+              const list = this.#listeners.get(event) ?? []
+              list.push(listener)
+              this.#listeners.set(event, list)
+            }
+            post(method: string, _params: unknown, cb: (err: Error | null, res?: unknown) => void) {
+              if (method === 'HeapProfiler.takeHeapSnapshot') {
+                for (const h of this.#listeners.get('HeapProfiler.addHeapSnapshotChunk') ?? []) {
+                  h({ params: { chunk: '{"partial":true' } })
+                }
+                cb(new Error('V8 snapshot boom'))
+                return
+              }
+              if (method === 'HeapProfiler.disable') {
+                // Intentionally never invoke cb to prove MAIN_HEAP_SNAPSHOT_BODY bounds disable.
+                return
+              }
+              cb(null, {})
+            }
+          },
+        }
+        proc.getBuiltinModule = (name: string) =>
+          name === 'inspector' ? fakeInspector : origGetBuiltin?.(name)
+        try {
+          return (await fn({}, arg as { body: string; arg?: unknown })) as T
+        } finally {
+          proc.getBuiltinModule = origGetBuiltin
+        }
+      },
+    })
+
+    const session = await transport.launch({ appPath: '/fake/main.js' })
+    const started = Date.now()
+    await expect(
+      session.takeHeapSnapshot?.('main', {
+        outputPath: file,
+        maxBytes: 256 * 1024 * 1024,
+        timeoutMs: 10_000,
+      }),
+    ).rejects.toThrow('V8 snapshot boom')
+    // Must not hang indefinitely on HeapProfiler.disable (bounded at 1000ms).
+    expect(Date.now() - started).toBeLessThan(3_500)
+    // Partial file created before throw must be unlinked.
+    await expect(lstat(file)).rejects.toThrow()
+  })
+
+  it('tracks abandoned main evalPromise until settled, notifies onAbandoned, and rejects overlapping main captures', async () => {
+    let releaseMain: (() => void) | undefined
+    let callCount = 0
+    const { transport } = makePlaywrightSetup({
+      mainEvaluate: async <T = unknown>() => {
+        callCount += 1
+        if (callCount === 1) {
+          await new Promise<void>((resolve) => {
+            releaseMain = resolve
+          })
+          return { ok: true, bytes: 2 } as T
+        }
+        return { ok: true, bytes: 2 } as T
+      },
+    })
+
+    const session = await transport.launch({ appPath: '/fake/main.js' })
+    const { file: file1 } = await makeTempFile('hung-main-1.heapsnapshot')
+    const { file: file2 } = await makeTempFile('hung-main-2.heapsnapshot')
+
+    let abandonedPromise: Promise<void> | undefined
+    await expect(
+      session.takeHeapSnapshot?.('main', {
+        outputPath: file1,
+        maxBytes: 1024 * 1024,
+        timeoutMs: 50,
+        onAbandoned: (settled) => {
+          abandonedPromise = settled
+        },
+      }),
+    ).rejects.toMatchObject({ code: 'CDP_TIMEOUT' })
+
+    expect(abandonedPromise).toBeDefined()
+
+    // While evalPromise is still unsettled, a second main capture rejects with HEAP_CAPTURE_IN_PROGRESS.
+    await expect(
+      session.takeHeapSnapshot?.('main', {
+        outputPath: file2,
+        maxBytes: 1024 * 1024,
+        timeoutMs: 5_000,
+      }),
+    ).rejects.toMatchObject({ details: { reason: 'HEAP_CAPTURE_IN_PROGRESS' } })
+
+    // Once the abandoned evalPromise resolves, abandonedPromise settles and the lock clears.
+    releaseMain?.()
+    await abandonedPromise
+  })
 })
 
 describe('CdpSession.takeHeapSnapshot', () => {
@@ -525,6 +637,42 @@ describe('CdpSession.takeHeapSnapshot', () => {
         expectedSurfaceId: second.id,
       }),
     ).rejects.toMatchObject({ code: 'SURFACE_CLOSED' })
+  })
+
+  it('guards pooled CdpConnection against overlapping captures after timeout until drain settles', async () => {
+    const { server, transport } = makeCdpSetup()
+    server.neverReply('HeapProfiler.takeHeapSnapshot')
+    server.neverReply('HeapProfiler.disable')
+    const session = await transport.attach({ port: 9222 })
+    const { file: file1 } = await makeTempFile('cdp-hung-1.heapsnapshot')
+    const { file: file2 } = await makeTempFile('cdp-hung-2.heapsnapshot')
+
+    let abandonedPromise: Promise<void> | undefined
+    await expect(
+      session.takeHeapSnapshot?.('renderer', {
+        outputPath: file1,
+        maxBytes: 1024 * 1024,
+        timeoutMs: 60,
+        onAbandoned: (settled) => {
+          abandonedPromise = settled
+        },
+      }),
+    ).rejects.toMatchObject({ code: 'CDP_TIMEOUT' })
+
+    expect(abandonedPromise).toBeDefined()
+
+    // While the pooled connection is still draining, a second capture rejects with HEAP_CAPTURE_IN_PROGRESS.
+    await expect(
+      session.takeHeapSnapshot?.('renderer', {
+        outputPath: file2,
+        maxBytes: 1024 * 1024,
+        timeoutMs: 1_000,
+      }),
+    ).rejects.toMatchObject({ details: { reason: 'HEAP_CAPTURE_IN_PROGRESS' } })
+
+    // Closing the page socket resolves the drain immediately.
+    server.closeSockets('/page/P1')
+    await abandonedPromise
   })
 })
 
