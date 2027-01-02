@@ -39,8 +39,10 @@ const server = await createServer({
 The loader namespaces each tool under the plugin name `trace`:
 
 - **`trace_start`** `{ path?, dir?, budgetTokens?, enforce?, warnThreshold? }` — begin recording
-  to a JSONL artifact (path takes precedence over dir; both default to the configured dir or the
-  OS temp dir). Calls stream to `<path>.partial`; `trace_stop` publishes `<path>` atomically.
+  to a JSONL artifact (path takes precedence over dir; defaults to the configured dir, else
+  `--app-root` when set, else the OS temp dir). When running with `--app-root`, add
+  `trace-*.jsonl*` to `.gitignore` or configure an in-root `dir`. Calls stream to `<path>.partial`;
+  `trace_stop` publishes `<path>` atomically.
   With `budgetTokens`, track an estimated-token budget; with `enforce:true`, also
   block over-budget calls (`trace.BUDGET_EXCEEDED`). Returns `{ recording, path, budget? }`. The
   plugin's own `trace_*` calls are not recorded (and never blocked by enforcement).

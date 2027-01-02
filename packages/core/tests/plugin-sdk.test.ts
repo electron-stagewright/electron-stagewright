@@ -1,11 +1,20 @@
 /** Tests for the stable plugin-authoring helpers exposed from the core plugin-sdk subpath. */
 
-import { describe, expect, it, vi } from 'vite-plus/test'
+import { mkdir, mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
+
+import { afterEach, describe, expect, it, vi } from 'vite-plus/test'
 import { z } from 'zod'
 
+import { StagewrightError } from '../src/errors/registry.js'
 import {
+  assertPathsWithinAppRoot,
+  canonicalizeForConfinement,
   createPluginConfigState,
   createSessionCleanup,
+  isLexicallyWithinRoot,
+  isWithinRoot,
   parsePluginConfig,
   PluginConfigValidationError,
   requireTransportCapability,
@@ -14,6 +23,11 @@ import {
 } from '../src/plugin-sdk/index.js'
 import type { PluginServerContext, PluginSessionEndEvent } from '../src/plugins/types.js'
 import type { TransportCapabilities } from '../src/transports/types.js'
+
+const createdDirs: string[] = []
+afterEach(async () => {
+  await Promise.all(createdDirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })))
+})
 
 const CAPABILITIES: TransportCapabilities = {
   canLaunch: true,
@@ -160,5 +174,37 @@ describe('plugin SDK capability and schema helpers', () => {
   it('keeps the shared optional session field contract stable', () => {
     expect(sessionIdField.sessionId.safeParse(undefined).success).toBe(true)
     expect(sessionIdField.sessionId.safeParse('session-1').success).toBe(true)
+  })
+})
+
+describe('plugin SDK app-root confinement helpers', () => {
+  it('exports confinement helpers and enforces BAD_ARGUMENT on escapes', async () => {
+    const base = await mkdtemp(path.join(tmpdir(), 'sw-sdk-confinement-'))
+    createdDirs.push(base)
+    const root = path.join(base, 'app')
+    const outside = path.join(base, 'outside')
+    await mkdir(root)
+    await mkdir(outside)
+
+    const insidePath = path.join(root, 'sub', 'trace.jsonl')
+    const outsidePath = path.join(outside, 'trace.jsonl')
+
+    expect(isLexicallyWithinRoot(root, insidePath)).toBe(true)
+    expect(isLexicallyWithinRoot(root, outsidePath)).toBe(false)
+    expect(isWithinRoot(root, insidePath)).toBe(true)
+    expect(isWithinRoot(root, outsidePath)).toBe(false)
+    expect(canonicalizeForConfinement(root)).toBeTruthy()
+
+    expect(() => assertPathsWithinAppRoot(undefined, [outsidePath])).not.toThrow()
+    expect(() => assertPathsWithinAppRoot(root, [insidePath])).not.toThrow()
+
+    let caught: unknown
+    try {
+      assertPathsWithinAppRoot(root, [outsidePath])
+    } catch (error) {
+      caught = error
+    }
+    expect(caught).toBeInstanceOf(StagewrightError)
+    expect((caught as StagewrightError).code).toBe('BAD_ARGUMENT')
   })
 })

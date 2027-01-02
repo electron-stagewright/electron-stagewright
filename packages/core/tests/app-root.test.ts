@@ -94,6 +94,58 @@ describe('app-root path confinement', () => {
     expect(isWithinRoot(root, loopA)).toBe(false)
     expect(() => assertPathsWithinAppRoot(root, [danglingLeaf])).toThrow(/--app-root/)
   })
+
+  it.skipIf(process.platform === 'win32')(
+    'does not split POSIX literal-backslash symlink filenames when checking confinement',
+    async () => {
+      const base = await mkdtemp(path.join(tmpdir(), 'sw-approot-bslash-'))
+      created.push(base)
+      const root = path.join(base, 'root')
+      const outside = path.join(base, 'outside')
+      await mkdir(root)
+      await mkdir(outside)
+      const secret = path.join(outside, 'secret.txt')
+      await writeFile(secret, 'top-secret', 'utf8')
+
+      const backslashLink = path.join(root, 'a\\b')
+      const relIndirect = path.join(root, 'ind')
+      const absIndirect = path.join(root, 'abs')
+      await symlink(secret, backslashLink, 'file')
+      await symlink('a\\b', relIndirect, 'file')
+      await symlink(backslashLink, absIndirect, 'file')
+
+      expect(isWithinRoot(root, backslashLink)).toBe(false)
+      expect(isWithinRoot(root, relIndirect)).toBe(false)
+      expect(isWithinRoot(root, absIndirect)).toBe(false)
+      expect(() => assertPathsWithinAppRoot(root, [backslashLink])).toThrow(/--app-root/)
+      expect(() => assertPathsWithinAppRoot(root, [relIndirect])).toThrow(/--app-root/)
+      expect(() => assertPathsWithinAppRoot(root, [absIndirect])).toThrow(/--app-root/)
+    },
+  )
+
+  it('resolves relative paths left-to-right before collapsing .. segments', async () => {
+    const base = await mkdtemp(path.join(tmpdir(), 'sw-approot-rel-'))
+    created.push(base)
+    const root = path.join(base, 'root')
+    const outside = path.join(base, 'outside')
+    const outsideSub = path.join(outside, 'nested')
+    await mkdir(root)
+    await mkdir(outsideSub, { recursive: true })
+    await writeFile(path.join(outside, 'secret.txt'), 'secret', 'utf8')
+    await symlink(
+      outsideSub,
+      path.join(root, 'sub-link'),
+      process.platform === 'win32' ? 'junction' : 'dir',
+    )
+
+    const prevCwd = process.cwd()
+    process.chdir(root)
+    try {
+      expect(isWithinRoot(root, `sub-link${path.sep}..${path.sep}secret.txt`)).toBe(false)
+    } finally {
+      process.chdir(prevCwd)
+    }
+  })
 })
 
 describe('launch-args and env security policy', () => {

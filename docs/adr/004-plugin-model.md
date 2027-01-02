@@ -169,8 +169,9 @@ listener, then clears the instance state as an idempotent final backstop.
 
 `@electron-stagewright/core/plugin-sdk` is the public, intentionally narrow authoring surface for
 patterns proven across the first-party plugins: immutable parsed configuration and per-instance config
-state, per-session lifecycle cleanup, a parameterized transport-capability guard, and the optional
-`sessionId` schema fragment. It does not define generic plugin errors: plugins retain their own codes,
+state, per-session lifecycle cleanup, a parameterized transport-capability guard, the optional
+`sessionId` schema fragment, and `--app-root` confinement helpers (`isWithinRoot`,
+`assertPathsWithinAppRoot`, `isLexicallyWithinRoot`, `canonicalizeForConfinement`). It does not define generic plugin errors: plugins retain their own codes,
 messages, and remediation hints because a shared capability shape does not imply a shared operator action.
 
 The plugin contract remains exported from `@electron-stagewright/core`; the SDK is an additive subpath,

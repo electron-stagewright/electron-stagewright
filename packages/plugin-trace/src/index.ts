@@ -21,7 +21,6 @@
  */
 
 import { randomUUID } from 'node:crypto'
-import { mkdir, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 
@@ -39,6 +38,7 @@ import {
 } from '@electron-stagewright/core'
 import {
   artifactOutputFields,
+  assertPathsWithinAppRoot,
   createPluginConfigState,
 } from '@electron-stagewright/core/plugin-sdk'
 import { z } from 'zod'
@@ -224,11 +224,12 @@ export function createTracePlugin(): StagewrightPlugin {
       'streaming JSONL artifact until trace_stop. Calls are written to path.partial; trace_stop',
       'adds a completion footer and atomically publishes path. Optional path (exact file) or dir',
       '(generated filename);',
-      'defaults to the configured dir or the OS temp dir. The trace plugin’s own tools are not',
+      'defaults to the configured dir, else --app-root when set, else the OS temp dir. The trace plugin’s own tools are not',
       'recorded. Set budgetTokens to track an estimated-token budget (reported by trace_status);',
       'set enforce:true to additionally BLOCK over-budget tool calls',
       'with trace.BUDGET_EXCEEDED. Returns: { ok, recording, path, budget? }. Errors:',
-      'trace.ALREADY_RECORDING (a trace is already active; call trace_stop first; not retryable).',
+      'trace.ALREADY_RECORDING (a trace is already active; call trace_stop first; not retryable),',
+      'BAD_ARGUMENT.',
     ].join(' '),
     inputSchema: z.object({
       path: z.string().optional().describe('Exact output file path (takes precedence over dir).'),
@@ -261,8 +262,14 @@ export function createTracePlugin(): StagewrightPlugin {
           message: `Already recording to ${active.recorder.path}; call trace_stop first.`,
         })
       }
-      const baseDir = args.dir ?? config.current.dir ?? tmpdir()
+      const baseDir = args.dir ?? config.current.dir ?? ctx.appRoot ?? tmpdir()
       const outPath = path.resolve(args.path ?? path.join(baseDir, `trace-${randomUUID()}.jsonl`))
+      assertPathsWithinAppRoot(ctx.appRoot, [
+        ...(args.dir !== undefined ? [args.dir, path.resolve(args.dir)] : []),
+        ...(args.path !== undefined ? [args.path] : [baseDir]),
+        outPath,
+        `${outPath}.partial`,
+      ])
       const budget = args.budgetTokens ?? config.current.budgetTokens
       const warnThreshold = args.warnThreshold ?? config.current.warnThreshold
       const recorder = new Recorder({
@@ -273,7 +280,7 @@ export function createTracePlugin(): StagewrightPlugin {
         coreVersion: VERSION,
         startedAt: ctx.now(),
         fsync: config.current.fsync,
-        ...(ctx.appRoot !== undefined ? { appRoot: ctx.appRoot } : {}),
+        ...(ctx.appRoot !== undefined ? { appRoot: ctx.appRoot, confinedRoot: ctx.appRoot } : {}),
         ...(ctx.artifacts === undefined ? {} : { captureBytes: ctx.artifacts.maxArtifactBytes }),
         ...(budget !== undefined ? { budget, warnThreshold } : {}),
       })
@@ -373,12 +380,30 @@ export function createTracePlugin(): StagewrightPlugin {
           phase('Flushing trace records')
           summary = await current.recorder.stop()
         } catch (err) {
+          const cause = err instanceof Error ? err.message : String(err)
+          if (current.recorder.unrecoverable) {
+            active = undefined
+            current.unsubscribe()
+            current.unguard?.()
+            return makePluginError('trace.ARTIFACT_WRITE_FAILED', {
+              ...meta,
+              message: `Could not finalize trace artifact at ${current.recorder.path}; the recording has ended.`,
+              hint: 'The active trace recording ended because its partial artifact became unavailable; start a new trace with trace_start.',
+              next_actions: ['trace_start() to start a new trace recording'],
+              details: {
+                path: current.recorder.path,
+                partial_path: current.recorder.partialPath,
+                recording_ended: true,
+                cause,
+              },
+            })
+          }
           return makePluginError('trace.ARTIFACT_WRITE_FAILED', {
             ...meta,
             message: `Could not write trace artifact at ${current.recorder.path}.`,
             details: {
               path: current.recorder.path,
-              cause: err instanceof Error ? err.message : String(err),
+              cause,
             },
           })
         }
@@ -426,6 +451,7 @@ export function createTracePlugin(): StagewrightPlugin {
       ctx.signal?.throwIfAborted()
       if (args.path !== undefined) {
         const target = path.resolve(args.path)
+        assertPathsWithinAppRoot(ctx.appRoot, [args.path, target])
         if (active !== undefined && target === path.resolve(active.recorder.path)) {
           const budget = active.recorder.budgetStatus()
           return makeSuccess(
@@ -517,7 +543,7 @@ export function createTracePlugin(): StagewrightPlugin {
       'with redaction cannot be faithfully replayed — redacted arg values diverge (recorded ok →',
       'replayed BAD_ARGUMENT); re-record without redaction to replay. Returns: { ok, path, replayed,',
       'matched, diverged, skipped, dry_run, calls }. Errors: trace.ARTIFACT_NOT_FOUND (no artifact at',
-      'path), trace.ARTIFACT_INVALID (bad JSONL).',
+      'path), trace.ARTIFACT_INVALID (bad JSONL), BAD_ARGUMENT.',
     ].join(' '),
     inputSchema: z.object({
       path: z.string().describe('Path to a written trace artifact (JSONL) to replay.'),
@@ -539,10 +565,11 @@ export function createTracePlugin(): StagewrightPlugin {
       maxCalls: z.number().int().positive().optional().describe('Replay at most this many calls.'),
     }),
     operationType: 'command',
-    handler: async (args, ctx) =>
-      withProgressPhases({ reporter: ctx.progress }, async (phase) => {
-        const meta = { startedAt: ctx.startedAt, now: ctx.now }
-        const target = path.resolve(args.path)
+    handler: async (args, ctx) => {
+      const meta = { startedAt: ctx.startedAt, now: ctx.now }
+      const target = path.resolve(args.path)
+      assertPathsWithinAppRoot(ctx.appRoot, [args.path, target])
+      return withProgressPhases({ reporter: ctx.progress }, async (phase) => {
         phase('Loading trace artifact')
         const loaded = await loadTrace(target, meta)
         if ('error' in loaded) return loaded.error
@@ -567,7 +594,8 @@ export function createTracePlugin(): StagewrightPlugin {
           },
         )
         return makeSuccess({ path: target, ...report }, meta)
-      }),
+      })
+    },
   })
 
   const viewTool: AnyToolDefinition = defineTool({
@@ -583,7 +611,7 @@ export function createTracePlugin(): StagewrightPlugin {
       'Portable results also include expiring artifact metadata and an MCP resource_link.',
       'Errors: trace.ARTIFACT_NOT_FOUND',
       '(no artifact at path), trace.ARTIFACT_INVALID (bad JSONL), trace.ARTIFACT_WRITE_FAILED (the report',
-      'could not be written).',
+      'could not be written), BAD_ARGUMENT.',
     ].join(' '),
     inputSchema: z.object({
       path: z.string().describe('Path to a written trace artifact (JSONL) to render.'),
@@ -605,8 +633,6 @@ export function createTracePlugin(): StagewrightPlugin {
     handler: async (args, ctx) => {
       const meta = { startedAt: ctx.startedAt, now: ctx.now }
       const target = path.resolve(args.path)
-      const loaded = await loadTrace(target, meta)
-      if ('error' in loaded) return loaded.error
       // Default the report path next to the trace: swap a trailing `.jsonl` (the canonical artifact
       // extension) for `.html`, otherwise just append `.html`. Done by suffix rather than
       // path.parse so a multi-dot name (e.g. trace.2026.tar) is not silently mis-stripped.
@@ -616,11 +642,22 @@ export function createTracePlugin(): StagewrightPlugin {
           : target.endsWith('.jsonl')
             ? `${target.slice(0, -'.jsonl'.length)}.html`
             : `${target}.html`
+      assertPathsWithinAppRoot(ctx.appRoot, [
+        args.path,
+        target,
+        ...(args.out !== undefined ? [args.out] : []),
+        out,
+      ])
+      const loaded = await loadTrace(target, meta)
+      if ('error' in loaded) return loaded.error
       ctx.signal?.throwIfAborted()
       const html = renderTraceHtml(loaded.parsed, { generatedAt: ctx.now() })
       try {
-        await mkdir(path.dirname(out), { recursive: true })
-        await writeFile(out, html, 'utf8')
+        await writeFileSafely(
+          out,
+          html,
+          ctx.appRoot !== undefined ? { confinedRoot: ctx.appRoot } : undefined,
+        )
       } catch (err) {
         return makePluginError('trace.ARTIFACT_WRITE_FAILED', {
           ...meta,
@@ -709,8 +746,6 @@ export function createTracePlugin(): StagewrightPlugin {
     handler: async (args, ctx) => {
       const meta = { startedAt: ctx.startedAt, now: ctx.now }
       const target = path.resolve(args.path)
-      const loaded = await loadTrace(target, meta)
-      if ('error' in loaded) return loaded.error
       const format = args.format ?? 'replay'
       const defaultExt = format === 'playwright' ? '.spec.ts' : '.replay.json'
       const out =
@@ -719,6 +754,14 @@ export function createTracePlugin(): StagewrightPlugin {
           : target.endsWith('.jsonl')
             ? `${target.slice(0, -'.jsonl'.length)}${defaultExt}`
             : `${target}${defaultExt}`
+      assertPathsWithinAppRoot(ctx.appRoot, [
+        args.path,
+        target,
+        ...(args.out !== undefined ? [args.out] : []),
+        out,
+      ])
+      const loaded = await loadTrace(target, meta)
+      if ('error' in loaded) return loaded.error
       const parameters: Record<string, NonNullable<PromoteTraceOptions['parameters']>[string]> = {}
       for (const [name, { value, ...rest }] of Object.entries(args.parameters ?? {})) {
         const definition = replayParameterSchema.safeParse(rest)
@@ -755,7 +798,11 @@ export function createTracePlugin(): StagewrightPlugin {
       const mimeType = format === 'playwright' ? 'text/typescript' : 'application/json'
       const artifactName = format === 'playwright' ? 'trace.spec.ts' : 'replay.json'
       try {
-        await writeFileSafely(out, serialized)
+        await writeFileSafely(
+          out,
+          serialized,
+          ctx.appRoot !== undefined ? { confinedRoot: ctx.appRoot } : undefined,
+        )
       } catch (err) {
         return makePluginError('trace.ARTIFACT_WRITE_FAILED', {
           ...meta,

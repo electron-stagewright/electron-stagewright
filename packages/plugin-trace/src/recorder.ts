@@ -12,12 +12,20 @@
  * @module
  */
 
-import { appendFile, mkdir, open, readFile, rename, stat } from 'node:fs/promises'
+import { constants as fsConstants } from 'node:fs'
+import { lstat, open, readFile, rename, stat } from 'node:fs/promises'
 import path from 'node:path'
 
 import type { DispatchRecord } from '@electron-stagewright/core'
+import { isWithinRoot } from '@electron-stagewright/core/plugin-sdk'
 
 import { toProjectRelativeMain } from './path-safety.js'
+import {
+  appendFileNoFollow,
+  assertSafeWriteTarget,
+  ensureSafeParentDir,
+  verifySafeParentDir,
+} from './safe-write.js'
 
 /** Schema version emitted by new trace artifacts. */
 export const TRACE_FORMAT_VERSION = 2 as const
@@ -184,6 +192,8 @@ export interface RecorderOptions {
   readonly fsync?: boolean
   /** Configured `--app-root`, used to store `electron_launch` `detected_main` as a relative path. */
   readonly appRoot?: string
+  /** Optional confinement root (`--app-root`); when set, recording refuses paths outside it. */
+  readonly confinedRoot?: string
 }
 
 const LIVE_LARGEST_LIMIT = 10
@@ -195,6 +205,7 @@ const LIVE_LARGEST_LIMIT = 10
 export class Recorder {
   readonly path: string
   readonly partialPath: string
+  readonly #rawPath: string
   readonly #maxRecords: number
   readonly #redact: ReadonlySet<string>
   readonly #coreVersion: string
@@ -203,6 +214,7 @@ export class Recorder {
   readonly #warnThreshold: number
   readonly #fsync: boolean
   readonly #appRoot?: string
+  readonly #confinedRoot?: string
   readonly #pending: string[] = []
   readonly #captureLimit: number
   #captured: Buffer[] = []
@@ -213,6 +225,7 @@ export class Recorder {
   #pendingIndex = 0
   #drain: Promise<void> | undefined
   #writeError: unknown
+  #unrecoverable = false
   #records = 0
   #totalTokens = 0
   #spent = 0
@@ -230,8 +243,9 @@ export class Recorder {
       throw new Error('captureBytes must be a positive safe integer')
     }
     this.#captureLimit = opts.captureBytes ?? 0
-    this.path = opts.path
-    this.partialPath = `${opts.path}.partial`
+    this.#rawPath = opts.path
+    this.path = path.resolve(opts.path)
+    this.partialPath = `${this.path}.partial`
     this.#maxRecords = opts.maxRecords
     const redactKeys =
       opts.redactSecureDefaults === false ? opts.redact : [...SECURE_DEFAULT_REDACT, ...opts.redact]
@@ -242,6 +256,12 @@ export class Recorder {
     this.#warnThreshold = opts.warnThreshold ?? DEFAULT_WARN_THRESHOLD
     this.#fsync = opts.fsync ?? false
     if (opts.appRoot !== undefined) this.#appRoot = path.resolve(opts.appRoot)
+    if (opts.confinedRoot !== undefined) this.#confinedRoot = opts.confinedRoot
+  }
+
+  /** Whether a terminal partial-file failure made this recording unrecoverable. */
+  get unrecoverable(): boolean {
+    return this.#unrecoverable
   }
 
   /** Number of persisted `call` records accepted so far. */
@@ -275,18 +295,26 @@ export class Recorder {
     if (this.#state !== 'new') {
       throw new Error('Trace recorder has already been started')
     }
-    await mkdir(path.dirname(this.path), { recursive: true })
-    try {
-      const output = await stat(this.path)
-      if (!output.isFile()) throw new Error('Trace output path is not a regular file')
-    } catch (err) {
-      if (isNodeError(err, 'ENOENT')) {
-        // The normal case: the final artifact does not exist yet.
-      } else {
-        throw err
-      }
+    const safeOpts =
+      this.#confinedRoot !== undefined ? { confinedRoot: this.#confinedRoot } : undefined
+    if (
+      this.#confinedRoot !== undefined &&
+      (!isWithinRoot(this.#confinedRoot, this.#rawPath) ||
+        !isWithinRoot(this.#confinedRoot, this.path) ||
+        !isWithinRoot(this.#confinedRoot, this.partialPath))
+    ) {
+      throw new Error(
+        `Refusing to write trace outside confined root (${this.#confinedRoot}): ${this.#rawPath}`,
+      )
     }
-    const handle = await open(this.partialPath, 'wx')
+    await ensureSafeParentDir(this.path, safeOpts)
+    const { mode } = await assertSafeWriteTarget(this.path)
+    const partialFlags =
+      fsConstants.O_CREAT |
+      fsConstants.O_EXCL |
+      fsConstants.O_WRONLY |
+      (fsConstants.O_NOFOLLOW ?? 0)
+    const handle = await open(this.partialPath, partialFlags, mode | 0o600)
     try {
       const header: TraceHeaderRecord = {
         kind: 'header',
@@ -420,16 +448,60 @@ export class Recorder {
       this.#state = 'stopped'
       return summary
     } catch (err) {
-      // Do not claim a successful final artifact. The partial remains available for recovery.
-      // Once a footer exists, the artifact is immutable: accepting another call would put it
-      // after the terminal record. A retry can still fsync/rename that same footer.
-      this.#state = this.#footer === undefined ? 'recording' : 'finalizing'
+      // Do not claim a successful final artifact. When the partial artifact is lost or tampered
+      // with, mark stopped so callers release active state; otherwise the partial remains
+      // available for retry (and once a footer exists, new calls cannot follow it).
+      this.#state = this.#unrecoverable
+        ? 'stopped'
+        : this.#footer === undefined
+          ? 'recording'
+          : 'finalizing'
       this.#stopPromise = undefined
       throw err
     }
   }
 
+  async #assertPartialRegularFile(): Promise<void> {
+    try {
+      const info = await lstat(this.partialPath)
+      if (info.isSymbolicLink()) {
+        this.#unrecoverable = true
+        throw new Error(`Refusing to use symlinked partial trace artifact: ${this.partialPath}`)
+      }
+      if (!info.isFile()) {
+        this.#unrecoverable = true
+        throw new Error(`Partial trace artifact is not a regular file: ${this.partialPath}`)
+      }
+    } catch (err) {
+      if (isNodeError(err, 'ENOENT')) {
+        this.#unrecoverable = true
+      }
+      throw err
+    }
+  }
+
+  async #assertSafeParentForPartial(): Promise<void> {
+    const safeOpts =
+      this.#confinedRoot !== undefined ? { confinedRoot: this.#confinedRoot } : undefined
+    try {
+      await verifySafeParentDir(this.path, safeOpts)
+      if (
+        this.#confinedRoot !== undefined &&
+        (!isWithinRoot(this.#confinedRoot, this.path) ||
+          !isWithinRoot(this.#confinedRoot, this.partialPath))
+      ) {
+        throw new Error(
+          `Refusing to write trace outside confined root (${this.#confinedRoot}): ${this.path}`,
+        )
+      }
+    } catch (err) {
+      this.#unrecoverable = true
+      throw err
+    }
+  }
+
   async #finish(): Promise<TraceSummary> {
+    await this.#assertSafeParentForPartial()
     await this.#flush()
     if (this.#footer === undefined) {
       const footer: TraceFooterRecord = {
@@ -440,21 +512,53 @@ export class Recorder {
         ...(this.#budget !== undefined ? { spent: this.#spent } : {}),
       }
       const line = `${JSON.stringify(footer)}\n`
-      await appendFile(this.partialPath, line, 'utf8')
+      try {
+        await this.#assertSafeParentForPartial()
+        await appendFileNoFollow(this.partialPath, line)
+      } catch (err) {
+        this.#unrecoverable = true
+        throw err
+      }
       this.#capture(line)
       this.#footer = footer
     }
     if (this.#fsync) {
+      await this.#assertSafeParentForPartial()
+      await this.#assertPartialRegularFile()
       // Windows rejects fsync on a read-only handle (EPERM); the recorder owns this partial file,
       // so a writable handle is both valid and required for the durability barrier on every OS.
-      const handle = await open(this.partialPath, 'r+')
+      let handle
+      try {
+        handle = await open(this.partialPath, fsConstants.O_RDWR | (fsConstants.O_NOFOLLOW ?? 0))
+      } catch (err) {
+        if (isNodeError(err, 'ENOENT') || isNodeError(err, 'ELOOP')) {
+          this.#unrecoverable = true
+        }
+        throw err
+      }
       try {
         await handle.sync()
       } finally {
         await handle.close()
       }
     }
-    await rename(this.partialPath, this.path)
+    await this.#assertPartialRegularFile()
+    await this.#assertSafeParentForPartial()
+    await assertSafeWriteTarget(this.path)
+    try {
+      await rename(this.partialPath, this.path)
+    } catch (err) {
+      if (isNodeError(err, 'ENOENT')) {
+        try {
+          await lstat(this.partialPath)
+        } catch (partialErr) {
+          if (isNodeError(partialErr, 'ENOENT')) {
+            this.#unrecoverable = true
+          }
+        }
+      }
+      throw err
+    }
     return this.#buildSummary()
   }
 
@@ -462,6 +566,7 @@ export class Recorder {
     while (this.#pendingIndex < this.#pending.length || this.#drain !== undefined) {
       const draining = this.#drain
       if (draining === undefined) {
+        if (this.#writeError !== undefined) throw this.#writeError
         this.#ensureDrain()
         continue
       }
@@ -476,6 +581,7 @@ export class Recorder {
     this.#drain = this.#drainPending()
       .catch((err: unknown) => {
         this.#writeError = err
+        this.#unrecoverable = true
       })
       .finally(() => {
         this.#drain = undefined
@@ -486,7 +592,8 @@ export class Recorder {
     while (this.#pendingIndex < this.#pending.length) {
       const nextIndex = this.#pending.length
       const batch = this.#pending.slice(this.#pendingIndex, nextIndex).join('')
-      await appendFile(this.partialPath, batch, 'utf8')
+      await this.#assertSafeParentForPartial()
+      await appendFileNoFollow(this.partialPath, batch)
       this.#pendingIndex = nextIndex
       // Avoid a long-lived backing array after a large trace while preserving O(1) queue progress.
       if (this.#pendingIndex === this.#pending.length) {

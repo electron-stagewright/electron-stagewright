@@ -3,7 +3,7 @@
  * the main-process sampler and the renderer probe. The real bodies run in the gated smoke.
  */
 
-import { mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 
@@ -470,6 +470,53 @@ describe('budget plugin', () => {
     expect(await dispatch('budget_check', { budgetPath })).toMatchObject({
       ok: false,
       code: 'BAD_ARGUMENT',
+    })
+  })
+
+  it('refuses dangling symlink and sub-link/.. bundle escapes while allowing ..-prefixed filenames', async () => {
+    const outsideDir = await mkdtemp(path.join(tmpdir(), 'sw-budget-outside-'))
+    const outsideSub = path.join(outsideDir, 'nested')
+    await mkdir(outsideSub, { recursive: true })
+    await writeFile(path.join(outsideDir, 'secret.js'), 'secret', 'utf8')
+    dirs.push(outsideDir)
+
+    // Dangling symlink pointing outside root
+    const danglingBudget = await budgetFile({
+      bundle: { entries: [{ path: 'dangling.js', maxKb: 1 }] },
+    })
+    await symlink(
+      path.join(outsideDir, 'not-yet.js'),
+      path.join(path.dirname(danglingBudget), 'dangling.js'),
+      'file',
+    )
+    const { dispatch } = await setup()
+    expect(await dispatch('budget_check', { budgetPath: danglingBudget })).toMatchObject({
+      ok: false,
+      code: 'BAD_ARGUMENT',
+    })
+
+    // sub-link/../secret.js climbs out through symlink before .. collapses
+    const subLinkBudget = await budgetFile({
+      bundle: { entries: [{ path: `sub-link${path.sep}..${path.sep}secret.js`, maxKb: 1 }] },
+    })
+    await symlink(
+      outsideSub,
+      path.join(path.dirname(subLinkBudget), 'sub-link'),
+      process.platform === 'win32' ? 'junction' : 'dir',
+    )
+    expect(await dispatch('budget_check', { budgetPath: subLinkBudget })).toMatchObject({
+      ok: false,
+      code: 'BAD_ARGUMENT',
+    })
+
+    // Valid ..-prefixed filename inside root is allowed
+    const dotDotBudget = await budgetFile({
+      bundle: { entries: [{ path: '..budget.js', maxKb: 4 }] },
+    })
+    await writeFile(path.join(path.dirname(dotDotBudget), '..budget.js'), 'x'.repeat(1024), 'utf8')
+    expect(await dispatch('budget_check', { budgetPath: dotDotBudget })).toMatchObject({
+      ok: true,
+      passed: true,
     })
   })
 
