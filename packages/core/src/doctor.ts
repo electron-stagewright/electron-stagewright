@@ -17,9 +17,12 @@ import {
 } from './runtime/default-electron.js'
 import {
   assertNodePermissions,
+  findPermissionFlagsInNodeOptions,
+  getStartupNodeOptionsPermissionFlags,
   grantPath,
   hasDirectoryGrant,
   isNodePermissionDenied,
+  readNodeOptions,
 } from './runtime/node-permission.js'
 import {
   ELECTRON_MIN_FOR_PLAYWRIGHT_166,
@@ -58,6 +61,7 @@ export interface DoctorCheck {
     | 'project_runtime'
     | 'server_config'
     | 'node_permission'
+    | 'node_options_permission'
   readonly status: 'pass' | 'fail' | 'skip' | 'warn'
   readonly message: string
   readonly hint?: string
@@ -764,11 +768,15 @@ async function inspectProjectRuntime(
   }
 }
 
-/** Reported only when `node --permission` withholds a grant that sessions need. */
-function nodePermissionChecks(): DoctorCheck[] {
+/** Reported when `node --permission` withholds needed grants or permission flags arrive in `NODE_OPTIONS`. */
+function nodePermissionChecks(
+  env: NodeJS.ProcessEnv,
+  platform: NodeJS.Platform,
+  usesProcessEnv: boolean,
+): DoctorCheck[] {
+  const checks: DoctorCheck[] = []
   try {
     assertNodePermissions(['child', 'net'])
-    return []
   } catch (err) {
     if (!(err instanceof StagewrightError)) throw err
     const { message, details = {} } = err
@@ -776,8 +784,26 @@ function nodePermissionChecks(): DoctorCheck[] {
     const status = String(details['missing_flags']).includes('--allow-net') ? 'fail' : 'warn'
     const hint =
       'electron_launch needs both --allow-child-process and --allow-net; attach, inject and discovery need only --allow-net. The operator must restart the server to add them.'
-    return [{ id: 'node_permission', status, message, hint, details }]
+    checks.push({ id: 'node_permission', status, message, hint, details })
   }
+  const nodeOptionsFlags = Array.from(
+    new Set([
+      ...findPermissionFlagsInNodeOptions(readNodeOptions(env, platform)),
+      ...(usesProcessEnv ? getStartupNodeOptionsPermissionFlags() : []),
+    ]),
+  )
+  if (nodeOptionsFlags.length > 0) {
+    checks.push({
+      id: 'node_options_permission',
+      status: 'warn',
+      message:
+        `NODE_OPTIONS contains Node permission flag(s) (${nodeOptionsFlags.join(', ')}). ` +
+        'Permission flags in NODE_OPTIONS are unsupported, can widen or disable CLI --permission grants, and are scrubbed before spawning child processes.',
+      hint: 'Remove permission flags from NODE_OPTIONS and pass --permission and --allow-* flags directly on the node command line.',
+      details: { node_options_flags: nodeOptionsFlags },
+    })
+  }
+  return checks
 }
 
 // Run all preflights in stable output order.
@@ -832,7 +858,7 @@ export async function runDoctorChecks(
           },
         ]
       : []),
-    ...nodePermissionChecks(),
+    ...nodePermissionChecks(env, platform, deps.env === undefined),
   ]
   return {
     ok: checks.every((check) => check.status !== 'fail'),

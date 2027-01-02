@@ -3,11 +3,24 @@
  * processes, and the up-front refusal of tools whose grants are missing.
  */
 
+import { spawnSync } from 'node:child_process'
 import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test'
 
-import { assertNodePermissions, stripPermissionFlags } from '../src/runtime/node-permission.js'
+import {
+  assertNodePermissions,
+  enablesPermissionModel,
+  findPermissionFlagsInNodeOptions,
+  formatNodeOptionsPermissionWarning,
+  isPermissionAuditMode,
+  parseNodeOptions,
+  readNodeOptions,
+  stripNodeOptionsPermissionFlags,
+  stripPermissionFlags,
+  stripPermissionFlagsFromNodeOptions,
+} from '../src/runtime/node-permission.js'
 import { Dispatcher } from '../src/server/dispatcher.js'
 import { SessionManager } from '../src/server/session-manager.js'
 import { TransportRegistry } from '../src/server/transport-registry.js'
@@ -18,6 +31,7 @@ import { FakeTransport } from './helpers/fake-transport.js'
 
 const originalExecArgv = [...process.execArgv]
 const originalPermission = Object.getOwnPropertyDescriptor(process, 'permission')
+const originalNodeOptions = process.env['NODE_OPTIONS']
 
 function grant(...scopes: string[]): { has: (scope: string) => boolean } {
   return { has: (scope) => scopes.includes(scope) }
@@ -31,7 +45,117 @@ afterEach(() => {
   process.execArgv.splice(0, process.execArgv.length, ...originalExecArgv)
   if (originalPermission === undefined) Reflect.deleteProperty(process, 'permission')
   else Object.defineProperty(process, 'permission', originalPermission)
+  if (originalNodeOptions === undefined) delete process.env['NODE_OPTIONS']
+  else process.env['NODE_OPTIONS'] = originalNodeOptions
   vi.resetModules()
+})
+
+describe('parseNodeOptions and readNodeOptions', () => {
+  it('tokenizes NODE_OPTIONS following Node space, quote, and escape rules', () => {
+    expect(parseNodeOptions(undefined)).toEqual([])
+    expect(parseNodeOptions('   ')).toEqual([])
+    expect(
+      parseNodeOptions(
+        '  "--allow-fs-read=/a b" --allow-fs-read="/c \\"d\\"" --require=C:\\Users\\app \'--literal\'  ',
+      ),
+    ).toEqual([
+      { raw: '"--allow-fs-read=/a b"', value: '--allow-fs-read=/a b' },
+      { raw: '--allow-fs-read="/c \\"d\\""', value: '--allow-fs-read=/c "d"' },
+      { raw: '--require=C:\\Users\\app', value: '--require=C:\\Users\\app' },
+      { raw: "'--literal'", value: "'--literal'" },
+    ])
+    // Tabs and newlines are not delimiters in Node's ParseNodeOptionsEnvVar.
+    expect(parseNodeOptions('--permission\t--allow-net')).toEqual([
+      { raw: '--permission\t--allow-net', value: '--permission\t--allow-net' },
+    ])
+    // Unterminated quotes consume safely to end of string.
+    expect(parseNodeOptions('--allow-fs-read="/tmp/unterminated')).toEqual([
+      { raw: '--allow-fs-read="/tmp/unterminated', value: '--allow-fs-read=/tmp/unterminated' },
+    ])
+  })
+
+  it('handles 64K strings linearly without backtracking', () => {
+    const huge = `--allow-fs-read="${'a\\b'.repeat(22_000)}" --max-old-space-size=512`
+    const start = performance.now()
+    const tokens = parseNodeOptions(huge)
+    const elapsedMs = performance.now() - start
+    expect(tokens).toHaveLength(2)
+    expect(tokens[1]?.value).toBe('--max-old-space-size=512')
+    expect(elapsedMs).toBeLessThan(200)
+  })
+
+  it('reads NODE_OPTIONS case-sensitively on POSIX and case-insensitively on win32', () => {
+    expect(
+      readNodeOptions({ NODE_OPTIONS: '--permission', node_options: '--allow-net' }, 'linux'),
+    ).toBe('--permission')
+    expect(readNodeOptions({ node_options: '--allow-net' }, 'darwin')).toBeUndefined()
+    expect(
+      readNodeOptions({ NODE_OPTIONS: '--permission', node_options: '--allow-net' }, 'win32'),
+    ).toBe('--permission --allow-net')
+  })
+})
+
+describe('enablesPermissionModel and isPermissionAuditMode', () => {
+  it('tracks --permission and --permission-audit with underscore and --no-* precedence', () => {
+    expect(enablesPermissionModel(['--permission'])).toBe(true)
+    expect(enablesPermissionModel(['--permission_audit'])).toBe(true)
+    expect(enablesPermissionModel(['--permission', '--no-permission'])).toBe(false)
+    expect(enablesPermissionModel(['--permission-audit', '--no-permission-audit'])).toBe(false)
+    expect(enablesPermissionModel(['--permission-audit', '--no-permission'])).toBe(true)
+    expect(
+      enablesPermissionModel(['--permission', '--permission-audit', '--no-permission-audit']),
+    ).toBe(true)
+    expect(enablesPermissionModel(['--allow-child-process'])).toBe(false)
+    expect(enablesPermissionModel(['--no-permission-audit'])).toBe(false)
+  })
+
+  it('detects audit mode across NODE_OPTIONS, underscores, and CLI overrides', () => {
+    expect(isPermissionAuditMode([], '--permission-audit')).toBe(true)
+    expect(isPermissionAuditMode(['--permission_audit'])).toBe(true)
+    expect(isPermissionAuditMode([], '--permission_audit')).toBe(true)
+    expect(isPermissionAuditMode([], '--permission-audit=false')).toBe(true)
+    expect(isPermissionAuditMode(['--permission', '--permission-audit'])).toBe(true)
+    expect(
+      isPermissionAuditMode(['--permission', '--no-permission-audit'], '--permission-audit'),
+    ).toBe(false)
+    expect(isPermissionAuditMode(['--no-permission_audit'], '--permission_audit')).toBe(false)
+    expect(isPermissionAuditMode([], '--permission-audit --no-permission-audit')).toBe(false)
+  })
+})
+
+describe('findPermissionFlagsInNodeOptions and warning formatting', () => {
+  it('finds normalized permission flags in NODE_OPTIONS and ignores unrelated or V8 flags', () => {
+    const flags = findPermissionFlagsInNodeOptions(
+      [
+        '--max-old-space-size=512',
+        '--permission',
+        '--permission_audit',
+        '"--allow-fs-read=/tmp/a b"',
+        '--allow_net',
+        '--no-permission-audit',
+        '--allow-env=',
+        '--allow_env',
+        '--allow-natives-syntax',
+        '--allow-unsafe-function-constructor',
+      ].join(' '),
+    )
+    expect(flags).toEqual([
+      '--permission',
+      '--permission-audit',
+      '--allow-fs-read',
+      '--allow-net',
+      '--no-permission-audit',
+      '--allow-env',
+    ])
+    expect(
+      findPermissionFlagsInNodeOptions(
+        '--max-old-space-size=512 --allow-natives-syntax --allow-unsafe-function-constructor',
+      ),
+    ).toEqual([])
+    const warning = formatNodeOptionsPermissionWarning(['--permission', '--allow-fs-read'])
+    expect(warning).toContain('--permission, --allow-fs-read')
+    expect(warning).toContain('NODE_OPTIONS')
+  })
 })
 
 describe('stripPermissionFlags', () => {
@@ -43,13 +167,24 @@ describe('stripPermissionFlags', () => {
       '--allow-fs-read=/a',
       '--allow-fs-write',
       '/b',
+      '--allow_fs_read',
+      '/c',
+      '--allow-fs-read=',
       '--conditions=dev',
-      '--allow-net',
+      '--allow_net',
       '--allow-natives-syntax',
-      '--allow-child-process',
+      '--allow_child_process',
+      '--no-permission',
+      '--no-permission-audit',
+      '--no-allow-net',
+      '--allow-env',
+      'FOO',
+      '--allow-env',
       '--no-warnings',
+      '--allow-env=',
+      '--no-allow-env',
       '--allow-unsafe-function-constructor',
-      '--permission-audit',
+      '--permission_audit',
     ]
     stripPermissionFlags(execArgv)
     expect(execArgv).toEqual([
@@ -60,6 +195,123 @@ describe('stripPermissionFlags', () => {
       '--no-warnings',
       '--allow-unsafe-function-constructor',
     ])
+  })
+
+  it('strips permission flags from NODE_OPTIONS while preserving quoting, V8 flags, and empty-= neighbors', () => {
+    expect(
+      stripPermissionFlagsFromNodeOptions(
+        [
+          '--require="/tmp/my loader.mjs"',
+          '"--allow-fs-read=/a b"',
+          '--allow_fs_read',
+          '"/c d"',
+          '--allow-fs-read=',
+          '--max-old-space-size=256',
+          '--allow_net',
+          '--no-permission-audit',
+          '--allow-env',
+          'FOO',
+          '--allow-env',
+          '--allow-natives-syntax',
+          '--allow-unsafe-function-constructor',
+        ].join(' '),
+      ),
+    ).toBe(
+      '--require="/tmp/my loader.mjs" --max-old-space-size=256 --allow-natives-syntax --allow-unsafe-function-constructor',
+    )
+
+    expect(
+      stripPermissionFlagsFromNodeOptions('--permission --allow-fs-read=* --allow-env=FOO', {
+        onlyAllowEnv: true,
+      }),
+    ).toBe('--permission --allow-fs-read=*')
+
+    expect(stripPermissionFlagsFromNodeOptions('--permission --allow-net')).toBeUndefined()
+  })
+
+  it('updates or deletes NODE_OPTIONS in env across POSIX and win32', () => {
+    const posixEnv: NodeJS.ProcessEnv = { NODE_OPTIONS: '--permission --allow-net' }
+    expect(stripNodeOptionsPermissionFlags(posixEnv, { platform: 'linux' })).toBe(true)
+    expect('NODE_OPTIONS' in posixEnv).toBe(false)
+
+    const unchangedEnv: NodeJS.ProcessEnv = { NODE_OPTIONS: '--max-old-space-size=256' }
+    expect(stripNodeOptionsPermissionFlags(unchangedEnv, { platform: 'linux' })).toBe(false)
+    expect(unchangedEnv['NODE_OPTIONS']).toBe('--max-old-space-size=256')
+
+    const winEnv: NodeJS.ProcessEnv = {
+      NODE_OPTIONS: '--max-old-space-size=256 --permission',
+      node_options: '--allow-env=',
+    }
+    expect(stripNodeOptionsPermissionFlags(winEnv, { platform: 'win32' })).toBe(true)
+    expect(winEnv['NODE_OPTIONS']).toBe('--max-old-space-size=256')
+    expect('node_options' in winEnv).toBe(false)
+  })
+})
+
+describe('plain Node child smoke tests for NODE_OPTIONS permission handling', () => {
+  it('avoids child permission leaks and --allow-env exit-9 after scrubbing', () => {
+    const env: NodeJS.ProcessEnv = {
+      ...process.env,
+      NODE_OPTIONS: '--max-old-space-size=256 --permission --allow-fs-read=/tmp --allow-env=',
+    }
+    stripNodeOptionsPermissionFlags(env)
+    const scrubbed = spawnSync(
+      process.execPath,
+      [
+        '-e',
+        'console.log(JSON.stringify({ perm: process.permission !== undefined, opts: process.env.NODE_OPTIONS }))',
+      ],
+      { env, encoding: 'utf8', timeout: 10_000 },
+    )
+    expect(scrubbed.error).toBeUndefined()
+    expect(scrubbed.status).toBe(0)
+    expect(JSON.parse(scrubbed.stdout.trim())).toEqual({
+      perm: false,
+      opts: '--max-old-space-size=256',
+    })
+
+    if (!process.allowedNodeEnvironmentFlags.has('--allow-env')) {
+      const rawExit9 = spawnSync(process.execPath, ['-e', 'process.exit(0)'], {
+        env: { ...process.env, NODE_OPTIONS: '--allow-env=' },
+        encoding: 'utf8',
+        timeout: 10_000,
+      })
+      expect(rawExit9.status).toBe(9)
+
+      const onlyAllowEnv: NodeJS.ProcessEnv = {
+        ...process.env,
+        NODE_OPTIONS: '--permission --allow-fs-read=* --allow-env=',
+      }
+      stripNodeOptionsPermissionFlags(onlyAllowEnv, { onlyAllowEnv: true })
+      const keptPerm = spawnSync(
+        process.execPath,
+        ['-e', 'console.log(String(process.permission !== undefined))'],
+        { env: onlyAllowEnv, encoding: 'utf8', timeout: 10_000 },
+      )
+      expect(keptPerm.error).toBeUndefined()
+      expect(keptPerm.status).toBe(0)
+      expect(keptPerm.stdout.trim()).toBe('true')
+    }
+  })
+
+  it('allows fs.readFileSync under live NODE_OPTIONS="--permission-audit"', () => {
+    const thisFile = fileURLToPath(import.meta.url)
+    const result = spawnSync(
+      process.execPath,
+      [
+        '-e',
+        'const fs = require("node:fs"); console.log(fs.readFileSync(process.argv[1], "utf8").length > 0)',
+        thisFile,
+      ],
+      {
+        env: { ...process.env, NODE_OPTIONS: '--permission-audit' },
+        encoding: 'utf8',
+        timeout: 10_000,
+      },
+    )
+    expect(result.error).toBeUndefined()
+    expect(result.status).toBe(0)
+    expect(result.stdout.trim()).toBe('true')
   })
 })
 
@@ -91,6 +343,16 @@ describe('assertNodePermissions', () => {
     const audited = await import('../src/runtime/node-permission.js')
     expect(() => audited.assertNodePermissions(['net'])).not.toThrow()
     expect(audited.hasDirectoryGrant('/screenshots', true)).toBe(true)
+  })
+
+  it('recognizes NODE_OPTIONS="--permission-audit" at module load and snapshots startup flags', async () => {
+    stubPermission(grant())
+    process.env['NODE_OPTIONS'] = '--permission-audit'
+    vi.resetModules()
+    const audited = await import('../src/runtime/node-permission.js')
+    expect(() => audited.assertNodePermissions(['net'])).not.toThrow()
+    expect(audited.hasDirectoryGrant('/screenshots', true)).toBe(true)
+    expect(audited.getStartupNodeOptionsPermissionFlags()).toEqual(['--permission-audit'])
   })
 })
 

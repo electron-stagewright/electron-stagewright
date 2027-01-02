@@ -18,8 +18,14 @@ import { runDoctorChecks, type DoctorReport } from './doctor.js'
 import { inspectDefaultElectron } from './runtime/default-electron.js'
 import { detectAppEntry, type DetectedAppEntry } from './runtime/detect-app-entry.js'
 import {
+  enablesPermissionModel,
+  findPermissionFlagsInNodeOptions,
+  formatNodeOptionsPermissionWarning,
+  getStartupNodeOptionsPermissionFlags,
   hostPermissionDenied,
   isNodePermissionDenied,
+  readNodeOptions,
+  stripNodeOptionsPermissionFlags,
   stripPermissionFlags,
 } from './runtime/node-permission.js'
 import {
@@ -637,14 +643,39 @@ async function atomicWriteUtf8(targetPath: string, content: string, mode: number
   }
 }
 
-async function defaultInstallElectronBinary(writeStderr: (chunk: string) => void): Promise<void> {
+/** Build a child env for `electron/install.js` without mutating `env` in place. */
+export function buildElectronInstallerEnv(
+  env: NodeJS.ProcessEnv,
+  opts: {
+    readonly platform?: NodeJS.Platform
+    readonly execArgv?: readonly string[]
+    readonly supportsAllowEnv?: boolean
+  } = {},
+): NodeJS.ProcessEnv {
+  // Node's copyPermissionModelFlagsToEnv mutates options.env in place when spawning under CLI --permission.
+  const childEnv: NodeJS.ProcessEnv = { ...env }
+  const platform = opts.platform ?? process.platform
+  const execArgv = opts.execArgv ?? process.execArgv
+  if (enablesPermissionModel(execArgv)) {
+    stripNodeOptionsPermissionFlags(childEnv, { platform })
+  } else if (!(opts.supportsAllowEnv ?? process.allowedNodeEnvironmentFlags.has('--allow-env'))) {
+    stripNodeOptionsPermissionFlags(childEnv, { platform, onlyAllowEnv: true })
+  }
+  return childEnv
+}
+
+async function defaultInstallElectronBinary(
+  writeStderr: (chunk: string) => void,
+  env: NodeJS.ProcessEnv,
+  platform: NodeJS.Platform,
+): Promise<void> {
   const req = createRequire(import.meta.url)
   const electronPkgPath = req.resolve('electron/package.json')
   const installScript = path.join(path.dirname(electronPkgPath), 'install.js')
   await new Promise<void>((resolvePromise, rejectPromise) => {
     const child = spawn(process.execPath, [installScript], {
       stdio: ['ignore', 'pipe', 'pipe'],
-      env: process.env,
+      env: buildElectronInstallerEnv(env, { platform }),
     })
     child.stdout?.setEncoding('utf8')
     child.stderr?.setEncoding('utf8')
@@ -699,6 +730,16 @@ export async function runInit(options: InitOptions, deps: InitDeps = {}): Promis
   }
   if (!rootStats.isDirectory()) {
     throw new CliUsageError(`--app-root must be a directory: ${options.appRoot}`)
+  }
+
+  const nodeOptionsFlags = Array.from(
+    new Set([
+      ...findPermissionFlagsInNodeOptions(readNodeOptions(env, platform)),
+      ...(deps.env === undefined ? getStartupNodeOptionsPermissionFlags() : []),
+    ]),
+  )
+  if (nodeOptionsFlags.length > 0) {
+    writeStderr(`warning: ${formatNodeOptionsPermissionWarning(nodeOptionsFlags)}\n`)
   }
 
   // Validate server config, launch spec, and any existing config file BEFORE downloading Electron.
@@ -757,7 +798,9 @@ export async function runInit(options: InitOptions, deps: InitDeps = {}): Promis
     } else {
       try {
         writeStderr('Provisioning Electron binary...\n')
-        await (deps.installElectronBinary ?? defaultInstallElectronBinary)(writeStderr)
+        await (
+          deps.installElectronBinary ?? ((w) => defaultInstallElectronBinary(w, env, platform))
+        )(writeStderr)
         const afterInstall = await inspectDefault()
         if (afterInstall.ok) {
           electronProvision = 'installed'
@@ -777,6 +820,7 @@ export async function runInit(options: InitOptions, deps: InitDeps = {}): Promis
 
   // The installer above keeps the restrictions; doctor's Electron probe cannot start with them.
   if (process.permission !== undefined) stripPermissionFlags(process.execArgv)
+  stripNodeOptionsPermissionFlags(env, { platform })
   const doctor = await (deps.runDoctorChecks ?? runDoctorChecks)({
     appRoot: options.appRoot,
     allowEvalMain: false,
