@@ -235,7 +235,12 @@ export class Recorder {
     this.#maxRecords = opts.maxRecords
     const redactKeys =
       opts.redactSecureDefaults === false ? opts.redact : [...SECURE_DEFAULT_REDACT, ...opts.redact]
-    this.#redact = new Set(redactKeys.map(normalizeRedactKey))
+    const redactSet = new Set(redactKeys.map(normalizeRedactKey))
+    if (redactSet.has('text')) {
+      redactSet.add('expectedtail')
+      redactSet.add('observedtail')
+    }
+    this.#redact = redactSet
     this.#coreVersion = opts.coreVersion
     this.#startedAt = opts.startedAt
     if (opts.budget !== undefined) this.#budget = opts.budget

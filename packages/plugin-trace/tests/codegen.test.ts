@@ -1669,11 +1669,12 @@ describe('Playwright codegen argument accounting, env safety, and window/visibil
           timeoutMs: 1000,
           waitForFocusMs: 500,
           requireEditable: true,
+          verify: true,
         },
         { ref: 3, text: 'def' },
       ],
       electron_type_into_editor: [
-        { selector: '#ed', text: 'code', replace: true, timeoutMs: 1000 },
+        { selector: '#ed', text: 'code', replace: true, timeoutMs: 1000, verify: true },
         { ref: 3, text: 'more' },
       ],
       electron_key: [
@@ -2002,5 +2003,46 @@ describe('Playwright codegen argument accounting, env safety, and window/visibil
       'app2 = await electron.launch({ args: [...testingStore], executablePath: "/Applications/MyApp.app/Contents/MacOS/MyApp" })',
     )
     expect(prioritized.code).not.toContain('dist/detected.js')
+  })
+
+  it('treats verify: false as a handled no-op and emits a TODO caveat for verify: true on typing tools', () => {
+    const clean = renderPlaywrightSpec(
+      makeSpec([
+        { tool: 'electron_launch', args: { main: '/app/main.js' }, expect: { ok: true } },
+        {
+          tool: 'electron_keyboard_type',
+          args: { selector: '#a', text: 'abc', verify: false },
+          expect: { ok: true },
+        },
+        {
+          tool: 'electron_type_into_editor',
+          args: { selector: '#ed', text: 'code', verify: false },
+          expect: { ok: true },
+        },
+      ]),
+    )
+    expect(clean.translatedSteps).toBe(3)
+    expect(clean.partialSteps).toBe(0)
+    expect(clean.code).not.toContain('TODO')
+
+    const verified = renderPlaywrightSpec(
+      makeSpec([
+        { tool: 'electron_launch', args: { main: '/app/main.js' }, expect: { ok: true } },
+        {
+          tool: 'electron_keyboard_type',
+          args: { selector: '#a', text: 'abc', verify: true },
+          expect: { ok: true },
+        },
+        {
+          tool: 'electron_type_into_editor',
+          args: { selector: '#ed', text: 'code', verify: true },
+          expect: { ok: true },
+        },
+      ]),
+    )
+    expect(verified.translatedSteps).toBe(1)
+    expect(verified.partialSteps).toBe(2)
+    expect(verified.code).toContain('TODO')
+    expect(verified.code).toContain('option "verify" was not translated')
   })
 })

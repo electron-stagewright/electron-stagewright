@@ -475,3 +475,19 @@ it:
 It is separate from `BAD_ARGUMENT` because changing the arguments cannot add a grant: only the
 operator can, by restarting the server. Operating-system denials (`EACCES`, `EPERM`) keep their
 existing codes.
+
+## Status Update (2027-01-02) — added `TEXT_DROPPED`
+
+Opt-in echo-verified typing (`verify: true` on `electron_keyboard_type` and
+`electron_type_into_editor`) sends keystrokes in bounded chunks and reads back the target after
+each chunk to catch silently dropped characters under high renderer load or async editor updates.
+Added one code to the registry:
+
+- **`TEXT_DROPPED`** — `http: 422`, `retryable: false`, default next actions
+  `electron_focused_element()` and `electron_snapshot({ format: "text" })`. Raised when a verified
+  chunk does not match the target's observed change after a bounded settle poll and, for a clean
+  missing tail without line breaks, one targeted tail retry. `details` carries bounded diagnostics
+  (`expected_length`, `verified_length`, `expected_tail`, `observed_tail`, `retried`, and
+  `selector` when targeted) without echoing pre-existing field contents or masked/password values.
+  Not retryable because the target may already contain a partially landed prefix, so a blind full
+  retry would duplicate text.

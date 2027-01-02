@@ -478,3 +478,136 @@ describe('CDP value-setting interaction', () => {
     })
   })
 })
+
+describe('CDP echo-verified typing (verify: true)', () => {
+  function setupEchoCdp(
+    opts: {
+      readonly dropOnce?: boolean
+      readonly dropAll?: boolean
+      readonly masked?: boolean
+    } = {},
+  ) {
+    const { server, transport, keyEvents } = setup()
+    let buffer = ''
+    let droppedOnce = false
+    let pinToken: string | null = null
+    let keyDownCount = 0
+
+    server.respond('Input.dispatchKeyEvent', (params) => {
+      if (params?.['type'] === 'keyDown') {
+        keyDownCount += 1
+        const text = typeof params?.['text'] === 'string' ? params['text'] : ''
+        const key = typeof params?.['key'] === 'string' ? params['key'] : ''
+        const ch = key === 'Enter' ? '\n' : text
+        if (opts.dropAll === true && ch === 'o') return {}
+        if (opts.dropOnce === true && !droppedOnce && ch === 'o') {
+          droppedOnce = true
+          return {}
+        }
+        buffer += ch
+      }
+      return {}
+    })
+
+    server.respond('Runtime.evaluate', (params) => {
+      const expr = typeof params?.['expression'] === 'string' ? params['expression'] : ''
+      if (expr.includes('el.focus();') && expr.includes("return { status: 'ok' };")) {
+        return { result: { value: { status: 'ok' } } }
+      }
+      if (expr.includes('__swEchoTarget')) {
+        if (expr.includes('"echo-cleanup"')) {
+          pinToken = null
+          return { result: { value: null } }
+        }
+        const tokenMatch = /"token":"([^"]+)"/.exec(expr)
+        const token = tokenMatch?.[1] ?? ''
+        const isPin = expr.includes('"pinInitial":true')
+        if (isPin) pinToken = token
+        const sameTarget = isPin || pinToken === token
+        if (opts.masked === true) {
+          return {
+            result: {
+              value: {
+                readable: false,
+                masked: true,
+                sameTarget,
+                singleLine: true,
+                source: null,
+                value: null,
+                selectedLength: null,
+              },
+            },
+          }
+        }
+        return {
+          result: {
+            value: {
+              readable: true,
+              masked: false,
+              sameTarget,
+              singleLine: false,
+              source: 'value',
+              value: buffer,
+              selectedLength: 0,
+            },
+          },
+        }
+      }
+      return { result: { value: true } }
+    })
+
+    return {
+      server,
+      transport,
+      keyEvents,
+      getBuffer: () => buffer,
+      getKeyDowns: () => keyDownCount,
+    }
+  }
+
+  it('verifies exact targeted and untargeted typing and normalizes CRLF in verified mode', async () => {
+    const { transport, getBuffer } = setupEchoCdp()
+    const session = await transport.attach({ port: 9222 })
+
+    await expect(
+      session.typeText('line1\r\nline2', { selector: '#editor', verify: true }),
+    ).resolves.toBeUndefined()
+    expect(getBuffer()).toBe('line1\nline2')
+
+    await expect(session.typeText('!', { verify: true })).resolves.toBeUndefined()
+    expect(getBuffer()).toBe('line1\nline2!')
+  })
+
+  it('retries a clean dropped tail once and throws TEXT_DROPPED on persistent drops', async () => {
+    const retry = setupEchoCdp({ dropOnce: true })
+    const retrySession = await retry.transport.attach({ port: 9222 })
+    await expect(
+      retrySession.typeText('hello', { selector: '#box', verify: true }),
+    ).resolves.toBeUndefined()
+    expect(retry.getBuffer()).toBe('hello')
+
+    const drop = setupEchoCdp({ dropAll: true })
+    const dropSession = await drop.transport.attach({ port: 9222 })
+    await expect(
+      dropSession.typeText('hello', { selector: '#box', verify: true }),
+    ).rejects.toMatchObject({ code: 'TEXT_DROPPED' })
+  })
+
+  it('returns effectVerified: false on masked/password inputs without reading their value', async () => {
+    const { transport } = setupEchoCdp({ masked: true })
+    const session = await transport.attach({ port: 9222 })
+
+    await expect(session.typeText('secret', { selector: '#pw', verify: true })).resolves.toEqual({
+      effectVerified: false,
+    })
+  })
+
+  it('fails SELECTOR_NO_MATCH for empty text on a missing selector under verify: true', async () => {
+    const { transport } = setup({ status: 'no-match' })
+    const session = await transport.attach({ port: 9222 })
+
+    await expect(
+      session.typeText('', { selector: '#missing', verify: true }),
+    ).rejects.toMatchObject({ code: 'SELECTOR_NO_MATCH' })
+  })
+})

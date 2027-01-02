@@ -33,9 +33,13 @@ export interface PressOptions {
   readonly force?: boolean
   /** Max wait for the element to receive the key / text, in ms. */
   readonly timeoutMs?: number
+  /** Opt-in chunked read-back verification for `typeText` (retries a dropped tail once or throws `TEXT_DROPPED`). */
+  readonly verify?: boolean
+  /** Cancellation signal honored between echo-verified chunks, settle polls, and retries. */
+  readonly signal?: AbortSignal
 }
 
-/** Returned by a fill or type whose effect cannot be checked because the page clock is held. */
+/** Returned when fill/type effect cannot be confirmed (held clock, or masked/unreadable/shifted target). */
 export interface TypeOutcome {
   readonly effectVerified: false
 }

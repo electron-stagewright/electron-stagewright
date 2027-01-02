@@ -135,6 +135,10 @@ function createFakePage(
     evalResult?: unknown
     inertSelectors?: readonly string[]
     goneSelectors?: readonly string[]
+    maskedSelectors?: readonly string[]
+    echoDropOnce?: boolean
+    echoDropAll?: boolean
+    echoEvalOptions?: unknown[]
   } = {},
 ) {
   let screenshotCalls = 0
@@ -167,13 +171,25 @@ function createFakePage(
   // via document.querySelector (e.g. inside a shadow root Playwright pierced but our eval cannot).
   // The effect check must skip (not throw) for these, even if input was routed to them.
   const gone = new Set(opts.goneSelectors ?? [])
+  const masked = new Set(opts.maskedSelectors ?? [])
+  let echoDroppedOnce = false
+  let echoPinToken: string | undefined
+  let echoPinSelector: string | undefined
   const editable = new Map<string, string>()
   let focused: string | undefined
   const setContent = (selector: string, value: string): void => {
     if (!inert.has(selector)) editable.set(selector, value)
   }
   const appendContent = (selector: string, text: string): void => {
-    if (!inert.has(selector)) editable.set(selector, (editable.get(selector) ?? '') + text)
+    if (inert.has(selector)) return
+    let toAdd = text
+    if (opts.echoDropAll === true) {
+      toAdd = text.slice(0, Math.max(0, text.length - 1))
+    } else if (opts.echoDropOnce === true && !echoDroppedOnce && text.length > 1) {
+      echoDroppedOnce = true
+      toAdd = text.slice(0, text.length - 1)
+    }
+    editable.set(selector, (editable.get(selector) ?? '') + toAdd)
   }
   return {
     get screenshotCalls() {
@@ -240,12 +256,61 @@ function createFakePage(
     title: async () => title,
     evaluate: async <T = unknown>(
       fn: (payload: { readonly body: string; readonly arg?: unknown }) => unknown,
-      arg?: { readonly body: string; readonly arg?: unknown },
+      arg?: { readonly body: string; readonly arg?: unknown; readonly realTimers?: boolean },
     ): Promise<T> => {
+      const inner = arg?.arg as
+        | {
+            mode?: unknown
+            selector?: unknown
+            settleMs?: unknown
+            token?: unknown
+            pinInitial?: unknown
+          }
+        | undefined
+      if (inner?.mode === 'echo-cleanup') {
+        if (echoPinToken === inner.token) {
+          echoPinToken = undefined
+          echoPinSelector = undefined
+        }
+        return null as T
+      }
+      if (inner?.mode === 'echo') {
+        opts.echoEvalOptions?.push({ realTimers: fn.name === 'runWithRealTimers' })
+        const sel =
+          typeof inner.selector === 'string' && inner.selector.length > 0 ? inner.selector : focused
+        if (sel === undefined || gone.has(sel)) return null as T
+        let sameTarget = true
+        if (inner.pinInitial === true) {
+          echoPinToken = typeof inner.token === 'string' ? inner.token : undefined
+          echoPinSelector = sel
+          sameTarget = true
+        } else {
+          sameTarget = echoPinToken === inner.token && echoPinSelector === sel
+        }
+        if (masked.has(sel)) {
+          return {
+            readable: false,
+            masked: true,
+            sameTarget,
+            singleLine: true,
+            source: null,
+            value: null,
+            selectedLength: null,
+          } as T
+        }
+        return {
+          readable: true,
+          masked: false,
+          sameTarget,
+          singleLine: false,
+          source: 'value',
+          value: editable.get(sel) ?? '',
+          selectedLength: focused === sel ? 0 : null,
+        } as T
+      }
       // The type-effect check reads an editable signature: arg carries { selector, settleMs }.
       // Serve it from the editable-content model so fill/type effect verification can be tested
       // without a real DOM.
-      const inner = arg?.arg as { selector?: unknown; settleMs?: unknown } | undefined
       if (inner && 'settleMs' in inner && typeof inner.selector === 'string') {
         if (gone.has(inner.selector)) return null as T
         return (editable.get(inner.selector) ?? '') as T
@@ -282,6 +347,7 @@ function createFakePage(
       interactions.push({ method: 'press', args: [selector, key, opts] })
     },
     type: async (selector: string, text: string, opts?: unknown) => {
+      focused = selector
       appendContent(selector, text)
       interactions.push({ method: 'type', args: [selector, text, opts] })
     },
@@ -3656,5 +3722,86 @@ describe('network body helpers', () => {
     expect(bodyContentTypeAllowed('application/vnd.api+json', DEFAULT_BODY_CONTENT_TYPES)).toBe(
       true,
     )
+  })
+})
+
+describe('PlaywrightSession.typeText echo verification (verify: true)', () => {
+  it('verifies targeted multi-chunk typing without re-clicking between chunks and passes realTimers: true', async () => {
+    const evalOpts: unknown[] = []
+    const page = createFakePage('Main', { echoEvalOptions: evalOpts })
+    const app = createFakeElectronApp([page])
+    const transport = new PlaywrightElectronTransport({
+      loadElectron: async () => ({ launch: async () => app }),
+    })
+    const session = await transport.launch({ appPath: '/abs/main.js' })
+    const longText = 'a'.repeat(40)
+
+    const outcome = await session.typeText(longText, { selector: '#input', verify: true })
+    expect(outcome).toBeUndefined()
+    // Chunk 0 uses page.type (focus + type), chunk 1 uses keyboard.type (no re-click).
+    const typeCalls = page.interactions.filter((i) => i.method === 'type')
+    const kbCalls = page.interactions.filter((i) => i.method === 'keyboard.type')
+    expect(typeCalls).toHaveLength(1)
+    expect(kbCalls).toHaveLength(1)
+    expect(evalOpts.length).toBeGreaterThanOrEqual(3)
+    expect(evalOpts.every((o) => (o as { realTimers?: boolean }).realTimers === true)).toBe(true)
+  })
+
+  it('retries a dropped tail once on untargeted typing and throws TEXT_DROPPED on persistent drops', async () => {
+    const retryPage = createFakePage('Main', { echoDropOnce: true })
+    const retryApp = createFakeElectronApp([retryPage])
+    const retryTransport = new PlaywrightElectronTransport({
+      loadElectron: async () => ({ launch: async () => retryApp }),
+    })
+    const retrySession = await retryTransport.launch({ appPath: '/abs/main.js' })
+    await retrySession.click('#box')
+
+    await expect(retrySession.typeText('hello', { verify: true })).resolves.toBeUndefined()
+    expect(
+      retryPage.interactions.filter((i) => i.method === 'keyboard.type').map((i) => i.args[0]),
+    ).toEqual(['hello', 'o'])
+
+    const dropPage = createFakePage('Main', { echoDropAll: true })
+    const dropApp = createFakeElectronApp([dropPage])
+    const dropTransport = new PlaywrightElectronTransport({
+      loadElectron: async () => ({ launch: async () => dropApp }),
+    })
+    const dropSession = await dropTransport.launch({ appPath: '/abs/main.js' })
+    await expect(
+      dropSession.typeText('hello', { selector: '#box', verify: true }),
+    ).rejects.toMatchObject({ code: 'TEXT_DROPPED' })
+  })
+
+  it('returns effectVerified: false without reading masked inputs', async () => {
+    const page = createFakePage('Main', { maskedSelectors: ['#pw'] })
+    const app = createFakeElectronApp([page])
+    const transport = new PlaywrightElectronTransport({
+      loadElectron: async () => ({ launch: async () => app }),
+    })
+    const session = await transport.launch({ appPath: '/abs/main.js' })
+
+    await expect(
+      session.typeText('super-secret', { selector: '#pw', verify: true }),
+    ).resolves.toEqual({ effectVerified: false })
+  })
+
+  it('still targets the selector when text is empty under verify: true', async () => {
+    const page = createFakePage('Main')
+    const origType = page.type
+    page.type = async (selector: string, text: string, opts?: unknown) => {
+      if (selector === '#missing') {
+        throw new Error('waiting for selector "#missing" failed: timeout 200ms exceeded')
+      }
+      return origType(selector, text, opts)
+    }
+    const app = createFakeElectronApp([page])
+    const transport = new PlaywrightElectronTransport({
+      loadElectron: async () => ({ launch: async () => app }),
+    })
+    const session = await transport.launch({ appPath: '/abs/main.js' })
+
+    await expect(
+      session.typeText('', { selector: '#missing', verify: true, timeoutMs: 200 }),
+    ).rejects.toThrow('#missing')
   })
 })

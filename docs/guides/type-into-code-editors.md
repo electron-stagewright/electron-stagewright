@@ -89,12 +89,38 @@ electron_wait_for_selector { "selector": ".monaco-editor", "state": "attached" }
 
 ## Verify the text landed
 
-`electron_type_into_editor` already fails loud (`TYPE_NO_EFFECT`) when nothing changed. If the
-[clock plugin](../../packages/plugin-clock/README.md) holds the page clock, an editor that paints on
-timers or frames cannot show the text yet, so the tool returns `ok: true` with `effect_verified: false`.
-Advance the clock and read the text; typing again would enter it twice. To assert the
-final content, read the rendered editor text back — the model text lives in the content DOM, not a form
-`value`, so use the text tools on the content area:
+`electron_type_into_editor` already fails loud (`TYPE_NO_EFFECT`) when nothing changed. Under heavy
+renderer load or asynchronous editor updates, however, a subset of keystrokes can still be dropped
+while the field changes enough to pass the basic check. Pass `verify: true` on
+`electron_type_into_editor` or `electron_keyboard_type` to opt into chunked echo verification:
+
+```json
+electron_type_into_editor { "selector": ".monaco-editor .view-lines", "text": "export const x = 1", "replace": true, "verify": true }
+electron_keyboard_type { "selector": "#search", "text": "electron", "verify": true }
+```
+
+With `verify: true`, the server emits keystrokes in 32-character chunks, reads back the target after
+each chunk (waiting briefly for async repaints), retries a clean dropped tail once, and fails with
+`TEXT_DROPPED` (`retryable: false`) carrying bounded `expected_tail` and `observed_tail` details if
+characters still fail to land.
+
+The server returns `ok: true` with `effect_verified: false` whenever verification cannot confirm the
+result without risking false failures or leaking secrets:
+
+- the [clock plugin](../../packages/plugin-clock/README.md) is holding the page clock (advance the
+  clock and read the text; typing again would enter it twice);
+- the target is a masked/sensitive input (`type="password"`, password/OTP/card `autocomplete`, or
+  CSS `-webkit-text-security`) — its value is never read back;
+- the target is unreadable (such as a `<canvas>`), scrolled out of a virtualized viewport, or
+  shifted focus/navigated mid-typing.
+
+**Limitation:** fields that actively reformat, normalize, or truncate input as you type (such as
+currency/phone masks or `maxlength`-capped inputs) change characters in ways echo verification cannot
+distinguish from dropped keys. Leave `verify` off for those fields and assert the formatted result
+explicitly.
+
+To assert the final content directly, read the rendered editor text back — the model text lives in
+the content DOM, not a form `value`, so use the text tools on the content area:
 
 ```json
 electron_get_text { "selector": ".monaco-editor .view-lines" }

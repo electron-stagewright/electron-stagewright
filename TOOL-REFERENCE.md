@@ -169,7 +169,7 @@ Press one key/chord (`key`, e.g. 'Enter', 'Control+A') or an ordered list (`keys
 
 **Type text as real keystrokes**
 
-Type real per-character keystrokes into ref/selector or the active element. For code editors (Monaco/EditContext), use electron_type_into_editor instead of hidden textareas. Options: force, timeoutMs, waitForFocusMs, requireEditable. Returns: { ok, session_id, typed, focused: { role, name, editable } | null, effect_verified? }. effect_verified: false = the page clock is held, so the text may not show yet; do not retype, advance it and read. Errors: SELECTOR_NO_MATCH / REF_NOT_FOUND (similar_refs), ELEMENT_NOT_VISIBLE (retryable), TYPE_NO_EFFECT, NO_FOCUSED_EDITABLE, NOT_RUNNING, BAD_ARGUMENT.
+Type real per-character keystrokes into ref/selector or the active element. For code editors (Monaco/EditContext), use electron_type_into_editor instead of hidden textareas. Options: force, timeoutMs, waitForFocusMs, requireEditable, verify. Returns: { ok, session_id, typed, focused: { role, name, editable } | null, effect_verified? }. effect_verified: false = held page clock, or masked/unreadable/shifted target under verify: true; do not retype blindly. Errors: SELECTOR_NO_MATCH / REF_NOT_FOUND (similar_refs), ELEMENT_NOT_VISIBLE (retryable), TYPE_NO_EFFECT, TEXT_DROPPED, NO_FOCUSED_EDITABLE, NOT_RUNNING, BAD_ARGUMENT.
 
 - Operation: `command`
 
@@ -182,6 +182,7 @@ Type real per-character keystrokes into ref/selector or the active element. For 
 | `timeoutMs` | integer | no | Actionability budget in ms (default 5000, clamped to 30000). |
 | `waitForFocusMs` | integer | no | No target: wait up to this many ms for an editable element to take focus. |
 | `requireEditable` | boolean | no | Fail with NO_FOCUSED_EDITABLE unless keys go to an editable element. |
+| `verify` | boolean | no | Chunked read-back verification; retries a dropped tail once or fails with TEXT_DROPPED. |
 | `sessionId` | string | no | Target session id. Omit when a single session is running. |
 
 ### `electron_launch`
@@ -387,7 +388,7 @@ Set the value of an input/textarea (ref or selector; pass text: "" to clear). Fo
 
 **Type into a code editor**
 
-Click a code editor content area (ref/selector, e.g. ".monaco-editor .view-lines") and type real keystrokes into the focused editor (Monaco/EditContext, CodeMirror, contenteditable). Pass replace: true to select-all before typing (or clear when text is ""). Caveat: real keystrokes trigger editor auto-pairing of quotes/brackets, so type pairing-safe fragments or pass replace: true with full text. Returns: { ok, session_id, target, typed, replaced, effect_verified? }. effect_verified: false = the page clock is held, so the text may not show yet; do not retype, advance it and read. Errors: REF_NOT_FOUND / SELECTOR_NO_MATCH (similar_refs), ELEMENT_NOT_VISIBLE (retryable), TYPE_NO_EFFECT, NOT_RUNNING, BAD_ARGUMENT.
+Click a code editor content area (ref/selector, e.g. ".monaco-editor .view-lines") and type real keystrokes into the focused editor (Monaco/EditContext, CodeMirror, contenteditable). Pass replace: true to select-all before typing (or clear when text is ""). Options: replace, verify, timeoutMs. Caveat: real keystrokes trigger auto-pairing of quotes/brackets, so type pairing-safe fragments or pass replace: true. Returns: { ok, session_id, target, typed, replaced, effect_verified? }. effect_verified: false = held page clock, or masked/unreadable/shifted target under verify: true; do not retype blindly. Errors: REF_NOT_FOUND / SELECTOR_NO_MATCH (similar_refs), ELEMENT_NOT_VISIBLE (retryable), TYPE_NO_EFFECT, TEXT_DROPPED, NOT_RUNNING, BAD_ARGUMENT.
 
 - Operation: `command`
 
@@ -397,6 +398,7 @@ Click a code editor content area (ref/selector, e.g. ".monaco-editor .view-lines
 | `selector` | string | no | CSS selector. Provide ref OR selector, not both. |
 | `text` | string | yes | The text to type into the focused editor. |
 | `replace` | boolean | no | Select all before typing, replacing the editor contents instead of appending. |
+| `verify` | boolean | no | Chunked read-back verification; retries a dropped tail once or fails with TEXT_DROPPED. |
 | `timeoutMs` | integer | no | Actionability budget in ms (default 5000, clamped to 30000). |
 | `sessionId` | string | no | Target session id. Omit when a single session is running. |
 

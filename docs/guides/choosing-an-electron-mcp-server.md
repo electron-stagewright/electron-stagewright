@@ -5,7 +5,7 @@ The useful choice is therefore about the workflow you need to prove, the trust b
 accept, and the recovery information your agent needs when a run does not go as planned — not a
 single tool-count or latency score.
 
-This guide compares the public surfaces that were reviewed on **2026-12-20**. Projects change;
+This guide compares the public surfaces that were reviewed on **2027-01-02**. Projects change;
 follow the linked primary documentation before making a production decision.
 
 ## The practical choices
@@ -16,6 +16,8 @@ follow the linked primary documentation before making a production decision.
 | CDP-oriented automation and a configurable security-level model                        | [laststance/electron-mcp-server](https://github.com/laststance/electron-mcp-server) | Its v2.0.1 README describes CDP integration, granular `electron_*` tools, and `STRICT` through `DEVELOPMENT` security profiles.                                                                                                                                                                                                              |
 | Browser-first MCP automation (or CDP attach to an exposed renderer)                    | [Playwright MCP](https://github.com/microsoft/playwright-mcp)                       | Microsoft's official browser MCP server provides accessibility snapshots and can attach to a remote CDP endpoint, but [does not add `_electron` launch or main-process support](https://github.com/microsoft/playwright-mcp/pull/1291).                                                                                                      |
 | Low-context CLI-first browser automation (standalone CLI, not an MCP server)           | [agent-browser](https://github.com/vercel-labs/agent-browser)                       | A persistent-daemon CLI built for shell-native agents without loading an MCP tool manifest. It can attach to a renderer over CDP, but does not manage Electron launch, main-process IPC, native menus/tray, or packaged-artifact checks.                                                                                                     |
+| OS accessibility-tree computer-use CLI across native desktop apps (standalone CLI)     | [agent-desktop](https://github.com/vercel-labs/agent-desktop)                       | Vercel's Rust CLI (v1.4.1, Apache-2.0) drives macOS, Windows, and Linux apps through OS accessibility trees without CDP or WebView attachment. It spans non-Electron windows and system chrome, but does not manage Electron launch, main-process IPC, DOM snapshot refs, or packaged-artifact checks.                                       |
+| CLI-first UI automation for mobile and desktop targets (standalone CLI)                | [agent-device](https://github.com/callstack/agent-device)                           | Callstack's MIT-licensed CLI (v0.22.23) covers mobile simulators/devices and desktop targets with raw PNG screenshot transport, `--timeout <ms>` wait budgets, and changing-node diagnostics on unsettled waits. It does not manage Electron launch, main-process IPC, or packaged-build validation.                                         |
 | Deep Chromium DevTools inspection over CDP                                             | [Chrome DevTools MCP](https://github.com/ChromeDevTools/chrome-devtools-mcp)        | Official DevTools-first server for inspecting network, performance traces, and DOM via CDP (including an Electron renderer exposed with `--remote-debugging-port`), without Electron launch, main-process IPC, or packaged-build validation.                                                                                                 |
 | Agentic UX testing for Electron that must inspect, assert, recover, and leave evidence | Electron Stagewright                                                                | Combines stable snapshot refs, retrying `electron_expect_*` assertions, structured recovery envelopes, multi-session launch/attach/inject, CLI `call`/`exec`, and explicit plugins (including `@playwright/test` export via `plugin-trace`). Trade-off: heavier setup than a bare CDP attach if you only need quick renderer DOM inspection. |
 
@@ -57,6 +59,12 @@ It is healthy to keep the surrounding ecosystem in the evaluation set.
   `exec <script>` keeps one session across steps) alongside MCP mode, and enable
   `@electron-stagewright/plugin-trace` when you want to export recorded traces as `@playwright/test`
   specs.
+- Start with **agent-desktop** (`vercel-labs/agent-desktop`) when your workflow must cross into
+  arbitrary native OS windows or system dialogs outside Electron's WebView and you prefer an OS
+  accessibility-tree CLI over CDP/Playwright automation.
+- Start with **agent-device** (`callstack/agent-device`) when you are automating iOS/Android
+  simulators or cross-platform desktop/mobile flows from a shell CLI and want raw PNG screenshot
+  transport and `--timeout <ms>` wait budgets rather than an Electron-specific MCP server.
 - Note that [`robertn702/playwright-mcp-electron`](https://github.com/robertn702/playwright-mcp-electron)
   was archived on 2026-10-24. Teams migrating off it can evaluate the active options in the table
   above against the selection checklist below.

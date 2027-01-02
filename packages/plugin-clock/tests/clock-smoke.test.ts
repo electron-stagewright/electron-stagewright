@@ -199,9 +199,15 @@ describe('clock plugin smoke (real Electron)', () => {
         const typing = { selector: '#editor', text: 'x' }
         expect(await call('electron_type_into_editor', typing)).toMatchObject(unverified)
         expect(await call('electron_keyboard_type', typing)).toMatchObject(unverified)
+        expect(await call('electron_type_into_editor', { ...typing, verify: true })).toMatchObject(
+          unverified,
+        )
+        expect(await call('electron_keyboard_type', { ...typing, verify: true })).toMatchObject(
+          unverified,
+        )
         expect(await call('clock_advance', { ms: 100 })).toMatchObject({ ok: true })
         expect(await call('electron_get_text', { selector: '#editor' })).toMatchObject({
-          text: 'startxx',
+          text: 'startxxxx',
         })
       }
 
