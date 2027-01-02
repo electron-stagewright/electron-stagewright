@@ -805,6 +805,26 @@ export async function runExecCommand(
         if (closedId === undefined || closedId === lastSessionId) {
           lastSessionId = undefined
         }
+      } else if (!result.ok && lastSessionId !== undefined && SESSION_CLOSER_TOOLS.has(step.tool)) {
+        const details = result.details
+        const closedLists = [details?.['stopped'], details?.['detached']]
+        const closedLast = closedLists.some(
+          (list) =>
+            Array.isArray(list) &&
+            list.some(
+              (entry) =>
+                typeof entry === 'object' &&
+                entry !== null &&
+                (entry as Record<string, unknown>)['session_id'] === lastSessionId,
+            ),
+        )
+        const evictedFromAll =
+          details?.['all'] === true &&
+          Array.isArray(details['remaining_sessions']) &&
+          !details['remaining_sessions'].includes(lastSessionId)
+        if (closedLast || evictedFromAll) {
+          lastSessionId = undefined
+        }
       }
       outcomes.push({ step: i + 1, tool: step.tool, ok: result.ok, result })
       if (result.ok) {

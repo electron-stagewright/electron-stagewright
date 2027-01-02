@@ -1,0 +1,46 @@
+name: Runtime freshness
+
+on:
+  schedule:
+    - cron: '15 9 * * *'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Print freshness report without creating or updating a tracking issue'
+        required: false
+        type: boolean
+        default: true
+
+concurrency:
+  group: runtime-freshness
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: Check Electron, Node.js, and Playwright freshness
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version-file: .nvmrc
+          check-latest: true
+      - name: Run runtime freshness check
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          GITHUB_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: |
+          if [ "$EVENT_NAME" = "schedule" ] || [ "$DRY_RUN" = "false" ]; then
+            node scripts/check-runtime-freshness.mjs --write-issue
+          else
+            node scripts/check-runtime-freshness.mjs --json
+          fi

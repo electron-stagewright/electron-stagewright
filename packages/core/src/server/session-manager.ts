@@ -42,6 +42,18 @@ export { DEFAULT_SESSION_ENDING_TIMEOUT_MS }
 /** Why a session was released from this manager. */
 export type SessionEndReason = 'stop' | 'force_kill' | 'detach' | 'server_close'
 
+/** Settled outcome of an in-flight session teardown observed through {@link SessionManager.ending}. */
+export type SessionEndingOutcome =
+  | { readonly ok: true; readonly escalated?: boolean }
+  | { readonly ok: false; readonly error: unknown }
+
+/** Metadata for a session whose teardown is currently in flight. */
+export interface InflightSessionEnding {
+  readonly id: SessionId
+  readonly reason: SessionEndReason
+  readonly outcome: Promise<SessionEndingOutcome>
+}
+
 /** A pre-disconnect lifecycle notification emitted while the session is still active/resolvable. */
 export interface SessionEndingEvent {
   readonly sessionId: SessionId
@@ -123,6 +135,32 @@ async function runWithinBudget(work: () => Promise<void>, budgetMs: number): Pro
   }
 }
 
+async function awaitEndingOutcome(
+  outcome: Promise<SessionEndingOutcome>,
+  timeoutMs: number | undefined,
+): Promise<
+  { readonly timedOut: true } | { readonly timedOut: false; readonly outcome: SessionEndingOutcome }
+> {
+  if (timeoutMs === undefined || !Number.isFinite(timeoutMs) || timeoutMs <= 0) {
+    return { timedOut: false, outcome: await outcome }
+  }
+  const delayMs = Math.min(timeoutMs, MAX_TIMER_MS)
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    return await Promise.race([
+      outcome.then((settled) => ({ timedOut: false as const, outcome: settled })),
+      new Promise<{ readonly timedOut: true }>((resolve) => {
+        timer = setTimeout(() => {
+          resolve({ timedOut: true })
+        }, delayMs)
+        timer.unref?.()
+      }),
+    ])
+  } finally {
+    if (timer !== undefined) clearTimeout(timer)
+  }
+}
+
 /**
  * In-memory registry of active sessions. One instance is created per server and
  * threaded to every tool via the tool context.
@@ -130,6 +168,7 @@ async function runWithinBudget(work: () => Promise<void>, budgetMs: number): Pro
 export class SessionManager {
   readonly #sessions = new Map<SessionId, ManagedSession>()
   readonly #ending = new Map<SessionId, Promise<void>>()
+  readonly #endingMeta = new Map<SessionId, InflightSessionEnding>()
   readonly #endingListeners = new Set<SessionEndingListener>()
   readonly #endListeners = new Set<SessionEndListener>()
   readonly #reconnectListeners = new Set<(sessionId: SessionId) => void>()
@@ -210,6 +249,11 @@ export class SessionManager {
   /** Snapshot of all live sessions, in insertion order. */
   list(): readonly ManagedSession[] {
     return [...this.#sessions.values()]
+  }
+
+  /** Snapshot of sessions whose teardown is currently in flight. */
+  ending(): readonly InflightSessionEnding[] {
+    return [...this.#endingMeta.values()]
   }
 
   /**
@@ -298,12 +342,32 @@ export class SessionManager {
     id: SessionId,
     opts: { readonly force?: boolean; readonly timeoutMs?: number; readonly detach?: boolean } = {},
   ): Promise<StopResult> {
+    let lastOutcome: SessionEndingOutcome | undefined
     while (this.#ending.has(id)) {
+      const inflightMeta = this.#endingMeta.get(id)
       const inflight = this.#ending.get(id)
-      if (inflight !== undefined) await inflight
+      if (inflightMeta !== undefined) {
+        const joined = await awaitEndingOutcome(inflightMeta.outcome, opts.timeoutMs)
+        if (joined.timedOut) {
+          throw new StagewrightError(
+            'OPERATION_TIMEOUT',
+            `Timed out waiting for in-flight teardown of session "${id}".`,
+            { sessionId: id },
+          )
+        }
+        lastOutcome = joined.outcome
+      } else if (inflight !== undefined) {
+        await inflight
+      }
     }
     const managed = this.#sessions.get(id)
-    if (managed === undefined) return { escalated: false }
+    if (managed === undefined) {
+      if (lastOutcome !== undefined) {
+        if (!lastOutcome.ok) throw lastOutcome.error
+        return { escalated: lastOutcome.escalated === true }
+      }
+      return { escalated: false }
+    }
     const reason: SessionEndReason =
       opts.detach === true ? 'detach' : opts.force === true ? 'force_kill' : 'stop'
     const endingBudgetMs =
@@ -314,7 +378,14 @@ export class SessionManager {
     const endingPromise = new Promise<void>((resolve) => {
       resolveEnding = resolve
     })
+    let resolveOutcome!: (outcome: SessionEndingOutcome) => void
+    const outcomePromise = new Promise<SessionEndingOutcome>((resolve) => {
+      resolveOutcome = resolve
+    })
+    const endingMeta: InflightSessionEnding = { id, reason, outcome: outcomePromise }
     this.#ending.set(id, endingPromise)
+    this.#endingMeta.set(id, endingMeta)
+    let finalOutcome: SessionEndingOutcome = { ok: true, escalated: false }
     try {
       await this.#notifySessionEnding(managed, reason, endingBudgetMs)
       // Delete before transport teardown so a concurrent remove/disposeAll cannot double-stop.
@@ -325,22 +396,31 @@ export class SessionManager {
       // The explicit detach tool keeps its separate restore-on-failure semantics.
       if (opts.detach === true) {
         await managed.session.detach()
+        finalOutcome = { ok: true, escalated: false }
         return { escalated: false }
       }
       if (opts.force === true) {
         await managed.transport.forceKill(managed.session)
+        finalOutcome = { ok: true, escalated: false }
         return { escalated: false }
       }
-      return await managed.transport.stop(
+      const result = await managed.transport.stop(
         managed.session,
         opts.timeoutMs !== undefined ? { timeoutMs: opts.timeoutMs } : undefined,
       )
+      finalOutcome = { ok: true, escalated: result.escalated }
+      return result
+    } catch (err) {
+      finalOutcome = { ok: false, error: err }
+      throw err
     } finally {
       if (this.#sessions.get(id) === managed) this.#sessions.delete(id)
       if (this.#ending.get(id) === endingPromise) this.#ending.delete(id)
       try {
         await this.#notifySessionEnd(id, reason)
       } finally {
+        if (this.#endingMeta.get(id) === endingMeta) this.#endingMeta.delete(id)
+        resolveOutcome(finalOutcome)
         resolveEnding()
       }
     }
@@ -368,8 +448,15 @@ export class SessionManager {
     const endingPromise = new Promise<void>((resolve) => {
       resolveEnding = resolve
     })
+    let resolveOutcome!: (outcome: SessionEndingOutcome) => void
+    const outcomePromise = new Promise<SessionEndingOutcome>((resolve) => {
+      resolveOutcome = resolve
+    })
+    const endingMeta: InflightSessionEnding = { id, reason: 'detach', outcome: outcomePromise }
     this.#ending.set(id, endingPromise)
+    this.#endingMeta.set(id, endingMeta)
     let detached = false
+    let finalOutcome: SessionEndingOutcome = { ok: true }
     try {
       await this.#notifySessionEnding(managed, 'detach')
       if (this.#sessions.get(id) === managed) this.#sessions.delete(id)
@@ -380,6 +467,9 @@ export class SessionManager {
         if (!this.#sessions.has(id)) this.#sessions.set(id, managed)
         throw cause
       }
+    } catch (err) {
+      finalOutcome = { ok: false, error: err }
+      throw err
     } finally {
       if (this.#ending.get(id) === endingPromise) this.#ending.delete(id)
       try {
@@ -387,6 +477,8 @@ export class SessionManager {
           await this.#notifySessionEnd(id, 'detach')
         }
       } finally {
+        if (this.#endingMeta.get(id) === endingMeta) this.#endingMeta.delete(id)
+        resolveOutcome(finalOutcome)
         resolveEnding()
       }
     }
@@ -412,42 +504,85 @@ export class SessionManager {
         await Promise.allSettled(inflight)
         continue
       }
-      const resolvers: Array<() => void> = []
       const entries = all.map((managed) => {
         let resolveEnding!: () => void
         const endingPromise = new Promise<void>((resolve) => {
           resolveEnding = resolve
         })
+        let resolveOutcome!: (outcome: SessionEndingOutcome) => void
+        const outcomePromise = new Promise<SessionEndingOutcome>((resolve) => {
+          resolveOutcome = resolve
+        })
+        const endingMeta: InflightSessionEnding = {
+          id: managed.id,
+          reason: 'server_close',
+          outcome: outcomePromise,
+        }
         this.#ending.set(managed.id, endingPromise)
-        resolvers.push(resolveEnding)
-        return { managed, endingPromise }
+        this.#endingMeta.set(managed.id, endingMeta)
+        return {
+          managed,
+          endingPromise,
+          endingMeta,
+          resolveEnding,
+          resolveOutcome,
+          outcome: { ok: true, escalated: false } as SessionEndingOutcome,
+        }
       })
       try {
         await Promise.allSettled([
           ...inflight,
-          ...entries.map(async ({ managed: m }) => {
+          ...entries.map(async (entry) => {
+            const m = entry.managed
             try {
               await this.#notifySessionEnding(m, 'server_close', endingBudgetMs)
               if (this.#sessions.get(m.id) === m) this.#sessions.delete(m.id)
               if (!m.session.ownsProcess) {
                 let detached = false
+                let detachError: unknown
                 try {
                   detached = await runWithinBudget(
                     () => Promise.resolve(m.session.detach()),
                     detachBudgetMs,
                   )
-                } catch {
+                } catch (err) {
+                  detachError = err
                   detached = false
                 }
                 if (!detached) {
-                  await runWithinBudget(
-                    () => Promise.resolve(m.session.dispose()),
-                    detachBudgetMs,
-                  ).catch(() => {})
+                  let disposed = false
+                  let disposeError: unknown
+                  try {
+                    disposed = await runWithinBudget(
+                      () => Promise.resolve(m.session.dispose()),
+                      detachBudgetMs,
+                    )
+                  } catch (err) {
+                    disposeError = err
+                    disposed = false
+                  }
+                  if (disposeError !== undefined || detachError !== undefined) {
+                    entry.outcome = { ok: false, error: disposeError ?? detachError }
+                  } else if (!disposed) {
+                    entry.outcome = {
+                      ok: false,
+                      error: new StagewrightError(
+                        'OPERATION_TIMEOUT',
+                        'Session shutdown timed out during server close.',
+                      ),
+                    }
+                  }
                 }
                 return
               }
-              await m.transport.stop(m.session)
+              try {
+                const result = await m.transport.stop(m.session)
+                entry.outcome = { ok: true, escalated: result.escalated }
+              } catch (err) {
+                entry.outcome = { ok: false, error: err }
+              }
+            } catch (err) {
+              entry.outcome = { ok: false, error: err }
             } finally {
               if (this.#sessions.get(m.id) === m) this.#sessions.delete(m.id)
             }
@@ -463,7 +598,13 @@ export class SessionManager {
             entries.map(({ managed }) => this.#notifySessionEnd(managed.id, 'server_close')),
           )
         } finally {
-          for (const resolve of resolvers) resolve()
+          for (const entry of entries) {
+            if (this.#endingMeta.get(entry.managed.id) === entry.endingMeta) {
+              this.#endingMeta.delete(entry.managed.id)
+            }
+            entry.resolveOutcome(entry.outcome)
+            entry.resolveEnding()
+          }
         }
       }
     }
