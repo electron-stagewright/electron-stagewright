@@ -49,6 +49,7 @@ const HOST_HTML = `<!doctype html>
       <h1>WebMCP Invoice App</h1>
       <div id="invoice-status">No invoices yet</div>
       <div id="shared-status">Host shared idle</div>
+      <div id="slow-status">Slow action idle</div>
     </main>
     <iframe id="child-frame" src="/child.html"></iframe>
     <script>
@@ -100,6 +101,41 @@ const HOST_HTML = `<!doctype html>
           execute: async (input) => {
             document.querySelector('#shared-status').textContent = 'Host handled ' + input.tag;
             return { owner: 'host', tag: input.tag };
+          },
+        });
+        registerWebMcpTool({
+          name: 'slow_action',
+          title: 'Slow action',
+          description: 'Update the page after a delay unless the call was cancelled.',
+          inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+          annotations: { readOnlyHint: false },
+          execute: (_input, options) =>
+            new Promise((resolve) => {
+              const finish = (status) => {
+                clearTimeout(timer);
+                document.querySelector('#slow-status').textContent = status;
+                resolve(status);
+              };
+              const timer = setTimeout(() => finish('Slow action applied'), 5000);
+              options?.signal?.addEventListener('abort', () => finish('Slow action cancelled'));
+            }),
+        });
+        registerWebMcpTool({
+          name: 'replace_abort_controller',
+          title: 'Replace AbortController',
+          description: 'Replace AbortController and drop listener options, as page patches do.',
+          inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+          annotations: { readOnlyHint: false },
+          execute: async () => {
+            window.AbortController = class {
+              signal = { aborted: false, addEventListener() {} };
+              abort() {}
+            };
+            const add = EventTarget.prototype.addEventListener;
+            EventTarget.prototype.addEventListener = function (type, listener, options) {
+              return add.call(this, type, listener, options?.capture === true);
+            };
+            return 'replaced';
           },
         });
       } catch (err) {

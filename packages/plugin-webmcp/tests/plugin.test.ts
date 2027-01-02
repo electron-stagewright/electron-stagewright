@@ -46,6 +46,10 @@ import {
 const lifecycle = new TestLifecycle()
 afterEach(() => lifecycle.cleanup())
 
+interface MockInvokeOptions {
+  readonly signal?: AbortSignal
+}
+
 interface MockRegisteredTool {
   readonly name: string
   readonly title?: string
@@ -56,17 +60,30 @@ interface MockRegisteredTool {
   readonly window?: unknown
   readonly source?: unknown
   readonly naturalLanguageProperties?: { readonly title?: string; readonly description?: string }
-  readonly execute?: (args: unknown, opts?: { readonly signal?: AbortSignal }) => unknown
+  readonly execute?: (args: unknown, opts?: MockInvokeOptions) => unknown
 }
 
 interface MockModelContextOptions {
   readonly tools?: () => Iterable<MockRegisteredTool> | ArrayLike<MockRegisteredTool> | null
-  readonly executeTool?: (tool: MockRegisteredTool, args: unknown) => unknown
+  readonly executeTool?: (
+    tool: MockRegisteredTool,
+    args: unknown,
+    opts?: MockInvokeOptions,
+  ) => unknown
   readonly throwOnRead?: () => never
   readonly exposeModelContext?: boolean
   readonly window?: unknown
   /** Simulate a page whose timers never fire (patched or a paused fake clock). */
   readonly stallTimers?: boolean
+  /** Simulate a page that replaced the global `AbortController`. */
+  readonly abortController?: new () => unknown
+}
+
+/** Chromium throws on a `signal` that is not a native AbortSignal, before the tool runs. */
+function assertNativeSignal(opts?: MockInvokeOptions): void {
+  if (opts?.signal !== undefined && !(opts.signal instanceof AbortSignal)) {
+    throw new TypeError("member signal is not of type 'AbortSignal'.")
+  }
 }
 
 function makeRendererEvaluator(options: MockModelContextOptions = {}) {
@@ -84,15 +101,22 @@ function makeRendererEvaluator(options: MockModelContextOptions = {}) {
       }
       const executeTool = options.executeTool
       if (executeTool !== undefined) {
-        mc['executeTool'] = async (tool: MockRegisteredTool, callArgs: unknown) =>
-          executeTool(tool, callArgs)
+        mc['executeTool'] = async (
+          tool: MockRegisteredTool,
+          callArgs: unknown,
+          opts?: MockInvokeOptions,
+        ) => {
+          assertNativeSignal(opts)
+          return executeTool(tool, callArgs, opts)
+        }
       }
       doc['modelContext'] = mc
     }
     const sandbox = createContext({
       document: doc,
       ...(options.window !== undefined ? { window: options.window } : {}),
-      AbortController,
+      AbortController: options.abortController ?? AbortController,
+      Request,
       setTimeout: options.stallTimers === true ? () => 0 : setTimeout,
       clearTimeout,
       Promise,
@@ -919,40 +943,86 @@ describe('webmcp plugin — invocation, ambiguity, TOCTOU, timeout, cancellation
     expect(executed).not.toHaveBeenCalled()
   })
 
-  it('returns non-retryable webmcp.INVOCATION_TIMEOUT and aborts AbortSignal when handler hangs', async () => {
-    let aborted = false
+  it.each(['tool.execute', 'modelContext.executeTool'])(
+    'returns non-retryable webmcp.INVOCATION_TIMEOUT and aborts the signal passed to %s',
+    async (api) => {
+      const signals: (AbortSignal | undefined)[] = []
+      const page: MockModelContextOptions =
+        api === 'tool.execute'
+          ? {
+              // A handler that ignores the abort never settles.
+              tools: () => [
+                {
+                  name: 'hang',
+                  execute: (_args, opts) => {
+                    signals.push(opts?.signal)
+                    return new Promise(() => {})
+                  },
+                },
+              ],
+            }
+          : {
+              // Chromium rejects this promise on abort, whatever the handler does.
+              tools: () => [{ name: 'hang' }],
+              executeTool: (_tool, _args, opts) => {
+                signals.push(opts?.signal)
+                return new Promise((_resolve, reject) => {
+                  opts?.signal?.addEventListener('abort', () => reject(new Error('aborted')))
+                })
+              },
+            }
+      const server = await open(new FakeSession({ evaluate: makeRendererEvaluator(page) }))
+      const sid = await launch(server)
+
+      expect(
+        await server.dispatcher.dispatch('webmcp_invoke', {
+          sessionId: sid,
+          name: 'hang',
+          timeoutMs: 120,
+        }),
+      ).toMatchObject({
+        ok: false,
+        code: 'webmcp.INVOCATION_TIMEOUT',
+        retryable: false,
+        details: { tool: 'hang', timeout_ms: 120, outcome: 'unknown' },
+      })
+      expect(signals).toHaveLength(1)
+      expect(signals[0]?.aborted).toBe(true)
+    },
+  )
+
+  it.each([
+    [
+      'a non-native signal',
+      class {
+        readonly signal = { aborted: false, addEventListener: () => {} }
+      },
+    ],
+    [
+      'a signal getter that throws',
+      class {
+        get signal(): never {
+          throw new Error('no signal')
+        }
+      },
+    ],
+  ])('runs the tool once, without a signal, when AbortController has %s', async (_, replaced) => {
+    const executeTool = vi.fn((..._call: unknown[]) => ({ done: true }))
     const server = await open(
       new FakeSession({
         evaluate: makeRendererEvaluator({
-          tools: () => [
-            {
-              name: 'hang',
-              execute: (_args, opts) =>
-                new Promise(() => {
-                  opts?.signal?.addEventListener('abort', () => {
-                    aborted = true
-                  })
-                }),
-            },
-          ],
+          tools: () => [{ name: 'save' }],
+          executeTool,
+          abortController: replaced,
         }),
       }),
     )
     const sid = await launch(server)
 
     expect(
-      await server.dispatcher.dispatch('webmcp_invoke', {
-        sessionId: sid,
-        name: 'hang',
-        timeoutMs: 120,
-      }),
-    ).toMatchObject({
-      ok: false,
-      code: 'webmcp.INVOCATION_TIMEOUT',
-      retryable: false,
-      details: { tool: 'hang', timeout_ms: 120, outcome: 'unknown' },
-    })
-    expect(aborted).toBe(true)
+      await server.dispatcher.dispatch('webmcp_invoke', { sessionId: sid, name: 'save' }),
+    ).toMatchObject({ ok: true, result: { done: true } })
+    expect(executeTool.mock.calls).toEqual([[{ name: 'save' }, {}, undefined]])
   })
 
   it('bounds oversized results, rejects circular results, and maps context destruction on invoke', async () => {
