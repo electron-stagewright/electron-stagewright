@@ -114,9 +114,9 @@ describe('eval-tool execution', () => {
   })
 
   it('evaluates in the renderer', async () => {
-    const calls: { target: string }[] = []
-    const evaluate: FakeEvaluate = async (target) => {
-      calls.push({ target })
+    const calls: { target: string; realTimers: boolean | undefined }[] = []
+    const evaluate: FakeEvaluate = async (target, _body, _arg, opts) => {
+      calls.push({ target, realTimers: opts?.realTimers })
       return 'Title'
     }
     const { dispatcher } = setup({ evaluate })
@@ -124,7 +124,8 @@ describe('eval-tool execution', () => {
       code: 'return document.title',
     })) as SuccessResponse & { result: unknown }
     expect(res.result).toBe('Title')
-    expect(calls[0]?.target).toBe('renderer')
+    // User code must see the clock the app sees, frozen or not.
+    expect(calls).toEqual([{ target: 'renderer', realTimers: undefined }])
   })
 
   it('caps a large result and flags truncation', async () => {
