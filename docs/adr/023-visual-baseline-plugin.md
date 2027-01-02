@@ -50,11 +50,18 @@ selected renderer surface.
 
 4. **Comparison requires a compatible capture environment.**
    Every baseline sidecar records PNG dimensions, platform, architecture,
-   Electron user-agent version, viewport, device-pixel ratio, color scheme,
-   locale, and an optional operator-supplied font fingerprint. The plugin
-   rejects changed metadata with `visual.ENV_MISMATCH` before computing a diff.
-   This favors an explicit environment fix over a plausible-looking but invalid
-   cross-platform comparison.
+   Electron version, the informational renderer user agent (from which the
+   Chromium version is derived), viewport, device-pixel ratio, color scheme,
+   locale, and an optional operator-supplied font fingerprint. Raw user-agent
+   changes such as app name or version bumps do not invalidate baselines.
+   Incompatible environment or capture-profile fields — including Electron
+   major, minor, or prerelease changes and Chromium major changes — fail closed
+   with `visual.ENV_MISMATCH`, reporting both expected and current values before
+   computing a diff. Stable Electron patch updates and same-major Chromium patch
+   updates allow pixel comparison while emitting a non-blocking
+   `environment_warning`. This favors an explicit environment fix over a
+   plausible-looking but invalid cross-platform comparison without breaking
+   baselines on every app release.
 
 5. **The comparator is bounded and reviewable.**
    PNGs are decoded with `pngjs` and compared with `pixelmatch`. Calls choose a
