@@ -36,13 +36,22 @@ async function readJson(relPath: string): Promise<Record<string, unknown>> {
   >
 }
 
+function isStrictUri(value: string): boolean {
+  if (/\s/.test(value)) return false
+  for (let index = 0; index < value.length; index += 1) {
+    const code = value.charCodeAt(index)
+    if (code <= 0x1f || code === 0x7f) return false
+  }
+  return URL.canParse(value)
+}
+
 async function createServerSchemaValidator() {
   const schema = JSON.parse(await readFile(VENDORED_SCHEMA_PATH, 'utf8')) as Record<string, unknown>
   const ajv = new Ajv({
     allErrors: true,
     strict: false,
     formats: {
-      uri: (value) => URL.canParse(value),
+      uri: isStrictUri,
     },
   })
   return { schema, validate: ajv.compile(schema) }
@@ -67,6 +76,14 @@ describe('server.json', () => {
     const invalidSchemaUri = structuredClone(server)
     invalidSchemaUri['$schema'] = 'not a uri'
     expect(validate(invalidSchemaUri)).toBe(false)
+
+    const whitespaceUri = structuredClone(server)
+    whitespaceUri['websiteUrl'] = 'https://example.com/has space\n'
+    expect(validate(whitespaceUri)).toBe(false)
+
+    const controlCharUri = structuredClone(server)
+    controlCharUri['$schema'] = 'https://example.com/schema\t.json'
+    expect(validate(controlCharUri)).toBe(false)
 
     const missingName = structuredClone(server)
     delete missingName['name']

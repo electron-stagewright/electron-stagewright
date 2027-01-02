@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -133,6 +133,29 @@ describe('release SBOM generator', () => {
     expect(() => sbom.resolveSafeOutputDirectory('output/sbom-%s', { root: REPO_ROOT })).toThrow(
       '%',
     )
+    for (const shellUnsafe of [
+      'D:\\temp\\a&calc',
+      'D:\\temp\\a|calc',
+      'D:\\temp\\a^b',
+      'D:\\temp\\a<b',
+      'D:\\temp\\a>b',
+      'D:\\temp\\a(b)',
+      'D:\\temp\\a!b',
+      'D:\\temp\\a"b',
+      'D:\\temp\\a\nb',
+      'D:\\temp\\a\rb',
+      'D:\\temp\\a\0b',
+    ]) {
+      expect(
+        () =>
+          sbom.resolveSafeOutputDirectory(shellUnsafe, {
+            root: 'C:\\repo',
+            tmpDir: 'C:\\Users\\runner\\AppData\\Local\\Temp',
+            pathImpl: path.win32,
+          }),
+        `expected unsafe shell/control path to be rejected: ${JSON.stringify(shellUnsafe)}`,
+      ).toThrow()
+    }
 
     expect(
       sbom.buildPnpmSbomArgs({
@@ -162,9 +185,61 @@ describe('release SBOM generator', () => {
         outPath: '/tmp/dir%20with-percent/sbom.cdx.json',
       }),
     ).toThrow('%')
+
+    for (const unsafeOutPath of [
+      'D:\\temp\\a&calc\\sbom.cdx.json',
+      '/tmp/sbom\n.cdx.json',
+      '/tmp/sbom\0.cdx.json',
+      '/tmp/sbom|cat.cdx.json',
+    ]) {
+      expect(() =>
+        sbom.buildPnpmSbomArgs({
+          format: 'cyclonedx',
+          filterPackages: ['@electron-stagewright/core'],
+          outPath: unsafeOutPath,
+        }),
+      ).toThrow()
+    }
+
+    for (const unsafeFilter of ['--evil', '{.}...', '@scope/pkg;rm', 'foo..bar', '']) {
+      expect(
+        () =>
+          sbom.buildPnpmSbomArgs({
+            format: 'cyclonedx',
+            filterPackages: [unsafeFilter],
+            outPath: '/tmp/stagewright-sbom/sbom.cdx.json',
+          }),
+        `expected unsafe filter to be rejected: ${JSON.stringify(unsafeFilter)}`,
+      ).toThrow()
+    }
+
+    const execOptions = sbom.buildPnpmSbomExecOptions()
+    expect(execOptions.timeout).toBeGreaterThan(0)
+    expect(execOptions.maxBuffer).toBeGreaterThanOrEqual(8 * 1024 * 1024)
+
+    const validDigest = 'a'.repeat(64)
+    expect(() => sbom.formatSha256Sums([])).toThrow()
+    expect(() =>
+      sbom.formatSha256Sums([
+        { filename: 'sbom.cdx.json', digest: validDigest },
+        { filename: 'sbom.cdx.json', digest: validDigest },
+      ]),
+    ).toThrow(/duplicate/i)
+    for (const badName of [
+      'sbom.cdx.json\n0000  injected',
+      'sbom\r.cdx.json',
+      'sbom\0.cdx.json',
+      'sbom file.cdx.json',
+      'sbom\t.cdx.json',
+    ]) {
+      expect(
+        () => sbom.formatSha256Sums([{ filename: badName, digest: validDigest }]),
+        `expected invalid checksum filename to be rejected: ${JSON.stringify(badName)}`,
+      ).toThrow()
+    }
   })
 
-  it('rejects empty, unknown, private packages, percent paths, symlinks, and non-empty external directories without writing', async () => {
+  it('rejects empty, unknown, private packages, percent paths, symlinks, symlinked external ancestors, and non-empty external directories without writing', async () => {
     const sbom = await import(SBOM_SCRIPT)
     const scratch = await mkdtemp(path.join(os.tmpdir(), 'stagewright-sbom-guard-'))
     try {
@@ -188,7 +263,7 @@ describe('release SBOM generator', () => {
 
       const nonEmptyDir = path.join(scratch, 'non-empty')
       const sentinel = path.join(nonEmptyDir, 'keep.txt')
-      await import('node:fs/promises').then((fs) => fs.mkdir(nonEmptyDir, { recursive: true }))
+      await mkdir(nonEmptyDir, { recursive: true })
       await writeFile(sentinel, 'preserve me\n')
       await expect(
         sbom.generateReleaseSboms({
@@ -206,6 +281,15 @@ describe('release SBOM generator', () => {
           output: symlinkDir,
         }),
       ).rejects.toThrow(/symlink/i)
+
+      const repoEscapeLink = path.join(scratch, 'link-to-packages')
+      await symlink(path.join(REPO_ROOT, 'packages'), repoEscapeLink)
+      await expect(
+        sbom.generateReleaseSboms({
+          packages: '@electron-stagewright/core',
+          output: path.join(repoEscapeLink, 'sbom-escape-test'),
+        }),
+      ).rejects.toThrow(/repository/i)
     } finally {
       await rm(scratch, { recursive: true, force: true })
     }

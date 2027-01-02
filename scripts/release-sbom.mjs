@@ -12,7 +12,41 @@ const DEFAULT_OUTPUT = 'output/sbom'
 const CYCLONEDX_SPEC_VERSION = '1.6'
 const SPDX_VERSION = 'SPDX-2.3'
 const MAX_CONCURRENCY = 4
+export const PNPM_SBOM_TIMEOUT_MS = 60_000
 const RESERVED_FILENAMES = new Set(['sbom.cdx.json', 'sbom.spdx.json', 'SHA256SUMS.txt'])
+const UNSAFE_SHELL_META_PATTERN = /[%&|^<>()!"]/
+const VALID_NPM_PACKAGE_NAME_PATTERN = /^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*$/
+
+function hasUnsafeShellPathChar(value) {
+  if (UNSAFE_SHELL_META_PATTERN.test(value)) return true
+  for (let index = 0; index < value.length; index += 1) {
+    const code = value.charCodeAt(index)
+    if (code <= 0x1f || code === 0x7f) return true
+  }
+  return false
+}
+
+function assertSafeShellPath(value, label) {
+  if (value.includes('%')) {
+    throw new Error(`${label} must not contain "%": ${value}`)
+  }
+  if (hasUnsafeShellPathChar(value)) {
+    throw new Error(`${label} contains unsafe shell or control characters: ${value}`)
+  }
+}
+
+function isSafeBareFilename(filename) {
+  if (typeof filename !== 'string' || filename === '' || filename.includes('..')) return false
+  if (filename.includes('/') || filename.includes('\\') || path.basename(filename) !== filename) {
+    return false
+  }
+  if (/\s/.test(filename)) return false
+  for (let index = 0; index < filename.length; index += 1) {
+    const code = filename.charCodeAt(index)
+    if (code <= 0x1f || code === 0x7f) return false
+  }
+  return true
+}
 
 /** Parse the explicit CLI surface used by `pnpm release:sbom` and the release workflow. */
 export function parseSbomArguments(argv) {
@@ -78,17 +112,13 @@ export function resolveSafeOutputDirectory(
   if (typeof rawOutput !== 'string' || rawOutput.trim() === '') {
     throw new Error('SBOM output directory must be a non-empty path')
   }
-  if (rawOutput.includes('%')) {
-    throw new Error(`SBOM output path must not contain "%": ${rawOutput}`)
-  }
+  assertSafeShellPath(rawOutput, 'SBOM output path')
 
   const resolvedRoot = pathImpl.resolve(root)
   const resolvedTmpDir = pathImpl.resolve(tmpDir)
   const resolved = pathImpl.resolve(resolvedRoot, rawOutput)
 
-  if (resolved.includes('%')) {
-    throw new Error(`Resolved SBOM output path must not contain "%": ${resolved}`)
-  }
+  assertSafeShellPath(resolved, 'Resolved SBOM output path')
   if (pathImpl.parse(resolved).root === resolved) {
     throw new Error(`Refusing to use filesystem root as SBOM output directory: ${resolved}`)
   }
@@ -135,7 +165,7 @@ export function sanitizePackageFilename(name, version) {
   return filename
 }
 
-/** Build concrete `pnpm sbom` arguments, rejecting `%` anywhere in `--out`. */
+/** Build concrete `pnpm sbom` arguments, rejecting unsafe filters and shell/control chars in `--out`. */
 export function buildPnpmSbomArgs({ format, filterPackages, outPath }) {
   if (format !== 'cyclonedx' && format !== 'spdx') {
     throw new Error(`Unsupported SBOM format: ${String(format)}`)
@@ -143,12 +173,19 @@ export function buildPnpmSbomArgs({ format, filterPackages, outPath }) {
   if (!Array.isArray(filterPackages) || filterPackages.length === 0) {
     throw new Error('At least one package filter is required for pnpm sbom')
   }
+  for (const pkgName of filterPackages) {
+    if (
+      typeof pkgName !== 'string' ||
+      pkgName.includes('..') ||
+      !VALID_NPM_PACKAGE_NAME_PATTERN.test(pkgName)
+    ) {
+      throw new Error(`Invalid package filter for pnpm sbom: ${String(pkgName)}`)
+    }
+  }
   if (typeof outPath !== 'string' || outPath.trim() === '') {
     throw new Error('SBOM --out path must be a non-empty string')
   }
-  if (outPath.includes('%')) {
-    throw new Error(`SBOM --out path must not contain "%": ${outPath}`)
-  }
+  assertSafeShellPath(outPath, 'SBOM --out path')
 
   const args = ['sbom', '--prod', '--exclude-peers', '--fail-if-no-match', '--sbom-format', format]
   if (format === 'cyclonedx') {
@@ -161,22 +198,37 @@ export function buildPnpmSbomArgs({ format, filterPackages, outPath }) {
   return args
 }
 
+/** Build bounded child-process execution options for `pnpm sbom`. */
+export function buildPnpmSbomExecOptions({ timeoutMs = PNPM_SBOM_TIMEOUT_MS } = {}) {
+  if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
+    throw new Error(`SBOM timeout must be a positive number (got ${String(timeoutMs)})`)
+  }
+  return {
+    cwd: ROOT,
+    maxBuffer: 8 * 1024 * 1024,
+    timeout: timeoutMs,
+  }
+}
+
 /** Format bare-basename SHA-256 checksums compatible with `shasum -a 256 -c` / `sha256sum -c`. */
 export function formatSha256Sums(entries) {
+  if (!Array.isArray(entries) || entries.length === 0) {
+    throw new Error('SHA256SUMS entries must be a non-empty array')
+  }
+  const seenFilenames = new Set()
   const sorted = [...entries].sort((a, b) =>
     a.filename < b.filename ? -1 : a.filename > b.filename ? 1 : 0,
   )
   const lines = sorted.map(({ filename, digest }) => {
-    if (
-      typeof filename !== 'string' ||
-      filename === '' ||
-      filename.includes('/') ||
-      filename.includes('\\') ||
-      filename.includes('..') ||
-      path.basename(filename) !== filename
-    ) {
-      throw new Error(`SHA256SUMS entry must use a bare basename (got ${String(filename)})`)
+    if (!isSafeBareFilename(filename)) {
+      throw new Error(
+        `SHA256SUMS entry must use a safe bare basename (got ${JSON.stringify(filename)})`,
+      )
     }
+    if (seenFilenames.has(filename)) {
+      throw new Error(`Duplicate SHA256SUMS entry: ${filename}`)
+    }
+    seenFilenames.add(filename)
     if (typeof digest !== 'string' || !/^[0-9a-f]{64}$/.test(digest)) {
       throw new Error(`Invalid SHA-256 digest for ${filename}`)
     }
@@ -239,6 +291,35 @@ async function prepareOutputDirectory({ outputDirectory, isRepoOutput }) {
       )
     }
   }
+
+  // Canonicalize the nearest existing ancestor so symlinked parents cannot redirect into the repo.
+  let ancestor = outputDirectory
+  while ((await lstatOrNull(ancestor)) === null) {
+    const parent = path.dirname(ancestor)
+    if (parent === ancestor) break
+    ancestor = parent
+  }
+  const realAncestor = await realpath(ancestor)
+  const canonicalTarget = path.join(realAncestor, path.relative(ancestor, outputDirectory))
+  assertSafeShellPath(canonicalTarget, 'Canonical SBOM output path')
+
+  const realRoot = await realpath(ROOT)
+  const realTmpDir = await realpath(os.tmpdir()).catch(() => path.resolve(os.tmpdir()))
+  if (
+    path.parse(canonicalTarget).root === canonicalTarget ||
+    path.relative(realTmpDir, canonicalTarget) === '' ||
+    isInsideOrEqual(canonicalTarget, realRoot, path)
+  ) {
+    throw new Error(
+      `Canonical SBOM output directory resolves to an unsafe location: ${canonicalTarget}`,
+    )
+  }
+  if (isInsideOrEqual(realRoot, canonicalTarget, path)) {
+    throw new Error(
+      `External SBOM output path must not resolve inside repository: ${canonicalTarget}`,
+    )
+  }
+
   await mkdir(outputDirectory, { recursive: true })
 }
 
@@ -275,12 +356,9 @@ async function validateEmittedSbom(filePath, format) {
   }
 }
 
-async function runPnpmSbom({ format, filterPackages, outPath }) {
+async function runPnpmSbom({ format, filterPackages, outPath, timeoutMs = PNPM_SBOM_TIMEOUT_MS }) {
   const args = buildPnpmSbomArgs({ format, filterPackages, outPath })
-  await execPackageCommand('pnpm', args, {
-    cwd: ROOT,
-    maxBuffer: 8 * 1024 * 1024,
-  })
+  await execPackageCommand('pnpm', args, buildPnpmSbomExecOptions({ timeoutMs }))
   await validateEmittedSbom(outPath, format)
 }
 
