@@ -1,4 +1,5 @@
 export const DEFAULT_REGISTRY_URL: 'https://registry.npmjs.org'
+export const DEFAULT_MAX_RESPONSE_BYTES: number
 
 export type SupportedPackageManager = 'pnpm' | 'npm' | 'yarn'
 
@@ -32,6 +33,7 @@ export interface QueryAdvisoryOptions {
   readonly timeoutMs?: number
   readonly retries?: number
   readonly retryDelayMs?: number
+  readonly maxResponseBytes?: number
 }
 
 export type AdvisoryTargetSource = 'packageManager' | 'engines'

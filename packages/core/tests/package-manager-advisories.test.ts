@@ -1,5 +1,6 @@
 import { execFile } from 'node:child_process'
-import { readFile } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, symlink } from 'node:fs/promises'
+import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
@@ -32,7 +33,7 @@ function jsonResponse(body: unknown, status = 200): Response {
 }
 
 describe('parsePackageManager', () => {
-  it('parses supported package managers with optional integrity hashes and prereleases', () => {
+  it('parses supported package managers with strict stable SemVer and optional integrity hashes', () => {
     expect(parsePackageManager(`pnpm@11.29.2+sha512.${VALID_SHA512}`)).toEqual({
       name: 'pnpm',
       version: '11.29.2',
@@ -47,9 +48,9 @@ describe('parsePackageManager', () => {
       name: 'pnpm',
       version: '11.29.2',
     })
-    expect(parsePackageManager('pnpm@13.0.0-alpha.1')).toEqual({
+    expect(parsePackageManager('pnpm@0.0.0')).toEqual({
       name: 'pnpm',
-      version: '13.0.0-alpha.1',
+      version: '0.0.0',
     })
     expect(parsePackageManager('npm@11.5.1')).toEqual({
       name: 'npm',
@@ -61,7 +62,7 @@ describe('parsePackageManager', () => {
     })
   })
 
-  it('rejects missing, malformed, unsupported, or whitespace-padded packageManager values', () => {
+  it('rejects missing, malformed, leading-zero, prerelease, unsupported, or whitespace-padded packageManager values', () => {
     const invalidInputs: readonly unknown[] = [
       undefined,
       null,
@@ -73,6 +74,9 @@ describe('parsePackageManager', () => {
       'pnpm@',
       'pnpm@11.29',
       'pnpm@latest',
+      'pnpm@011.3.0',
+      'pnpm@11.03.0',
+      'pnpm@11.3.00',
       'pnpm@11.29.2+sha512.abcd',
       `pnpm@11.29.2+sha512.${'g'.repeat(128)}`,
       `pnpm@11.29.2+md5.${'a'.repeat(32)}`,
@@ -84,23 +88,30 @@ describe('parsePackageManager', () => {
     for (const value of invalidInputs) {
       expect(() => parsePackageManager(value as string)).toThrow()
     }
+
+    for (const prerelease of ['pnpm@13.0.0-alpha.1', 'pnpm@11.3.0-0', 'pnpm@11.0.0-alpha.0']) {
+      expect(() => parsePackageManager(prerelease)).toThrow(/prerelease/i)
+    }
   })
 })
 
 describe('parseEngineFloor', () => {
-  it('returns undefined when engines floor is omitted and parses exact >=X.Y.Z floors', () => {
+  it('returns undefined when engines floor is omitted and parses exact stable >=X.Y.Z floors', () => {
     expect(parseEngineFloor(undefined)).toBeUndefined()
     expect(parseEngineFloor('>=11.11.0')).toEqual({ version: '11.11.0' })
     expect(parseEngineFloor('>= 11.11.0')).toEqual({ version: '11.11.0' })
-    expect(parseEngineFloor(' >=11.11.0-alpha.1 ')).toEqual({ version: '11.11.0-alpha.1' })
+    expect(parseEngineFloor(' >=0.1.0 ')).toEqual({ version: '0.1.0' })
   })
 
-  it('rejects compound ranges, wildcards, caret/tilde ranges, and non-string values', () => {
+  it('rejects leading zeros, prereleases, compound ranges, wildcards, caret/tilde ranges, and non-string values', () => {
     const invalidInputs: readonly unknown[] = [
       null,
       11,
       {},
       '',
+      '>=011.11.0',
+      '>=11.011.0',
+      '>=11.11.00',
       '>=11.11.0 || >=10.0.0',
       '>=11.11.0 <12',
       '>=11.11.0 <12.0.0',
@@ -112,6 +123,10 @@ describe('parseEngineFloor', () => {
 
     for (const value of invalidInputs) {
       expect(() => parseEngineFloor(value as string)).toThrow()
+    }
+
+    for (const prerelease of ['>=11.11.0-alpha.1', '>=11.3.0-0']) {
+      expect(() => parseEngineFloor(prerelease)).toThrow(/prerelease/i)
     }
   })
 })
@@ -174,7 +189,158 @@ describe('queryPackageAdvisories', () => {
     const [url, init] = fetchMock.mock.calls[0] ?? []
     expect(url).toBe('https://registry.npmjs.org/-/npm/v1/security/advisories/bulk')
     expect(init?.method).toBe('POST')
+    expect(init?.redirect).toBe('manual')
     expect(init?.body).toBe(JSON.stringify({ pnpm: ['11.29.2'] }))
+  })
+
+  it('validates strict stable SemVer in queryPackageAdvisories before sending a request', async () => {
+    const fetchMock = vi.fn<typeof fetch>()
+    for (const badVersion of ['011.3.0', '11.03.0', '11.3.00', '11.3', 'latest']) {
+      await expect(
+        queryPackageAdvisories('pnpm', badVersion, { fetchImpl: fetchMock, retries: 0 }),
+      ).rejects.toThrow(/SemVer/i)
+    }
+    for (const prerelease of ['11.3.0-alpha.1', '11.3.0-0', '11.0.0-alpha.0']) {
+      await expect(
+        queryPackageAdvisories('pnpm', prerelease, { fetchImpl: fetchMock, retries: 0 }),
+      ).rejects.toThrow(/prerelease/i)
+    }
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  it('fails closed on HTTP redirects and unexpected 2xx statuses and cancels response bodies on error', async () => {
+    for (const status of [301, 302, 303, 307, 308]) {
+      const cancel = vi.fn<() => Promise<void>>().mockResolvedValue(undefined)
+      const redirectResponse = {
+        ok: false,
+        status,
+        redirected: false,
+        headers: new Headers({ location: 'http://downgrade.invalid/empty' }),
+        body: { cancel },
+      } as unknown as Response
+      const fetchMock = vi.fn<typeof fetch>().mockResolvedValueOnce(redirectResponse)
+      await expect(
+        queryPackageAdvisories('pnpm', '11.29.2', {
+          fetchImpl: fetchMock,
+          retries: 1,
+          retryDelayMs: 0,
+        }),
+      ).rejects.toThrow(/redirect/i)
+      expect(fetchMock).toHaveBeenCalledTimes(1)
+      expect(cancel).toHaveBeenCalledTimes(1)
+    }
+
+    const redirectedCancel = vi.fn<() => Promise<void>>().mockResolvedValue(undefined)
+    const redirected200 = {
+      ok: true,
+      status: 200,
+      redirected: true,
+      headers: new Headers(),
+      body: { cancel: redirectedCancel },
+    } as unknown as Response
+    await expect(
+      queryPackageAdvisories('pnpm', '11.29.2', {
+        fetchImpl: vi.fn<typeof fetch>().mockResolvedValueOnce(redirected200),
+        retries: 0,
+      }),
+    ).rejects.toThrow(/redirect/i)
+    expect(redirectedCancel).toHaveBeenCalledTimes(1)
+
+    const status204Cancel = vi.fn<() => Promise<void>>().mockResolvedValue(undefined)
+    const status204 = {
+      ok: true,
+      status: 204,
+      redirected: false,
+      headers: new Headers(),
+      body: { cancel: status204Cancel },
+    } as unknown as Response
+    await expect(
+      queryPackageAdvisories('pnpm', '11.29.2', {
+        fetchImpl: vi.fn<typeof fetch>().mockResolvedValueOnce(status204),
+        retries: 0,
+      }),
+    ).rejects.toThrow(/HTTP 204/)
+    expect(status204Cancel).toHaveBeenCalledTimes(1)
+
+    const terminal404Cancel = vi.fn<() => Promise<void>>().mockResolvedValue(undefined)
+    const terminal404 = {
+      ok: false,
+      status: 404,
+      redirected: false,
+      headers: new Headers(),
+      body: { cancel: terminal404Cancel },
+    } as unknown as Response
+    await expect(
+      queryPackageAdvisories('pnpm', '11.29.2', {
+        fetchImpl: vi.fn<typeof fetch>().mockResolvedValueOnce(terminal404),
+        retries: 0,
+      }),
+    ).rejects.toThrow(/HTTP 404/)
+    expect(terminal404Cancel).toHaveBeenCalledTimes(1)
+  })
+
+  it('fails closed and cancels the stream when response body exceeds maxResponseBytes', async () => {
+    let pulls = 0
+    const cancelSpy = vi.fn()
+    const stream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        pulls += 1
+        if (pulls > 100) {
+          controller.close()
+          return
+        }
+        controller.enqueue(new Uint8Array(64).fill(0x61))
+      },
+      cancel() {
+        cancelSpy()
+      },
+    })
+    const oversizedResponse = new Response(stream, {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    })
+    await expect(
+      queryPackageAdvisories('pnpm', '11.29.2', {
+        fetchImpl: vi.fn<typeof fetch>().mockResolvedValueOnce(oversizedResponse),
+        retries: 0,
+        maxResponseBytes: 100,
+      }),
+    ).rejects.toThrow(/maximum allowed size/i)
+    expect(cancelSpy).toHaveBeenCalledTimes(1)
+    expect(pulls).toBeLessThanOrEqual(3)
+
+    const headerCancel = vi.fn<() => Promise<void>>().mockResolvedValue(undefined)
+    const oversizedHeaderResponse = {
+      ok: true,
+      status: 200,
+      redirected: false,
+      headers: new Headers({ 'content-length': '2048' }),
+      body: { cancel: headerCancel },
+    } as unknown as Response
+    await expect(
+      queryPackageAdvisories('pnpm', '11.29.2', {
+        fetchImpl: vi.fn<typeof fetch>().mockResolvedValueOnce(oversizedHeaderResponse),
+        retries: 0,
+        maxResponseBytes: 100,
+      }),
+    ).rejects.toThrow(/maximum allowed size/i)
+    expect(headerCancel).toHaveBeenCalledTimes(1)
+
+    const textOnlyOversized = {
+      ok: true,
+      status: 200,
+      redirected: false,
+      headers: new Headers(),
+      body: null,
+      text: async () => JSON.stringify({ pnpm: 'x'.repeat(200) }),
+    } as unknown as Response
+    await expect(
+      queryPackageAdvisories('pnpm', '11.29.2', {
+        fetchImpl: vi.fn<typeof fetch>().mockResolvedValueOnce(textOnlyOversized),
+        retries: 0,
+        maxResponseBytes: 100,
+      }),
+    ).rejects.toThrow(/maximum allowed size/i)
   })
 
   it('normalizes numeric/string ids and defaults missing optional id and vulnerable_versions to unknown', async () => {
@@ -596,7 +762,41 @@ describe('parseCliArgs and runCli', () => {
     expect(fetchError).toBe(1)
   })
 
-  it('executes as a standalone CLI entrypoint and exits 1 on invalid registry offline', async () => {
+  it('respects programmatic RunCliOptions.registry and preserves --registry CLI precedence', async () => {
+    const manifestJson = JSON.stringify({ packageManager: 'pnpm@11.29.2' })
+
+    const fetchFromOption = vi.fn<typeof fetch>().mockImplementation(async () => jsonResponse({}))
+    const optionOut: string[] = []
+    const optionCode = await runCli([], {
+      registry: 'https://option-registry.example/',
+      readFileImpl: vi.fn().mockResolvedValue(manifestJson),
+      fetchImpl: fetchFromOption,
+      stdout: (chunk) => optionOut.push(chunk),
+      stderr: () => {},
+      retries: 0,
+    })
+    expect(optionCode).toBe(0)
+    expect(fetchFromOption.mock.calls[0]?.[0]).toBe(
+      'https://option-registry.example/-/npm/v1/security/advisories/bulk',
+    )
+    expect(optionOut.join('')).toContain('https://option-registry.example')
+
+    const fetchFromCli = vi.fn<typeof fetch>().mockImplementation(async () => jsonResponse({}))
+    const cliCode = await runCli(['--registry', 'https://cli-registry.example'], {
+      registry: 'https://option-registry.example',
+      readFileImpl: vi.fn().mockResolvedValue(manifestJson),
+      fetchImpl: fetchFromCli,
+      stdout: () => {},
+      stderr: () => {},
+      retries: 0,
+    })
+    expect(cliCode).toBe(0)
+    expect(fetchFromCli.mock.calls[0]?.[0]).toBe(
+      'https://cli-registry.example/-/npm/v1/security/advisories/bulk',
+    )
+  })
+
+  it('executes as a standalone CLI entrypoint (including via symlink) and exits 1 on invalid registry offline', async () => {
     let exitCode: number | undefined
     let stderr = ''
     try {
@@ -612,6 +812,25 @@ describe('parseCliArgs and runCli', () => {
     }
     expect(exitCode).toBe(1)
     expect(stderr.trim().length).toBeGreaterThan(0)
+
+    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'pm-adv-symlink-'))
+    const linkPath = path.join(tmpDir, 'check-link.mjs')
+    try {
+      await symlink(SCRIPT_PATH, linkPath, 'file')
+      let linkExitCode: number | undefined
+      let linkStderr = ''
+      try {
+        await execFileAsync(process.execPath, [linkPath, '--registry', 'http://registry.npmjs.org'])
+      } catch (error) {
+        const err = error as { code?: number; stderr?: string }
+        linkExitCode = err.code
+        linkStderr = err.stderr ?? ''
+      }
+      expect(linkExitCode).toBe(1)
+      expect(linkStderr.trim().length).toBeGreaterThan(0)
+    } finally {
+      await rm(tmpDir, { recursive: true, force: true })
+    }
   })
 })
 

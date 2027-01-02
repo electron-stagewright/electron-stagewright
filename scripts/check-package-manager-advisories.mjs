@@ -1,16 +1,34 @@
+import { realpathSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 export const DEFAULT_REGISTRY_URL = 'https://registry.npmjs.org'
+export const DEFAULT_MAX_RESPONSE_BYTES = 1024 * 1024
 
 const SUPPORTED_PACKAGE_MANAGERS = new Set(['pnpm', 'npm', 'yarn'])
-const SEMVER_RE = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/
+const STABLE_SEMVER_RE = /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/
+const PRERELEASE_SEMVER_RE = /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)-[0-9A-Za-z.-]+$/
 const INTEGRITY_RE = /^(?:sha512\.[0-9a-fA-F]{128}|sha256\.[0-9a-fA-F]{64})$/
-const ENGINE_FLOOR_RE = /^>=\s*(\d+\.\d+\.\d+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?)$/
+const ENGINE_FLOOR_RE = /^>=\s*((?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*))$/
+const ENGINE_FLOOR_PRERELEASE_RE =
+  /^>=\s*(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)-[0-9A-Za-z.-]+$/
 const DEFAULT_TIMEOUT_MS = 15_000
 const DEFAULT_RETRIES = 1
 const DEFAULT_RETRY_DELAY_MS = 1_000
+
+function assertStrictStableSemver(version, label) {
+  if (PRERELEASE_SEMVER_RE.test(version)) {
+    throw new Error(
+      `Unsupported prerelease ${label} "${version}": npm's bulk advisory API cannot reliably evaluate prerelease versions`,
+    )
+  }
+  if (!STABLE_SEMVER_RE.test(version)) {
+    throw new Error(
+      `Invalid ${label} "${version}": expected strict stable SemVer X.Y.Z without leading zeros`,
+    )
+  }
+}
 
 function isPlainObject(value) {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
@@ -56,9 +74,7 @@ export function parsePackageManager(raw) {
   }
 
   const [version, integrity] = plusParts
-  if (!SEMVER_RE.test(version)) {
-    throw new Error(`Invalid packageManager version "${version}" in "${raw}": expected X.Y.Z`)
-  }
+  assertStrictStableSemver(version, `packageManager version in "${raw}"`)
 
   if (integrity !== undefined) {
     if (!INTEGRITY_RE.test(integrity)) {
@@ -79,10 +95,16 @@ export function parseEngineFloor(range) {
   }
 
   const trimmed = range.trim()
+  if (ENGINE_FLOOR_PRERELEASE_RE.test(trimmed)) {
+    throw new Error(
+      `Unsupported prerelease engines floor "${range}": npm's bulk advisory API cannot reliably evaluate prerelease versions`,
+    )
+  }
+
   const match = ENGINE_FLOOR_RE.exec(trimmed)
   if (match === null) {
     throw new Error(
-      `Unsupported engines floor "${range}": expected exact ">=X.Y.Z" range without compound clauses`,
+      `Unsupported engines floor "${range}": expected exact stable ">=X.Y.Z" range without leading zeros or compound clauses`,
     )
   }
 
@@ -206,6 +228,56 @@ function normalizeAdvisoryEntry(entry, pkgSpec, index) {
   }
 }
 
+async function readBoundedResponseText(response, maxBytes, pkgSpec) {
+  const contentLengthHeader = response.headers?.get('content-length')
+  if (contentLengthHeader !== null && contentLengthHeader !== undefined) {
+    const trimmedLength = contentLengthHeader.trim()
+    if (/^\d+$/.test(trimmedLength) && Number(trimmedLength) > maxBytes) {
+      await response.body?.cancel().catch(() => {})
+      throw new Error(
+        `npm advisory response for ${pkgSpec} exceeded maximum allowed size of ${maxBytes} bytes`,
+      )
+    }
+  }
+
+  if (
+    response.body !== null &&
+    response.body !== undefined &&
+    typeof response.body.getReader === 'function'
+  ) {
+    const reader = response.body.getReader()
+    const chunks = []
+    let totalBytes = 0
+    try {
+      for (;;) {
+        const { done, value } = await reader.read()
+        if (done) break
+        if (value === undefined) continue
+        const chunk = value instanceof Uint8Array ? value : new Uint8Array(value)
+        totalBytes += chunk.byteLength
+        if (totalBytes > maxBytes) {
+          await reader.cancel().catch(() => {})
+          throw new Error(
+            `npm advisory response for ${pkgSpec} exceeded maximum allowed size of ${maxBytes} bytes`,
+          )
+        }
+        chunks.push(chunk)
+      }
+    } finally {
+      reader.releaseLock()
+    }
+    return Buffer.concat(chunks, totalBytes).toString('utf8')
+  }
+
+  const text = await response.text()
+  if (Buffer.byteLength(text, 'utf8') > maxBytes) {
+    throw new Error(
+      `npm advisory response for ${pkgSpec} exceeded maximum allowed size of ${maxBytes} bytes`,
+    )
+  }
+  return text
+}
+
 export async function queryPackageAdvisories(name, version, options = {}) {
   if (typeof name !== 'string' || name.length === 0) {
     throw new Error('Package name must be a non-empty string')
@@ -213,12 +285,14 @@ export async function queryPackageAdvisories(name, version, options = {}) {
   if (typeof version !== 'string' || version.length === 0) {
     throw new Error('Package version must be a non-empty string')
   }
+  assertStrictStableSemver(version, 'package version')
 
   const registry = resolveRegistryUrl(options.registry)
   const fetchImpl = options.fetchImpl ?? globalThis.fetch
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS
   const retries = options.retries ?? DEFAULT_RETRIES
   const retryDelayMs = options.retryDelayMs ?? DEFAULT_RETRY_DELAY_MS
+  const maxResponseBytes = options.maxResponseBytes ?? DEFAULT_MAX_RESPONSE_BYTES
   if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
     throw new Error('timeoutMs must be a positive finite number')
   }
@@ -228,6 +302,9 @@ export async function queryPackageAdvisories(name, version, options = {}) {
   if (!Number.isFinite(retryDelayMs) || retryDelayMs < 0) {
     throw new Error('retryDelayMs must be a non-negative finite number')
   }
+  if (!Number.isInteger(maxResponseBytes) || maxResponseBytes <= 0) {
+    throw new Error('maxResponseBytes must be a positive integer')
+  }
   const endpoint = `${registry}/-/npm/v1/security/advisories/bulk`
   const pkgSpec = `${name}@${version}`
 
@@ -236,6 +313,7 @@ export async function queryPackageAdvisories(name, version, options = {}) {
     try {
       response = await fetchImpl(endpoint, {
         method: 'POST',
+        redirect: 'manual',
         headers: {
           'content-type': 'application/json',
           accept: 'application/json',
@@ -253,11 +331,18 @@ export async function queryPackageAdvisories(name, version, options = {}) {
       })
     }
 
-    if (!response.ok) {
+    if (response.redirected || (response.status >= 300 && response.status <= 399)) {
+      await response.body?.cancel().catch(() => {})
+      throw new Error(
+        `Failed to query npm advisories for ${pkgSpec}: unexpected HTTP redirect (${response.status})`,
+      )
+    }
+
+    if (response.status !== 200) {
       const retryable =
         response.status === 429 || (response.status >= 500 && response.status <= 599)
+      await response.body?.cancel().catch(() => {})
       if (retryable && attempt < retries) {
-        await response.body?.cancel().catch(() => {})
         if (retryDelayMs > 0) await sleep(retryDelayMs)
         continue
       }
@@ -266,9 +351,11 @@ export async function queryPackageAdvisories(name, version, options = {}) {
     break
   }
 
+  const rawText = await readBoundedResponseText(response, maxResponseBytes, pkgSpec)
+
   let body
   try {
-    body = await response.json()
+    body = JSON.parse(rawText)
   } catch (error) {
     throw new Error(
       `Invalid JSON response from npm advisory API for ${pkgSpec}: ${errorMessage(error)}`,
@@ -373,7 +460,7 @@ export async function runCli(argv, ioOptions = {}) {
 
   try {
     const args = parseCliArgs(argv)
-    const registry = resolveRegistryUrl(args.registry)
+    const registry = resolveRegistryUrl(args.registry ?? ioOptions.registry)
     const manifestPath = path.resolve(cwd, args.manifestPath)
 
     let rawManifest
@@ -400,6 +487,9 @@ export async function runCli(argv, ioOptions = {}) {
       ...(ioOptions.timeoutMs !== undefined ? { timeoutMs: ioOptions.timeoutMs } : {}),
       ...(ioOptions.retries !== undefined ? { retries: ioOptions.retries } : {}),
       ...(ioOptions.retryDelayMs !== undefined ? { retryDelayMs: ioOptions.retryDelayMs } : {}),
+      ...(ioOptions.maxResponseBytes !== undefined
+        ? { maxResponseBytes: ioOptions.maxResponseBytes }
+        : {}),
     })
 
     if (args.json) {
@@ -438,9 +528,15 @@ export async function runCli(argv, ioOptions = {}) {
   }
 }
 
-const isDirectRun =
-  process.argv[1] !== undefined && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)
+function isDirectEntrypoint(argv1, moduleUrl) {
+  if (typeof argv1 !== 'string' || argv1.length === 0) return false
+  try {
+    return realpathSync(path.resolve(argv1)) === realpathSync(fileURLToPath(moduleUrl))
+  } catch {
+    return false
+  }
+}
 
-if (isDirectRun) {
+if (isDirectEntrypoint(process.argv[1], import.meta.url)) {
   process.exitCode = await runCli(process.argv.slice(2))
 }
