@@ -26,6 +26,7 @@ import { INTERACTION_TOOLS } from '../src/tools/interaction/index.js'
 import { diagnoseLaunchError } from '../src/tools/lifecycle/diagnose.js'
 import { inspectSignature } from '../src/tools/lifecycle/signature.js'
 import { OBSERVE_TOOLS } from '../src/tools/observe/index.js'
+import { PlaywrightElectronTransport } from '../src/transports/playwright-electron.js'
 import { loadPlaywrightElectron } from '../src/transports/pw-launch.js'
 import { FakeSession, FakeTransport } from './helpers/fake-transport.js'
 
@@ -124,8 +125,12 @@ describe('launching under the permission model', () => {
     })
   })
 
-  it('keeps a denial raised while launching', () => {
-    expect(diagnoseLaunchError(readDenial).code).toBe('HOST_PERMISSION_DENIED')
+  it('keeps a denial raised while launching', async () => {
+    const transport = new PlaywrightElectronTransport({
+      loadElectron: async () => ({ launch: async () => Promise.reject(readDenial) }),
+    })
+    const error: unknown = await transport.launch({ appPath: '/app/main.js' }).catch((err) => err)
+    expect(diagnoseLaunchError(error).code).toBe('HOST_PERMISSION_DENIED')
   })
 
   it.each([
