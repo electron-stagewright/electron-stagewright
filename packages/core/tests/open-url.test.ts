@@ -467,8 +467,10 @@ describe('electron_open_url tool', () => {
 
     const prevRunAsNode = process.env['ELECTRON_RUN_AS_NODE']
     const prevNodeOptions = process.env['NODE_OPTIONS']
+    const prevDisableSandbox = process.env['ELECTRON_DISABLE_SANDBOX']
     process.env['ELECTRON_RUN_AS_NODE'] = '1'
     process.env['NODE_OPTIONS'] = '--require /tmp/evil.js'
+    process.env['ELECTRON_DISABLE_SANDBOX'] = '1'
     try {
       const shellMetaUrl = 'myapp://cb?q=$(whoami);rm%20-rf'
       const res = await dispatcher.dispatch('electron_open_url', {
@@ -498,6 +500,7 @@ describe('electron_open_url tool', () => {
         windowsHide: true,
       })
       expect(calls[0]?.opts.env?.['APP_PROFILE']).toBe('isolated')
+      expect(calls[0]?.opts.env?.['ELECTRON_DISABLE_SANDBOX']).toBe('1')
       expect(calls[0]?.opts.env?.['ELECTRON_RUN_AS_NODE']).toBeUndefined()
       // Same as Playwright's primary launch: a host NODE_OPTIONS must not preload code.
       expect(calls[0]?.opts.env?.['NODE_OPTIONS']).toBeUndefined()
@@ -506,6 +509,49 @@ describe('electron_open_url tool', () => {
       else process.env['ELECTRON_RUN_AS_NODE'] = prevRunAsNode
       if (prevNodeOptions === undefined) delete process.env['NODE_OPTIONS']
       else process.env['NODE_OPTIONS'] = prevNodeOptions
+      if (prevDisableSandbox === undefined) delete process.env['ELECTRON_DISABLE_SANDBOX']
+      else process.env['ELECTRON_DISABLE_SANDBOX'] = prevDisableSandbox
+    }
+  })
+
+  it('second-instance replay strips denied env keys and launch switches from recorded session metadata', async () => {
+    const sessions = new SessionManager()
+    sessions.register(new FakeTransport(), new FakeSession({ id: 's1' }), {
+      appPath: '/app/main.js',
+      executablePath: '/app/Electron',
+      env: { APP_PROFILE: 'ok', ELECTRON_DISABLE_SANDBOX: '1' },
+      args: [
+        '--safe',
+        '--proxy-pac-url=http://evil/pac.js',
+        '--proxy-bypass-list=*',
+        '--ignore-certificate-errors-spki-list=abc',
+        '--allow-file-access-from-files',
+      ],
+    })
+    const calls: Array<{ args: readonly string[]; opts: SpawnOptions }> = []
+    const spawnProcess: OpenUrlSpawnProcess = (_cmd, args, opts) => {
+      calls.push({ args, opts })
+      const child = makeFakeChild()
+      queueMicrotask(() => child.emit('exit', 0, null))
+      return child
+    }
+    const dispatcher = new Dispatcher({ sessions, allowEval: false })
+    dispatcher.register(makeOpenUrlTool({ spawnProcess }))
+
+    vi.stubEnv('ELECTRON_DISABLE_SANDBOX', undefined)
+    try {
+      const res = await dispatcher.dispatch('electron_open_url', {
+        url: 'myapp://cb',
+        mode: 'second-instance',
+        sessionId: 's1',
+      })
+      expect(res).toMatchObject({ ok: true })
+      expect(calls).toHaveLength(1)
+      expect(calls[0]?.opts.env?.['APP_PROFILE']).toBe('ok')
+      expect(calls[0]?.opts.env?.['ELECTRON_DISABLE_SANDBOX']).toBeUndefined()
+      expect(calls[0]?.args).toEqual(['/app/main.js', '--safe', 'myapp://cb'])
+    } finally {
+      vi.unstubAllEnvs()
     }
   })
 

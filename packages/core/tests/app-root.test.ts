@@ -7,7 +7,7 @@ import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 
-import { afterEach, describe, expect, it } from 'vite-plus/test'
+import { afterEach, describe, expect, it, vi } from 'vite-plus/test'
 
 import {
   assertPathsWithinAppRoot,
@@ -19,11 +19,14 @@ import {
   extractUserDataDirArgs,
   findDeniedEnvKeys,
   findDeniedLaunchArgs,
+  isDeniedEnvKey,
 } from '../src/transports/launch-args.js'
+import { mergeEnv } from '../src/transports/pw-launch.js'
 
 const created: string[] = []
 
 afterEach(async () => {
+  vi.unstubAllEnvs()
   for (const dir of created.splice(0)) {
     await rm(dir, { recursive: true, force: true })
   }
@@ -120,6 +123,122 @@ describe('launch-args and env security policy', () => {
     expect(findDeniedLaunchArgs(['--safe', '--', '--no-sandbox', '--inspect=9229'])).toEqual([])
   })
 
+  it('blocks proxy-pac-url, proxy-bypass-list, ignore-certificate-errors-spki-list, and allow-file-access-from-files variants', () => {
+    // Bare flags, =value forms, and separate-token forms.
+    expect(findDeniedLaunchArgs(['--proxy-pac-url'])).toEqual(['--proxy-pac-url'])
+    expect(findDeniedLaunchArgs(['--proxy-pac-url=http://evil/pac.js'])).toEqual([
+      '--proxy-pac-url=http://evil/pac.js',
+    ])
+    expect(findDeniedLaunchArgs(['--proxy-pac-url', 'http://evil/pac.js'])).toEqual([
+      '--proxy-pac-url',
+    ])
+    expect(findDeniedLaunchArgs(['--proxy-bypass-list'])).toEqual(['--proxy-bypass-list'])
+    expect(findDeniedLaunchArgs(['--proxy-bypass-list=*'])).toEqual(['--proxy-bypass-list=*'])
+    expect(findDeniedLaunchArgs(['--proxy-bypass-list', '*'])).toEqual(['--proxy-bypass-list'])
+    expect(findDeniedLaunchArgs(['--ignore-certificate-errors-spki-list'])).toEqual([
+      '--ignore-certificate-errors-spki-list',
+    ])
+    expect(findDeniedLaunchArgs(['--ignore-certificate-errors-spki-list=abc'])).toEqual([
+      '--ignore-certificate-errors-spki-list=abc',
+    ])
+    expect(findDeniedLaunchArgs(['--ignore-certificate-errors-spki-list', 'abc'])).toEqual([
+      '--ignore-certificate-errors-spki-list',
+    ])
+    expect(findDeniedLaunchArgs(['--allow-file-access-from-files'])).toEqual([
+      '--allow-file-access-from-files',
+    ])
+    expect(findDeniedLaunchArgs(['--allow-file-access-from-files=1'])).toEqual([
+      '--allow-file-access-from-files=1',
+    ])
+
+    // Whitespace, mixed-case, uppercase/underscore, and single-dash variants.
+    expect(findDeniedLaunchArgs([' --proxy-pac-url=http://evil/pac.js '])).toEqual([
+      ' --proxy-pac-url=http://evil/pac.js ',
+    ])
+    expect(findDeniedLaunchArgs(['--Proxy-Pac-Url=http://evil/pac.js'])).toEqual([
+      '--Proxy-Pac-Url=http://evil/pac.js',
+    ])
+    expect(findDeniedLaunchArgs(['--PROXY_PAC_URL=http://evil/pac.js'])).toEqual([
+      '--PROXY_PAC_URL=http://evil/pac.js',
+    ])
+    expect(findDeniedLaunchArgs(['--PROXY_BYPASS_LIST=*'])).toEqual(['--PROXY_BYPASS_LIST=*'])
+    expect(findDeniedLaunchArgs(['--IGNORE_CERTIFICATE_ERRORS_SPKI_LIST=abc'])).toEqual([
+      '--IGNORE_CERTIFICATE_ERRORS_SPKI_LIST=abc',
+    ])
+    expect(findDeniedLaunchArgs(['--ALLOW_FILE_ACCESS_FROM_FILES'])).toEqual([
+      '--ALLOW_FILE_ACCESS_FROM_FILES',
+    ])
+    expect(findDeniedLaunchArgs(['-proxy-bypass-list=*'])).toEqual(['-proxy-bypass-list=*'])
+    expect(findDeniedLaunchArgs(['-allow-file-access-from-files'])).toEqual([
+      '-allow-file-access-from-files',
+    ])
+
+    // Windows `/` prefix rejected on win32, treated as POSIX paths on linux.
+    const slashVariants = [
+      '/proxy-pac-url=http://evil/pac.js',
+      '/proxy-bypass-list=*',
+      '/ignore-certificate-errors-spki-list=abc',
+      '/allow-file-access-from-files',
+    ]
+    expect(findDeniedLaunchArgs(slashVariants, 'win32')).toEqual(slashVariants)
+    expect(findDeniedLaunchArgs(slashVariants, 'linux')).toEqual([])
+
+    // Positional arguments after `--` remain allowed.
+    expect(
+      findDeniedLaunchArgs([
+        '--safe',
+        '--',
+        '--proxy-pac-url=http://evil/pac.js',
+        '--proxy-bypass-list=*',
+        '--ignore-certificate-errors-spki-list=abc',
+        '--allow-file-access-from-files',
+      ]),
+    ).toEqual([])
+  })
+
+  it('aligns Unicode whitespace trimming with Chromium across POSIX and win32', () => {
+    const evilFlag = '--proxy-pac-url=http://evil/pac.js'
+
+    // U+FEFF (BOM) is not Chromium whitespace on any OS, so `\uFEFF--` must not spoof `--`.
+    for (const platform of ['linux', 'darwin', 'win32'] as const) {
+      expect(findDeniedLaunchArgs(['\uFEFF--', evilFlag], platform)).toEqual([evilFlag])
+      expect(extractUserDataDirArgs(['\uFEFF--', '--user-data-dir=/outside'], platform)).toEqual([
+        '/outside',
+      ])
+    }
+
+    // U+00A0 (NBSP) is Chromium whitespace on win32 (`kWhitespaceWide`), not on POSIX (`kWhitespaceASCII`).
+    for (const platform of ['linux', 'darwin'] as const) {
+      expect(findDeniedLaunchArgs(['\u00A0--', evilFlag], platform)).toEqual([evilFlag])
+      expect(extractUserDataDirArgs(['\u00A0--', '--user-data-dir=/outside'], platform)).toEqual([
+        '/outside',
+      ])
+    }
+    expect(findDeniedLaunchArgs(['\u00A0--', evilFlag], 'win32')).toEqual([])
+    expect(findDeniedLaunchArgs([`\u00A0${evilFlag}`], 'win32')).toEqual([`\u00A0${evilFlag}`])
+  })
+
+  it('blocks win32 U+0085 (NEL) padded switches and trims 64K whitespace in linear time', () => {
+    const evilFlag = '--proxy-pac-url=http://evil/pac.js'
+    const winNelCases = [
+      '\u0085--proxy-pac-url=http://evil/pac.js',
+      '--allow-file-access-from-files\u0085',
+      '\u0085/proxy-bypass-list=*\u0085',
+      '/ignore-certificate-errors-spki-list=abc\u0085',
+    ]
+    expect(findDeniedLaunchArgs(winNelCases, 'win32')).toEqual(winNelCases)
+    expect(findDeniedLaunchArgs(['\u0085--', evilFlag], 'linux')).toEqual([evilFlag])
+    expect(findDeniedLaunchArgs(['\u0085--', evilFlag], 'darwin')).toEqual([evilFlag])
+
+    const asciiPad = ' '.repeat(65_536)
+    const paddedAscii = `${asciiPad}${evilFlag}${asciiPad}`
+    expect(findDeniedLaunchArgs([paddedAscii], 'linux')).toEqual([paddedAscii])
+
+    const nelPad = '\u0085'.repeat(65_536)
+    const paddedNel = `${nelPad}--allow-file-access-from-files${nelPad}`
+    expect(findDeniedLaunchArgs([paddedNel], 'win32')).toEqual([paddedNel])
+  })
+
   it('extracts --user-data-dir values cleanly and flags missing values', () => {
     expect(extractUserDataDirArgs([' --user-data-dir=/tmp/p '])).toEqual(['/tmp/p'])
     expect(extractUserDataDirArgs(['--user-data-dir', '/tmp/p'])).toEqual([''])
@@ -146,5 +265,43 @@ describe('launch-args and env security policy', () => {
       'GTK_MODULES',
       'LD_PRELOAD',
     ])
+  })
+
+  it('blocks agent-supplied ELECTRON_DISABLE_SANDBOX regardless of case or value while preserving operator process.env', () => {
+    expect(
+      findDeniedEnvKeys({
+        NODE_ENV: 'test',
+        APP_MODE: '1',
+        ELECTRON_DISABLE_SANDBOX: '1',
+        electron_disable_sandbox: '1',
+      }),
+    ).toEqual(['ELECTRON_DISABLE_SANDBOX', 'electron_disable_sandbox'])
+    expect(findDeniedEnvKeys({ ELECTRON_DISABLE_SANDBOX: '' })).toEqual([
+      'ELECTRON_DISABLE_SANDBOX',
+    ])
+    expect(isDeniedEnvKey('ELECTRON_DISABLE_SANDBOX')).toBe(true)
+    expect(isDeniedEnvKey('electron_disable_sandbox')).toBe(true)
+
+    // Embedded `=` in env keys must not bypass denylist or spoof the NODE_ENV allowlist.
+    expect(isDeniedEnvKey('ELECTRON_DISABLE_SANDBOX=1')).toBe(true)
+    expect(isDeniedEnvKey('ELECTRON_DISABLE_SANDBOX=')).toBe(true)
+    expect(isDeniedEnvKey('electron_disable_sandbox=1')).toBe(true)
+    expect(isDeniedEnvKey('NODE_ENV=evil')).toBe(true)
+    expect(isDeniedEnvKey('NODE_ENV')).toBe(false)
+    expect(
+      findDeniedEnvKeys({
+        NODE_ENV: 'test',
+        'ELECTRON_DISABLE_SANDBOX=1': '',
+        'ELECTRON_DISABLE_SANDBOX=': '',
+        'NODE_ENV=evil': '',
+      }),
+    ).toEqual(['ELECTRON_DISABLE_SANDBOX=1', 'ELECTRON_DISABLE_SANDBOX=', 'NODE_ENV=evil'])
+
+    vi.stubEnv('ELECTRON_DISABLE_SANDBOX', '1')
+    expect(mergeEnv(undefined)).toBeUndefined()
+    expect(mergeEnv({ APP_MODE: '1' })).toMatchObject({
+      APP_MODE: '1',
+      ELECTRON_DISABLE_SANDBOX: '1',
+    })
   })
 })
