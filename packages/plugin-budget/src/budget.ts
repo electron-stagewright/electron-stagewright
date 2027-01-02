@@ -4,8 +4,7 @@
  * @module
  */
 
-import { constants as fsConstants } from 'node:fs'
-import { open } from 'node:fs/promises'
+import { readFile } from 'node:fs/promises'
 
 import { z } from 'zod'
 
@@ -133,35 +132,12 @@ export function parseBudget(raw: unknown, budgetPath?: string): Budget {
   throw new BudgetFileError('BUDGET_INVALID', `Invalid budget: ${issues}`, budgetPath)
 }
 
-const MAX_BUDGET_FILE_BYTES = 1024 * 1024
-
 /** Read and validate a budget file. */
 export async function loadBudget(budgetPath: string): Promise<Budget> {
   let text: string
   try {
-    const handle = await open(budgetPath, fsConstants.O_RDONLY)
-    try {
-      const fdStat = await handle.stat()
-      if (!fdStat.isFile()) {
-        throw new BudgetFileError(
-          'BUDGET_INVALID',
-          `Budget path ${budgetPath} is not a regular file`,
-          budgetPath,
-        )
-      }
-      if (fdStat.size > MAX_BUDGET_FILE_BYTES) {
-        throw new BudgetFileError(
-          'BUDGET_INVALID',
-          `Budget file ${budgetPath} exceeds ${MAX_BUDGET_FILE_BYTES} bytes`,
-          budgetPath,
-        )
-      }
-      text = await handle.readFile('utf8')
-    } finally {
-      await handle.close()
-    }
+    text = await readFile(budgetPath, 'utf8')
   } catch (error) {
-    if (error instanceof BudgetFileError) throw error
     throw new BudgetFileError(
       'BUDGET_NOT_FOUND',
       `Cannot read budget file ${budgetPath}: ${error instanceof Error ? error.message : String(error)}`,

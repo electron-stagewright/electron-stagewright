@@ -258,6 +258,54 @@ describe('INDEXEDDB_BODY', () => {
     expect(dbs.databases.map((d) => d.name)).not.toContain('no-such-db')
   })
 
+  it('reports a missing index as index_not_found', async () => {
+    const factory = await seedAppDb()
+    expect(
+      await run(
+        { op: 'count', database: 'appdb', store: 'docs', index: 'nope' },
+        makeWindow(factory),
+      ),
+    ).toMatchObject({ ok: false, reason: 'index_not_found' })
+  })
+
+  it('keeps shared references and encodes BigInt, Map, and Set as JSON-safe values', async () => {
+    const factory = await seedAppDb()
+    const db = await new Promise<IDBDatabase>((resolve, reject) => {
+      const open = factory.open('appdb')
+      open.onsuccess = () => resolve(open.result)
+      open.onerror = () => reject(open.error)
+    })
+    const owner: Record<string, unknown> = { name: 'Ada' }
+    const value: Record<string, unknown> = {
+      author: owner,
+      editor: owner,
+      size: 42n,
+      tags: new Set(['x']),
+      counts: new Map([['k', 1n]]),
+    }
+    value['self'] = value
+    const tx = db.transaction('blobs', 'readwrite')
+    tx.objectStore('blobs').put(value, 'rich')
+    await new Promise<void>((resolve) => {
+      tx.oncomplete = () => resolve()
+    })
+    db.close()
+
+    const res = await run(
+      { op: 'get', database: 'appdb', store: 'blobs', key: 'rich' },
+      makeWindow(factory),
+    )
+    expect(res).toMatchObject({ ok: true })
+    expect((res as unknown as { record: { value: unknown } }).record.value).toEqual({
+      author: { name: 'Ada' },
+      editor: { name: 'Ada' },
+      size: { __type: 'BigInt', value: '42' },
+      tags: { __type: 'Set', values: ['x'] },
+      counts: { __type: 'Map', entries: [['k', { __type: 'BigInt', value: '1' }]] },
+      self: { __type: 'Circular' },
+    })
+  })
+
   it('reports a missing store as store_not_found', async () => {
     const factory = await seedAppDb()
     expect(

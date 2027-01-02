@@ -36,6 +36,7 @@ export const surfacesListTool: AnyToolDefinition = defineTool({
     const managed = ctx.sessions.resolve(args.sessionId)
     assertCapability(managed.transport, 'supportsSurfaceTargeting')
     const surfaces = await managed.session.surfacesList()
+    ctx.snapshots.retainSurfaces(managed.id, new Set(surfaces.map((surface) => surface.id)))
     const active = surfaces.find((surface) => surface.active)
     return makeSuccess(
       {

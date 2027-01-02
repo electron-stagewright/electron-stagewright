@@ -59,6 +59,18 @@ describe('renderer surface tools', () => {
     expect(session.activateSurfaceCalls).toEqual(['frame'])
   })
 
+  it('forgets the snapshots of surfaces that are no longer live', async () => {
+    const { dispatcher, snapshots } = setup()
+    const snapshot = walkAccessibilityTree(new JSDOM('<button>Save</button>').window.document)
+    for (const surface of ['root', 'frame', 'closed']) snapshots.set('sess', snapshot, surface)
+
+    await dispatcher.dispatch('electron_surfaces_list', { sessionId: 'sess' })
+
+    expect(snapshots.get('sess', 'root')).toBe(snapshot)
+    expect(snapshots.get('sess', 'frame')).toBe(snapshot)
+    expect(snapshots.get('sess', 'closed')).toBeUndefined()
+  })
+
   it('keeps refs isolated by active surface', async () => {
     const { dispatcher, snapshots } = setup()
     const rootSnapshot = walkAccessibilityTree(

@@ -63,6 +63,18 @@ describe('StagewrightServer.connectStdio', () => {
     expect(transport.stopCount).toBe(1)
   })
 
+  it('leaves no stdin listeners behind after an explicit close', async () => {
+    const { server } = await serverWithSession()
+    const stdin = new PassThrough()
+    const count = () => stdin.listenerCount('end') + stdin.listenerCount('close')
+    const before = count()
+    await server.connectStdio({ stdin, stdout: new PassThrough() })
+    expect(count()).toBeGreaterThan(before)
+
+    await server.close()
+    expect(count()).toBe(before)
+  })
+
   it('detaches non-owned sessions on server close instead of stopping the app', async () => {
     const attached = new FakeSession({ id: 'sess-attached', ownsProcess: false })
     const { server, transport } = await serverWithSession(attached)

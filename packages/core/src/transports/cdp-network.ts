@@ -265,8 +265,7 @@ function headerOf(headers: Record<string, string> | undefined, name: string): st
  * can never make `Fetch.failRequest` throw.
  */
 export function mapAbortReason(reason: string): string {
-  const key = reason.toLowerCase()
-  return Object.hasOwn(ABORT_REASON_TO_CDP, key) ? (ABORT_REASON_TO_CDP[key] ?? 'Failed') : 'Failed'
+  return ABORT_REASON_TO_CDP[reason.toLowerCase()] ?? 'Failed'
 }
 
 const ABORT_REASON_TO_CDP: Record<string, string> = {

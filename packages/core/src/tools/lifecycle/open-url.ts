@@ -435,22 +435,7 @@ function buildSecondInstanceEnv(
 function filterSafeLaunchArgs(args: readonly string[] | undefined): string[] {
   if (args === undefined || args.length === 0) return []
   const denied = new Set(findDeniedLaunchArgs(args))
-  if (denied.size === 0) return [...args]
-  const safe: string[] = []
-  for (let i = 0; i < args.length; i += 1) {
-    const arg = args[i]
-    if (arg === undefined) continue
-    if (denied.has(arg)) {
-      // Space-separated denied switch (e.g. ['--remote-debugging-port', '9222']): skip its value too.
-      const next = args[i + 1]
-      if (!arg.includes('=') && next !== undefined && !next.startsWith('-')) {
-        i += 1
-      }
-      continue
-    }
-    safe.push(arg)
-  }
-  return safe
+  return denied.size === 0 ? [...args] : args.filter((arg) => !denied.has(arg))
 }
 
 function isOpenUrlEventEvalResult(value: unknown): value is OpenUrlEventEvalResult {

@@ -139,25 +139,10 @@ async function publishedMetadata(registry, name, version) {
     headers: { accept: 'application/json' },
     signal: AbortSignal.timeout(30_000),
   })
-  if (response.status === 404) {
-    await response.body?.cancel().catch(() => undefined)
-    return undefined
-  }
-  if (!response.ok) {
-    await response.body?.cancel().catch(() => undefined)
+  if (response.status === 404) return undefined
+  if (!response.ok)
     throw new Error(`Could not query ${name}@${version}: ${response.status} ${response.statusText}`)
-  }
   return response.json()
-}
-
-/** Retry shortly after npm publish to absorb transient CDN/registry propagation lag. */
-async function waitForPublishedMetadata(registry, name, version, delaysMs = [0, 1000, 2000, 4000]) {
-  for (const waitMs of delaysMs) {
-    if (waitMs > 0) await new Promise((resolve) => setTimeout(resolve, waitMs))
-    const metadata = await publishedMetadata(registry, name, version)
-    if (metadata !== undefined) return metadata
-  }
-  return undefined
 }
 
 async function run(command, args, options = {}) {
@@ -266,7 +251,7 @@ async function main() {
         await run('npm', dryRunArguments)
         if (options.publish) {
           await run('npm', ['publish', tarball, '--access', 'public'])
-          const metadata = await waitForPublishedMetadata(registry, pkg.name, pkg.version)
+          const metadata = await publishedMetadata(registry, pkg.name, pkg.version)
           const integrity = metadata?.dist?.integrity
           if (typeof integrity !== 'string' || integrity === '') {
             throw new Error(

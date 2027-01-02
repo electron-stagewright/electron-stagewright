@@ -1,12 +1,8 @@
 /** Root-confined filesystem operations for visual baselines and diagnostic artifacts. */
 
 import { randomUUID } from 'node:crypto'
-import { constants as fsConstants } from 'node:fs'
-import { mkdir, lstat, open, realpath, rename, rm, writeFile } from 'node:fs/promises'
+import { mkdir, lstat, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
-
-/** Hard cap before loading a baseline or metadata file into memory (matches decodePng ceiling). */
-const MAX_CONFINED_FILE_BYTES = 64 * 1024 * 1024
 
 export class VisualPathError extends Error {
   override readonly name = 'VisualPathError'
@@ -65,32 +61,7 @@ export async function readConfinedFile(root: string, filename: string): Promise<
   }
   const canonical = await realpath(target)
   assertContained(root, canonical)
-  const flags = fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0)
-  let handle
-  try {
-    handle = await open(canonical, flags)
-  } catch (cause) {
-    if (isNotFound(cause))
-      throw new VisualBaselineMissingError(`No baseline exists at ${filename}.`)
-    if ((cause as NodeJS.ErrnoException)?.code === 'ELOOP') {
-      throw new VisualPathError(`Visual file must be a regular non-symlink file: ${filename}`)
-    }
-    throw cause
-  }
-  try {
-    const fdStat = await handle.stat()
-    if (!fdStat.isFile()) {
-      throw new VisualPathError(`Visual file must be a regular non-symlink file: ${filename}`)
-    }
-    if (fdStat.size > MAX_CONFINED_FILE_BYTES) {
-      throw new VisualPathError(
-        `Visual file exceeds ${MAX_CONFINED_FILE_BYTES} bytes (${fdStat.size}): ${filename}`,
-      )
-    }
-    return await handle.readFile()
-  } finally {
-    await handle.close()
-  }
+  return readFile(canonical)
 }
 
 /** Write a complete file through a unique sibling temporary and atomic rename. */

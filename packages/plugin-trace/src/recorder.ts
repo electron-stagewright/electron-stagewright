@@ -144,35 +144,20 @@ function normalizeRedactKey(key: string): string {
   return key.toLowerCase().replace(/[-_]/g, '')
 }
 
-const MAX_REDACT_DEPTH = 32
-
 /** Replace any property whose normalized key is in `keys` with `'[redacted]'`, recursively. */
-function redactValue(
-  value: unknown,
-  keys: ReadonlySet<string>,
-  seen: WeakSet<object> = new WeakSet(),
-  depth = 0,
-): unknown {
-  if (keys.size === 0 || value === null || typeof value !== 'object') return value
-  if (depth >= MAX_REDACT_DEPTH) return '[MaxDepth]'
-  if (seen.has(value)) return '[Circular]'
-  seen.add(value)
-  try {
-    if (Array.isArray(value)) {
-      return value.map((item) => redactValue(item, keys, seen, depth + 1))
-    }
+function redactValue(value: unknown, keys: ReadonlySet<string>): unknown {
+  if (keys.size === 0) return value
+  if (Array.isArray(value)) return value.map((item) => redactValue(item, keys))
+  if (value !== null && typeof value === 'object') {
     // Null prototype makes a literal `__proto__` an own property instead of triggering the
     // Object.prototype setter and silently dropping the evidence.
     const out: Record<string, unknown> = Object.create(null) as Record<string, unknown>
     for (const [key, val] of Object.entries(value)) {
-      out[key] = keys.has(normalizeRedactKey(key))
-        ? '[redacted]'
-        : redactValue(val, keys, seen, depth + 1)
+      out[key] = keys.has(normalizeRedactKey(key)) ? '[redacted]' : redactValue(val, keys)
     }
     return out
-  } finally {
-    seen.delete(value)
   }
+  return value
 }
 
 /** Options for {@link Recorder}. */

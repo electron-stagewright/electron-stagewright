@@ -38,33 +38,20 @@ export interface ForceKillDeps {
   ) => void
 }
 
-const TASKKILL_TIMEOUT_MS = 5_000
-
 function spawnWindowsTaskkill(
   exe: string,
   args: readonly string[],
   onDone: (code: number | null) => void,
 ): void {
   let settled = false
-  let timer: ReturnType<typeof setTimeout> | undefined
   const finish = (code: number | null) => {
     if (settled) return
     settled = true
-    if (timer !== undefined) clearTimeout(timer)
     onDone(code)
   }
   try {
     const killer = spawn(exe, [...args], { shell: false, stdio: 'ignore', windowsHide: true })
     killer.unref()
-    timer = setTimeout(() => {
-      try {
-        killer.kill()
-      } catch {
-        // Best-effort cleanup of a hung taskkill process.
-      }
-      finish(null)
-    }, TASKKILL_TIMEOUT_MS)
-    unref(timer)
     killer.once('error', () => finish(null))
     killer.once('exit', (code) => finish(code))
   } catch {

@@ -73,7 +73,7 @@ These require `--allow-eval=renderer` (or bare `--allow-eval`) and the `supports
 capability. They operate on **existing** databases and object stores — they never create or upgrade
 a schema (a missing one is `storage.NOT_FOUND`). Record values are returned verbatim (set
 `redactValues` to mask them); structured-clone values that are not JSON come back as a typed
-placeholder (`{ __type, byteLength? }`).
+placeholder (`{ __type, byteLength? }`; `BigInt`, `Map`, and `Set` also carry their contents).
 
 - **`storage_idb_read`** `{ action, database?, store?, key?, index?, range?, limit?, sessionId? }`:
   - `action: "schema"` — omit `database` to list databases; pass `database` to list its object stores.

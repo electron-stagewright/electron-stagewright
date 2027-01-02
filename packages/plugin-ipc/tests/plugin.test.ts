@@ -806,6 +806,29 @@ describe('ipc plugin session-ending cleanup (attached & injected sessions)', () 
     expect(await main('main', '', { op: 'read' })).toEqual({ installed: false, events: [] })
   })
 
+  it('does not wipe another session’s capture when an earlier session on the same app stops', async () => {
+    const main = fakeMain()
+    const sessions = ['stop-a', 'stop-b'].map(
+      (id) => new FakeSession({ id, transport: 'cdp', ownsProcess: false, evaluate: main }),
+    )
+    const { server } = await lifecycle.createPluginTestServer(ipcPlugin, {
+      session: sessions[0] as FakeSession,
+      allowEval: true,
+    })
+    for (const session of sessions) {
+      server.sessions.register(new FakeTransport({ session }), session)
+      await server.dispatcher.dispatch('ipc_capture_start', {
+        sessionId: session.id,
+        channels: ['save'],
+      })
+    }
+
+    expect(
+      await server.dispatcher.dispatch('ipc_capture_stop', { sessionId: 'stop-a' }),
+    ).toMatchObject({ ok: true, stopped: false })
+    expect(await main('main', '', { op: 'read' })).toMatchObject({ installed: true })
+  })
+
   it('does not wipe another active session’s capture when an earlier session on the same app detaches', async () => {
     const sharedMain = fakeMain()
     const sessionA = new FakeSession({

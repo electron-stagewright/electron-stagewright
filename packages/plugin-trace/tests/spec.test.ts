@@ -136,6 +136,12 @@ describe('promoteTrace', () => {
     expect(promoteTrace([launch('s1', 'a.js'), launch('s2')]).app).toBeUndefined()
   })
 
+  it('does not add a field for a redaction rule that names an absent one', () => {
+    const typed = call('electron_type', { text: 'hi' }, { ok: true })
+    const spec = promoteTrace([typed], { redactions: ['args.constructor'] })
+    expect(spec.steps[0]?.args).toEqual({ text: 'hi' })
+  })
+
   it('applies promotion redactions and sensitive parameters to the detected entry', () => {
     const launch = {
       ...call('electron_launch', {}, { ok: true, _meta: { session_id: 's1' } }),
@@ -294,6 +300,26 @@ describe('replaySpec', () => {
     expect(report.passed).toBe(false)
     expect(JSON.stringify(report)).not.toContain('never-report')
     expect(JSON.stringify(report)).toContain('[redacted]')
+  })
+
+  it('checks a backslash-heavy regex matcher without backtracking itself', async () => {
+    const spec: ReplaySpec = {
+      format: 'stagewright-replay',
+      version: 1,
+      normalizers: [],
+      redactions: [],
+      steps: [
+        {
+          tool: 'regex',
+          args: {},
+          expect: { result: { mode: 'regex', value: `(${'\\'.repeat(40)}` } },
+        },
+      ],
+    }
+    const started = performance.now()
+    const report = await replaySpec(spec, { dispatch: async () => result({ text: 'x' }) })
+    expect(report.passed).toBe(false)
+    expect(performance.now() - started).toBeLessThan(1_000)
   })
 
   it('refuses a catastrophic regex matcher instead of running it on the event loop', async () => {

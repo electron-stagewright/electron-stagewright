@@ -136,6 +136,7 @@ function redactHeaderMap(
   headers: Record<string, string>,
   names: ReadonlySet<string>,
 ): Record<string, string> {
+  // A null prototype keeps a header named `__proto__`.
   const out: Record<string, string> = Object.create(null) as Record<string, string>
   for (const [key, value] of Object.entries(headers)) {
     out[key] = names.has(key.toLowerCase()) ? '[redacted]' : value
@@ -191,13 +192,9 @@ export function createNetworkPlugin(): StagewrightPlugin {
   const captures = new Map<string, SessionCapture>()
   const pendingStarts = new Set<string>()
   const sessionCleanup = createSessionCleanup(
-    (sessionId) => {
-      captures.delete(sessionId)
-      pendingStarts.delete(sessionId)
-    },
+    (sessionId) => captures.delete(sessionId),
     () => {
       captures.clear()
-      pendingStarts.clear()
       config.reset()
     },
   )
@@ -365,11 +362,10 @@ export function createNetworkPlugin(): StagewrightPlugin {
       } finally {
         pendingStarts.delete(guard.sessionId)
       }
-      if (typeof ctx.sessions.has === 'function' && !ctx.sessions.has(guard.sessionId)) {
-        await guard.session.stopNetworkCapture().catch(() => undefined)
+      if (!ctx.sessions.has(guard.sessionId)) {
         return makeError('NOT_RUNNING', {
           ...meta,
-          message: `Session ${guard.sessionId} ended while starting network capture.`,
+          message: `Session "${guard.sessionId}" ended while starting network capture.`,
           details: { sessionId: guard.sessionId },
         })
       }
@@ -502,11 +498,8 @@ export function createNetworkPlugin(): StagewrightPlugin {
           .number()
           .int()
           .nonnegative()
-          .max(60_000)
           .optional()
-          .describe(
-            'Delay before fulfilling/aborting, in ms (max 60000), to simulate a slow endpoint.',
-          ),
+          .describe('Delay before fulfilling/aborting, in ms, to simulate a slow endpoint.'),
         ...sessionIdField,
       })
       .refine(

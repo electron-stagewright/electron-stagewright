@@ -104,9 +104,9 @@ if (op === 'install') {
     captureSendToRenderer: !!arg.captureSendToRenderer,
     maxEvents: arg.maxEvents > 0 ? arg.maxEvents : 1000,
     events: [],
-    stubs: Object.create(null),
+    stubs: {},
     wrappedChannels: [],
-    origHandlers: Object.create(null),
+    origHandlers: {},
     wrappedListeners: [],
     origHandle: ipcMain.handle.bind(ipcMain),
     origRemoveHandler:
@@ -236,7 +236,20 @@ if (op === 'install') {
 const s = g.__swIpc;
 
 if (op === 'read') {
-  return { installed: !!(s && s.installed), events: s ? s.events.slice() : [] };
+  // structuredClone keeps cycles and BigInt, which JSON cannot carry: one such arg would otherwise
+  // fail the whole read.
+  const jsonSafe = (value) => {
+    try {
+      JSON.stringify(value);
+      return value;
+    } catch {
+      return '[unserialisable]';
+    }
+  };
+  const events = (s ? s.events : []).map((e) =>
+    Array.isArray(e.args) ? Object.assign({}, e, { args: e.args.map(jsonSafe) }) : e,
+  );
+  return { installed: !!(s && s.installed), events: events };
 }
 
 if (op === 'stop') {
@@ -265,8 +278,8 @@ if (op === 'invoke') {
   if (!h) return { ok: false, error: 'no handler registered for channel ' + arg.channel };
   const fakeEvent = { sender: null, frameId: 0, processId: 0 };
   const args = Array.isArray(arg.args) ? arg.args : [];
-  // Defer invocation inside Promise.resolve().then(...) so synchronous handler throws are caught below.
-  const call = Promise.resolve().then(() => h(fakeEvent, ...args));
+  // Async so a synchronous handler throw rejects \`call\` instead of escaping the try below.
+  const call = (async () => h(fakeEvent, ...args))();
   // If the timeout wins the race the handler Promise is abandoned; swallow its eventual rejection
   // so it never surfaces as an unhandled rejection in the app's main process.
   call.catch(() => {});
@@ -301,31 +314,18 @@ export function filterEvents(events: readonly IpcEvent[], channel?: string): Ipc
   return events.filter((e) => e.channel === channel)
 }
 
-const MAX_REDACT_DEPTH = 32
-
 /** Recursively replace any property whose key is in `keys` with `'[redacted]'`. */
-export function redactValue(
-  value: unknown,
-  keys: ReadonlySet<string>,
-  seen: WeakSet<object> = new WeakSet(),
-  depth = 0,
-): unknown {
-  if (value === null || typeof value !== 'object') return value
-  if (depth >= MAX_REDACT_DEPTH) return '[MaxDepth]'
-  if (seen.has(value)) return '[Circular]'
-  seen.add(value)
-  try {
-    if (Array.isArray(value)) {
-      return value.map((item) => redactValue(item, keys, seen, depth + 1))
-    }
+export function redactValue(value: unknown, keys: ReadonlySet<string>): unknown {
+  if (Array.isArray(value)) return value.map((item) => redactValue(item, keys))
+  if (value !== null && typeof value === 'object') {
+    // A null prototype keeps a payload field named `__proto__`.
     const out: Record<string, unknown> = Object.create(null) as Record<string, unknown>
     for (const [key, val] of Object.entries(value)) {
-      out[key] = keys.has(key) ? '[redacted]' : redactValue(val, keys, seen, depth + 1)
+      out[key] = keys.has(key) ? '[redacted]' : redactValue(val, keys)
     }
     return out
-  } finally {
-    seen.delete(value)
   }
+  return value
 }
 
 /**

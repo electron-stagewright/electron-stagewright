@@ -469,18 +469,13 @@ export function createIpcPlugin(): StagewrightPlugin {
       if (capture === undefined) {
         return notCapturing(guard.sessionId, ctx.sessions, meta, 'nothing to stop.')
       }
-      try {
-        const result = await guard.session.evaluate<{ stopped: boolean; events: number }>(
-          'main',
-          INSTRUMENT_BODY,
-          { op: 'stop', owner: capture.owner },
-        )
-        return makeSuccess({ stopped: result.stopped, events: result.events }, meta)
-      } finally {
-        if (captures.get(guard.sessionId) === capture) {
-          captures.delete(guard.sessionId)
-        }
-      }
+      const result = await guard.session.evaluate<{ stopped: boolean; events: number }>(
+        'main',
+        INSTRUMENT_BODY,
+        { op: 'stop', owner: capture.owner },
+      )
+      captures.delete(guard.sessionId)
+      return makeSuccess({ stopped: result.stopped, events: result.events }, meta)
     },
   })
 
@@ -722,12 +717,9 @@ export function createIpcPlugin(): StagewrightPlugin {
             details: { module: args.module, method: args.method },
           })
         }
-        // If session teardown started or completed while `set` was in flight, immediately undo
-        // the stub and report NOT_RUNNING instead of returning ok: true for a reverted stub.
-        if (
-          mainStubEndingSessions.has(guard.sessionId) ||
-          (typeof ctx.sessions.has === 'function' && !ctx.sessions.has(guard.sessionId))
-        ) {
+        // If the session started ending while `set` was in flight, immediately undo the stub
+        // rather than leaving a detached app patched or retaining a dead session handle.
+        if (mainStubEndingSessions.has(guard.sessionId) || !ctx.sessions.has(guard.sessionId)) {
           mainStubSessions.delete(guard.sessionId)
           await restoreMainStubsBounded(guard.sessionId, guard.session)
           return makeError('NOT_RUNNING', {

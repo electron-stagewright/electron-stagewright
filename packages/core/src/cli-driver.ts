@@ -664,7 +664,6 @@ async function withManagedServer<T>(
     })
 
   let server: CliDriverServer | undefined
-  let startingPromise: Promise<CliDriverServer> | undefined
   let closePromise: Promise<void> | undefined
   let interruptedBy: NodeJS.Signals | undefined
   let signalInProgress = false
@@ -687,17 +686,7 @@ async function withManagedServer<T>(
       process.exit(code)
     }, SIGNAL_SHUTDOWN_BUDGET_MS)
     watchdog.unref?.()
-    const shutdown = async (): Promise<void> => {
-      if (server === undefined && startingPromise !== undefined) {
-        try {
-          server = await startingPromise
-        } catch {
-          return
-        }
-      }
-      await closeOnce()
-    }
-    void shutdown()
+    void closeOnce()
       .catch(() => undefined)
       .finally(() => {
         clearTimeout(watchdog)
@@ -713,8 +702,7 @@ async function withManagedServer<T>(
   let hasPrimaryError = false
   let value!: T
   try {
-    startingPromise = factory(options, logger)
-    server = await startingPromise
+    server = await factory(options, logger)
     if (interruptedBy !== undefined) {
       throw new Error(`Interrupted by ${interruptedBy} during startup`)
     }

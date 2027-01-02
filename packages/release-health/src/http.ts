@@ -45,10 +45,7 @@ export async function requestJson(
     throw new SourceUnavailableError('source_error')
   }
 
-  if (!response.ok) {
-    await response.body?.cancel().catch(() => undefined)
-    throw reasonForResponse(response)
-  }
+  if (!response.ok) throw reasonForResponse(response)
 
   try {
     return await response.json()
