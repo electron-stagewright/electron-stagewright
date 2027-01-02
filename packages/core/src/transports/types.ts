@@ -66,6 +66,7 @@ import type {
   StorageSnapshot,
   TrayEventName,
   TrayInvokeResult,
+  TypeOutcome,
   WebStorageRequest,
   WebStorageResponse,
 } from './types-interaction.js'
@@ -329,7 +330,7 @@ export interface TransportSession {
   click(selector: string, opts?: ClickOptions): Promise<void>
 
   /** Set the value of a text input / textarea matched by `selector` (fires input events). */
-  fill(selector: string, value: string, opts?: InteractionOptions): Promise<void>
+  fill(selector: string, value: string, opts?: InteractionOptions): Promise<void | TypeOutcome>
 
   /** Hover the element matched by `selector`. */
   hover(selector: string, opts?: InteractionOptions): Promise<void>
@@ -343,7 +344,7 @@ export interface TransportSession {
    * event. Focuses `opts.selector` first when given; otherwise types into the active
    * element. Use this for inputs with per-keystroke handlers (editors, autocompletes).
    */
-  typeText(text: string, opts?: PressOptions): Promise<void>
+  typeText(text: string, opts?: PressOptions): Promise<void | TypeOutcome>
 
   /** Select option(s) by value in a `<select>` matched by `selector`. Returns the selected values. */
   selectOption(

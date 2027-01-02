@@ -68,7 +68,8 @@ the plugin is not `--allow-eval` gated. It is not a secret surface — there is 
   deliberate — freeze to inspect, advance to trigger.
 - **Stagewright waits on real time.** While the clock is frozen, Stagewright's own waits, readiness
   checks and frame waits still run on real time, so their timeouts hold. `electron_eval_renderer` sees
-  the clock the app sees.
+  the clock the app sees. An editor that paints on timers or frames shows typed text only once the
+  clock moves, so typing then returns `effect_verified: false`.
 - **One clock per session.** Each running app session controls its clock independently, keyed by the
   unique session id. The install registry is process-global, like the other first-party plugins; run
   independent server lifecycles in separate Node processes. Requires a transport whose `canControlClock`

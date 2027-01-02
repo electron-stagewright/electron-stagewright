@@ -194,8 +194,15 @@ describe('clock plugin smoke (real Electron)', () => {
         const shot = await call('electron_screenshot', {})
         expect(shot).toMatchObject({ ok: true })
         await rm(String(shot['path']), { force: true })
-        // A button ignores typed text, so only an answer is expected.
-        await call('electron_type_into_editor', { selector: '#read', text: 'x' })
+        // The editor paints on page frames, so its text cannot show until the clock moves.
+        const unverified = { ok: true, effect_verified: false }
+        const typing = { selector: '#editor', text: 'x' }
+        expect(await call('electron_type_into_editor', typing)).toMatchObject(unverified)
+        expect(await call('electron_keyboard_type', typing)).toMatchObject(unverified)
+        expect(await call('clock_advance', { ms: 100 })).toMatchObject({ ok: true })
+        expect(await call('electron_get_text', { selector: '#editor' })).toMatchObject({
+          text: 'startxx',
+        })
       }
 
       expect((await server.dispatcher.dispatch('electron_stop', { sessionId })).ok).toBe(true)

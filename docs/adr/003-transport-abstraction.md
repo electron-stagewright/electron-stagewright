@@ -706,3 +706,7 @@ page clock, and its load wait has a Node-side limit. `webmcp_invoke` sets it for
 app's handler still sees the page clock. Playwright implements it from the originals `page.clock` keeps
 (see ADR-017). CDP ignores it, because `canControlClock` is `false` there and the clock cannot be frozen,
 and the injector has no renderer evaluation.
+
+A page that paints on its own timers still cannot show input while the clock is held. `fill` and
+`typeText` may therefore resolve with `{ effectVerified: false }` where they would otherwise reject with
+`TYPE_NO_EFFECT`, and the typing tools report it as `effect_verified: false`.

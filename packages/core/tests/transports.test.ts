@@ -2051,7 +2051,7 @@ describe('PlaywrightSession real timers under a frozen clock', () => {
 
   /** A page whose evaluations run from source in their own realm, as Playwright runs them. */
   async function launchInRealm(globals: Record<string, unknown> = {}) {
-    const realm = vm.createContext({ setTimeout, clearTimeout, ...globals })
+    const realm = vm.createContext({ setTimeout, clearTimeout, performance, ...globals })
     const page = createFakePage('A')
     Object.assign(page, {
       evaluate: async (fn: unknown, arg: unknown) => vm.runInContext(`(${String(fn)})`, realm)(arg),
@@ -2067,6 +2067,7 @@ describe('PlaywrightSession real timers under a frozen clock', () => {
       Object.assign(realm, {
         __pwClock: { [key]: { setTimeout, clearTimeout, Date: RealDate } },
         setTimeout: () => 0,
+        performance: { now: () => 0 },
         Date: class extends RealDate {
           static override now = (): number => FROZEN_MS
         },
@@ -2171,8 +2172,22 @@ describe('PlaywrightSession real timers under a frozen clock', () => {
     freeze()
     await expect(session.fill('#name', 'Ada')).resolves.toBeUndefined()
     await expect(session.typeText('Grace', { selector: '#name' })).resolves.toBeUndefined()
-    Object.assign(page, { fill: async () => undefined })
-    await expect(session.fill('#name', 'Alan')).rejects.toMatchObject({ code: 'TYPE_NO_EFFECT' })
+  })
+
+  it('calls an unchanged target a failure only while the page clock runs', async () => {
+    const element = { value: '' }
+    const { page, session, freeze } = await launchInRealm({
+      document: { querySelector: () => element },
+    })
+    const swallow = async (): Promise<void> => undefined
+    Object.assign(page, { fill: swallow, type: swallow })
+    const noEffect = { code: 'TYPE_NO_EFFECT' }
+    await expect(session.fill('#name', 'Ada')).rejects.toMatchObject(noEffect)
+    await expect(session.typeText('Ada', { selector: '#name' })).rejects.toMatchObject(noEffect)
+    freeze()
+    const unverified = { effectVerified: false }
+    await expect(session.fill('#name', 'Ada')).resolves.toEqual(unverified)
+    await expect(session.typeText('Ada', { selector: '#name' })).resolves.toEqual(unverified)
   })
 })
 
