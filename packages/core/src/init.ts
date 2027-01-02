@@ -18,6 +18,7 @@ import { runDoctorChecks, type DoctorReport } from './doctor.js'
 import { inspectDefaultElectron } from './runtime/default-electron.js'
 import { detectAppEntry, type DetectedAppEntry } from './runtime/detect-app-entry.js'
 import {
+  dropLeadingNonOptionNodeOptions,
   enablesPermissionModel,
   findPermissionFlagsInNodeOptions,
   formatNodeOptionsPermissionWarning,
@@ -658,6 +659,8 @@ export function buildElectronInstallerEnv(
   const execArgv = opts.execArgv ?? process.execArgv
   if (enablesPermissionModel(execArgv)) {
     stripNodeOptionsPermissionFlags(childEnv, { platform })
+    // A leading positional token halts Node's NODE_OPTIONS parser before appended CLI --permission flags.
+    dropLeadingNonOptionNodeOptions(childEnv, platform)
   } else if (!(opts.supportsAllowEnv ?? process.allowedNodeEnvironmentFlags.has('--allow-env'))) {
     stripNodeOptionsPermissionFlags(childEnv, { platform, onlyAllowEnv: true })
   }

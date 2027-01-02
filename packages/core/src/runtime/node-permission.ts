@@ -74,9 +74,22 @@ export function parseNodeOptions(raw: string | undefined): readonly NodeOptionTo
       value += ch
       i += 1
     }
-    tokens.push({ raw: raw.slice(start, i), value })
+    // Node's ParseNodeOptionsEnvVar drops empty tokens (e.g. standalone `""`).
+    if (value.length > 0) tokens.push({ raw: raw.slice(start, i), value })
   }
   return tokens
+}
+
+function isOptionToken(value: string): boolean {
+  return value.startsWith('-') && value.length > 1
+}
+
+function nodeOptionsKeys(env: NodeJS.ProcessEnv, platform: NodeJS.Platform): string[] {
+  return platform === 'win32'
+    ? Object.keys(env).filter((key) => key.toUpperCase() === 'NODE_OPTIONS')
+    : env['NODE_OPTIONS'] !== undefined
+      ? ['NODE_OPTIONS']
+      : []
 }
 
 /** Read `NODE_OPTIONS` from `env`, collecting case-insensitive keys on Windows. */
@@ -160,7 +173,11 @@ export function isPermissionAuditMode(execArgv: readonly string[], nodeOptions?:
     }
   }
   if (nodeOptions !== undefined) {
-    scan(parseNodeOptions(nodeOptions).map((token) => token.value))
+    const tokens = parseNodeOptions(nodeOptions)
+    // Node stops parsing NODE_OPTIONS at a leading non-option token without failing startup.
+    if (tokens[0] !== undefined && isOptionToken(tokens[0].value)) {
+      scan(tokens.map((token) => token.value))
+    }
   }
   scan(execArgv)
   return audit
@@ -323,12 +340,7 @@ export function stripNodeOptionsPermissionFlags(
   opts: { readonly platform?: NodeJS.Platform; readonly onlyAllowEnv?: boolean } = {},
 ): boolean {
   const platform = opts.platform ?? process.platform
-  const keys =
-    platform === 'win32'
-      ? Object.keys(env).filter((key) => key.toUpperCase() === 'NODE_OPTIONS')
-      : env['NODE_OPTIONS'] !== undefined
-        ? ['NODE_OPTIONS']
-        : []
+  const keys = nodeOptionsKeys(env, platform)
   let changed = false
   for (const key of keys) {
     const current = env[key]
@@ -338,6 +350,22 @@ export function stripNodeOptionsPermissionFlags(
     if (filtered.value === undefined) delete env[key]
     else env[key] = filtered.value
     changed = true
+  }
+  return changed
+}
+
+/** Delete `NODE_OPTIONS` entries whose first token is not a Node option (which halts Node's parser). */
+export function dropLeadingNonOptionNodeOptions(
+  env: NodeJS.ProcessEnv,
+  platform: NodeJS.Platform = process.platform,
+): boolean {
+  let changed = false
+  for (const key of nodeOptionsKeys(env, platform)) {
+    const first = parseNodeOptions(env[key])[0]
+    if (first !== undefined && !isOptionToken(first.value)) {
+      delete env[key]
+      changed = true
+    }
   }
   return changed
 }

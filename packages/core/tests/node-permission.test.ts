@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url'
 
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test'
 
+import { buildElectronInstallerEnv } from '../src/init.js'
 import {
   assertNodePermissions,
   enablesPermissionModel,
@@ -72,6 +73,13 @@ describe('parseNodeOptions and readNodeOptions', () => {
     expect(parseNodeOptions('--allow-fs-read="/tmp/unterminated')).toEqual([
       { raw: '--allow-fs-read="/tmp/unterminated', value: '--allow-fs-read=/tmp/unterminated' },
     ])
+    // Standalone empty quoted tokens are skipped, matching Node's ParseNodeOptionsEnvVar.
+    expect(parseNodeOptions('""')).toEqual([])
+    expect(parseNodeOptions('--permission --allow-fs-read "" /tmp')).toEqual([
+      { raw: '--permission', value: '--permission' },
+      { raw: '--allow-fs-read', value: '--allow-fs-read' },
+      { raw: '/tmp', value: '/tmp' },
+    ])
   })
 
   it('handles 64K strings linearly without backtracking', () => {
@@ -120,6 +128,12 @@ describe('enablesPermissionModel and isPermissionAuditMode', () => {
     ).toBe(false)
     expect(isPermissionAuditMode(['--no-permission_audit'], '--permission_audit')).toBe(false)
     expect(isPermissionAuditMode([], '--permission-audit --no-permission-audit')).toBe(false)
+    // Leading non-option token halts Node's NODE_OPTIONS parser without enabling audit mode.
+    expect(isPermissionAuditMode(['--permission'], 'foo --permission-audit')).toBe(false)
+    expect(isPermissionAuditMode(['--permission'], '- --permission-audit')).toBe(false)
+    expect(isPermissionAuditMode(['--permission'], '"" foo --permission-audit')).toBe(false)
+    expect(isPermissionAuditMode(['--permission'], '--title foo --permission-audit')).toBe(true)
+    expect(isPermissionAuditMode(['--permission'], '"" --permission-audit')).toBe(true)
   })
 })
 
@@ -227,6 +241,12 @@ describe('stripPermissionFlags', () => {
     ).toBe('--permission --allow-fs-read=*')
 
     expect(stripPermissionFlagsFromNodeOptions('--permission --allow-net')).toBeUndefined()
+    // Empty quoted tokens must not absorb separate-value permission arguments or linger.
+    expect(
+      stripPermissionFlagsFromNodeOptions('--permission --allow-fs-read "" /tmp'),
+    ).toBeUndefined()
+    expect(stripPermissionFlagsFromNodeOptions('--allow-env "" FOO')).toBeUndefined()
+    expect(stripPermissionFlagsFromNodeOptions('--permission ""')).toBeUndefined()
   })
 
   it('updates or deletes NODE_OPTIONS in env across POSIX and win32', () => {
@@ -312,6 +332,40 @@ describe('plain Node child smoke tests for NODE_OPTIONS permission handling', ()
     expect(result.error).toBeUndefined()
     expect(result.status).toBe(0)
     expect(result.stdout.trim()).toBe('true')
+  })
+
+  it('keeps installer child restricted under CLI --permission when NODE_OPTIONS has positional or empty-quote tokens', () => {
+    for (const rawNodeOptions of ['foo', '-', '--permission --allow-fs-read "" /tmp']) {
+      const installerEnv = buildElectronInstallerEnv(
+        { ...process.env, NODE_OPTIONS: rawNodeOptions },
+        { execArgv: ['--permission', '--allow-child-process'] },
+      )
+      expect('NODE_OPTIONS' in installerEnv).toBe(false)
+      // Spawn a parent under CLI --permission that spawns a grandchild using installerEnv.
+      const parent = spawnSync(
+        process.execPath,
+        [
+          '--permission',
+          '--allow-child-process',
+          '-e',
+          [
+            'const cp = require("node:child_process");',
+            'const env = JSON.parse(process.argv[1]);',
+            'const child = cp.spawnSync(process.execPath, ["-e", "console.log(String(process.permission !== undefined))"], { env, encoding: "utf8" });',
+            'console.log(child.status, (child.stdout || child.stderr).trim());',
+          ].join(' '),
+          JSON.stringify(installerEnv),
+        ],
+        {
+          env: { ...process.env, NODE_OPTIONS: '' },
+          encoding: 'utf8',
+          timeout: 10_000,
+        },
+      )
+      expect(parent.error).toBeUndefined()
+      expect(parent.status).toBe(0)
+      expect(parent.stdout.trim()).toBe('0 true')
+    }
   })
 })
 

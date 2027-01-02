@@ -305,6 +305,23 @@ describe('init', () => {
       { platform: 'linux', execArgv: [], supportsAllowEnv: true },
     )
     expect(keptAllowEnv['NODE_OPTIONS']).toBe('--permission --allow-fs-read=* --allow-env=FOO')
+
+    // Under CLI --permission, drop NODE_OPTIONS that starts with a non-option token so Node's
+    // appended permission flags cannot be bypassed (including Windows mixed-case keys).
+    for (const raw of ['foo', '-', '--permission foo', '--permission --allow-fs-read "" /tmp']) {
+      const cleaned = buildElectronInstallerEnv(
+        { NODE_OPTIONS: raw },
+        { platform: 'linux', execArgv: ['--permission', '--allow-net'] },
+      )
+      expect('NODE_OPTIONS' in cleaned, raw).toBe(false)
+    }
+
+    const winCleaned = buildElectronInstallerEnv(
+      { node_options: 'foo --max-old-space-size=256', NODE_OPTIONS: '--max-old-space-size=512' },
+      { platform: 'win32', execArgv: ['--permission', '--allow-net'] },
+    )
+    expect('node_options' in winCleaned).toBe(false)
+    expect(winCleaned['NODE_OPTIONS']).toBe('--max-old-space-size=512')
   })
 
   it('warns on stderr before provisioning and scrubs NODE_OPTIONS before doctor', async () => {
