@@ -214,6 +214,12 @@ export interface ToolContext {
    */
   readonly launchDefaultMain?: string | undefined
   /**
+   * Fail-closed resolver for operator-allowlisted secret env vars (`--allow-secret-env`).
+   * Optional for source compatibility with manually constructed test contexts; typing tools
+   * treat an absent resolver as disabled (default-deny).
+   */
+  readonly resolveSecretEnv?: ((name: string, maxLength: number) => string) | undefined
+  /**
    * Epoch-ms timestamp captured by the dispatcher when the call began. Pass it
    * (with {@link ToolContext.now}) to `makeSuccess` / `makeError` so the
    * response's `_meta.elapsed_ms` reflects the whole dispatch, not just the

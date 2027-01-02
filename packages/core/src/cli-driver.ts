@@ -20,6 +20,7 @@ import {
 import { MAX_OPERATION_TIMEOUT_MS } from './server/dispatcher.js'
 import type { EvalPolicy } from './server/eval-policy.js'
 import { StderrLogger, type Logger } from './server/logger.js'
+import { normalizeSecretEnvPatterns, parseSecretEnvSpec } from './server/secret-env.js'
 import {
   DEFAULT_TOOL_PROFILE,
   formatToolProfileList,
@@ -95,6 +96,7 @@ const VALUE_FLAGS = new Set([
   '--tool-profile',
   '--plugin',
   '--plugin-config',
+  '--allow-secret-env',
 ])
 
 function requireValue(argv: readonly string[], index: number, flag: string): string {
@@ -176,6 +178,7 @@ interface SharedServerFlagState {
   operationTimeoutRaw: string | undefined
   readonly pluginSpecs: string[]
   readonly pluginConfigs: Record<string, unknown>
+  readonly allowSecretEnv: string[]
 }
 
 function createFlagState(): SharedServerFlagState {
@@ -189,6 +192,7 @@ function createFlagState(): SharedServerFlagState {
     operationTimeoutRaw: undefined,
     pluginSpecs: [],
     pluginConfigs: Object.create(null) as Record<string, unknown>,
+    allowSecretEnv: [],
   }
 }
 
@@ -265,6 +269,15 @@ function tryConsumeServerFlag(
     })
     return 1
   }
+  if (arg === '--allow-secret-env') {
+    const raw = requireValue(argv, index, arg)
+    try {
+      state.allowSecretEnv.push(...parseSecretEnvSpec(raw))
+    } catch (cause) {
+      throw new CliUsageError(cause instanceof Error ? cause.message : String(cause))
+    }
+    return 1
+  }
   const flag = arg.includes('=') ? arg.slice(0, arg.indexOf('=')) : undefined
   if (flag !== undefined && VALUE_FLAGS.has(flag)) {
     throw new CliUsageError(`${flag} takes its value as a separate argument: ${flag} <value>`)
@@ -277,6 +290,7 @@ function finalizeServerConfig(state: SharedServerFlagState): ServerConfiguration
     state.operationTimeoutRaw === undefined
       ? undefined
       : parseOperationTimeout(state.operationTimeoutRaw)
+  const allowSecretEnv = normalizeSecretEnvPatterns(state.allowSecretEnv)
   return {
     demo: state.demo,
     allowEval: state.allowEval,
@@ -284,6 +298,7 @@ function finalizeServerConfig(state: SharedServerFlagState): ServerConfiguration
     ...(state.screenshotDir !== undefined ? { screenshotDir: state.screenshotDir } : {}),
     ...(state.appRoot !== undefined ? { appRoot: state.appRoot } : {}),
     ...(operationTimeoutMs !== undefined ? { operationTimeoutMs } : {}),
+    ...(allowSecretEnv.length > 0 ? { allowSecretEnv } : {}),
     pluginSpecs: state.pluginSpecs,
     pluginConfigs: state.pluginConfigs,
   }
@@ -438,6 +453,7 @@ export function formatCallHelp(): string {
     '  --plugin <name|path>              Load a plugin (repeatable).',
     '  --plugin-config <name>=<json>     Supply a plugin configuration.',
     '  --allow-eval[=main,renderer|all]  Enable eval tools (default: disabled).',
+    '  --allow-secret-env <spec>         Allow textFromEnv vars (exact or PREFIX_*; repeatable).',
     '  --screenshot-dir <path>           Default screenshot output directory.',
     '  --operation-timeout-ms <n>        Dispatch timeout in milliseconds (0 disables).',
     '  --demo                            Default electron_launch to the packaged demo app.',
@@ -462,6 +478,7 @@ export function formatExecHelp(): string {
     '  --plugin <name|path>              Load a plugin (repeatable).',
     '  --plugin-config <name>=<json>     Supply a plugin configuration.',
     '  --allow-eval[=main,renderer|all]  Enable eval tools (default: disabled).',
+    '  --allow-secret-env <spec>         Allow textFromEnv vars (exact or PREFIX_*; repeatable).',
     '  --screenshot-dir <path>           Default screenshot output directory.',
     '  --operation-timeout-ms <n>        Dispatch timeout in milliseconds (0 disables).',
     '  --demo                            Default electron_launch to the packaged demo app.',

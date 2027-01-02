@@ -85,6 +85,7 @@ import {
 } from './server/configuration.js'
 import { MAX_OPERATION_TIMEOUT_MS } from './server/dispatcher.js'
 import { StderrLogger, type Logger } from './server/logger.js'
+import { normalizeSecretEnvPatterns, parseSecretEnvSpec } from './server/secret-env.js'
 import {
   DEFAULT_TOOL_PROFILE,
   formatToolProfileList,
@@ -132,6 +133,7 @@ export interface CliOptions {
   readonly pluginSpecs: readonly string[]
   readonly pluginConfigs: Readonly<Record<string, unknown>>
   readonly operationTimeoutMs?: number
+  readonly allowSecretEnv?: readonly string[]
   readonly productionArgs?: readonly string[]
   readonly initArgs?: readonly string[]
   readonly callArgs?: readonly string[]
@@ -145,6 +147,7 @@ const VALUE_FLAGS = new Set([
   '--tool-profile',
   '--plugin',
   '--plugin-config',
+  '--allow-secret-env',
 ])
 
 function requireValue(argv: readonly string[], index: number, flag: string): string {
@@ -313,6 +316,7 @@ export function parseCliArgs(argv: readonly string[]): CliOptions {
   let demo = false
   const pluginSpecs: string[] = []
   const pluginConfigs: Record<string, unknown> = {}
+  const allowSecretEnv: string[] = []
 
   for (let i = start; i < argv.length; i += 1) {
     const arg = argv[i]
@@ -377,6 +381,16 @@ export function parseCliArgs(argv: readonly string[]): CliOptions {
       i += 1
       continue
     }
+    if (arg === '--allow-secret-env') {
+      const raw = requireValue(argv, i, arg)
+      try {
+        allowSecretEnv.push(...parseSecretEnvSpec(raw))
+      } catch (cause) {
+        throw new CliUsageError(cause instanceof Error ? cause.message : String(cause))
+      }
+      i += 1
+      continue
+    }
     if (arg === '--json' && command === 'doctor') {
       doctorJson = true
       continue
@@ -395,6 +409,7 @@ export function parseCliArgs(argv: readonly string[]): CliOptions {
 
   const operationTimeoutMs =
     operationTimeoutRaw === undefined ? undefined : parseOperationTimeout(operationTimeoutRaw)
+  const normalizedSecretEnv = normalizeSecretEnvPatterns(allowSecretEnv)
   return {
     command,
     doctorJson,
@@ -404,6 +419,7 @@ export function parseCliArgs(argv: readonly string[]): CliOptions {
     ...(screenshotDir !== undefined ? { screenshotDir } : {}),
     ...(appRoot !== undefined ? { appRoot } : {}),
     ...(operationTimeoutMs !== undefined ? { operationTimeoutMs } : {}),
+    ...(normalizedSecretEnv.length > 0 ? { allowSecretEnv: normalizedSecretEnv } : {}),
     pluginSpecs,
     pluginConfigs,
   }
@@ -420,6 +436,7 @@ export function formatCliHelp(): string {
     '',
     'Options:',
     '  --allow-eval[=main,renderer|all]  Enable eval tools (default: disabled).',
+    '  --allow-secret-env <spec>         Allow textFromEnv vars (exact or PREFIX_*; repeatable).',
     '  --app-root <path>                 Confine launch and file paths to this root.',
     '  --screenshot-dir <path>           Default screenshot output directory.',
     '  --operation-timeout-ms <n>        Dispatch timeout in milliseconds (0 disables).',

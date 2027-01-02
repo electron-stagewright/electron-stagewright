@@ -342,4 +342,32 @@ describe('runExecCommand', () => {
       }),
     ).rejects.toThrow(CliUsageError)
   })
+
+  it('parses and forwards --allow-secret-env in call and exec and rejects malformed patterns', () => {
+    const callParsed = parseCallArgs([
+      'electron_type',
+      '{"selector":"#pw","textFromEnv":"E2E_PW"}',
+      '--allow-secret-env',
+      'E2E_*,TEST_PW',
+    ])
+    expect(callParsed.allowSecretEnv).toEqual(['E2E_*', 'TEST_PW'])
+    expect('allowSecretEnv' in parseCallArgs(['electron_status'])).toBe(false)
+
+    const execParsed = parseExecArgs([
+      '-',
+      '--allow-secret-env',
+      'QA_*',
+      '--allow-secret-env',
+      'E2E_*',
+    ])
+    expect(execParsed.allowSecretEnv).toEqual(['QA_*', 'E2E_*'])
+    expect('allowSecretEnv' in parseExecArgs(['-'])).toBe(false)
+
+    expect(() => parseCallArgs(['electron_status', '--allow-secret-env', '*'])).toThrow(
+      CliUsageError,
+    )
+    expect(() => parseExecArgs(['-', '--allow-secret-env=E2E_*'])).toThrow(CliUsageError)
+    expect(formatCallHelp()).toContain('--allow-secret-env')
+    expect(formatExecHelp()).toContain('--allow-secret-env')
+  })
 })

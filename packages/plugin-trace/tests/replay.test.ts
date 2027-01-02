@@ -5,11 +5,22 @@
  * maxCalls, self-tool skip, bounded diff) are all exercised without a real dispatcher or app.
  */
 
-import type { ErrorResponse, ToolResult } from '@electron-stagewright/core'
+import {
+  Dispatcher,
+  INTERACTION_TOOLS,
+  SessionManager,
+  SnapshotStore,
+  type ErrorResponse,
+  type ITransport,
+  type ToolResult,
+  type TransportCapabilities,
+  type TransportSession,
+} from '@electron-stagewright/core'
 import { describe, expect, it, vi } from 'vite-plus/test'
 
 import { replayTrace } from '../src/replay.js'
 import type { TraceCallRecord } from '../src/recorder.js'
+import { promoteTrace, replaySpec } from '../src/spec.js'
 
 /** Build a synthetic recorded call. `result` defaults to a success envelope carrying `sessionId`. */
 function callRec(
@@ -333,5 +344,77 @@ describe('replayTrace — option flags', () => {
     const report = await replayTrace([], { dispatch: vi.fn(), validate: neverValidate })
     expect(report).toMatchObject({ replayed: 0, matched: 0, diverged: 0, skipped: 0 })
     expect(report.calls).toEqual([])
+  })
+
+  it('diverges fail-closed on redacted sensitive steps and replays sensitive clears cleanly through a real Dispatcher', async () => {
+    const filled: Array<{ selector: string; text: string }> = []
+    const sessions = new SessionManager()
+    const snapshots = new SnapshotStore()
+    const caps: TransportCapabilities = {
+      canLaunch: true,
+      canAttach: false,
+      canInject: false,
+      canIntercept: false,
+      canControlClock: false,
+      canAccessStorage: false,
+      canAccessNativeUI: false,
+      supportsMainEval: false,
+      supportsRendererEval: false,
+      supportsInteraction: true,
+      supportsSurfaceTargeting: false,
+    }
+    const fakeSession = {
+      id: 'live-sess',
+      activeSurface: async () => 'main',
+      fill: async (selector: string, text: string) => {
+        filled.push({ selector, text })
+      },
+    } as unknown as TransportSession
+    const fakeTransport = {
+      name: 'fake',
+      capabilities: caps,
+    } as unknown as ITransport
+    sessions.register(fakeTransport, fakeSession)
+    const dispatcher = new Dispatcher({ sessions, snapshots })
+    dispatcher.registerAll(INTERACTION_TOOLS)
+
+    const recordedCalls = [
+      callRec(
+        'electron_type',
+        { sessionId: 'live-sess', selector: '#pw', text: '[redacted]', sensitive: true },
+        { sessionId: 'live-sess' },
+      ),
+      callRec(
+        'electron_type',
+        { sessionId: 'live-sess', selector: '#pw', text: '', sensitive: true },
+        { sessionId: 'live-sess' },
+      ),
+    ]
+
+    const traceReport = await replayTrace(recordedCalls, {
+      dispatch: (tool, args) => dispatcher.dispatch(tool, args),
+      validate: (tool, args) => dispatcher.validate(tool, args),
+    })
+    expect(traceReport.calls[0]).toMatchObject({
+      diverged: true,
+      replayed_ok: false,
+      replayed_code: 'BAD_ARGUMENT',
+    })
+    expect(traceReport.calls[1]).toMatchObject({
+      diverged: false,
+      replayed_ok: true,
+    })
+
+    const spec = promoteTrace(recordedCalls)
+    const specReport = await replaySpec(spec, {
+      dispatch: (tool, args) => dispatcher.dispatch(tool, args),
+    })
+    expect(specReport.passed).toBe(false)
+    expect(specReport.steps[0]?.matched).toBe(false)
+    expect(specReport.steps[1]?.matched).toBe(true)
+    expect(filled).toEqual([
+      { selector: '#pw', text: '' },
+      { selector: '#pw', text: '' },
+    ])
   })
 })

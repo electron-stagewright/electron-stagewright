@@ -16,6 +16,14 @@ export {
 export { anyEvalAllowed, normalizeEvalPolicy, type EvalPolicy } from './eval-policy.js'
 
 export {
+  isSecretEnvAllowed,
+  isValidSecretEnvVarName,
+  normalizeSecretEnvPatterns,
+  parseSecretEnvSpec,
+  type SecretEnvResolver,
+} from './secret-env.js'
+
+export {
   DEFAULT_SESSION_ENDING_TIMEOUT_MS,
   SessionManager,
   type ManagedSession,

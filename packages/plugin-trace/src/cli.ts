@@ -20,6 +20,8 @@ import {
   createServer,
   importPlugin,
   isToolProfile,
+  normalizeSecretEnvPatterns,
+  parseSecretEnvSpec,
   type CreateServerOptions,
   type EvalPolicy,
   type StagewrightPlugin,
@@ -64,6 +66,7 @@ export interface ReplayCliOptions {
   readonly pluginConfigs: Readonly<Record<string, unknown>>
   readonly appRoot?: string
   readonly operationTimeoutMs?: number
+  readonly allowSecretEnv?: readonly string[]
   /** `--param name=value` values, applied after the params file and environment. */
   readonly parameters?: Readonly<Record<string, string>>
   /** `--params-file`: a JSON object of parameter values. */
@@ -225,6 +228,7 @@ export function parseReplayCliArgs(argv: readonly string[]): ReplayCliOptions {
   const exclude: string[] = []
   const pluginSpecs: string[] = []
   const pluginConfigs: Record<string, unknown> = {}
+  const allowSecretEnv: string[] = []
   const parameters: Record<string, string> = {}
   const paramEnv: Record<string, string> = {}
   let paramsFile: string | undefined
@@ -318,6 +322,11 @@ export function parseReplayCliArgs(argv: readonly string[]): ReplayCliOptions {
       index += 1
       continue
     }
+    if (arg === '--allow-secret-env') {
+      allowSecretEnv.push(...parseSecretEnvSpec(requireValue(argv, index, arg)))
+      index += 1
+      continue
+    }
     if (arg.startsWith('-')) throw new Error(`Unknown option: ${arg}`)
     if (specPath !== undefined) throw new Error(`Unexpected argument: ${arg}`)
     specPath = arg
@@ -337,7 +346,11 @@ export function parseReplayCliArgs(argv: readonly string[]): ReplayCliOptions {
     if (pluginSpecs.length > 0 || Object.keys(pluginConfigs).length > 0) {
       throw new Error('--emit-playwright cannot be combined with --plugin or --plugin-config')
     }
+    if (allowSecretEnv.length > 0) {
+      throw new Error('--emit-playwright cannot be combined with --allow-secret-env')
+    }
   }
+  const normalizedSecretEnv = normalizeSecretEnvPatterns(allowSecretEnv)
   return {
     command: 'run',
     specPath,
@@ -348,6 +361,7 @@ export function parseReplayCliArgs(argv: readonly string[]): ReplayCliOptions {
     ...(exclude.length > 0 ? { exclude } : {}),
     ...(appRoot !== undefined ? { appRoot } : {}),
     ...(operationTimeoutMs !== undefined ? { operationTimeoutMs } : {}),
+    ...(normalizedSecretEnv.length > 0 ? { allowSecretEnv: normalizedSecretEnv } : {}),
     ...(Object.keys(parameters).length > 0 ? { parameters } : {}),
     ...(Object.keys(paramEnv).length > 0 ? { paramEnv } : {}),
     ...(paramsFile !== undefined ? { paramsFile } : {}),
@@ -374,6 +388,7 @@ function formatReplayCliHelp(): string {
     '  --params-file <file.json>        A JSON object of parameter values.',
     '  --param-env <name>=<ENV_VAR>     Read a parameter from the environment (secrets).',
     '  --allow-eval[=main,renderer|all] Enable the required eval tools (default: disabled).',
+    '  --allow-secret-env <spec>        Allow textFromEnv vars (exact or PREFIX_*; repeatable).',
     '  --app-root <path>                Confine launches and file paths to this root.',
     '  --operation-timeout-ms <n>       Dispatch timeout in milliseconds (0 disables).',
     '  --tool-profile <profile>         Core tools: essential, testing, debug, or full.',
@@ -651,6 +666,7 @@ export async function runReplayCli(
       ...(options.operationTimeoutMs !== undefined
         ? { operationTimeoutMs: options.operationTimeoutMs }
         : {}),
+      ...(options.allowSecretEnv !== undefined ? { allowSecretEnv: options.allowSecretEnv } : {}),
       ...(plugins.length > 0 ? { plugins } : {}),
       ...(Object.keys(pluginConfigs).length > 0 ? { pluginConfigs } : {}),
     }

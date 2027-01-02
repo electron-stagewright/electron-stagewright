@@ -12,7 +12,7 @@ import type { ToolResult } from '@electron-stagewright/core'
 import { z } from 'zod'
 
 import { endsWithRelativePath, sanitizeProjectRelativePath } from './path-safety.js'
-import type { TraceCallRecord } from './recorder.js'
+import { isSensitiveTypingArgs, type TraceCallRecord } from './recorder.js'
 
 export const REPLAY_SPEC_FORMAT = 'stagewright-replay' as const
 export const REPLAY_SPEC_VERSION = 1 as const
@@ -302,10 +302,18 @@ export function promoteTraceWithParameters(
   // resolve. This also closes dependencies for a producer that itself uses another session.
   const selectedCalls = selectCallsWithSessionProducers(calls, include, exclude)
   for (const call of selectedCalls) {
+    const rawArgs = call.args
+    const redactSensitiveText =
+      isSensitiveTypingArgs(call.tool, rawArgs) &&
+      isObject(rawArgs) &&
+      Object.prototype.hasOwnProperty.call(rawArgs, 'text') &&
+      rawArgs['text'] !== undefined &&
+      rawArgs['text'] !== ''
+    const callRedactions = redactSensitiveText ? [...redactions, 'args.text'] : redactions
     const args = replaceSessionIds(
       redactScopedValue(
-        parameters.length > 0 ? parameterize(call.args) : call.args,
-        redactions,
+        parameters.length > 0 ? parameterize(rawArgs) : rawArgs,
+        callRedactions,
         'args',
         (name) => redactedParameters.add(name),
       ),

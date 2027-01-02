@@ -15,6 +15,7 @@ import { importPlugin, type StagewrightPlugin } from '../plugins/index.js'
 import type { ToolProfile } from '../tools/index.js'
 import type { EvalPolicy } from './eval-policy.js'
 import { type Logger, NOOP_LOGGER } from './logger.js'
+import { normalizeSecretEnvPatterns } from './secret-env.js'
 import { createServer, type CreateServerOptions, type StagewrightServer } from './server.js'
 
 /**
@@ -35,6 +36,7 @@ export interface ServerConfigurationInput {
   readonly pluginSpecs: readonly string[]
   readonly pluginConfigs: Readonly<Record<string, unknown>>
   readonly operationTimeoutMs?: number
+  readonly allowSecretEnv?: readonly string[]
 }
 
 /** Resolved server plus non-sensitive facts safe to print in diagnostics. */
@@ -55,6 +57,7 @@ export type ServerConfigurationInspection =
         readonly tool_profile: ToolProfile
         readonly plugins: readonly string[]
         readonly operation_timeout_ms: number | 'default'
+        readonly secret_env_patterns?: readonly string[]
         readonly orphaned_plugin_configs?: readonly string[]
       }
     }
@@ -120,6 +123,9 @@ export async function createConfiguredServer(
     ...(input.operationTimeoutMs !== undefined
       ? { operationTimeoutMs: input.operationTimeoutMs }
       : {}),
+    ...(input.allowSecretEnv !== undefined && input.allowSecretEnv.length > 0
+      ? { allowSecretEnv: input.allowSecretEnv }
+      : {}),
     ...(plugins.length > 0 ? { plugins } : {}),
     ...(Object.keys(input.pluginConfigs).length > 0 ? { pluginConfigs: input.pluginConfigs } : {}),
   })
@@ -147,11 +153,13 @@ export async function inspectServerConfiguration(
     const orphanedPluginConfigs = Object.keys(input.pluginConfigs).filter(
       (name) => !loadedNames.has(name),
     )
+    const secretEnvPatterns = normalizeSecretEnvPatterns(input.allowSecretEnv)
     const details = {
       demo: configured.demo,
       tool_profile: input.toolProfile,
       plugins: configured.pluginNames,
       operation_timeout_ms: input.operationTimeoutMs ?? ('default' as const),
+      ...(secretEnvPatterns.length > 0 ? { secret_env_patterns: secretEnvPatterns } : {}),
       ...(orphanedPluginConfigs.length > 0
         ? { orphaned_plugin_configs: orphanedPluginConfigs }
         : {}),

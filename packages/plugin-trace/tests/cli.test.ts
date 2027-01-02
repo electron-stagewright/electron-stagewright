@@ -339,5 +339,68 @@ describe('runReplayCli', () => {
         expect(createServer).not.toHaveBeenCalled()
       }
     })
+
+    it('parses repeatable --allow-secret-env, omits it when empty, rejects with --emit-playwright, and forwards to createServer', async () => {
+      const unset = parseReplayCliArgs(['spec.json'])
+      expect('allowSecretEnv' in unset).toBe(false)
+
+      const parsed = parseReplayCliArgs([
+        '--allow-secret-env',
+        'E2E_*,TEST_PW',
+        '--allow-secret-env',
+        'QA_*',
+        'spec.json',
+      ])
+      expect(parsed.allowSecretEnv).toEqual(['E2E_*', 'TEST_PW', 'QA_*'])
+
+      expect(() => parseReplayCliArgs(['--allow-secret-env', '*', 'spec.json'])).toThrow()
+      expect(() => parseReplayCliArgs(['--allow-secret-env=E2E_*', 'spec.json'])).toThrow()
+      expect(() =>
+        parseReplayCliArgs([
+          '--allow-secret-env',
+          'E2E_*',
+          '--emit-playwright',
+          'out.spec.ts',
+          'spec.json',
+        ]),
+      ).toThrow(/--emit-playwright.*--allow-secret-env/)
+
+      let capturedServerOpts: unknown
+      const { io } = captureIo()
+      const replay = await runReplayCli(options({ allowSecretEnv: ['E2E_*', 'TEST_PW'] }), io, {
+        readFile: async () =>
+          JSON.stringify({
+            format: 'stagewright-replay',
+            version: 1,
+            normalizers: [],
+            redactions: [],
+            steps: [
+              {
+                tool: 'electron_launch',
+                args: { main: '/app/main.js' },
+                captureSession: '$stagewright.session.1',
+                expect: { ok: true },
+              },
+            ],
+          }),
+        importPlugin: async () => {
+          throw new Error('unexpected plugin import')
+        },
+        createServer: async (opts) => {
+          capturedServerOpts = opts
+          return {
+            dispatcher: {
+              dispatch: async () => ({
+                ok: true,
+                _meta: { estimated_tokens: 1, elapsed_ms: 1, session_id: 's1' },
+              }),
+            },
+            close: async () => {},
+          }
+        },
+      })
+      expect(replay.exitCode).toBe(REPLAY_EXIT_CODES.SUCCESS)
+      expect(capturedServerOpts).toMatchObject({ allowSecretEnv: ['E2E_*', 'TEST_PW'] })
+    })
   })
 })

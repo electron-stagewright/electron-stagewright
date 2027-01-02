@@ -177,7 +177,9 @@ Type real per-character keystrokes into ref/selector or the active element. For 
 | --- | --- | --- | --- |
 | `ref` | integer | no | Element ref from a snapshot (resolves to [data-sw-ref="N"]). Provide ref OR selector. |
 | `selector` | string | no | CSS selector. Provide ref OR selector, not both. |
-| `text` | string | yes | The text to type, character by character. |
+| `text` | string | no | Text to type per character; mutually exclusive with textFromEnv. |
+| `textFromEnv` | string | no | Allowed env var to type (--allow-secret-env; implies sensitive). |
+| `sensitive` | boolean | no | Redact text in traces/errors. |
 | `force` | boolean | no | Bypass actionability checks (visibility/enabled/stable). Default false. |
 | `timeoutMs` | integer | no | Actionability budget in ms (default 5000, clamped to 30000). |
 | `waitForFocusMs` | integer | no | No target: wait up to this many ms for an editable element to take focus. |
@@ -378,7 +380,9 @@ Set the value of an input/textarea (ref or selector; pass text: "" to clear). Fo
 | --- | --- | --- | --- |
 | `ref` | integer | no | Element ref from a snapshot (resolves to [data-sw-ref="N"]). Provide ref OR selector. |
 | `selector` | string | no | CSS selector. Provide ref OR selector, not both. |
-| `text` | string | yes | Text to set as the element value; pass "" to clear. |
+| `text` | string | no | Value to set ("" clears); mutually exclusive with textFromEnv. |
+| `textFromEnv` | string | no | Allowed env var to type (--allow-secret-env; implies sensitive). |
+| `sensitive` | boolean | no | Redact text in traces/errors. |
 | `force` | boolean | no | Bypass actionability checks (visibility/enabled/stable). Default false. |
 | `timeoutMs` | integer | no | Actionability budget in ms (default 5000, clamped to 30000). |
 | `sessionId` | string | no | Target session id. Omit when a single session is running. |
@@ -395,7 +399,9 @@ Click a code editor content area (ref/selector, e.g. ".monaco-editor .view-lines
 | --- | --- | --- | --- |
 | `ref` | integer | no | Element ref from a snapshot (resolves to [data-sw-ref="N"]). Provide ref OR selector. |
 | `selector` | string | no | CSS selector. Provide ref OR selector, not both. |
-| `text` | string | yes | The text to type into the focused editor. |
+| `text` | string | no | Text to type into editor; mutually exclusive with textFromEnv. |
+| `textFromEnv` | string | no | Allowed env var to type (--allow-secret-env; implies sensitive). |
+| `sensitive` | boolean | no | Redact text in traces/errors. |
 | `replace` | boolean | no | Select all before typing, replacing the editor contents instead of appending. |
 | `timeoutMs` | integer | no | Actionability budget in ms (default 5000, clamped to 30000). |
 | `sessionId` | string | no | Target session id. Omit when a single session is running. |

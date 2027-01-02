@@ -1659,7 +1659,8 @@ describe('Playwright codegen argument accounting, env safety, and window/visibil
       ],
       electron_type: [
         { selector: '#a', text: 'hello', force: true, timeoutMs: 1000 },
-        { ref: 3, text: 'world' },
+        { ref: 3, text: 'world', sensitive: true },
+        { selector: '#pw', textFromEnv: 'E2E_PASSWORD' },
       ],
       electron_keyboard_type: [
         {
@@ -1670,11 +1671,13 @@ describe('Playwright codegen argument accounting, env safety, and window/visibil
           waitForFocusMs: 500,
           requireEditable: true,
         },
-        { ref: 3, text: 'def' },
+        { ref: 3, text: 'def', sensitive: true },
+        { selector: '#pw', textFromEnv: 'E2E_PASSWORD' },
       ],
       electron_type_into_editor: [
         { selector: '#ed', text: 'code', replace: true, timeoutMs: 1000 },
-        { ref: 3, text: 'more' },
+        { ref: 3, text: 'more', sensitive: true },
+        { selector: '#ed', textFromEnv: 'E2E_SECRET' },
       ],
       electron_key: [
         {
@@ -2002,5 +2005,274 @@ describe('Playwright codegen argument accounting, env safety, and window/visibil
       'app2 = await electron.launch({ args: [...testingStore], executablePath: "/Applications/MyApp.app/Contents/MacOS/MyApp" })',
     )
     expect(prioritized.code).not.toContain('dist/detected.js')
+  })
+
+  it('exports textFromEnv as deduplicated fail-closed process.env bindings and typechecks with tsc', async () => {
+    const spec = makeSpec([
+      {
+        tool: 'electron_launch',
+        args: { main: '/app/main.js' },
+        captureSession: '$stagewright.session.1',
+        expect: { ok: true },
+      },
+      {
+        tool: 'electron_type',
+        args: { sessionId: '$stagewright.session.1', selector: '#pw', textFromEnv: 'E2E_PASSWORD' },
+        expect: { ok: true },
+      },
+      {
+        tool: 'electron_keyboard_type',
+        args: {
+          sessionId: '$stagewright.session.1',
+          selector: '#confirm',
+          textFromEnv: 'E2E_PASSWORD',
+          sensitive: true,
+        },
+        expect: { ok: true },
+      },
+      {
+        tool: 'electron_type_into_editor',
+        args: {
+          sessionId: '$stagewright.session.1',
+          selector: '.editor',
+          textFromEnv: 'E2E_TOKEN',
+          replace: true,
+        },
+        expect: { ok: true },
+      },
+      // Skipped step must roll back unused binding via forkContext.
+      {
+        tool: 'electron_type',
+        args: {
+          sessionId: '$stagewright.session.1',
+          selector: '#bad',
+          textFromEnv: 'E2E_NEVER_EMITTED',
+          timeoutMs: -5,
+        },
+        expect: { ok: true },
+      },
+    ])
+
+    const rendered = renderPlaywrightSpec(spec, { importFrom: PLAYWRIGHT_TEST_DTS })
+    expect(rendered.translatedSteps).toBe(4)
+    expect(rendered.partialSteps).toBe(0)
+    expect(rendered.commentedSteps).toBe(1)
+    expect(rendered.code).toContain('const secret_E2E_PASSWORD = process.env["E2E_PASSWORD"]')
+    expect(rendered.code).toContain(
+      'if (secret_E2E_PASSWORD === undefined || secret_E2E_PASSWORD === "") throw new Error("Missing required environment variable: E2E_PASSWORD")',
+    )
+    expect(rendered.code.match(/process\.env\["E2E_PASSWORD"\]/g)).toHaveLength(1)
+    expect(rendered.code).toContain('await page.locator("#pw").fill(secret_E2E_PASSWORD)')
+    expect(rendered.code).toContain('await page.keyboard.type(secret_E2E_PASSWORD)')
+    expect(rendered.code).toContain('await page.keyboard.type(secret_E2E_TOKEN)')
+    expect(rendered.code).not.toContain('E2E_NEVER_EMITTED')
+
+    const dir = await makeTempDir()
+    const specFile = path.join(dir, 'generated.spec.ts')
+    const tsconfigFile = path.join(dir, 'tsconfig.json')
+    await writeFile(specFile, rendered.code, 'utf8')
+    await writeFile(
+      tsconfigFile,
+      JSON.stringify({
+        compilerOptions: {
+          strict: true,
+          noEmit: true,
+          target: 'ES2023',
+          module: 'NodeNext',
+          moduleResolution: 'NodeNext',
+          skipLibCheck: true,
+          typeRoots: [path.join(REPO_ROOT, 'node_modules', '@types')],
+          types: ['node'],
+        },
+        include: ['generated.spec.ts'],
+      }),
+      'utf8',
+    )
+    await execFileAsync(process.execPath, [TSC_BIN, '-p', tsconfigFile, '--noEmit'])
+  })
+
+  it('handles sensitive literals, clears, placeholders without env collisions, forced sensitive params, and skips invalid textFromEnv forms', async () => {
+    const orderA = renderPlaywrightSpec(
+      makeSpec([
+        {
+          tool: 'electron_launch',
+          args: { main: '/app/main.js' },
+          captureSession: '$stagewright.session.1',
+          expect: { ok: true },
+        },
+        {
+          tool: 'electron_type',
+          args: {
+            sessionId: '$stagewright.session.1',
+            selector: '#first',
+            textFromEnv: 'STAGEWRIGHT_SECRET_1',
+          },
+          expect: { ok: true },
+        },
+        {
+          tool: 'electron_type',
+          args: {
+            sessionId: '$stagewright.session.1',
+            selector: '#second',
+            text: 'synthetic-never-emit',
+            sensitive: true,
+          },
+          expect: { ok: true },
+        },
+        {
+          tool: 'electron_type',
+          args: {
+            sessionId: '$stagewright.session.1',
+            selector: '#third',
+            text: '[redacted]',
+            sensitive: true,
+          },
+          expect: { ok: true },
+        },
+        {
+          tool: 'electron_type',
+          args: {
+            sessionId: '$stagewright.session.1',
+            selector: '#clear',
+            text: '',
+            sensitive: true,
+          },
+          expect: { ok: true },
+        },
+        {
+          tool: 'electron_type',
+          args: {
+            sessionId: '$stagewright.session.1',
+            selector: '#custom-redacted',
+            text: '[redacted]',
+          },
+          expect: { ok: true },
+        },
+      ]),
+      { importFrom: PLAYWRIGHT_TEST_DTS },
+    )
+    expect(orderA.code).not.toContain('synthetic-never-emit')
+    expect(orderA.code).toContain('process.env["STAGEWRIGHT_SECRET_1"]')
+    expect(orderA.code).toContain('process.env["STAGEWRIGHT_SECRET_2"]')
+    expect(orderA.code).toContain('process.env["STAGEWRIGHT_SECRET_3"]')
+    expect(orderA.code).not.toContain('STAGEWRIGHT_SECRET_1_2')
+    expect(orderA.code).toContain('await page.locator("#clear").fill("")')
+    // Non-sensitive custom-redacted text keeps its existing redacted placeholder TODO.
+    expect(orderA.code).toContain('electron_type argument "text" contains a redacted placeholder')
+    // Sensitive redacted text gets only ONE TODO (not duplicate redacted-placeholder TODO).
+    expect(orderA.code.match(/contains a redacted placeholder/g)).toHaveLength(1)
+
+    // Reverse order: sensitive literal before textFromEnv: STAGEWRIGHT_SECRET_1 still skips _1!
+    const orderB = renderPlaywrightSpec(
+      makeSpec([
+        {
+          tool: 'electron_launch',
+          args: { main: '/app/main.js' },
+          captureSession: '$stagewright.session.1',
+          expect: { ok: true },
+        },
+        {
+          tool: 'electron_type',
+          args: {
+            sessionId: '$stagewright.session.1',
+            selector: '#second',
+            text: 'synthetic-never-emit-b',
+            sensitive: true,
+          },
+          expect: { ok: true },
+        },
+        {
+          tool: 'electron_type',
+          args: {
+            sessionId: '$stagewright.session.1',
+            selector: '#first',
+            textFromEnv: 'STAGEWRIGHT_SECRET_1',
+          },
+          expect: { ok: true },
+        },
+      ]),
+    )
+    expect(orderB.code).not.toContain('synthetic-never-emit-b')
+    expect(orderB.code).toContain('process.env["STAGEWRIGHT_SECRET_1"]')
+    expect(orderB.code).toContain('process.env["STAGEWRIGHT_SECRET_2"]')
+
+    // Typecheck orderA (covers sensitive placeholders too).
+    const dir = await makeTempDir()
+    const specFile = path.join(dir, 'generated.spec.ts')
+    const tsconfigFile = path.join(dir, 'tsconfig.json')
+    await writeFile(specFile, orderA.code, 'utf8')
+    await writeFile(
+      tsconfigFile,
+      JSON.stringify({
+        compilerOptions: {
+          strict: true,
+          noEmit: true,
+          target: 'ES2023',
+          module: 'NodeNext',
+          moduleResolution: 'NodeNext',
+          skipLibCheck: true,
+          typeRoots: [path.join(REPO_ROOT, 'node_modules', '@types')],
+          types: ['node'],
+        },
+        include: ['generated.spec.ts'],
+      }),
+      'utf8',
+    )
+    await execFileAsync(process.execPath, [TSC_BIN, '-p', tsconfigFile, '--noEmit'])
+
+    // Parameterized textFromEnv, textFromEnv + sensitive: false, and forced-sensitive $param default suppression.
+    const edgeSpec: ReplaySpec = {
+      format: REPLAY_SPEC_FORMAT,
+      version: 2,
+      parameters: {
+        envName: { type: 'string', default: 'E2E_PW' },
+        pw: { type: 'string', default: 'synthetic-default-must-not-write' },
+      },
+      normalizers: [],
+      redactions: [],
+      steps: [
+        {
+          tool: 'electron_launch',
+          args: { main: '/app/main.js' },
+          captureSession: '$stagewright.session.1',
+          expect: { ok: true },
+        },
+        {
+          tool: 'electron_type',
+          args: {
+            sessionId: '$stagewright.session.1',
+            selector: '#a',
+            textFromEnv: { $param: 'envName' },
+          },
+          expect: { ok: true },
+        },
+        {
+          tool: 'electron_type',
+          args: {
+            sessionId: '$stagewright.session.1',
+            selector: '#b',
+            textFromEnv: 'E2E_PW',
+            sensitive: false,
+          },
+          expect: { ok: true },
+        },
+        {
+          tool: 'electron_type',
+          args: {
+            sessionId: '$stagewright.session.1',
+            selector: '#c',
+            text: { $param: 'pw' },
+            sensitive: true,
+          },
+          expect: { ok: true },
+        },
+      ],
+    }
+    const edges = renderPlaywrightSpec(edgeSpec)
+    expect(edges.commentedSteps).toBe(2)
+    expect(edges.code).toContain('parameterized textFromEnv is not supported in Playwright export')
+    expect(edges.code).toContain('textFromEnv cannot disable sensitive mode')
+    expect(edges.code).not.toContain('synthetic-default-must-not-write')
+    expect(edges.code).toContain('await page.locator("#c").fill(String(param_pw))')
   })
 })

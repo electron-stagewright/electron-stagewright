@@ -10,7 +10,14 @@
  * @module
  */
 
-import { SECURE_DEFAULT_REDACT, type TraceCallRecord } from './recorder.js'
+import { isValidSecretEnvVarName } from '@electron-stagewright/core'
+
+import {
+  isSensitiveTypingArgs,
+  SECURE_DEFAULT_REDACT,
+  TYPING_TOOLS,
+  type TraceCallRecord,
+} from './recorder.js'
 import {
   detectedMainOf,
   promoteTrace,
@@ -100,6 +107,8 @@ interface CodegenContext {
   readonly paramEnvs: Map<string, string>
   readonly usedEnvVars: Set<string>
   readonly runtimeEnvVars: Map<string, RuntimeEnvBinding>
+  readonly secretEnvVars: Map<string, string>
+  readonly secretPlaceholders: RuntimeEnvBinding[]
   usesTestingCredentialStore: boolean
   lastLaunchedSession: SessionVars | undefined
   usesExpect: boolean
@@ -220,6 +229,115 @@ function resolveRuntimeEnvBinding(
   const binding = { id, envVar }
   ctx.runtimeEnvVars.set(mapKey, binding)
   return binding
+}
+
+/** Deduplicated fail-closed `process.env[envName]` binding for `textFromEnv`. */
+function resolveSecretEnvBinding(envName: string, ctx: CodegenContext): string {
+  const existing = ctx.secretEnvVars.get(envName)
+  if (existing !== undefined) return existing
+  ctx.usedEnvVars.add(envName)
+  const id = allocateUniqueName(`secret_${envName}`, ctx.usedIdentifiers)
+  ctx.secretEnvVars.set(envName, id)
+  return id
+}
+
+/** Allocate the next unused `STAGEWRIGHT_SECRET_<N>` placeholder env var and local binding. */
+function allocateSecretPlaceholder(ctx: CodegenContext): RuntimeEnvBinding {
+  let index = 1
+  while (ctx.usedEnvVars.has(`STAGEWRIGHT_SECRET_${index}`)) {
+    index += 1
+  }
+  const envVar = `STAGEWRIGHT_SECRET_${index}`
+  ctx.usedEnvVars.add(envVar)
+  const id = allocateUniqueName(`secret_${index}`, ctx.usedIdentifiers)
+  const binding: RuntimeEnvBinding = { id, envVar }
+  ctx.secretPlaceholders.push(binding)
+  return binding
+}
+
+type ResolvedTypingText =
+  | {
+      readonly kind: 'expr'
+      readonly expr: string
+      readonly isEmptyClear: boolean
+      readonly todos: readonly string[]
+      readonly skipRedactedKeys?: ReadonlySet<string>
+    }
+  | SkippedStep
+
+function resolveTypingTextExpr(
+  tool: string,
+  args: Record<string, unknown>,
+  ctx: CodegenContext,
+  handled: string[],
+): ResolvedTypingText {
+  const hasText = Object.prototype.hasOwnProperty.call(args, 'text') && args['text'] !== undefined
+  const hasEnv =
+    Object.prototype.hasOwnProperty.call(args, 'textFromEnv') && args['textFromEnv'] !== undefined
+  if (hasText && hasEnv) return skipped('provides both text and textFromEnv')
+  if (!hasText && !hasEnv) return skipped('is missing both text and textFromEnv')
+
+  if (hasEnv) {
+    if (paramNameOf(args['textFromEnv']) !== undefined) {
+      return skipped('parameterized textFromEnv is not supported in Playwright export')
+    }
+    if (args['sensitive'] === false) {
+      return skipped('textFromEnv cannot disable sensitive mode')
+    }
+    if (typeof args['textFromEnv'] !== 'string' || !isValidSecretEnvVarName(args['textFromEnv'])) {
+      return skipped('has an invalid textFromEnv argument')
+    }
+    handled.push('textFromEnv')
+    if (args['sensitive'] === true) handled.push('sensitive')
+    const id = resolveSecretEnvBinding(args['textFromEnv'], ctx)
+    return { kind: 'expr', expr: id, isEmptyClear: false, todos: [] }
+  }
+
+  const sensitiveRaw = Object.prototype.hasOwnProperty.call(args, 'sensitive')
+    ? args['sensitive']
+    : undefined
+  const isSensitive = sensitiveRaw !== undefined && sensitiveRaw !== false
+  if (!isSensitive) {
+    const expr = stringExprOf(args['text'], ctx)
+    if (expr === undefined) return skipped('has an invalid text argument')
+    handled.push('text')
+    if (sensitiveRaw === false) handled.push('sensitive')
+    return { kind: 'expr', expr, isEmptyClear: args['text'] === '', todos: [] }
+  }
+
+  const paramName = paramNameOf(args['text'])
+  if (paramName !== undefined) {
+    handled.push('text')
+    if (sensitiveRaw === true) handled.push('sensitive')
+    ctx.usedParams.add(paramName)
+    const expr = `String(${resolveParamIdentifier(paramName, ctx)})`
+    const todos = ctx.forcedSensitiveParams.has(paramName)
+      ? [
+          todo(
+            `${tool} sensitive text needs parameter ${jsString(paramName)} at runtime; its default was not written`,
+          ),
+        ]
+      : []
+    return { kind: 'expr', expr, isEmptyClear: false, todos }
+  }
+  if (typeof args['text'] !== 'string') return skipped('has an invalid text argument')
+  handled.push('text')
+  if (sensitiveRaw === true) handled.push('sensitive')
+  if (args['text'] === '') {
+    return { kind: 'expr', expr: jsString(''), isEmptyClear: true, todos: [] }
+  }
+  const { id, envVar } = allocateSecretPlaceholder(ctx)
+  return {
+    kind: 'expr',
+    expr: id,
+    isEmptyClear: false,
+    todos: [
+      todo(
+        `provide environment variable ${jsString(envVar)} at runtime for sensitive ${tool} text; the recorded value was not written`,
+      ),
+    ],
+    skipRedactedKeys: new Set(['text']),
+  }
 }
 
 function stringExprOf(value: unknown, ctx: CodegenContext): string | undefined {
@@ -586,6 +704,7 @@ function finalizeTranslatedStep(
   handled: ReadonlySet<string>,
   lines: readonly string[],
   launch?: LaunchTail,
+  skipRedactedKeys?: ReadonlySet<string>,
 ): TranslateStepResult {
   const todos: string[] = []
   for (const key of Object.keys(args).sort()) {
@@ -593,8 +712,12 @@ function finalizeTranslatedStep(
     if (!handled.has(key)) {
       todos.push(todo(`${tool} option ${jsString(key)} was not translated; review manually`))
     }
-    // Launch `env` replaces its own placeholders with runtime bindings.
-    if (!(tool === 'electron_launch' && key === 'env') && hasRedactedLeaf(args[key])) {
+    // Launch `env` and sensitive typing `text` replace their own placeholders with runtime bindings.
+    if (
+      !(tool === 'electron_launch' && key === 'env') &&
+      skipRedactedKeys?.has(key) !== true &&
+      hasRedactedLeaf(args[key])
+    ) {
       todos.push(
         todo(
           `${tool} argument ${jsString(key)} contains a redacted placeholder ("${REDACTED}"); replace with a runtime value or parameter`,
@@ -636,6 +759,8 @@ interface LocatorAction {
   readonly opts?: readonly OptionEntry[]
   /** Tool-specific arguments already rendered into `callArgs` or `opts`. */
   readonly handled?: readonly string[]
+  readonly todos?: readonly string[]
+  readonly skipRedactedKeys?: ReadonlySet<string>
   readonly supportsForce?: boolean
 }
 
@@ -656,10 +781,18 @@ function translateLocatorAction(
   session.pageUsed = true
   const options = buildOptionsLiteral([...(action.opts ?? []), ...shared])
   const callArgs = [...(action.callArgs ?? []), ...(options.length > 0 ? [options] : [])]
-  return finalizeTranslatedStep(tool, args, handled, [
-    ...loc.todos,
-    `await ${loc.expr}.${action.method}(${callArgs.join(', ')})`,
-  ])
+  return finalizeTranslatedStep(
+    tool,
+    args,
+    handled,
+    [
+      ...(action.todos ?? []),
+      ...loc.todos,
+      `await ${loc.expr}.${action.method}(${callArgs.join(', ')})`,
+    ],
+    undefined,
+    action.skipRedactedKeys,
+  )
 }
 
 /** Render `waitForUrl`/`waitForSelector`, claiming `readyTimeoutMs` only when a wait can use it. */
@@ -760,21 +893,29 @@ function closeAppLine(session: SessionVars, prefix: string, ctx: CodegenContext)
   return `if (${session.app} !== undefined) { const ${prevVar} = ${session.app}; ${session.app} = undefined; await ${prevVar}.close() }`
 }
 
-/** Parameters whose default no launch `env` may reveal; read before translating a step. */
-function collectSensitiveEnvParams(
+/** Parameters whose default no launch `env` or sensitive typing step may reveal; read before translating a step. */
+function collectForcedSensitiveParams(
   spec: ReplaySpec,
   declaredParams: Readonly<Record<string, ReplayParameter>>,
 ): ReadonlySet<string> {
   const names = new Set<string>()
   for (const step of spec.steps) {
-    const env = isPlainRecord(step.args) ? step.args['env'] : undefined
-    if (step.tool !== 'electron_launch' || !isPlainRecord(env)) continue
-    for (const [key, value] of Object.entries(env)) {
-      const name = paramNameOf(value)
+    if (!isPlainRecord(step.args)) continue
+    if (step.tool === 'electron_launch') {
+      const env = step.args['env']
+      if (!isPlainRecord(env)) continue
+      for (const [key, value] of Object.entries(env)) {
+        const name = paramNameOf(value)
+        if (name === undefined) continue
+        const def = declaredParams[name]
+        if (def?.default === undefined || def.sensitive === true) continue
+        if (!isWritableEnvValue(key, def.default)) names.add(name)
+      }
+    } else if (isSensitiveTypingArgs(step.tool, step.args)) {
+      const name = paramNameOf(step.args['text'])
       if (name === undefined) continue
       const def = declaredParams[name]
-      if (def?.default === undefined || def.sensitive === true) continue
-      if (!isWritableEnvValue(key, def.default)) names.add(name)
+      if (def?.default !== undefined && def.sensitive !== true) names.add(name)
     }
   }
   return names
@@ -1030,12 +1171,17 @@ function translateTool(
     }
 
     case 'electron_type': {
-      const textExpr = stringExprOf(args['text'], ctx)
-      if (textExpr === undefined) return skipped('has an invalid text argument')
+      const handled: string[] = []
+      const resolvedText = resolveTypingTextExpr(step.tool, args, ctx, handled)
+      if (resolvedText.kind === 'skipped') return resolvedText
       return translateLocatorAction(step.tool, args, ctx, {
         method: 'fill',
-        callArgs: [textExpr],
-        handled: ['text'],
+        callArgs: [resolvedText.expr],
+        handled,
+        todos: resolvedText.todos,
+        ...(resolvedText.skipRedactedKeys !== undefined
+          ? { skipRedactedKeys: resolvedText.skipRedactedKeys }
+          : {}),
       })
     }
 
@@ -1043,16 +1189,18 @@ function translateTool(
     case 'electron_type_into_editor': {
       const session = resolveLaunchedSession(args, ctx)
       if (session === undefined) return skipped('has no active launched session')
-      const textExpr = stringExprOf(args['text'], ctx)
-      if (textExpr === undefined) return skipped('has an invalid text argument')
+      const handled = new Set<string>(['sessionId', 'selector', 'ref'])
+      const textHandled: string[] = []
+      const resolvedText = resolveTypingTextExpr(step.tool, args, ctx, textHandled)
+      if (resolvedText.kind === 'skipped') return resolvedText
+      for (const key of textHandled) handled.add(key)
       const isEditor = step.tool === 'electron_type_into_editor'
       const hasTargetArg = args['selector'] !== undefined || args['ref'] !== undefined
       const loc = resolveLocator(session.page, args, ctx)
       if (loc === undefined && (isEditor || hasTargetArg)) {
         return skipped('has an invalid target locator')
       }
-      const handled = new Set<string>(['sessionId', 'selector', 'ref', 'text'])
-      const lines: string[] = []
+      const lines: string[] = [...resolvedText.todos]
       if (loc !== undefined) {
         const opts = takeActionOptions(args, ctx, handled, !isEditor)
         if (opts === undefined) return skipped('has an invalid timeoutMs')
@@ -1069,10 +1217,17 @@ function translateTool(
           `await ${session.page}.keyboard.press('Backspace')`,
         )
       }
-      if (!replaces || args['text'] !== '') {
-        lines.push(`await ${session.page}.keyboard.type(${textExpr})`)
+      if (!replaces || !resolvedText.isEmptyClear) {
+        lines.push(`await ${session.page}.keyboard.type(${resolvedText.expr})`)
       }
-      return finalizeTranslatedStep(step.tool, args, handled, lines)
+      return finalizeTranslatedStep(
+        step.tool,
+        args,
+        handled,
+        lines,
+        undefined,
+        resolvedText.skipRedactedKeys,
+      )
     }
 
     case 'electron_key': {
@@ -1572,6 +1727,8 @@ function forkContext(ctx: CodegenContext): CodegenContext {
     paramEnvs: new Map(ctx.paramEnvs),
     usedEnvVars: new Set(ctx.usedEnvVars),
     runtimeEnvVars: new Map(ctx.runtimeEnvVars),
+    secretEnvVars: new Map(ctx.secretEnvVars),
+    secretPlaceholders: [...ctx.secretPlaceholders],
   }
 }
 
@@ -1598,17 +1755,28 @@ export function renderPlaywrightSpec(
     declaredParams,
     usedParams: new Set(),
     paramMins: new Map(),
-    forcedSensitiveParams: collectSensitiveEnvParams(spec, declaredParams),
+    forcedSensitiveParams: collectForcedSensitiveParams(spec, declaredParams),
     paramIds: new Map(),
     usedIdentifiers: new Set(),
     paramEnvs: new Map(),
     usedEnvVars: new Set(),
     runtimeEnvVars: new Map(),
+    secretEnvVars: new Map(),
+    secretPlaceholders: [],
     usesTestingCredentialStore: false,
     lastLaunchedSession: undefined,
     usesExpect: false,
     usesElectron: false,
     nextTempVar: 0,
+  }
+
+  // Reserve every valid textFromEnv name before allocating parameter or placeholder env vars.
+  for (const step of spec.steps) {
+    if (!TYPING_TOOLS.has(step.tool) || !isPlainRecord(step.args)) continue
+    const envName = step.args['textFromEnv']
+    if (typeof envName === 'string' && isValidSecretEnvVarName(envName)) {
+      ctx.usedEnvVars.add(envName)
+    }
   }
 
   // Pre-allocate declared param names in deterministic sorted order so step order cannot swap env vars.
@@ -1673,6 +1841,20 @@ export function renderPlaywrightSpec(
     preambleLines.push(
       `const ${id} = process.env[${jsString(envVar)}]`,
       `if (${id} === undefined) throw new Error(${jsString(`Missing required environment variable: ${envVar}`)})`,
+    )
+  }
+  for (const [envVar, id] of [...ctx.secretEnvVars.entries()].sort(([a], [b]) =>
+    a.localeCompare(b),
+  )) {
+    preambleLines.push(
+      `const ${id} = process.env[${jsString(envVar)}]`,
+      `if (${id} === undefined || ${id} === "") throw new Error(${jsString(`Missing required environment variable: ${envVar}`)})`,
+    )
+  }
+  for (const { id, envVar } of ctx.secretPlaceholders) {
+    preambleLines.push(
+      `const ${id} = process.env[${jsString(envVar)}]`,
+      `if (${id} === undefined || ${id} === "") throw new Error(${jsString(`Missing required environment variable: ${envVar}`)})`,
     )
   }
   if (ctx.usesTestingCredentialStore) {
