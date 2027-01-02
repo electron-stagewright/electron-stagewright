@@ -141,7 +141,9 @@ if (!BrowserWindow && !webContentsMod) {
   return { ok: false, error: 'BrowserWindow and webContents are unavailable in this main process' };
 }
 
+const hasOwn = Object.prototype.hasOwnProperty;
 const boolOrNull = (value) => (typeof value === 'boolean' ? value : null);
+const readOwnBool = (obj, key) => (hasOwn.call(obj, key) ? boolOrNull(obj[key]) : null);
 const safeString = (fn) => {
   try {
     const out = fn();
@@ -338,17 +340,30 @@ for (const wc of allWebContents) {
     }
     const meta = resolveWindowMeta(wc, wcId);
     const title = (meta && meta.title) || safeString(() => (typeof wc.getTitle === 'function' ? wc.getTitle() : ''));
-    let prefs = null;
+    let webPreferences = null;
     if (typeof wc.getLastWebPreferences === 'function') {
       try {
         const candidate = wc.getLastWebPreferences();
-        if (candidate && typeof candidate === 'object' && !Array.isArray(candidate)) prefs = candidate;
+        if (candidate && typeof candidate === 'object' && !Array.isArray(candidate)) {
+          webPreferences = {
+            nodeIntegration: readOwnBool(candidate, 'nodeIntegration'),
+            contextIsolation: readOwnBool(candidate, 'contextIsolation'),
+            sandbox: readOwnBool(candidate, 'sandbox'),
+            webSecurity: readOwnBool(candidate, 'webSecurity'),
+            nodeIntegrationInWorker: readOwnBool(candidate, 'nodeIntegrationInWorker'),
+            nodeIntegrationInSubFrames: readOwnBool(candidate, 'nodeIntegrationInSubFrames'),
+            allowRunningInsecureContent: readOwnBool(candidate, 'allowRunningInsecureContent'),
+            experimentalFeatures: readOwnBool(candidate, 'experimentalFeatures'),
+            webviewTag: readOwnBool(candidate, 'webviewTag'),
+            navigateOnDragDrop: readOwnBool(candidate, 'navigateOnDragDrop'),
+          };
+        }
       } catch {
-        prefs = null;
+        webPreferences = null;
       }
     }
-    if (prefs === null && isDestroyed(wc)) continue;
-    const available = prefs !== null;
+    if (webPreferences === null && isDestroyed(wc)) continue;
+    const available = webPreferences !== null;
     entries.push({
       web_contents_id: wcId,
       ...(meta && typeof meta.windowId === 'number' ? { window_id: meta.windowId } : {}),
@@ -356,17 +371,17 @@ for (const wc of allWebContents) {
       title,
       url: sanitizeUrl(rawUrl),
       available,
-      web_preferences: {
-        nodeIntegration: available ? boolOrNull(prefs.nodeIntegration) : null,
-        contextIsolation: available ? boolOrNull(prefs.contextIsolation) : null,
-        sandbox: available ? boolOrNull(prefs.sandbox) : null,
-        webSecurity: available ? boolOrNull(prefs.webSecurity) : null,
-        nodeIntegrationInWorker: available ? boolOrNull(prefs.nodeIntegrationInWorker) : null,
-        nodeIntegrationInSubFrames: available ? boolOrNull(prefs.nodeIntegrationInSubFrames) : null,
-        allowRunningInsecureContent: available ? boolOrNull(prefs.allowRunningInsecureContent) : null,
-        experimentalFeatures: available ? boolOrNull(prefs.experimentalFeatures) : null,
-        webviewTag: available ? boolOrNull(prefs.webviewTag) : null,
-        navigateOnDragDrop: available ? boolOrNull(prefs.navigateOnDragDrop) : null,
+      web_preferences: webPreferences || {
+        nodeIntegration: null,
+        contextIsolation: null,
+        sandbox: null,
+        webSecurity: null,
+        nodeIntegrationInWorker: null,
+        nodeIntegrationInSubFrames: null,
+        allowRunningInsecureContent: null,
+        experimentalFeatures: null,
+        webviewTag: null,
+        navigateOnDragDrop: null,
       },
     });
   } catch {

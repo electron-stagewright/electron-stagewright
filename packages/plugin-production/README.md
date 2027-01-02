@@ -201,9 +201,10 @@ The loader namespaces the tools under the plugin name `production`:
     45 omits `navigateOnDragDrop` even when enabled, so `navigateOnDragDrop` appears as `null`
     (unverified) on Electron 45; verify it statically and guard navigation with `will-navigate`
     listeners.
-    Errors: `production.INSECURE_WEBPREFERENCES`, `production.EVAL_REQUIRED`,
-    `production.MAIN_EVAL_UNSUPPORTED`, `production.NO_WINDOWS`, `production.INSPECTION_FAILED`,
-    `NOT_RUNNING`, `BAD_ARGUMENT`.
+
+  Errors: `production.INSECURE_WEBPREFERENCES`, `production.EVAL_REQUIRED`,
+  `production.MAIN_EVAL_UNSUPPORTED`, `production.NO_WINDOWS`, `production.INSPECTION_FAILED`,
+  `NOT_RUNNING`, `BAD_ARGUMENT`.
 
 ## Checks
 

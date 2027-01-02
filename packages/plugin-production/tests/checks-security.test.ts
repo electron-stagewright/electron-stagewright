@@ -958,4 +958,124 @@ describe('webPreferences evaluation helpers', () => {
     expect(evaluated.excluded_count).toBe(2)
     expect(evaluated.checked_count).toBe(1)
   })
+
+  it('ignores prototype-inherited webPreferences keys in INSPECT_WEBPREFERENCES_BODY', () => {
+    const runBody = new Function('electronApp', INSPECT_WEBPREFERENCES_BODY) as (
+      electronApp: unknown,
+    ) => unknown
+
+    const inheritedPrefs = Object.create({
+      nodeIntegration: false,
+      contextIsolation: true,
+      sandbox: true,
+      webSecurity: true,
+      nodeIntegrationInWorker: false,
+      nodeIntegrationInSubFrames: false,
+      allowRunningInsecureContent: false,
+      experimentalFeatures: false,
+      webviewTag: false,
+      navigateOnDragDrop: false,
+    })
+    const wc = {
+      id: 1,
+      isDestroyed: () => false,
+      getType: () => 'window',
+      getURL: () => 'file:///app/index.html',
+      getTitle: () => 'Inherited',
+      getLastWebPreferences: () => inheritedPrefs,
+    }
+    const raw = runBody({
+      BrowserWindow: { getAllWindows: () => [] },
+      webContents: { getAllWebContents: () => [wc] },
+    })
+    const parsed = parseRawWebPreferencesInspection(raw)
+    expect(parsed?.ok).toBe(true)
+    if (!parsed || !parsed.ok) throw new Error('expected ok inspection')
+    expect(parsed.entries).toHaveLength(1)
+    expect(parsed.entries[0]?.available).toBe(true)
+    expect(parsed.entries[0]?.web_preferences).toEqual({
+      nodeIntegration: null,
+      contextIsolation: null,
+      sandbox: null,
+      webSecurity: null,
+      nodeIntegrationInWorker: null,
+      nodeIntegrationInSubFrames: null,
+      allowRunningInsecureContent: null,
+      experimentalFeatures: null,
+      webviewTag: null,
+      navigateOnDragDrop: null,
+    })
+    const evaluated = evaluateWebPreferencesInspection(parsed)
+    expect(evaluated.passed).toBe(false)
+    expect(evaluated.findings.map((finding) => finding.setting)).toEqual([
+      'nodeIntegration',
+      'contextIsolation',
+      'sandbox',
+      'webSecurity',
+    ])
+  })
+
+  it('marks a window unavailable instead of dropping it when a webPreferences getter throws', () => {
+    const runBody = new Function('electronApp', INSPECT_WEBPREFERENCES_BODY) as (
+      electronApp: unknown,
+    ) => unknown
+
+    const throwingPrefs = {
+      nodeIntegration: false,
+      contextIsolation: true,
+      get sandbox(): boolean {
+        throw new Error('getter failed')
+      },
+      webSecurity: true,
+    }
+    const throwingWc = {
+      id: 1,
+      isDestroyed: () => false,
+      getType: () => 'window',
+      getURL: () => 'file:///app/bad.html',
+      getTitle: () => 'Throwing Prefs',
+      getLastWebPreferences: () => throwingPrefs,
+    }
+    const secureWc = {
+      id: 2,
+      isDestroyed: () => false,
+      getType: () => 'window',
+      getURL: () => 'file:///app/good.html',
+      getTitle: () => 'Secure Window',
+      getLastWebPreferences: () => ({ ...secureEntry.web_preferences }),
+    }
+    const raw = runBody({
+      BrowserWindow: { getAllWindows: () => [] },
+      webContents: { getAllWebContents: () => [throwingWc, secureWc] },
+    })
+    const parsed = parseRawWebPreferencesInspection(raw)
+    expect(parsed?.ok).toBe(true)
+    if (!parsed || !parsed.ok) throw new Error('expected ok inspection')
+    expect(parsed.entries.map((entry) => entry.web_contents_id)).toEqual([1, 2])
+    expect(parsed.entries[0]?.available).toBe(false)
+    expect(parsed.entries[0]?.web_preferences).toEqual({
+      nodeIntegration: null,
+      contextIsolation: null,
+      sandbox: null,
+      webSecurity: null,
+      nodeIntegrationInWorker: null,
+      nodeIntegrationInSubFrames: null,
+      allowRunningInsecureContent: null,
+      experimentalFeatures: null,
+      webviewTag: null,
+      navigateOnDragDrop: null,
+    })
+    const evaluated = evaluateWebPreferencesInspection(parsed)
+    expect(evaluated.passed).toBe(false)
+    expect(evaluated.checked_count).toBe(2)
+    expect(evaluated.insecure_count).toBe(1)
+    expect(evaluated.findings).toMatchObject([
+      {
+        web_contents_id: 1,
+        setting: 'webPreferences',
+        actual: null,
+        expected: 'inspectable',
+      },
+    ])
+  })
 })
