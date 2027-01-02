@@ -166,13 +166,13 @@ export function hasStrippedInheritedAppEnvKey(
   platform: NodeJS.Platform = process.platform,
 ): boolean {
   for (const [key, value] of Object.entries(baseEnv)) {
-    if (value !== undefined && isStrippedInheritedAppEnvKey(key, platform)) return true
+    if (typeof value === 'string' && isStrippedInheritedAppEnvKey(key, platform)) return true
   }
   return false
 }
 
 /**
- * Copy defined entries from `baseEnv` while stripping inherited `ELECTRON_RUN_AS_NODE` and
+ * Copy string entries from `baseEnv` while stripping inherited `ELECTRON_RUN_AS_NODE` and
  * `NODE_OPTIONS` (case-insensitively on Windows), then overlay allowed `launchEnv` keys.
  */
 export function sanitizeInheritedAppEnv(
@@ -180,16 +180,18 @@ export function sanitizeInheritedAppEnv(
   launchEnv?: Readonly<Record<string, string>>,
   platform: NodeJS.Platform = process.platform,
 ): Record<string, string> {
-  const env: Record<string, string> = {}
+  const entries = new Map<string, string>()
   for (const [key, value] of Object.entries(baseEnv)) {
-    if (value !== undefined && !isStrippedInheritedAppEnvKey(key, platform)) {
-      env[key] = value
+    if (typeof value === 'string' && !isStrippedInheritedAppEnvKey(key, platform)) {
+      entries.set(key, value)
     }
   }
   if (launchEnv !== undefined) {
     for (const [key, value] of Object.entries(launchEnv)) {
-      if (!isDeniedEnvKey(key)) env[key] = value
+      if (typeof value === 'string' && !isDeniedEnvKey(key)) {
+        entries.set(key, value)
+      }
     }
   }
-  return env
+  return Object.fromEntries(entries)
 }

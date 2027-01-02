@@ -225,4 +225,31 @@ describe('launch-args and env security policy', () => {
       APP_MODE: 'win',
     })
   })
+
+  it('prevents __proto__ prototype injection and drops non-string launchEnv values', () => {
+    const protoPayload = JSON.parse(
+      '{"__proto__":{"LD_PRELOAD":"/tmp/evil.so","ELECTRON_RUN_AS_NODE":"1"}}',
+    ) as Readonly<Record<string, string>>
+    const protoResult = sanitizeInheritedAppEnv({ PATH: '/usr/bin' }, protoPayload, 'linux')
+    expect(Object.getPrototypeOf(protoResult)).toBe(Object.prototype)
+    expect('LD_PRELOAD' in protoResult).toBe(false)
+    expect('ELECTRON_RUN_AS_NODE' in protoResult).toBe(false)
+    expect(protoResult).toEqual({ PATH: '/usr/bin' })
+
+    const undefResult = sanitizeInheritedAppEnv(
+      { PATH: '/usr/bin' },
+      { FOO: undefined, APP_OK: '1' } as unknown as Readonly<Record<string, string>>,
+      'linux',
+    )
+    expect(Object.getPrototypeOf(undefResult)).toBe(Object.prototype)
+    expect('FOO' in undefResult).toBe(false)
+    expect(undefResult).toEqual({ PATH: '/usr/bin', APP_OK: '1' })
+
+    expect(
+      hasStrippedInheritedAppEnvKey(
+        { ELECTRON_RUN_AS_NODE: 1 } as unknown as NodeJS.ProcessEnv,
+        'linux',
+      ),
+    ).toBe(false)
+  })
 })
