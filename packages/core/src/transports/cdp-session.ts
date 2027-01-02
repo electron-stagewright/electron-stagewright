@@ -498,7 +498,7 @@ export class CdpSession implements TransportSession {
         }
         return
       }
-      if (info.method === undefined && this.#networkStubs.length > 0) {
+      if (info.id === undefined && info.method === undefined && this.#networkStubs.length > 0) {
         conn.close()
       }
     })

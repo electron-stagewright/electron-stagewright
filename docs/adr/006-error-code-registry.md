@@ -485,7 +485,7 @@ Inbound Chrome DevTools Protocol WebSocket frames and HTTP discovery responses (
   screenshot, or reduce the returned payload. Non-retryable because repeating the same oversized
   request reproduces the same oversized response.
   - WebSocket frame overflow carries `details: { url, method, frameChars, maxFrameChars }`. The
-    default limit (`32 MiB` UTF-16 code units) bounds `JSON.parse()` CPU time, parser exposure, and
+    default limit (`32 Mi` UTF-16 code units) bounds `JSON.parse()` CPU time, parser exposure, and
     the parsed object graph for frames delivered by the WebSocket layer; frames exceeding the
     underlying WebSocket client's own payload limit continue to fail the socket as
     `CDP_DISCONNECTED`.

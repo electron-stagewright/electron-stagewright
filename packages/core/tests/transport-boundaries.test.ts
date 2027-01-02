@@ -6,7 +6,11 @@ import process from 'node:process'
 import { describe, expect, it, vi } from 'vite-plus/test'
 
 import { StagewrightError } from '../src/errors/registry.js'
-import { CdpConnection, type OversizedCdpFrameInfo } from '../src/transports/cdp-connection.js'
+import {
+  CdpConnection,
+  MAX_LOGGED_OVERSIZED_METHODS,
+  type OversizedCdpFrameInfo,
+} from '../src/transports/cdp-connection.js'
 import { MAX_DISCOVERY_JSON_BYTES, createBoundedFetchJson } from '../src/transports/cdp-helpers.js'
 import { CDPTransport } from '../src/transports/cdp.js'
 import { InjectorTransport } from '../src/transports/injector.js'
@@ -397,11 +401,46 @@ describe('CDP inbound frame size cap', () => {
       await expect(pending).rejects.toMatchObject({ code: 'CDP_TIMEOUT' })
 
       expect(warned).toHaveLength(2)
+      expect(warned[0]?.id).toBe(999)
+      expect(warned[1]?.id).toBeUndefined()
       // Socket stays responsive afterward.
       server.respond('Browser.getVersion', () => ({ product: 'Electron' }))
       await expect(conn.send('Browser.getVersion')).resolves.toEqual({ product: 'Electron' })
     } finally {
       parseSpy.mockRestore()
+      conn.close()
+    }
+  })
+
+  it('caps default stderr warnings at MAX_LOGGED_OVERSIZED_METHODS distinct methods with one suppression notice', async () => {
+    const server = new FakeCdpServer()
+    const maxFrameChars = 128
+    const stderrChunks: string[] = []
+    const stderrSpy = vi.spyOn(process.stderr, 'write').mockImplementation((chunk) => {
+      stderrChunks.push(String(chunk))
+      return true
+    })
+    const conn = await CdpConnection.open(BROWSER_WS, {
+      factory: server.factory,
+      maxFrameChars,
+    })
+    try {
+      const totalDistinct = MAX_LOGGED_OVERSIZED_METHODS + 16
+      for (let i = 0; i < totalDistinct; i += 1) {
+        const suffix = `${String.fromCharCode(97 + Math.floor(i / 26))}${String.fromCharCode(97 + (i % 26))}`
+        const frame = JSON.stringify({
+          method: `Synth.${suffix}`,
+          params: { data: 'x'.repeat(200) },
+        })
+        server.sockets[0]?.fire('message', { data: frame })
+      }
+      expect(stderrChunks).toHaveLength(MAX_LOGGED_OVERSIZED_METHODS + 1)
+      const notice = stderrChunks.at(-1)
+      expect(notice).toMatch(/\n$/)
+      expect(notice).toContain('Suppressing')
+      expect(notice).toContain(String(MAX_LOGGED_OVERSIZED_METHODS))
+    } finally {
+      stderrSpy.mockRestore()
       conn.close()
     }
   })

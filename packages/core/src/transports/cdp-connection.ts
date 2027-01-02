@@ -53,6 +53,8 @@ const DEFAULT_METHOD_TIMEOUT_MS = 15_000
 const DEFAULT_CONNECT_TIMEOUT_MS = 10_000
 /** Default upper bound on an inbound CDP WebSocket text frame before `JSON.parse()` (32 Mi UTF-16 code units). */
 export const DEFAULT_MAX_FRAME_CHARS = 32 * 1024 * 1024
+/** Max distinct oversized-frame method keys logged to stderr per connection before suppressing further warnings. */
+export const MAX_LOGGED_OVERSIZED_METHODS = 64
 
 const OVERSIZED_PREFIX_CHARS = 256
 const LEADING_CDP_ID_RE = /^\s*\{\s*"id"\s*:\s*(\d+)\s*[,}]/
@@ -65,6 +67,7 @@ export interface OversizedCdpFrameInfo {
   readonly url: string
   readonly frameChars: number
   readonly maxFrameChars: number
+  readonly id?: number
   readonly method?: string
   readonly requestId?: string
 }
@@ -96,16 +99,34 @@ function extractLeadingFetchRequestId(prefix: string): string | undefined {
   return LEADING_FETCH_REQUEST_ID_RE.exec(prefix)?.[1]
 }
 
-function createDefaultOversizedFrameLogger(): (info: OversizedCdpFrameInfo) => void {
+function createDefaultOversizedFrameLogger(): {
+  readonly log: (info: OversizedCdpFrameInfo) => void
+  readonly clear: () => void
+} {
   const loggedMethods = new Set<string>()
-  return (info) => {
-    const key = info.method ?? '<unknown>'
-    if (loggedMethods.has(key)) return
-    loggedMethods.add(key)
-    const methodPart = info.method !== undefined ? ` method=${info.method}` : ''
-    process.stderr.write(
-      `[electron-stagewright] Dropped oversized CDP frame from ${info.url}${methodPart} (${info.frameChars} chars > maxFrameChars ${info.maxFrameChars}).\n`,
-    )
+  let capNoticed = false
+  return {
+    log: (info) => {
+      const key = info.method ?? '<unknown>'
+      if (loggedMethods.has(key)) return
+      if (loggedMethods.size >= MAX_LOGGED_OVERSIZED_METHODS) {
+        if (capNoticed) return
+        capNoticed = true
+        process.stderr.write(
+          `[electron-stagewright] Suppressing further oversized CDP frame warnings from ${info.url} (logged ${MAX_LOGGED_OVERSIZED_METHODS} distinct methods).\n`,
+        )
+        return
+      }
+      loggedMethods.add(key)
+      const methodPart = info.method !== undefined ? ` method=${info.method}` : ''
+      process.stderr.write(
+        `[electron-stagewright] Dropped oversized CDP frame from ${info.url}${methodPart} (${info.frameChars} chars > maxFrameChars ${info.maxFrameChars}).\n`,
+      )
+    },
+    clear: () => {
+      loggedMethods.clear()
+      capNoticed = false
+    },
   }
 }
 
@@ -178,6 +199,7 @@ export class CdpConnection {
   readonly #defaultTimeoutMs: number
   readonly #maxFrameChars: number
   readonly #onOversizedFrame: (info: OversizedCdpFrameInfo) => void
+  readonly #clearOversizedLogger: (() => void) | undefined
   #nextId = 1
   #closed = false
   readonly #pending = new Map<number, PendingEntry>()
@@ -193,12 +215,14 @@ export class CdpConnection {
     defaultTimeoutMs: number,
     maxFrameChars: number,
     onOversizedFrame: (info: OversizedCdpFrameInfo) => void,
+    clearOversizedLogger: (() => void) | undefined,
   ) {
     this.url = url
     this.#socket = socket
     this.#defaultTimeoutMs = defaultTimeoutMs
     this.#maxFrameChars = maxFrameChars
     this.#onOversizedFrame = onOversizedFrame
+    this.#clearOversizedLogger = clearOversizedLogger
   }
 
   /** Open a connection to `url`, bounded by the connect timeout. */
@@ -214,12 +238,22 @@ export class CdpConnection {
     const factory = opts.factory ?? defaultWebSocketFactory
     const connectTimeoutMs = opts.connectTimeoutMs ?? DEFAULT_CONNECT_TIMEOUT_MS
     const socket = factory(url)
+    let onOversizedFrame: (info: OversizedCdpFrameInfo) => void
+    let clearOversizedLogger: (() => void) | undefined
+    if (opts.onOversizedFrame !== undefined) {
+      onOversizedFrame = opts.onOversizedFrame
+    } else {
+      const defaultLogger = createDefaultOversizedFrameLogger()
+      onOversizedFrame = defaultLogger.log
+      clearOversizedLogger = defaultLogger.clear
+    }
     const connection = new CdpConnection(
       url,
       socket,
       opts.defaultTimeoutMs ?? DEFAULT_METHOD_TIMEOUT_MS,
       maxFrameChars,
-      opts.onOversizedFrame ?? createDefaultOversizedFrameLogger(),
+      onOversizedFrame,
+      clearOversizedLogger,
     )
 
     return new Promise<CdpConnection>((resolve, reject) => {
@@ -406,6 +440,7 @@ export class CdpConnection {
     const closeHandlers = [...this.#closeHandlers]
     this.#closeHandlers.clear()
     this.#oversizedHandlers.clear()
+    this.#clearOversizedLogger?.()
     this.#eventHandlers.clear()
     this.#enabling.clear()
     for (const handler of closeHandlers) {
@@ -454,6 +489,7 @@ export class CdpConnection {
         url: this.url,
         frameChars: event.data.length,
         maxFrameChars: this.#maxFrameChars,
+        ...(id !== undefined ? { id } : {}),
         ...(method !== undefined ? { method } : {}),
         ...(requestId !== undefined ? { requestId } : {}),
       }

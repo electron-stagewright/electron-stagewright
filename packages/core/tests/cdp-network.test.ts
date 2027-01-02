@@ -1160,6 +1160,56 @@ describe('CDP network oversized frame handling', () => {
     },
   )
 
+  it('keeps the target socket open on a stale oversized response with leading id while stubs are armed', async () => {
+    const server = new FakeCdpServer()
+    const fetchJson: FetchJson = async (url) => {
+      if (url.endsWith('/json/version')) return { webSocketDebuggerUrl: BROWSER_WS }
+      if (url.endsWith('/json/list')) return [T1]
+      throw new Error(`unexpected discovery url ${url}`)
+    }
+    const transport = new CDPTransport({
+      wsFactory: server.factory,
+      fetchJson,
+      killProcess: () => undefined,
+      defaultMethodTimeoutMs: 250,
+      maxFrameChars: 256,
+    })
+    const session = await transport.attach({ port: 9222 })
+    const stderrSpy = vi.spyOn(process.stderr, 'write').mockReturnValue(true)
+    const parseSpy = vi.spyOn(JSON, 'parse')
+    try {
+      await session.stubNetwork({
+        urls: ['/api/'],
+        fulfill: { status: 200, body: 'ok' },
+      })
+      const pageSocket = server.sockets.find((socket) => socket.url.includes('page/T1'))
+      if (pageSocket === undefined) throw new Error('missing page socket')
+      const closeSpy = vi.spyOn(pageSocket, 'close')
+      try {
+        const staleResponse = JSON.stringify({
+          id: 999,
+          result: { blob: 'x'.repeat(400) },
+        })
+        pageSocket.fire('message', { data: staleResponse })
+        await flush()
+
+        expect(parseSpy).not.toHaveBeenCalledWith(staleResponse)
+        expect(closeSpy).not.toHaveBeenCalled()
+
+        server.respond('Runtime.evaluate', () => ({ result: { value: 'still-open' } }))
+        await expect(session.evaluate('renderer', 'return "still-open"')).resolves.toBe(
+          'still-open',
+        )
+      } finally {
+        closeSpy.mockRestore()
+      }
+    } finally {
+      parseSpy.mockRestore()
+      stderrSpy.mockRestore()
+      await session.detach()
+    }
+  })
+
   it('marks responseBodyTruncated when Network.getResponseBody exceeds maxFrameChars', async () => {
     const server = new FakeCdpServer()
     const fetchJson: FetchJson = async (url) => {
