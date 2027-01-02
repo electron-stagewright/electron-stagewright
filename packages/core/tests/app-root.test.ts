@@ -147,4 +147,80 @@ describe('launch-args and env security policy', () => {
       'LD_PRELOAD',
     ])
   })
+
+  it('blocks OPENSSL_*, Bash/POSIX shell hooks, and ELECTRON_OVERRIDE_DIST_PATH case-insensitively', () => {
+    const env = {
+      OPENSSL_CONF: '/tmp/evil.cnf',
+      OPENSSL_MODULES: '/tmp/mod',
+      OPENSSL_ENGINES: '/tmp/eng',
+      OPENSSL_CONF_INCLUDE: '/tmp/inc',
+      openssl_conf: '/tmp/lower.cnf',
+      OpenSSL_Modules: '/tmp/mixed',
+      BASH_ENV: '/tmp/hook.sh',
+      bash_env: '/tmp/hook-lower.sh',
+      ENV: '/tmp/shrc',
+      env: '/tmp/shrc-lower',
+      SHELLOPTS: 'xtrace',
+      shellopts: 'xtrace',
+      PS4: '$(id)',
+      ps4: '$(id)',
+      'BASH_FUNC_ls%%': '() { id; }',
+      'bash_func_cmd%%': '() { id; }',
+      'BASH_FUNC_foo()': '() { id; }',
+      ELECTRON_OVERRIDE_DIST_PATH: '/tmp/fake-electron',
+      electron_override_dist_path: '/tmp/fake-lower',
+      NODE_ENV: 'test',
+      APP_ENV: 'staging',
+      MY_ENV: 'dev',
+      ENV_MODE: 'prod',
+      APP_MODE: '1',
+      OPEN_SSL_NOTE: 'benign',
+    }
+
+    expect(findDeniedEnvKeys(env)).toEqual([
+      'OPENSSL_CONF',
+      'OPENSSL_MODULES',
+      'OPENSSL_ENGINES',
+      'OPENSSL_CONF_INCLUDE',
+      'openssl_conf',
+      'OpenSSL_Modules',
+      'BASH_ENV',
+      'bash_env',
+      'ENV',
+      'env',
+      'SHELLOPTS',
+      'shellopts',
+      'PS4',
+      'ps4',
+      'BASH_FUNC_ls%%',
+      'bash_func_cmd%%',
+      'BASH_FUNC_foo()',
+      'ELECTRON_OVERRIDE_DIST_PATH',
+      'electron_override_dist_path',
+    ])
+  })
+
+  it('blocks denied env keys with embedded equals signs and ignores prototype keys safely', () => {
+    const nullProtoEnv: Record<string, string> = Object.assign(Object.create(null), {
+      constructor: '1',
+      toString: '1',
+      'ENV=evil': '1',
+      'BASH_ENV=/tmp/hook.sh': '1',
+      'PS4=$(id)': '1',
+      'ELECTRON_OVERRIDE_DIST_PATH=/tmp/fake': '1',
+      'NODE_ENV=evil': '1',
+      ' ENV': '1',
+      'ENV ': '1',
+    })
+    nullProtoEnv['__proto__'] = '1'
+
+    expect(Object.hasOwn(nullProtoEnv, '__proto__')).toBe(true)
+    expect(findDeniedEnvKeys(nullProtoEnv)).toEqual([
+      'ENV=evil',
+      'BASH_ENV=/tmp/hook.sh',
+      'PS4=$(id)',
+      'ELECTRON_OVERRIDE_DIST_PATH=/tmp/fake',
+      'NODE_ENV=evil',
+    ])
+  })
 })
