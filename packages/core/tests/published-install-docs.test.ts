@@ -169,4 +169,74 @@ describe('published-install documentation', () => {
     }
     expect(stale, 'update these pins with the release').toEqual([])
   })
+
+  it('enforces one Electron install-pin convention across docs, homepage generator, and compatibility guide', async () => {
+    const playwrightPin = exactDevVersion('playwright')
+    const electronPin = exactDevVersion('electron')
+    const collapseContinuations = (text: string): string[] =>
+      text
+        .replaceAll('\r\n', '\n')
+        .replace(/\\\n(?:>\s*)?/g, ' ')
+        .split('\n')
+
+    const projectLocalDocs = [
+      'README.md',
+      'packages/core/README.md',
+      'llms.txt',
+      'docs/guides/connect-your-mcp-client.md',
+    ] as const
+    for (const source of projectLocalDocs) {
+      const lines = collapseContinuations(await readRepoFile(...source.split('/')))
+      const matches = lines.filter(
+        (line) =>
+          /\bpnpm add\s+(?:--save-dev|-D)\b/.test(line) &&
+          /@electron-stagewright\/core@\d+\.\d+\.\d+/.test(line),
+      )
+      expect(
+        matches.length,
+        `${source}: expected a concrete project-local pnpm add`,
+      ).toBeGreaterThan(0)
+      for (const line of matches) {
+        expect(line, source).toContain(`playwright@${playwrightPin}`)
+        expect(line, source).not.toMatch(/\belectron@/)
+      }
+    }
+
+    const standaloneNpxDocs = [
+      'README.md',
+      'packages/core/README.md',
+      'llms.txt',
+      'docs/guides/connect-your-mcp-client.md',
+      'docs/guides/demo.md',
+      'docs/guides/plugins.md',
+    ] as const
+    for (const source of standaloneNpxDocs) {
+      const lines = collapseContinuations(await readRepoFile(...source.split('/')))
+      const matches = lines.filter(
+        (line) =>
+          /\bnpx(?:\.cmd)?\s+-y\b/.test(line) &&
+          /@electron-stagewright\/core@\d+\.\d+\.\d+/.test(line),
+      )
+      expect(
+        matches.length,
+        `${source}: expected a concrete standalone npx command`,
+      ).toBeGreaterThan(0)
+      for (const line of matches) {
+        expect(line, source).toContain(`playwright@${playwrightPin}`)
+        expect(line, source).toContain(`electron@${electronPin}`)
+      }
+    }
+
+    const siteGenerator = await readRepoFile('packages', 'core', 'scripts', 'build-docs-site.ts')
+    expect(siteGenerator).not.toMatch(/\b(?:playwright|electron)@\d+\.\d+\.\d+/)
+
+    const compatibilityGuide = await readRepoFile('docs', 'guides', 'compatibility.md')
+    expect(compatibilityGuide).not.toContain(
+      'The install commands in the README and guides pin this same pair',
+    )
+    expect(compatibilityGuide).toMatch(/project-local[\s\S]{0,160}pnpm add[\s\S]{0,160}electron/i)
+    expect(compatibilityGuide).toMatch(/standalone[\s\S]{0,80}`?npx`?/i)
+    expect(compatibilityGuide).toContain(`electron@${electronPin}`)
+    expect(compatibilityGuide).toContain(`playwright@${playwrightPin}`)
+  })
 })

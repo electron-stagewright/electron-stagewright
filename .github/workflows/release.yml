@@ -37,11 +37,11 @@ jobs:
           ref: ${{ github.sha }}
 
       - uses: pnpm/action-setup@v6
+      # Omit registry-url so setup-node does not write a placeholder auth .npmrc that masks OIDC failures.
       - uses: actions/setup-node@v6
         with:
           node-version-file: .nvmrc
           check-latest: true
-          registry-url: https://registry.npmjs.org
           package-manager-cache: false
 
       - name: Install the npm CLI required for trusted publishing
@@ -107,7 +107,7 @@ jobs:
           if-no-files-found: error
 
       - name: Pack and dry-run every unpublished selected package
-        run: node scripts/release-publish.mjs --packages "$RELEASE_PACKAGES"
+        run: node scripts/release-publish.mjs --packages "$RELEASE_PACKAGES" --check-oidc-env
 
       - name: Publish with npm trusted publishing
         if: inputs.publish

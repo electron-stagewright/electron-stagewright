@@ -40,8 +40,10 @@ These exact development versions come from the `packages/core` importer in the f
 A unit consistency test checks only this source-resolution field. Installation or source checking
 does not promote a combination to real-runtime verified compatibility.
 
-The install commands in the README and guides pin this same pair (`electron@45.7.0`,
-`playwright@1.66.0`), so a documented install uses the versions the real-Electron CI jobs run.
+Project-local `pnpm add` commands in the README, guides, and homepage pin `playwright@1.66.0` and
+omit `electron` so installing Stagewright does not overwrite the app's own Electron version.
+Standalone `npx`, global install, plugin manifest, and `init` fallback commands pin both
+`electron@45.7.0` and `playwright@1.66.0` so isolated runs match the real-Electron CI pair.
 Playwright `1.66` requires Electron 32 or newer; projects pinned to an older Electron major must
 stay on a compatible Playwright release (note that Playwright `< 1.64.1` can miss startup windows
 that have not navigated yet).

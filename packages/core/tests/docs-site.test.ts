@@ -221,6 +221,19 @@ describe('buildDocsSite (full build against the real docs)', () => {
     expect(home).toContain('<details><summary>Decision records')
     // A project-local install must not replace the Electron version the app already pins.
     expect(home).not.toMatch(/pnpm add[^"<]*electron@\d/)
+    const coreManifest = JSON.parse(
+      await readFile(path.join(REPO_ROOT, 'packages', 'core', 'package.json'), 'utf8'),
+    ) as { readonly devDependencies: Record<string, string> }
+    const pwVer = coreManifest.devDependencies['playwright']?.replace(/^\^/, '')
+    const electronVer = coreManifest.devDependencies['electron']?.replace(/^\^/, '')
+    expect(pwVer).toMatch(/^\d+\.\d+\.\d+$/)
+    expect(electronVer).toMatch(/^\d+\.\d+\.\d+$/)
+    const copyAttr = home.match(/data-copy="([^"]+)"/)?.[1] ?? ''
+    expect(copyAttr).toContain(`playwright@${pwVer}`)
+    expect(copyAttr).not.toContain('electron@')
+    const strippedHome = home.replace(/<[^>]+>/g, '')
+    expect(strippedHome).toContain(`--package playwright@${pwVer}`)
+    expect(strippedHome).toContain(`--package electron@${electronVer}`)
     const plugins = (await readdir(path.join(REPO_ROOT, 'packages'))).filter((name) =>
       name.startsWith('plugin-'),
     )
