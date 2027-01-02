@@ -312,3 +312,12 @@ Clients connected to the same server can read its issued links. The links are no
 URLs, authentication tokens for another service, or durable cross-session identifiers. Screenshots
 and traces can contain app data; the existing explicit capture/recording and redaction policies
 remain applicable. A trace's screenshot links expire independently rather than being bundled.
+
+## Supply chain, SBOMs, and vulnerability disclosure
+
+Coordinated vulnerability reporting and disclosure timelines live in
+[SECURITY.md](../../.github/SECURITY.md). Each release also ships flat CycloneDX 1.6 per-package
+SBOMs (`<package>-<version>.cdx.json`), combined third-party runtime SBOMs (`sbom.cdx.json` and
+`sbom.spdx.json`), and a verifiable `SHA256SUMS.txt` manifest generated with `pnpm release:sbom`;
+see [RELEASING.md](../../.github/RELEASING.md) for the release attachment workflow and optional npm
+OIDC trusted publishing with provenance.

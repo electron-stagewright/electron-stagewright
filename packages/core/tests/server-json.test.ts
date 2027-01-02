@@ -8,6 +8,7 @@ import { readFile } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
+import { Ajv } from 'ajv'
 import { describe, expect, it } from 'vite-plus/test'
 
 import { DEFAULT_ELECTRON_PIN, DEFAULT_PLAYWRIGHT_PIN } from '../src/init.js'
@@ -19,6 +20,15 @@ const REPO_ROOT = path.resolve(HERE, '..', '..', '..')
 // Enforced by the registry's validator for body.description.
 const MAX_DESCRIPTION_LENGTH = 100
 
+// 2025-12-11 is the MCP Registry's latest published server.schema.json version,
+// independent from the MCP protocol version (2026-07-28).
+const CURRENT_REGISTRY_SCHEMA_URL =
+  'https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json'
+
+// Vendored verbatim from https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json
+// (modelcontextprotocol/registry v1.8.70, licensed Apache-2.0 / MIT).
+const VENDORED_SCHEMA_PATH = path.join(HERE, 'fixtures', 'mcp-server-2025-12-11.schema.json')
+
 async function readJson(relPath: string): Promise<Record<string, unknown>> {
   return JSON.parse(await readFile(path.join(REPO_ROOT, relPath), 'utf8')) as Record<
     string,
@@ -26,7 +36,68 @@ async function readJson(relPath: string): Promise<Record<string, unknown>> {
   >
 }
 
+function isStrictUri(value: string): boolean {
+  if (/\s/.test(value)) return false
+  for (let index = 0; index < value.length; index += 1) {
+    const code = value.charCodeAt(index)
+    if (code <= 0x1f || code === 0x7f) return false
+  }
+  return URL.canParse(value)
+}
+
+async function createServerSchemaValidator() {
+  const schema = JSON.parse(await readFile(VENDORED_SCHEMA_PATH, 'utf8')) as Record<string, unknown>
+  const ajv = new Ajv({
+    allErrors: true,
+    strict: false,
+    formats: {
+      uri: isStrictUri,
+    },
+  })
+  return { schema, validate: ajv.compile(schema) }
+}
+
 describe('server.json', () => {
+  it('pins the current MCP Registry schema URL and validates against the vendored Draft-07 schema', async () => {
+    const server = await readJson('server.json')
+    const { schema, validate } = await createServerSchemaValidator()
+
+    expect(schema['$id']).toBe(CURRENT_REGISTRY_SCHEMA_URL)
+    expect(server['$schema']).toBe(CURRENT_REGISTRY_SCHEMA_URL)
+
+    const valid = validate(server)
+    expect(valid, JSON.stringify(validate.errors, null, 2)).toBe(true)
+  })
+
+  it('rejects malformed server metadata against the vendored Draft-07 schema', async () => {
+    const server = await readJson('server.json')
+    const { validate } = await createServerSchemaValidator()
+
+    const invalidSchemaUri = structuredClone(server)
+    invalidSchemaUri['$schema'] = 'not a uri'
+    expect(validate(invalidSchemaUri)).toBe(false)
+
+    const whitespaceUri = structuredClone(server)
+    whitespaceUri['websiteUrl'] = 'https://example.com/has space\n'
+    expect(validate(whitespaceUri)).toBe(false)
+
+    const controlCharUri = structuredClone(server)
+    controlCharUri['$schema'] = 'https://example.com/schema\t.json'
+    expect(validate(controlCharUri)).toBe(false)
+
+    const missingName = structuredClone(server)
+    delete missingName['name']
+    expect(validate(missingName)).toBe(false)
+
+    const invalidPackageArgument = structuredClone(server)
+    const packages = invalidPackageArgument['packages'] as Array<Record<string, unknown>>
+    packages[0] = {
+      ...packages[0],
+      packageArguments: [{ type: 'named' }],
+    }
+    expect(validate(invalidPackageArgument)).toBe(false)
+  })
+
   it('keeps the description within the registry limit', async () => {
     const server = await readJson('server.json')
     expect(typeof server['description']).toBe('string')

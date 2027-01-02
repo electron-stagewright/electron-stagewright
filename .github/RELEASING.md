@@ -74,8 +74,14 @@ Follow this top to bottom. It publishes to npm by hand and to the MCP Registry f
    private packages and any version already on npm. **A brand-new package publishes its first version
    here too — no special setup.** If a code expires mid-run (an `auth-and-writes` account needs a code
    per write), just re-run the same command with a new code; already-published versions are skipped.
-5. **Tag and cut the GitHub release.** `git tag vX.Y.Z && git push origin vX.Y.Z` matching the core
-   version, then `gh release create vX.Y.Z --generate-notes` (or the Actions/UI equivalent).
+5. **Generate SBOMs, tag, and cut the GitHub release.** Run `pnpm release:sbom` to generate flat
+   CycloneDX 1.6 and SPDX 2.3 SBOMs plus `SHA256SUMS.txt` under `output/sbom/` (one per-package
+   `<package>-<version>.cdx.json` carrying each published package's PURL, plus combined
+   `sbom.cdx.json` and `sbom.spdx.json` aggregating third-party runtime dependencies). Tag
+   `git tag vX.Y.Z && git push origin vX.Y.Z` matching the core version, then attach the SBOM files
+   and checksums when creating the release:
+   `gh release create vX.Y.Z output/sbom/*.json output/sbom/SHA256SUMS.txt --generate-notes` (or the
+   Actions/UI equivalent).
 6. **Publish to the MCP Registry.** Once the npm version is live, `gh workflow run mcp-registry.yml`,
    then follow it with `gh run watch <run-id>`. It authenticates from Actions via OIDC and publishes
    `server.json`. Only an in-org Actions run can publish the `io.github.electron-stagewright/*`
@@ -152,7 +158,9 @@ only. The MCP Registry step is safe to re-dispatch; it only adds the server vers
 This is **not** the default — it exists for when CI should publish npm without a maintainer running
 commands locally. Publishing then runs through `.github/workflows/release.yml` (dispatch-only), whose
 protected `npm-publish` environment gates who may approve a run. The job has `id-token: write`, uses a
-recent npm, receives no long-lived credential, and npm attaches provenance automatically.
+recent npm, receives no long-lived credential, and npm attaches provenance automatically. On both
+dry-run and publish runs, the workflow also runs `scripts/release-sbom.mjs` before packing and
+preserves `output/sbom` as the `release-sbom-<run_id>-<run_attempt>` artifact (90-day retention).
 
 Before a package can publish this way, a maintainer configures a trusted publisher for it in the npm
 web UI (package **Settings → Trusted Publisher → GitHub Actions**), with exactly:
