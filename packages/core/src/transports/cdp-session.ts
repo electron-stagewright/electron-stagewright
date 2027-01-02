@@ -26,8 +26,11 @@ import {
   RESOLVE_POINT_BODY,
   SELECT_OPTION_BODY,
   VIEWPORT_CENTER_BODY,
+  checkNotConfirmed,
   parseKeyChord,
   statusToError,
+  type CheckedState,
+  type CheckedValue,
   type ParsedKey,
   type PointerProbeState,
   type ResolvedPoint,
@@ -65,6 +68,8 @@ import { assertExpectedSurface, assertRendererPin } from './surface-guard.js'
 import { originRelation } from './surface-origin.js'
 import { RENDERER_RESIZE_BODY } from './window-size.js'
 import {
+  CHECK_POLL_MS,
+  CHECK_SETTLE_MS,
   CONSOLE_CAP,
   DIALOG_CAP,
   DISCOVERY_TIMEOUT_MS,
@@ -1982,8 +1987,12 @@ export class CdpSession implements TransportSession {
    * the parent; for those frames a probe confirms the move reached the element, waiting a rendered
    * frame between tries. `force` skips the probe.
    */
-  async #movePointer(selector: string, opts: InteractionOptions): Promise<PointerTarget> {
-    const renderer = await this.#activeRenderer()
+  async #movePointer(
+    selector: string,
+    opts: InteractionOptions,
+    pinnedRenderer?: ActiveRenderer,
+  ): Promise<PointerTarget> {
+    const renderer = pinnedRenderer ?? (await this.#activeRenderer())
     const probed = opts.force !== true && renderer.conn !== renderer.input
     for (let attempt = 1; ; attempt++) {
       const point = await this.#pointIn(renderer, selector, opts, probed)
@@ -2045,9 +2054,12 @@ export class CdpSession implements TransportSession {
     })
   }
 
-  async click(selector: string, opts: ClickOptions = {}): Promise<void> {
-    await this.#ensureConnected()
-    const target = await this.#movePointer(selector, opts)
+  async #clickIn(
+    renderer: ActiveRenderer | undefined,
+    selector: string,
+    opts: ClickOptions,
+  ): Promise<void> {
+    const target = await this.#movePointer(selector, opts, renderer)
     const { conn, x, y } = target
     const button = opts.button ?? 'left'
     const clickCount = opts.clickCount ?? 1
@@ -2073,6 +2085,11 @@ export class CdpSession implements TransportSession {
       throw err
     }
     await this.#confirmPress(target, selector)
+  }
+
+  async click(selector: string, opts: ClickOptions = {}): Promise<void> {
+    await this.#ensureConnected()
+    await this.#clickIn(undefined, selector, opts)
   }
 
   async hover(selector: string, opts: InteractionOptions = {}): Promise<void> {
@@ -2140,18 +2157,106 @@ export class CdpSession implements TransportSession {
     opts: InteractionOptions = {},
   ): Promise<void> {
     await this.#ensureConnected()
-    const state = await this.#evalIn<{
-      readonly status: string
-      readonly checked?: boolean
-      readonly disabled?: boolean
-    }>(await this.#activeRenderer(), CHECKED_STATE_BODY, { selector })
+    const renderer = await this.#activeRenderer()
+    const token = randomUUID()
+    const state = await this.#evalIn<CheckedState>(renderer, CHECKED_STATE_BODY, {
+      selector,
+      token,
+      confirm: false,
+      requested: checked,
+      force: opts.force === true,
+    })
     if (state.status !== 'ok') throw statusToError(state.status, selector)
+    // Already in the requested state — a real click would toggle it wrong (also matches
+    // Playwright's no-op on already-in-state radios and disabled controls).
+    if (state.checked === checked) return
+    if (!checked && state.isRadio === true) {
+      throw new StagewrightError(
+        'BAD_ARGUMENT',
+        'Radio buttons cannot be unchecked; use checked: true on another radio in the group.',
+        { selector },
+      )
+    }
     if (state.disabled === true && opts.force !== true) {
       throw new StagewrightError('ELEMENT_DISABLED', `"${selector}" is disabled.`, { selector })
     }
-    // Already in the requested state — a real click would TOGGLE it wrong.
-    if (state.checked === checked) return
-    await this.click(selector, opts)
+    try {
+      await this.#clickIn(renderer, selector, opts)
+    } catch (err) {
+      if (!(
+        err instanceof StagewrightError &&
+        (err.code === 'CDP_TIMEOUT' ||
+          err.code === 'CDP_DISCONNECTED' ||
+          err.code === 'SESSION_DISCONNECTED' ||
+          err.code === 'NOT_RUNNING')
+      )) {
+        await this.#evalIn(renderer, CHECKED_STATE_BODY, {
+          selector,
+          token,
+          cleanup: true,
+        }).catch(() => null)
+      }
+      throw err
+    }
+    await this.#confirmChecked(renderer.record.id, selector, token, checked, opts.timeoutMs)
+  }
+
+  async #confirmChecked(
+    surfaceId: string,
+    selector: string,
+    token: string,
+    requested: boolean,
+    timeoutMs?: number,
+  ): Promise<void> {
+    const requestedBudget =
+      typeof timeoutMs === 'number' && Number.isFinite(timeoutMs) ? timeoutMs : CHECK_SETTLE_MS
+    const budgetMs = Math.min(Math.max(0, requestedBudget), CHECK_SETTLE_MS)
+    const deadline = Date.now() + budgetMs
+    let lastActual: CheckedValue | null = null
+    for (;;) {
+      const isFinalAttempt = Date.now() >= deadline
+      let renderer: ActiveRenderer
+      let state: CheckedState
+      try {
+        renderer = await this.#activeRenderer(surfaceId)
+        state = await this.#evalIn<CheckedState>(renderer, CHECKED_STATE_BODY, {
+          selector,
+          token,
+          confirm: true,
+          requested,
+          final: isFinalAttempt,
+        })
+      } catch (err) {
+        this.#requireRunning()
+        const cause =
+          err instanceof StagewrightError
+            ? err.code
+            : err instanceof Error
+              ? err.message
+              : String(err)
+        throw checkNotConfirmed(selector, requested, null, cause)
+      }
+      if (state.status === 'ok') {
+        if (state.checked === requested) return
+        lastActual = state.checked ?? null
+      } else if (state.status === 'slot-missing') {
+        throw checkNotConfirmed(selector, requested, null)
+      } else if (state.status === 'replaced') {
+        lastActual = null
+      }
+      if (isFinalAttempt || Date.now() >= deadline) {
+        if (!isFinalAttempt) {
+          await this.#evalIn(renderer, CHECKED_STATE_BODY, {
+            selector,
+            token,
+            cleanup: true,
+          }).catch(() => null)
+        }
+        throw checkNotConfirmed(selector, requested, lastActual)
+      }
+      await delay(Math.min(CHECK_POLL_MS, Math.max(1, deadline - Date.now())))
+      this.#requireRunning()
+    }
   }
 
   async setInputFiles(

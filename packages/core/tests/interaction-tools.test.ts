@@ -371,6 +371,78 @@ describe('form tools', () => {
     expect(res.error).toContain('Radio buttons cannot be unchecked')
   })
 
+  it('electron_check maps Playwright non-checkable and unconfirmed errors and preserves CDP StagewrightError', async () => {
+    const nonCheckable = setup({
+      interactionError: new Error('Error: locator.check: Error: Not a checkbox or radio button'),
+    })
+    const nonCheckableRes = (await nonCheckable.dispatcher.dispatch('electron_check', {
+      selector: '#btn',
+    })) as ErrorResponse
+    expect(nonCheckableRes.code).toBe('BAD_ARGUMENT')
+    expect(nonCheckableRes.details).toMatchObject({ selector: '#btn' })
+
+    const unconfirmed = setup({
+      interactionError: new Error(
+        'Error: locator.check: Clicking the checkbox did not change its state',
+      ),
+    })
+    const unconfirmedRes = (await unconfirmed.dispatcher.dispatch('electron_check', {
+      selector: '#dead',
+      checked: true,
+    })) as ErrorResponse
+    expect(unconfirmedRes.code).toBe('CHECK_NOT_CONFIRMED')
+    expect(unconfirmedRes.details).toEqual({ selector: '#dead', requested: true })
+    expect(unconfirmedRes.details).not.toHaveProperty('actual')
+
+    const cdpUnconfirmed = setup({
+      interactionError: new StagewrightError(
+        'CHECK_NOT_CONFIRMED',
+        'Clicking "#dead" did not leave it in checked=true state (actual: false).',
+        { selector: '#dead', requested: true, actual: false },
+      ),
+    })
+    const cdpRes = (await cdpUnconfirmed.dispatcher.dispatch('electron_check', {
+      selector: '#dead',
+      checked: true,
+    })) as ErrorResponse
+    expect(cdpRes.code).toBe('CHECK_NOT_CONFIRMED')
+    expect(cdpRes.details).toEqual({ selector: '#dead', requested: true, actual: false })
+
+    // Strict-mode / timeout Call log dumps containing those phrases must NOT be hijacked.
+    const strictDump = setup({
+      interactionError: new Error(
+        [
+          'locator.check: Error: strict mode violation: locator(".row") resolved to 2 elements:',
+          '    1) <div class="err">Not a checkbox or radio button</div> aka getByText("Not a checkbox or radio button")',
+          '    2) <div class="err">Clicking the checkbox did not change its state</div>',
+          'Call log:',
+          '  - waiting for locator(".row")',
+        ].join('\n'),
+      ),
+    })
+    const strictRes = (await strictDump.dispatcher.dispatch('electron_check', {
+      selector: '.row',
+    })) as ErrorResponse
+    expect(strictRes.code).not.toBe('BAD_ARGUMENT')
+    expect(strictRes.code).not.toBe('CHECK_NOT_CONFIRMED')
+
+    const disabledCallLog = setup({
+      interactionError: new Error(
+        [
+          'locator.uncheck: Timeout 5000ms exceeded.',
+          'Call log:',
+          '  - waiting for locator(\'[aria-label="Cannot uncheck radio button"]\')',
+          '    - element is not enabled',
+        ].join('\n'),
+      ),
+    })
+    const disabledRes = (await disabledCallLog.dispatcher.dispatch('electron_check', {
+      selector: '[aria-label="Cannot uncheck radio button"]',
+      checked: false,
+    })) as ErrorResponse
+    expect(disabledRes.code).toBe('ELEMENT_DISABLED')
+  })
+
   it('electron_set_files attaches existing absolute paths', async () => {
     const { dispatcher, session } = setup()
     const res = (await dispatcher.dispatch('electron_set_files', {

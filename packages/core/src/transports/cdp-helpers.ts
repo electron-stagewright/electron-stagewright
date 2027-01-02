@@ -54,6 +54,10 @@ export const FRAME_CONTEXT_POLL_MS = 50
 export const MAX_FRAME_DEPTH = 64
 /** Frames waited for an out-of-process frame's pointer move to land before giving up. */
 export const POINTER_SETTLE_ATTEMPTS = 10
+/** Upper bound on confirmation polling after `setChecked` clicks a control. */
+export const CHECK_SETTLE_MS = 1_000
+/** Poll interval while confirming a checkable control's post-click state. */
+export const CHECK_POLL_MS = 50
 
 /** Fetches and JSON-parses an HTTP discovery endpoint, bounded. Injectable seam. */
 export type FetchJson = (url: string, timeoutMs: number) => Promise<unknown>

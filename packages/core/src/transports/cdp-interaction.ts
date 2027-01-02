@@ -24,6 +24,8 @@
  */
 
 import { TARGET_RESOLVER_FN } from '../snapshot/resolve-target.js'
+import { ARIA_ROLE_ALLOW } from '../snapshot/roles.js'
+import { CHECKED_ROLES } from '../snapshot/state.js'
 import { StagewrightError } from '../errors/registry.js'
 import { macEditingCommands } from './mac-editing-commands.js'
 
@@ -307,8 +309,134 @@ el.dispatchEvent(new Event('change', { bubbles: true }));
 return { status: 'ok', selected };
 `
 
-/** Renderer body: read a checkbox/radio's live checked + disabled state. */
+/** Live checked state of a native or ARIA checkable control. */
+export type CheckedValue = boolean | 'mixed'
+
+/** Result returned by {@link CHECKED_STATE_BODY}. */
+export interface CheckedState {
+  readonly status:
+    | 'ok'
+    | 'no-match'
+    | 'bad-selector'
+    | 'not-checkable'
+    | 'slot-missing'
+    | 'replaced'
+  readonly checked?: CheckedValue
+  readonly disabled?: boolean
+  readonly isRadio?: boolean
+}
+
+const CHECKABLE_ROLES: readonly string[] = [...CHECKED_ROLES, 'option', 'treeitem']
+const RADIO_ROLES: readonly string[] = ['radio', 'menuitemradio']
+
+/**
+ * Renderer body: resolve a native/ARIA checkable control (or its `<label>`), read its live
+ * checked + disabled + radio state, and track/confirm the same element across a click via a
+ * bounded per-window WeakRef slot map.
+ */
 export const CHECKED_STATE_BODY = `${TARGET_RESOLVER_FN}
+const KEY = Symbol.for('stagewright.checkTargets');
+if (arg && arg.cleanup === true) {
+  const map = window[KEY];
+  if (map) map.delete(arg.token);
+  return { status: 'ok' };
+}
+const CHECKABLE_ROLES = ${JSON.stringify(CHECKABLE_ROLES)};
+const RADIO_ROLES = ${JSON.stringify(RADIO_ROLES)};
+const RECOGNIZED_ROLES = new Set(${JSON.stringify([...ARIA_ROLE_ALLOW])});
+const isNativeCheckable = (node) =>
+  (node.tagName || '').toUpperCase() === 'INPUT' &&
+  (node.type === 'checkbox' || node.type === 'radio');
+const roleOf = (node) => {
+  const raw = (node.getAttribute('role') || '').trim().toLowerCase();
+  if (!raw) return '';
+  for (const token of raw.split(/\\s+/)) {
+    if (RECOGNIZED_ROLES.has(token)) return token;
+  }
+  return '';
+};
+const isCheckable = (node) => isNativeCheckable(node) || CHECKABLE_ROLES.includes(roleOf(node));
+const resolveControl = (el) => {
+  for (let cur = el; cur; cur = cur.parentElement) {
+    if (isCheckable(cur)) return cur;
+    const tag = (cur.tagName || '').toUpperCase();
+    if (tag === 'LABEL' && cur.control) {
+      return isCheckable(cur.control) ? cur.control : null;
+    }
+    if (
+      (tag === 'A' && cur.hasAttribute('href')) ||
+      tag === 'BUTTON' ||
+      tag === 'INPUT' ||
+      tag === 'SELECT' ||
+      tag === 'TEXTAREA'
+    ) {
+      return null;
+    }
+    const role = roleOf(cur);
+    if (role === 'button' || role === 'link') return null;
+  }
+  return null;
+};
+const isAriaDisabledInChain = (node) => {
+  for (let cur = node; cur; ) {
+    if (cur.getAttribute && cur.getAttribute('aria-disabled') === 'true') return true;
+    if (cur.parentElement) {
+      cur = cur.parentElement;
+      continue;
+    }
+    const root = cur.getRootNode ? cur.getRootNode() : null;
+    cur = root && root !== cur && root.host && root.host.nodeType === 1 ? root.host : null;
+  }
+  return false;
+};
+const readState = (control, targetEl) => {
+  const disabled =
+    (typeof control.matches === 'function' && control.matches(':disabled')) ||
+    isAriaDisabledInChain(control) ||
+    (targetEl && targetEl !== control && isAriaDisabledInChain(targetEl));
+  if (isNativeCheckable(control)) {
+    return {
+      status: 'ok',
+      checked: control.checked === true,
+      disabled,
+      isRadio: control.type === 'radio',
+    };
+  }
+  const rawChecked = control.getAttribute('aria-checked');
+  const checked = rawChecked === 'true' ? true : rawChecked === 'mixed' ? 'mixed' : false;
+  return {
+    status: 'ok',
+    checked,
+    disabled,
+    isRadio: RADIO_ROLES.includes(roleOf(control)),
+  };
+};
+if (arg && arg.confirm === true) {
+  const map = window[KEY];
+  if (!map || !map.has(arg.token)) return { status: 'slot-missing' };
+  const saved = map.get(arg.token).deref();
+  if (saved && saved.isConnected) {
+    const state = readState(saved, null);
+    if (state.checked === arg.requested || arg.final === true) map.delete(arg.token);
+    return state;
+  }
+  let el = null;
+  try {
+    el = __swQueryTarget(String(arg.selector));
+  } catch {
+    el = null;
+  }
+  const control = el ? resolveControl(el) : null;
+  if (control) {
+    const state = readState(control, el);
+    if (state.checked === arg.requested) {
+      map.delete(arg.token);
+      return state;
+    }
+  }
+  if (arg.final === true) map.delete(arg.token);
+  return { status: 'replaced' };
+}
 let el = null;
 try {
   el = __swQueryTarget(String(arg.selector));
@@ -316,13 +444,54 @@ try {
   return { status: 'bad-selector' };
 }
 if (el === null) return { status: 'no-match' };
-return { status: 'ok', checked: el.checked === true, disabled: el.disabled === true };
+const control = resolveControl(el);
+if (!control) return { status: 'not-checkable' };
+const state = readState(control, el);
+const willClick =
+  state.checked !== arg.requested &&
+  !(arg.requested === false && state.isRadio) &&
+  !(state.disabled && !arg.force);
+if (willClick && typeof arg.token === 'string') {
+  let map = window[KEY];
+  if (!map) {
+    map = new Map();
+    window[KEY] = map;
+  }
+  if (map.size >= 16) {
+    for (const [k, ref] of map) {
+      const node = ref.deref();
+      if (!node || !node.isConnected) map.delete(k);
+    }
+  }
+  while (map.size >= 32) {
+    const oldest = map.keys().next().value;
+    if (oldest === undefined) break;
+    map.delete(oldest);
+  }
+  map.set(arg.token, new WeakRef(control));
+}
+return state;
 `
 
 /** Renderer body: the viewport centre, for selector-less wheel scrolling. */
 export const VIEWPORT_CENTER_BODY = `
 return { x: Math.floor(window.innerWidth / 2), y: Math.floor(window.innerHeight / 2) };
 `
+
+/** Build the registered error when clicking a checkable control did not reach the requested state. */
+export function checkNotConfirmed(
+  selector: string,
+  requested: boolean,
+  actual: CheckedValue | null,
+  cause?: string,
+): StagewrightError {
+  const actualLabel = actual === null ? 'unavailable' : String(actual)
+  return new StagewrightError(
+    'CHECK_NOT_CONFIRMED',
+    `Clicking "${selector}" did not leave it in checked=${String(requested)} state (actual: ${actualLabel}).`,
+    { selector, requested, actual, ...(cause !== undefined ? { cause } : {}) },
+  )
+}
 
 /** Map a renderer-body failure status onto the registered error for `selector`. */
 export function statusToError(status: string, selector: string): StagewrightError {
@@ -341,7 +510,7 @@ export function statusToError(status: string, selector: string): StagewrightErro
       { selector, status },
     )
   }
-  if (status === 'not-select' || status === 'not-editable') {
+  if (status === 'not-select' || status === 'not-editable' || status === 'not-checkable') {
     return new StagewrightError(
       'BAD_ARGUMENT',
       `"${selector}" is not the right kind of element for this operation (${status}).`,

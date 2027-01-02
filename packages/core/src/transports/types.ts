@@ -347,7 +347,11 @@ export interface TransportSession {
     opts?: InteractionOptions,
   ): Promise<readonly string[]>
 
-  /** Check or uncheck a checkbox / radio matched by `selector`. */
+  /**
+   * Check or uncheck a native or ARIA checkable control matched by `selector`.
+   * Resolves only after the control is observed in the requested state; rejects with
+   * `CHECK_NOT_CONFIRMED`, `BAD_ARGUMENT`, or `ELEMENT_DISABLED` otherwise.
+   */
   setChecked(selector: string, checked: boolean, opts?: InteractionOptions): Promise<void>
 
   /** Set the files of a file input matched by `selector` (absolute paths). */
