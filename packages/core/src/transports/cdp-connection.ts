@@ -22,6 +22,8 @@
  * @module
  */
 
+import process from 'node:process'
+
 import { StagewrightError } from '../errors/registry.js'
 
 /** The single event payload field this client reads (message frames carry `data`). */
@@ -49,6 +51,63 @@ export type WebSocketFactory = (url: string) => WebSocketLike
 const DEFAULT_METHOD_TIMEOUT_MS = 15_000
 /** Default budget for the WebSocket open handshake. */
 const DEFAULT_CONNECT_TIMEOUT_MS = 10_000
+/** Default upper bound on an inbound CDP WebSocket text frame before `JSON.parse()` (32 Mi UTF-16 code units). */
+export const DEFAULT_MAX_FRAME_CHARS = 32 * 1024 * 1024
+
+const OVERSIZED_PREFIX_CHARS = 256
+const LEADING_CDP_ID_RE = /^\s*\{\s*"id"\s*:\s*(\d+)\s*[,}]/
+const LEADING_CDP_METHOD_RE = /^\s*\{\s*"method"\s*:\s*"([A-Za-z]+\.[A-Za-z]+)"\s*[,}]/
+const LEADING_FETCH_REQUEST_ID_RE =
+  /^\s*\{\s*"method"\s*:\s*"Fetch\.requestPaused"\s*,\s*"params"\s*:\s*\{\s*"requestId"\s*:\s*"([^"\\]{1,128})"\s*[,}]/
+
+/** Diagnostic metadata reported when an inbound CDP frame is dropped before `JSON.parse()`. */
+export interface OversizedCdpFrameInfo {
+  readonly url: string
+  readonly frameChars: number
+  readonly maxFrameChars: number
+  readonly method?: string
+  readonly requestId?: string
+}
+
+/** Validate a configured `maxFrameChars` limit, failing closed with `BAD_ARGUMENT`. */
+export function validateMaxFrameChars(value: number): number {
+  if (!Number.isSafeInteger(value) || value <= 0) {
+    throw new StagewrightError(
+      'BAD_ARGUMENT',
+      `maxFrameChars must be a positive safe integer; got ${String(value)}.`,
+      { option: 'maxFrameChars', value },
+    )
+  }
+  return value
+}
+
+function extractLeadingCdpId(prefix: string): number | undefined {
+  const match = LEADING_CDP_ID_RE.exec(prefix)
+  if (match?.[1] === undefined) return undefined
+  const id = Number(match[1])
+  return Number.isSafeInteger(id) && id > 0 ? id : undefined
+}
+
+function extractLeadingCdpMethod(prefix: string): string | undefined {
+  return LEADING_CDP_METHOD_RE.exec(prefix)?.[1]
+}
+
+function extractLeadingFetchRequestId(prefix: string): string | undefined {
+  return LEADING_FETCH_REQUEST_ID_RE.exec(prefix)?.[1]
+}
+
+function createDefaultOversizedFrameLogger(): (info: OversizedCdpFrameInfo) => void {
+  const loggedMethods = new Set<string>()
+  return (info) => {
+    const key = info.method ?? '<unknown>'
+    if (loggedMethods.has(key)) return
+    loggedMethods.add(key)
+    const methodPart = info.method !== undefined ? ` method=${info.method}` : ''
+    process.stderr.write(
+      `[electron-stagewright] Dropped oversized CDP frame from ${info.url}${methodPart} (${info.frameChars} chars > maxFrameChars ${info.maxFrameChars}).\n`,
+    )
+  }
+}
 
 /** The default factory: the global WebSocket (Node >= 22 ships one). */
 function defaultWebSocketFactory(url: string): WebSocketLike {
@@ -96,6 +155,10 @@ export interface CdpConnectionOptions {
   readonly defaultTimeoutMs?: number
   /** Budget for the open handshake. Defaults to 10s. */
   readonly connectTimeoutMs?: number
+  /** Upper bound on inbound CDP frame length before `JSON.parse()`. Defaults to 32 Mi chars. */
+  readonly maxFrameChars?: number
+  /** Override the default deduplicated stderr warning sink for dropped oversized frames. */
+  readonly onOversizedFrame?: (info: OversizedCdpFrameInfo) => void
 }
 
 /** Per-call options accepted by {@link CdpConnection.send}. */
@@ -113,6 +176,8 @@ export class CdpConnection {
   readonly url: string
   readonly #socket: WebSocketLike
   readonly #defaultTimeoutMs: number
+  readonly #maxFrameChars: number
+  readonly #onOversizedFrame: (info: OversizedCdpFrameInfo) => void
   #nextId = 1
   #closed = false
   readonly #pending = new Map<number, PendingEntry>()
@@ -120,15 +185,32 @@ export class CdpConnection {
   readonly #enabling = new Map<string, Promise<void>>()
   readonly #eventHandlers = new Map<string, Set<(params: unknown) => void>>()
   readonly #closeHandlers = new Set<() => void>()
+  readonly #oversizedHandlers = new Set<(info: OversizedCdpFrameInfo) => void>()
 
-  private constructor(url: string, socket: WebSocketLike, defaultTimeoutMs: number) {
+  private constructor(
+    url: string,
+    socket: WebSocketLike,
+    defaultTimeoutMs: number,
+    maxFrameChars: number,
+    onOversizedFrame: (info: OversizedCdpFrameInfo) => void,
+  ) {
     this.url = url
     this.#socket = socket
     this.#defaultTimeoutMs = defaultTimeoutMs
+    this.#maxFrameChars = maxFrameChars
+    this.#onOversizedFrame = onOversizedFrame
   }
 
   /** Open a connection to `url`, bounded by the connect timeout. */
   static open(url: string, opts: CdpConnectionOptions = {}): Promise<CdpConnection> {
+    let maxFrameChars = DEFAULT_MAX_FRAME_CHARS
+    if (opts.maxFrameChars !== undefined) {
+      try {
+        maxFrameChars = validateMaxFrameChars(opts.maxFrameChars)
+      } catch (err) {
+        return Promise.reject(err)
+      }
+    }
     const factory = opts.factory ?? defaultWebSocketFactory
     const connectTimeoutMs = opts.connectTimeoutMs ?? DEFAULT_CONNECT_TIMEOUT_MS
     const socket = factory(url)
@@ -136,6 +218,8 @@ export class CdpConnection {
       url,
       socket,
       opts.defaultTimeoutMs ?? DEFAULT_METHOD_TIMEOUT_MS,
+      maxFrameChars,
+      opts.onOversizedFrame ?? createDefaultOversizedFrameLogger(),
     )
 
     return new Promise<CdpConnection>((resolve, reject) => {
@@ -288,6 +372,14 @@ export class CdpConnection {
     }
   }
 
+  /** Run `handler` when an inbound unsolicited/unmatched frame is dropped for exceeding `maxFrameChars`. */
+  onOversizedFrame(handler: (info: OversizedCdpFrameInfo) => void): () => void {
+    this.#oversizedHandlers.add(handler)
+    return () => {
+      this.#oversizedHandlers.delete(handler)
+    }
+  }
+
   /**
    * Close the connection. Idempotent. Every pending call rejects with
    * `CDP_DISCONNECTED` so no caller is left hanging.
@@ -313,6 +405,7 @@ export class CdpConnection {
     }
     const closeHandlers = [...this.#closeHandlers]
     this.#closeHandlers.clear()
+    this.#oversizedHandlers.clear()
     this.#eventHandlers.clear()
     this.#enabling.clear()
     for (const handler of closeHandlers) {
@@ -331,6 +424,53 @@ export class CdpConnection {
 
   #onMessage(event: WebSocketLikeEvent): void {
     if (this.#closed || typeof event.data !== 'string') return
+    if (event.data.length > this.#maxFrameChars) {
+      const prefix = event.data.slice(0, OVERSIZED_PREFIX_CHARS)
+      const id = extractLeadingCdpId(prefix)
+      if (id !== undefined) {
+        const entry = this.#pending.get(id)
+        if (entry !== undefined) {
+          this.#pending.delete(id)
+          clearTimeout(entry.timer)
+          entry.reject(
+            new StagewrightError(
+              'CDP_MESSAGE_TOO_LARGE',
+              `CDP response for ${entry.method} exceeded maxFrameChars (${event.data.length} > ${this.#maxFrameChars}).`,
+              {
+                url: this.url,
+                method: entry.method,
+                frameChars: event.data.length,
+                maxFrameChars: this.#maxFrameChars,
+              },
+            ),
+          )
+          return
+        }
+      }
+      const method = extractLeadingCdpMethod(prefix)
+      const requestId =
+        method === 'Fetch.requestPaused' ? extractLeadingFetchRequestId(prefix) : undefined
+      const info: OversizedCdpFrameInfo = {
+        url: this.url,
+        frameChars: event.data.length,
+        maxFrameChars: this.#maxFrameChars,
+        ...(method !== undefined ? { method } : {}),
+        ...(requestId !== undefined ? { requestId } : {}),
+      }
+      try {
+        this.#onOversizedFrame(info)
+      } catch {
+        // A warning sink must never break message dispatch.
+      }
+      for (const handler of [...this.#oversizedHandlers]) {
+        try {
+          handler(info)
+        } catch {
+          // One throwing observer must not break other observers.
+        }
+      }
+      return
+    }
     let frame: CdpFrame
     try {
       const parsed: unknown = JSON.parse(event.data)

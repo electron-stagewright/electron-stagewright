@@ -44,10 +44,11 @@ jobs:
           registry-url: https://registry.npmjs.org
           package-manager-cache: false
 
-      - name: Install the npm CLI required for trusted publishing
+      - name: Verify the npm CLI required for trusted publishing
         run: |
-          npm install --global npm@11.5.1
-          npm --version
+          npm_version="$(npm --version)"
+          echo "Bundled npm version: ${npm_version}"
+          NPM_VERSION="${npm_version}" node --input-type=module -e "import { isSupportedNpmVersion } from './scripts/release-publish.mjs'; const v = process.env.NPM_VERSION ?? ''; if (!isSupportedNpmVersion(v)) { console.error('Unsupported npm version for trusted publishing:', v); process.exit(1); }"
 
       - run: pnpm install --frozen-lockfile
 

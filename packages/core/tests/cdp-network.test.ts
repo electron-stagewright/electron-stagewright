@@ -6,6 +6,8 @@
  * behaviour against a live app is the STAGEWRIGHT_E2E-gated cdp-attach-smoke.test.ts.
  */
 
+import process from 'node:process'
+
 import { describe, expect, it, vi } from 'vite-plus/test'
 
 import {
@@ -1035,5 +1037,221 @@ describe('CdpSession storage seam (honest-true)', () => {
     ])
     expect(server.sentTo('browser', 'Storage.getCookies')).toHaveLength(1)
     expect(server.sentTo('page/T1', 'Network.getCookies')).toHaveLength(1)
+  })
+})
+
+describe('CDP network oversized frame handling', () => {
+  it('continues oversized Fetch.requestPaused with extractable requestId and bypasses stubs', async () => {
+    const server = new FakeCdpServer()
+    const fetchJson: FetchJson = async (url) => {
+      if (url.endsWith('/json/version')) return { webSocketDebuggerUrl: BROWSER_WS }
+      if (url.endsWith('/json/list')) return [T1]
+      throw new Error(`unexpected discovery url ${url}`)
+    }
+    const transport = new CDPTransport({
+      wsFactory: server.factory,
+      fetchJson,
+      killProcess: () => undefined,
+      defaultMethodTimeoutMs: 250,
+      maxFrameChars: 256,
+    })
+    const session = await transport.attach({ port: 9222 })
+    const stderrSpy = vi.spyOn(process.stderr, 'write').mockReturnValue(true)
+    const parseSpy = vi.spyOn(JSON, 'parse')
+    try {
+      await session.stubNetwork({
+        urls: ['/api/upload'],
+        fulfill: { status: 200, body: 'stubbed' },
+      })
+      const pageSocket = server.sockets.find((socket) => socket.url.includes('page/T1'))
+      if (pageSocket === undefined) throw new Error('missing page socket')
+      const oversizedPaused = JSON.stringify({
+        method: 'Fetch.requestPaused',
+        params: {
+          requestId: 'req-oversized-1',
+          request: {
+            url: 'https://app.test/api/upload',
+            method: 'POST',
+            postData: 'x'.repeat(400),
+          },
+        },
+      })
+      expect(oversizedPaused.length).toBeGreaterThan(256)
+      pageSocket.fire('message', { data: oversizedPaused })
+      await flush()
+
+      expect(parseSpy).not.toHaveBeenCalledWith(oversizedPaused)
+      expect(server.sentTo('page/T1', 'Fetch.continueRequest')).toEqual([
+        expect.objectContaining({ params: { requestId: 'req-oversized-1' } }),
+      ])
+      expect(server.sentTo('page/T1', 'Fetch.fulfillRequest')).toHaveLength(0)
+
+      // Connection remains usable for subsequent calls.
+      server.respond('Runtime.evaluate', () => ({ result: { value: 'alive' } }))
+      await expect(session.evaluate('renderer', 'return "alive"')).resolves.toBe('alive')
+    } finally {
+      parseSpy.mockRestore()
+      stderrSpy.mockRestore()
+      await session.detach()
+    }
+  })
+
+  it.each([
+    [
+      'Fetch.requestPaused without leading requestId',
+      JSON.stringify({
+        method: 'Fetch.requestPaused',
+        params: {
+          filler: 'a'.repeat(300),
+          requestId: 'req-late-1',
+        },
+      }),
+    ],
+    [
+      'non-leading method while stubs are armed',
+      JSON.stringify({
+        params: {
+          filler: 'b'.repeat(300),
+          requestId: 'req-late-2',
+        },
+        method: 'Fetch.requestPaused',
+      }),
+    ],
+  ])(
+    'closes the target socket on oversized %s so the renderer cannot hang',
+    async (_label, frame) => {
+      const server = new FakeCdpServer()
+      const fetchJson: FetchJson = async (url) => {
+        if (url.endsWith('/json/version')) return { webSocketDebuggerUrl: BROWSER_WS }
+        if (url.endsWith('/json/list')) return [T1]
+        throw new Error(`unexpected discovery url ${url}`)
+      }
+      const transport = new CDPTransport({
+        wsFactory: server.factory,
+        fetchJson,
+        killProcess: () => undefined,
+        defaultMethodTimeoutMs: 250,
+        maxFrameChars: 256,
+      })
+      const session = await transport.attach({ port: 9222 })
+      const stderrSpy = vi.spyOn(process.stderr, 'write').mockReturnValue(true)
+      const parseSpy = vi.spyOn(JSON, 'parse')
+      try {
+        await session.stubNetwork({
+          urls: ['/api/'],
+          fulfill: { status: 200, body: 'ok' },
+        })
+        const pageSocket = server.sockets.find((socket) => socket.url.includes('page/T1'))
+        if (pageSocket === undefined) throw new Error('missing page socket')
+        const closeSpy = vi.spyOn(pageSocket, 'close')
+        try {
+          pageSocket.fire('message', { data: frame })
+          await flush()
+          expect(parseSpy).not.toHaveBeenCalledWith(frame)
+          expect(closeSpy).toHaveBeenCalledTimes(1)
+        } finally {
+          closeSpy.mockRestore()
+        }
+      } finally {
+        parseSpy.mockRestore()
+        stderrSpy.mockRestore()
+        await session.detach()
+      }
+    },
+  )
+
+  it('marks responseBodyTruncated when Network.getResponseBody exceeds maxFrameChars', async () => {
+    const server = new FakeCdpServer()
+    const fetchJson: FetchJson = async (url) => {
+      if (url.endsWith('/json/version')) return { webSocketDebuggerUrl: BROWSER_WS }
+      if (url.endsWith('/json/list')) return [T1]
+      throw new Error(`unexpected discovery url ${url}`)
+    }
+    const transport = new CDPTransport({
+      wsFactory: server.factory,
+      fetchJson,
+      killProcess: () => undefined,
+      defaultMethodTimeoutMs: 250,
+      maxFrameChars: 256,
+    })
+    server.respond('Network.getResponseBody', () => ({
+      body: 'z'.repeat(400),
+      base64Encoded: false,
+    }))
+    const session = await transport.attach({ port: 9222 })
+    try {
+      await session.startNetworkCapture({
+        urls: ['/api/large'],
+        captureBodies: true,
+      })
+      emitFinished(server, {
+        requestId: 'R-large-resp',
+        url: 'https://app.test/api/large',
+        status: 200,
+        responseHeaders: { 'content-type': 'application/json' },
+      })
+      await flush()
+      const { events } = await session.networkEvents()
+      expect(events).toHaveLength(1)
+      expect(events[0]).toMatchObject({
+        url: 'https://app.test/api/large',
+        status: 200,
+        responseBodyTruncated: true,
+      })
+      expect(events[0]?.responseBody).toBeUndefined()
+    } finally {
+      await session.detach()
+    }
+  })
+
+  it('marks requestBodyTruncated when Network.getRequestPostData exceeds maxFrameChars', async () => {
+    const server = new FakeCdpServer()
+    const fetchJson: FetchJson = async (url) => {
+      if (url.endsWith('/json/version')) return { webSocketDebuggerUrl: BROWSER_WS }
+      if (url.endsWith('/json/list')) return [T1]
+      throw new Error(`unexpected discovery url ${url}`)
+    }
+    const transport = new CDPTransport({
+      wsFactory: server.factory,
+      fetchJson,
+      killProcess: () => undefined,
+      defaultMethodTimeoutMs: 250,
+      maxFrameChars: 256,
+    })
+    server.respond('Network.getRequestPostData', () => ({
+      postData: 'p'.repeat(400),
+    }))
+    server.respond('Network.getResponseBody', () => ({
+      body: '{"ok":true}',
+      base64Encoded: false,
+    }))
+    const session = await transport.attach({ port: 9222 })
+    try {
+      await session.startNetworkCapture({
+        urls: ['/api/post-large'],
+        captureBodies: true,
+      })
+      emitFinished(server, {
+        requestId: 'R-large-req',
+        url: 'https://app.test/api/post-large',
+        method: 'POST',
+        hasPostData: true,
+        requestHeaders: { 'content-type': 'application/json' },
+        status: 201,
+        responseHeaders: { 'content-type': 'application/json' },
+      })
+      await flush()
+      const { events } = await session.networkEvents()
+      expect(events).toHaveLength(1)
+      expect(events[0]).toMatchObject({
+        url: 'https://app.test/api/post-large',
+        status: 201,
+        requestBodyTruncated: true,
+        responseBody: '{"ok":true}',
+      })
+      expect(events[0]?.requestBody).toBeUndefined()
+    } finally {
+      await session.detach()
+    }
   })
 })

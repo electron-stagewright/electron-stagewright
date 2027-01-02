@@ -69,13 +69,76 @@ export type SpawnProcess = (
 /** Reserves one currently-free TCP port on IPv4 loopback. Injectable seam for deterministic tests. */
 export type ReserveLoopbackPort = () => Promise<number>
 
-export const defaultFetchJson: FetchJson = async (url, timeoutMs) => {
-  const response = await fetch(url, { signal: AbortSignal.timeout(timeoutMs), redirect: 'error' })
-  if (!response.ok) {
-    throw new Error(`HTTP ${response.status} from ${url}`)
+/** Max HTTP body size read from CDP/inspector discovery endpoints (`/json/version`, `/json/list`). */
+export const MAX_DISCOVERY_JSON_BYTES = 2 * 1024 * 1024
+
+export function createBoundedFetchJson(maxBytes = MAX_DISCOVERY_JSON_BYTES): FetchJson {
+  if (!Number.isSafeInteger(maxBytes) || maxBytes <= 0) {
+    throw new StagewrightError(
+      'BAD_ARGUMENT',
+      `maxBytes must be a positive safe integer; got ${String(maxBytes)}.`,
+      { option: 'maxBytes', value: maxBytes },
+    )
   }
-  return response.json()
+  return async (url, timeoutMs) => {
+    const response = await fetch(url, {
+      signal: AbortSignal.timeout(timeoutMs),
+      redirect: 'error',
+    })
+    if (!response.ok) {
+      await response.body?.cancel().catch(() => undefined)
+      throw new Error(`HTTP ${response.status} from ${url}`)
+    }
+    const rawLength = response.headers.get('content-length')?.trim()
+    if (rawLength !== undefined && /^\d+$/.test(rawLength)) {
+      const declaredBytes = Number(rawLength)
+      if (declaredBytes > maxBytes) {
+        await response.body?.cancel().catch(() => undefined)
+        throw new StagewrightError(
+          'CDP_MESSAGE_TOO_LARGE',
+          `CDP discovery response from ${url} exceeded maxBytes (${declaredBytes} > ${maxBytes}).`,
+          { url, bodyBytes: declaredBytes, maxBytes },
+        )
+      }
+    }
+    if (response.body !== null) {
+      const reader = response.body.getReader()
+      const chunks: Uint8Array[] = []
+      let total = 0
+      try {
+        for (;;) {
+          const { done, value } = await reader.read()
+          if (done) break
+          if (value === undefined) continue
+          total += value.byteLength
+          if (total > maxBytes) {
+            await reader.cancel().catch(() => undefined)
+            throw new StagewrightError(
+              'CDP_MESSAGE_TOO_LARGE',
+              `CDP discovery response from ${url} exceeded maxBytes (${total} > ${maxBytes}).`,
+              { url, bodyBytes: total, maxBytes },
+            )
+          }
+          chunks.push(value)
+        }
+      } finally {
+        reader.releaseLock()
+      }
+      return JSON.parse(new TextDecoder().decode(Buffer.concat(chunks))) as unknown
+    }
+    const buf = await response.arrayBuffer()
+    if (buf.byteLength > maxBytes) {
+      throw new StagewrightError(
+        'CDP_MESSAGE_TOO_LARGE',
+        `CDP discovery response from ${url} exceeded maxBytes (${buf.byteLength} > ${maxBytes}).`,
+        { url, bodyBytes: buf.byteLength, maxBytes },
+      )
+    }
+    return JSON.parse(new TextDecoder().decode(buf)) as unknown
+  }
 }
+
+export const defaultFetchJson: FetchJson = createBoundedFetchJson()
 
 export const defaultKillProcess: KillProcess = (pid) => {
   process.kill(pid, 'SIGKILL')
@@ -509,5 +572,6 @@ export interface CdpSessionDeps {
   readonly fetchJson: FetchJson
   readonly killProcess: KillProcess
   readonly defaultMethodTimeoutMs: number | undefined
+  readonly maxFrameChars: number | undefined
   readonly platform: NodeJS.Platform
 }

@@ -475,3 +475,21 @@ it:
 It is separate from `BAD_ARGUMENT` because changing the arguments cannot add a grant: only the
 operator can, by restarting the server. Operating-system denials (`EACCES`, `EPERM`) keep their
 existing codes.
+
+## Status Update (2027-01-02) — added `CDP_MESSAGE_TOO_LARGE`
+
+Inbound Chrome DevTools Protocol WebSocket frames and HTTP discovery responses (`/json/version`,
+`/json/list`) are now size-bounded before `JSON.parse()` runs. Added one code to the registry:
+
+- **`CDP_MESSAGE_TOO_LARGE`** — `http: 413`, `retryable: false`, hint: narrow the query, clip the
+  screenshot, or reduce the returned payload. Non-retryable because repeating the same oversized
+  request reproduces the same oversized response.
+  - WebSocket frame overflow carries `details: { url, method, frameChars, maxFrameChars }`. The
+    default limit (`32 MiB` UTF-16 code units) bounds `JSON.parse()` CPU time, parser exposure, and
+    the parsed object graph for frames delivered by the WebSocket layer; frames exceeding the
+    underlying WebSocket client's own payload limit continue to fail the socket as
+    `CDP_DISCONNECTED`.
+  - HTTP discovery body overflow carries `details: { url, bodyBytes, maxBytes }` (default limit
+    `2 MiB`, enforced via `Content-Length` fast-reject and streaming byte count before decoding or
+    parsing) and propagates directly from attach, packaged launch, inject, and target listing
+    without falling through to `CDP_DISCONNECTED` or polling retries.
