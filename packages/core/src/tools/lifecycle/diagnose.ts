@@ -12,6 +12,7 @@
  */
 
 import { ERROR_CODES, StagewrightError } from '../../errors/registry.js'
+import { hostPermissionDenied, isNodePermissionDenied } from '../../runtime/node-permission.js'
 
 /** Regex patterns that map a raw launch error message onto a registered code. */
 const PATTERNS: readonly {
@@ -52,6 +53,7 @@ function prefixLaunchFailed(message: string): string {
  * `LAUNCH_FAILED`.
  */
 export function diagnoseLaunchError(err: unknown): StagewrightError {
+  if (isNodePermissionDenied(err)) return hostPermissionDenied(err)
   if (err instanceof StagewrightError) {
     if (err.code !== 'INTERNAL_ERROR' && err.code !== 'LAUNCH_FAILED') return err
     // Preserve already-diagnosed LAUNCH_FAILED errors that carry a specific hint or stderr tail.

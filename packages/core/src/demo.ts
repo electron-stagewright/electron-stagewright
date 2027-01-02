@@ -3,6 +3,8 @@
 import { existsSync } from 'node:fs'
 import { isAbsolute } from 'node:path'
 
+import { hostPermissionDenied, isNodePermissionDenied } from './runtime/node-permission.js'
+
 const DEMO_MANIFEST_SPECIFIER = '@electron-stagewright/demo/manifest'
 
 /** Narrow loading seam so the failure modes stay unit-testable without package installation. */
@@ -25,6 +27,9 @@ export async function resolveDemoMain(deps: DemoResolverDeps = {}): Promise<stri
   try {
     manifest = await loadManifest()
   } catch (cause) {
+    if (isNodePermissionDenied(cause)) {
+      throw hostPermissionDenied(cause, { operation: 'Could not load the demo package' })
+    }
     const detail = cause instanceof Error ? ` (${cause.message})` : ''
     throw new Error(
       `--demo requires @electron-stagewright/demo beside @electron-stagewright/core. Install the demo package and Electron, then retry.${detail}`,

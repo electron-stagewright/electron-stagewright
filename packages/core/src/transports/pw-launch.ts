@@ -11,6 +11,7 @@ import {
   inspectDefaultElectron,
   type DefaultElectronStatus,
 } from '../runtime/default-electron.js'
+import { hostPermissionDenied, isNodePermissionDenied } from '../runtime/node-permission.js'
 import {
   PLAYWRIGHT_ELECTRON_COMPAT_NEXT_ACTIONS,
   checkPlaywrightElectronCompatibility,
@@ -82,6 +83,12 @@ export async function loadPlaywrightElectron(
   try {
     mod = await (deps.importPlaywright ?? (async () => (await import('playwright')) as PWModule))()
   } catch (cause) {
+    if (isNodePermissionDenied(cause)) {
+      throw hostPermissionDenied(cause, {
+        operation: 'Could not load Playwright',
+        serverNeedsPath: true,
+      })
+    }
     throw new StagewrightError(
       'TRANSPORT_UNSUPPORTED',
       `Playwright peer dependency is not installed. Add --package playwright@<version> to the npx command that starts the server, or install it beside core. ${NPX_PREFIX_REMEDY}`,
