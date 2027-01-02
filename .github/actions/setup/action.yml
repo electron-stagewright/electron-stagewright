@@ -1,0 +1,134 @@
+name: 'Setup Electron Stagewright'
+description: 'Install or resolve Electron Stagewright, cache the Electron binary across OSes, configure Xvfb on headless Linux, and run doctor.'
+
+inputs:
+  version:
+    description: 'Version of @electron-stagewright/core to install ("auto" reuses project-local install when available, or an exact semver like "0.13.0").'
+    required: false
+    default: 'auto'
+  electron-version:
+    description: 'Electron version used for caching and isolated installs ("auto" detects from node_modules, lockfile, or package.json, or an exact semver).'
+    required: false
+    default: 'auto'
+  playwright-version:
+    description: 'Playwright version used for isolated installs ("auto" detects from node_modules, lockfile, or package.json, or an exact semver).'
+    required: false
+    default: 'auto'
+  working-directory:
+    description: 'Project directory used to detect local installs and run doctor.'
+    required: false
+    default: '.'
+  cache:
+    description: 'Cache the downloaded Electron release archive across runs ("true" or "false").'
+    required: false
+    default: 'true'
+  setup-xvfb:
+    description: 'Ensure xvfb-run and xauth are available on headless Linux runners ("true" or "false").'
+    required: false
+    default: 'true'
+  run-doctor:
+    description: 'Run "electron-stagewright doctor --json" as a preflight check ("true" or "false").'
+    required: false
+    default: 'true'
+  fail-on-doctor:
+    description: 'Fail the action when doctor reports a failing check ("true" or "false").'
+    required: false
+    default: 'true'
+
+outputs:
+  version:
+    description: 'Resolved @electron-stagewright/core version.'
+    value: ${{ steps.install.outputs.version }}
+  doctor-status:
+    description: 'Preflight doctor outcome ("pass", "fail", or "skipped").'
+    value: ${{ steps.doctor.outputs.doctor-status }}
+  binary-path:
+    description: 'Resolved Electron executable path, or empty string when unavailable.'
+    value: ${{ steps.install.outputs.binary-path }}
+  cli-path:
+    description: 'Resolved path to the electron-stagewright CLI entrypoint.'
+    value: ${{ steps.install.outputs.cli-path }}
+  electron-version:
+    description: 'Resolved Electron version used for caching and provisioning.'
+    value: ${{ steps.install.outputs.electron-version }}
+  cache-hit:
+    description: 'Whether the Electron binary cache hit ("true" or "false").'
+    value: ${{ steps.cache.outputs.cache-hit == 'true' && 'true' || 'false' }}
+  xvfb-prefix:
+    description: 'Command prefix ("xvfb-run --auto-servernum") on headless Linux when setup-xvfb is enabled, otherwise empty.'
+    value: ${{ steps.resolve.outputs.xvfb-prefix }}
+
+runs:
+  using: 'composite'
+  steps:
+    - name: Resolve setup parameters
+      id: resolve
+      shell: bash
+      env:
+        INPUT_VERSION: ${{ inputs.version }}
+        INPUT_ELECTRON_VERSION: ${{ inputs.electron-version }}
+        INPUT_PLAYWRIGHT_VERSION: ${{ inputs.playwright-version }}
+        INPUT_WORKING_DIRECTORY: ${{ inputs.working-directory }}
+        INPUT_CACHE: ${{ inputs.cache }}
+        INPUT_SETUP_XVFB: ${{ inputs.setup-xvfb }}
+        INPUT_RUN_DOCTOR: ${{ inputs.run-doctor }}
+        INPUT_FAIL_ON_DOCTOR: ${{ inputs.fail-on-doctor }}
+      run: node "$GITHUB_ACTION_PATH/setup-stagewright.mjs" resolve
+
+    - name: Cache Electron binary archive
+      id: cache
+      if: ${{ steps.resolve.outputs.cache == 'true' }}
+      uses: actions/cache@v5
+      with:
+        path: ${{ steps.resolve.outputs.cache-path }}
+        key: stagewright-electron-${{ runner.os }}-${{ runner.arch }}-${{ steps.resolve.outputs.electron-version }}
+
+    - name: Ensure Xvfb is available on headless Linux
+      id: xvfb
+      if: ${{ runner.os == 'Linux' && steps.resolve.outputs.needs-xvfb == 'true' }}
+      shell: bash
+      run: |
+        set -euo pipefail
+        if command -v xvfb-run >/dev/null 2>&1 && command -v xauth >/dev/null 2>&1; then
+          exit 0
+        fi
+        if ! command -v apt-get >/dev/null 2>&1; then
+          echo "xvfb-run and xauth are required on headless Linux, and apt-get is unavailable. Install xvfb and xauth before this step or set setup-xvfb: 'false'." >&2
+          exit 1
+        fi
+        if [ "$(id -u)" -eq 0 ]; then
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends xvfb xauth
+        elif command -v sudo >/dev/null 2>&1; then
+          sudo -n apt-get update
+          sudo -n env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends xvfb xauth
+        else
+          echo "xvfb-run or xauth is missing and neither root nor passwordless sudo is available to run apt-get." >&2
+          exit 1
+        fi
+        if ! command -v xvfb-run >/dev/null 2>&1 || ! command -v xauth >/dev/null 2>&1; then
+          echo "xvfb-run or xauth is still missing after apt-get install." >&2
+          exit 1
+        fi
+
+    - name: Install or resolve Electron Stagewright
+      id: install
+      shell: bash
+      env:
+        STAGEWRIGHT_VERSION: ${{ steps.resolve.outputs.version-request }}
+        STAGEWRIGHT_ELECTRON_VERSION: ${{ steps.resolve.outputs.electron-version }}
+        STAGEWRIGHT_PLAYWRIGHT_VERSION: ${{ steps.resolve.outputs.playwright-version }}
+        STAGEWRIGHT_WORKING_DIRECTORY: ${{ steps.resolve.outputs.working-directory }}
+        STAGEWRIGHT_CACHE_PATH: ${{ steps.resolve.outputs.cache-path }}
+      run: node "$GITHUB_ACTION_PATH/setup-stagewright.mjs" install
+
+    - name: Run Electron Stagewright doctor preflight
+      id: doctor
+      shell: bash
+      env:
+        STAGEWRIGHT_RUN_DOCTOR: ${{ steps.resolve.outputs.run-doctor }}
+        STAGEWRIGHT_FAIL_ON_DOCTOR: ${{ steps.resolve.outputs.fail-on-doctor }}
+        STAGEWRIGHT_CLI_PATH: ${{ steps.install.outputs.cli-path }}
+        STAGEWRIGHT_WORKING_DIRECTORY: ${{ steps.resolve.outputs.working-directory }}
+        STAGEWRIGHT_NEEDS_XVFB: ${{ steps.resolve.outputs.needs-xvfb }}
+      run: node "$GITHUB_ACTION_PATH/setup-stagewright.mjs" doctor

@@ -211,6 +211,9 @@ The full tool list — every tool, its parameters, and operation type — is in
 - [Drive Electron from the CLI](docs/guides/cli-driver.md) — shell-first `call` and `exec`
   subcommands without loading an MCP tool manifest, plus exporting recorded traces as
   `@playwright/test` specs via `@electron-stagewright/plugin-trace`.
+- [Run in GitHub Actions (CI)](docs/guides/ci-integration.md) — reusable composite action for
+  installing or reusing Stagewright, caching Electron binaries across Linux/macOS/Windows, setting
+  up Xvfb on headless Linux, and running `doctor`.
 - [Capture diagnostics](docs/guides/capture-diagnostics.md) — screenshots, console, dialogs, and
   session traces.
 - [Load, configure, and diagnose plugins](docs/guides/plugins.md) — explicitly load plugins, grant

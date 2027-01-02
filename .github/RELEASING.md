@@ -64,7 +64,10 @@ Follow this top to bottom. It publishes to npm by hand and to the MCP Registry f
 1. **Bump versions.** Raise the `version` of each package being released. If `core` changes, also
    bump `server.json` (repo root) to the same core version; `packages/core/package.json`'s `mcpName`,
    `server.json`, and the npm `core` version must all match. Independent versioning applies — a
-   plugin-only change bumps just that plugin (see the `workspace:*` note below).
+   plugin-only change bumps just that plugin (see the `workspace:*` note below). Before cutting the
+   first release tag that ships `.github/actions/setup`, also update the action ref in
+   `docs/guides/ci-integration.md` from `@main` to `@vX.Y.Z` (and update pinned `version:` values in
+   the guide and `.github/workflows/setup-action-smoke.yml`) in the release commit.
 2. **Validate.** `pnpm install && pnpm verify && pnpm release:validate`. The last packs every tarball
    and asks npm to validate it without publishing.
 3. **Build.** `pnpm build` — `dist/` is the only published content, so it must be current.

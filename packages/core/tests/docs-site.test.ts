@@ -177,6 +177,7 @@ describe('buildDocsSite (full build against the real docs)', () => {
     for (const rel of [
       'index.html',
       'guides/concepts.html',
+      'guides/ci-integration.html',
       'guides/choosing-an-electron-mcp-server.html',
       'guides/compatibility.html',
       'adr/index.html',

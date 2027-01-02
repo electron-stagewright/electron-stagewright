@@ -123,8 +123,8 @@ async function loadLinkCheckedDocs(): Promise<MarkdownDoc[]> {
 const TOOL_MENTION =
   /\b(?:electron|a11y|budget|visual|trace|ipc|network|production|clock|storage|native|webmcp)_[a-z][a-z0-9_]*/g
 
-/** Response-envelope fields that share a plugin namespace prefix but are not tool names. */
-const NON_TOOL_MENTIONS = new Set(['webmcp_available'])
+/** Response-envelope fields and external env vars that share a tool namespace prefix. */
+const NON_TOOL_MENTIONS = new Set(['webmcp_available', 'electron_config_cache'])
 
 /** The full set of real tool names: the live core manifest plus every first-party plugin. */
 async function collectKnownToolNames(): Promise<ReadonlySet<string>> {

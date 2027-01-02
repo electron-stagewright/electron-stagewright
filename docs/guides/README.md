@@ -14,6 +14,7 @@ situation matches:
 | Driving a code editor (Monaco, CodeMirror, EditContext)          | [Type into code editors](./type-into-code-editors.md)                 |
 | Checking a UI change end to end after you made it                | [Verify a desktop change](./verify-desktop-change.md)                 |
 | Running scripted flows from the shell or exporting Playwright    | [Drive Electron from the CLI](./cli-driver.md)                        |
+| Running Electron Stagewright in GitHub Actions CI                | [Run in GitHub Actions (CI)](./ci-integration.md)                     |
 | Debugging a flow — screenshots, console, dialogs, session traces | [Capture diagnostics](./capture-diagnostics.md)                       |
 | Coming from electron-driver                                      | [Migrate from electron-driver](./migrate-from-electron-driver.md)     |
 | Deciding whether and how to expose the server                    | [Security model](./security-model.md)                                 |
@@ -34,6 +35,7 @@ is _for_:
   [Type into code editors](./type-into-code-editors.md),
   [Verify a desktop change](./verify-desktop-change.md),
   [Drive Electron from the CLI](./cli-driver.md),
+  [Run in GitHub Actions (CI)](./ci-integration.md),
   [Capture diagnostics](./capture-diagnostics.md),
   [Load, configure, and diagnose plugins](./plugins.md), and
   [Migrate from electron-driver](./migrate-from-electron-driver.md) each solve one job.
