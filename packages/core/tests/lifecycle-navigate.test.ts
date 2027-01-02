@@ -16,9 +16,12 @@ import { walkAccessibilityTree } from '../src/snapshot/index.js'
 import { navigateTool, resolveNavigationTarget } from '../src/tools/lifecycle/navigate.js'
 import { assertSafeNavigationUrl } from '../src/transports/navigation.js'
 import type {
+  NavigateRequest,
   NavigateResult,
   TransportCapabilities,
+  TransportId,
   WindowDescriptor,
+  WindowRef,
 } from '../src/transports/index.js'
 import { fullCapabilities } from '../../testkit/src/capabilities.js'
 import { FakeSession, FakeTransport, type FakeEvaluate } from './helpers/fake-transport.js'
@@ -102,14 +105,20 @@ function setup(
   evaluate: FakeEvaluate,
   opts: {
     capabilities?: TransportCapabilities
-    navigateResult?: NavigateResult
+    transport?: TransportId
+    now?: () => number
+    navigateResult?:
+      | NavigateResult
+      | ((request: NavigateRequest, target: WindowRef) => NavigateResult | Promise<NavigateResult>)
     windows?: readonly WindowDescriptor[]
   } = {},
 ) {
   const sessions = new SessionManager()
   const snapshots = new SnapshotStore()
+  const transportId = opts.transport ?? 'playwright-electron'
   const session = new FakeSession({
     id: 'sess',
+    transport: transportId,
     evaluate,
     windows: opts.windows ?? [MAIN, SETTINGS],
   })
@@ -117,10 +126,18 @@ function setup(
     session.navigateResult = opts.navigateResult
   }
   sessions.register(
-    new FakeTransport(opts.capabilities !== undefined ? { capabilities: opts.capabilities } : {}),
+    new FakeTransport({
+      id: transportId,
+      ...(opts.capabilities !== undefined ? { capabilities: opts.capabilities } : {}),
+    }),
     session,
   )
-  const dispatcher = new Dispatcher({ sessions, snapshots, allowEval: false })
+  const dispatcher = new Dispatcher({
+    sessions,
+    snapshots,
+    allowEval: false,
+    ...(opts.now !== undefined ? { now: opts.now } : {}),
+  })
   dispatcher.register(navigateTool)
   return { dispatcher, session, snapshots }
 }
@@ -665,5 +682,157 @@ describe('electron_navigate', () => {
       readyTimeoutMs: 10,
     })
     expect(res).toMatchObject({ ok: true, navigated: false, renderer_ready: false })
+  })
+
+  it('returns NAVIGATION_PREVENTED and preserves snapshots on goto net::ERR_ABORTED with beforeunload (even delayed with readyTimeoutMs: 0)', async () => {
+    const page = navRenderer({ oldDocumentChecks: 100 })
+    const { dispatcher, session, snapshots } = setup(page.evaluate)
+    snapshots.set('sess', walkAccessibilityTree(new JSDOM('<button>Stay</button>').window.document))
+    session.navigateResult = () => {
+      setTimeout(() => {
+        session.pushDialogEvent({
+          type: 'beforeunload',
+          message: 'Unsaved work',
+          action: 'dismiss',
+          timestamp: Date.now(),
+          windowId: 'w1',
+        })
+      }, 20)
+      return { navigated: false, errorText: 'net::ERR_ABORTED' }
+    }
+
+    const res = await dispatcher.dispatch('electron_navigate', {
+      path: '/next',
+      readyTimeoutMs: 0,
+    })
+    expect(res).toMatchObject({
+      ok: false,
+      code: 'NAVIGATION_PREVENTED',
+      retryable: false,
+      http: 409,
+    })
+    expect(snapshots.get('sess')).toBeDefined()
+    expect(page.bodies).toContain('clear-mark')
+  })
+
+  it('keeps BAD_ARGUMENT and clears snapshots for non-beforeunload net::ERR_ABORTED', async () => {
+    const page = navRenderer({ oldDocumentChecks: 100 })
+    const { dispatcher, snapshots } = setup(page.evaluate, {
+      navigateResult: { navigated: false, errorText: 'net::ERR_ABORTED' },
+    })
+    snapshots.set('sess', walkAccessibilityTree(new JSDOM('<button>Old</button>').window.document))
+
+    const res = await dispatcher.dispatch('electron_navigate', {
+      path: '/download',
+      readyTimeoutMs: 50,
+    })
+    expect(res).toMatchObject({ ok: false, code: 'BAD_ARGUMENT' })
+    expect(snapshots.get('sess')).toBeUndefined()
+  })
+
+  it('returns NAVIGATION_PREVENTED before waitForSelector on blocked back/forward and preserves snapshots', async () => {
+    const page = navRenderer({ oldDocumentChecks: 100, selector: { satisfied: true } })
+    const { dispatcher, session, snapshots } = setup(page.evaluate)
+    snapshots.set('sess', walkAccessibilityTree(new JSDOM('<main>Dirty</main>').window.document))
+    session.navigateResult = () => {
+      session.pushDialogEvent({
+        type: 'beforeunload',
+        message: 'Leave?',
+        action: 'dismiss',
+        timestamp: Date.now(),
+        windowId: 'w1',
+      })
+      return { navigated: true }
+    }
+
+    const res = await dispatcher.dispatch('electron_navigate', {
+      action: 'back',
+      waitForSelector: 'main',
+      readyTimeoutMs: 200,
+    })
+    expect(res).toMatchObject({ ok: false, code: 'NAVIGATION_PREVENTED' })
+    expect(page.bodies).not.toContain('selector')
+    expect(snapshots.get('sess')).toBeDefined()
+  })
+
+  it('overrides hint and next_actions on NAVIGATION_PREVENTED for CDP transport', async () => {
+    const page = navRenderer({ oldDocumentChecks: 100 })
+    const { dispatcher, session } = setup(page.evaluate, { transport: 'cdp' })
+    session.navigateResult = () => {
+      session.pushDialogEvent({
+        type: 'beforeunload',
+        message: '',
+        action: 'dismiss',
+        timestamp: Date.now(),
+        windowId: 'w1',
+      })
+      return { navigated: false, errorText: 'net::ERR_ABORTED' }
+    }
+
+    const res = await dispatcher.dispatch('electron_navigate', { path: '/other' })
+    expect(res).toMatchObject({
+      ok: false,
+      code: 'NAVIGATION_PREVENTED',
+      hint: expect.stringMatching(/electron_launch/i),
+      next_actions: ['electron_snapshot({ format: "text" })'],
+    })
+  })
+
+  it('starts the prevented-unload grace window after session.navigate returns on goto ERR_ABORTED and history navigation', async () => {
+    // 1. goto net::ERR_ABORTED after 200ms inside session.navigate, dialog arrives 30ms later.
+    let clockGoto = 0
+    const gotoPage = navRenderer({ oldDocumentChecks: 100 })
+    const gotoSetup = setup(gotoPage.evaluate, { now: () => clockGoto })
+    gotoSetup.snapshots.set(
+      'sess',
+      walkAccessibilityTree(new JSDOM('<button>Stay</button>').window.document),
+    )
+    gotoSetup.session.navigateResult = () => {
+      clockGoto += 200
+      setTimeout(() => {
+        gotoSetup.session.pushDialogEvent({
+          type: 'beforeunload',
+          message: 'Unsaved on goto',
+          action: 'dismiss',
+          timestamp: Date.now(),
+          windowId: 'w1',
+        })
+      }, 30)
+      return { navigated: false, errorText: 'net::ERR_ABORTED' }
+    }
+    const gotoRes = await gotoSetup.dispatcher.dispatch('electron_navigate', {
+      path: '/next',
+      readyTimeoutMs: 500,
+    })
+    expect(gotoRes).toMatchObject({ ok: false, code: 'NAVIGATION_PREVENTED' })
+    expect(gotoSetup.snapshots.get('sess')).toBeDefined()
+
+    // 2. back navigation with readyTimeoutMs: 0 after 200ms inside session.navigate, dialog arrives 30ms later.
+    let clockBack = 0
+    const backPage = navRenderer({ oldDocumentChecks: 100 })
+    const backSetup = setup(backPage.evaluate, { now: () => clockBack })
+    backSetup.snapshots.set(
+      'sess',
+      walkAccessibilityTree(new JSDOM('<button>Stay</button>').window.document),
+    )
+    backSetup.session.navigateResult = () => {
+      clockBack += 200
+      setTimeout(() => {
+        backSetup.session.pushDialogEvent({
+          type: 'beforeunload',
+          message: 'Unsaved on back',
+          action: 'dismiss',
+          timestamp: Date.now(),
+          windowId: 'w1',
+        })
+      }, 30)
+      return { navigated: true }
+    }
+    const backRes = await backSetup.dispatcher.dispatch('electron_navigate', {
+      action: 'back',
+      readyTimeoutMs: 0,
+    })
+    expect(backRes).toMatchObject({ ok: false, code: 'NAVIGATION_PREVENTED' })
+    expect(backSetup.snapshots.get('sess')).toBeDefined()
   })
 })

@@ -104,6 +104,7 @@ import {
   type CdpSurfaceRecord,
   type CdpTargetInfo,
   type ConsoleApiCalledParams,
+  type DialogClosedParams,
   type DialogOpeningParams,
   type FulfilledResponse,
   type PointerTarget,
@@ -205,6 +206,11 @@ export class CdpSession implements TransportSession {
   readonly #dialogBuffer: DialogEvent[] = []
   #dialogOverflow = 0
   #dialogPolicy: DialogPolicy = { action: 'dismiss' }
+  readonly #pendingDialogs = new Set<Promise<void>>()
+  readonly #dialogClosedWaiters = new Map<
+    string,
+    Array<(params: DialogClosedParams | undefined) => void>
+  >()
 
   /**
    * Network-capture state. The four Network listeners attach per page connection (in `#attachCapture`)
@@ -261,6 +267,7 @@ export class CdpSession implements TransportSession {
         entry.conn?.close()
         this.#opening.delete(id)
       }
+      this.#clearDialogClosedWaiters()
     })
   }
 
@@ -294,8 +301,44 @@ export class CdpSession implements TransportSession {
     }
   }
 
+  #clearDialogClosedWaiters(targetId?: string): void {
+    if (targetId !== undefined) {
+      const waiters = this.#dialogClosedWaiters.get(targetId)
+      if (waiters === undefined) return
+      this.#dialogClosedWaiters.delete(targetId)
+      for (const waiter of waiters) waiter(undefined)
+      return
+    }
+    for (const waiters of this.#dialogClosedWaiters.values()) {
+      for (const waiter of waiters) waiter(undefined)
+    }
+    this.#dialogClosedWaiters.clear()
+  }
+
+  #trackDialog(promise: Promise<void>): void {
+    const tracked = promise
+      .catch(() => {})
+      .finally(() => {
+        this.#pendingDialogs.delete(tracked)
+      })
+    this.#pendingDialogs.add(tracked)
+  }
+
+  async #settlePendingDialogs(maxWaitMs = 200): Promise<void> {
+    if (this.#pendingDialogs.size === 0) return
+    await new Promise<void>((resolve) => {
+      const timer = setTimeout(resolve, maxWaitMs)
+      timer.unref?.()
+      void Promise.allSettled([...this.#pendingDialogs]).then(() => {
+        clearTimeout(timer)
+        resolve()
+      })
+    })
+  }
+
   /** Close any pooled or in-flight connection for a destroyed target so sockets do not leak. */
   #dropTarget(targetId: string): void {
+    this.#clearDialogClosedWaiters(targetId)
     const conn = this.#pool.get(targetId)
     if (conn !== undefined) {
       this.#pool.delete(targetId)
@@ -468,7 +511,15 @@ export class CdpSession implements TransportSession {
       this.#pushConsole((params ?? {}) as ConsoleApiCalledParams, targetId)
     })
     conn.on('Page.javascriptDialogOpening', (params) => {
-      void this.#handleDialog(conn, (params ?? {}) as DialogOpeningParams, targetId).catch(() => {})
+      this.#trackDialog(this.#handleDialog(conn, (params ?? {}) as DialogOpeningParams, targetId))
+    })
+    conn.on('Page.javascriptDialogClosed', (params) => {
+      const waiters = this.#dialogClosedWaiters.get(targetId)
+      const waiter = waiters?.shift()
+      if (waiters !== undefined && waiters.length === 0) {
+        this.#dialogClosedWaiters.delete(targetId)
+      }
+      waiter?.((params ?? {}) as DialogClosedParams)
     })
     // Network listeners attach unconditionally but stay inert until a filter is armed (they early-out
     // on a null filter), mirroring the Playwright transport's attached-but-inert pattern.
@@ -859,24 +910,123 @@ export class CdpSession implements TransportSession {
     if (policy.oneShot === true) {
       this.#dialogPolicy = { action: 'dismiss' }
     }
+
+    let resolveClosed!: (closed: DialogClosedParams | undefined) => void
+    const closedPromise = new Promise<DialogClosedParams | undefined>((resolve) => {
+      resolveClosed = resolve
+    })
+    let closedSettled = false
+    const onClosed = (closed: DialogClosedParams | undefined): void => {
+      if (closedSettled) return
+      closedSettled = true
+      resolveClosed(closed)
+    }
+    const queue = this.#dialogClosedWaiters.get(windowId)
+    if (queue !== undefined) queue.push(onClosed)
+    else this.#dialogClosedWaiters.set(windowId, [onClosed])
+
+    const removeWaiter = (): void => {
+      const current = this.#dialogClosedWaiters.get(windowId)
+      if (current !== undefined) {
+        const idx = current.indexOf(onClosed)
+        if (idx !== -1) current.splice(idx, 1)
+        if (current.length === 0) this.#dialogClosedWaiters.delete(windowId)
+      }
+      onClosed(undefined)
+    }
+
+    let failed = false
+    let caughtError: unknown
     try {
       await conn.send('Page.handleJavaScriptDialog', {
         accept: action === 'accept',
         ...(promptText !== undefined ? { promptText } : {}),
       })
-    } catch {
-      // The dialog may already be handled or the target may have gone away;
-      // recording the event is still useful for post-mortem.
+    } catch (err) {
+      failed = true
+      caughtError = err
     }
-    this.#dialogBuffer.push({
-      type,
-      message,
-      action,
-      ...(defaultValue !== '' ? { defaultValue } : {}),
-      ...(promptText !== undefined ? { promptText } : {}),
-      timestamp: Date.now(),
-      windowId,
-    })
+
+    let event: DialogEvent
+    if (!failed) {
+      removeWaiter()
+      event = {
+        type,
+        message,
+        action,
+        ...(defaultValue !== '' ? { defaultValue } : {}),
+        ...(promptText !== undefined ? { promptText } : {}),
+        timestamp: Date.now(),
+        windowId,
+      }
+    } else {
+      const errText = caughtError instanceof Error ? caughtError.message : String(caughtError)
+      let resolved: DialogEvent | undefined
+      if (
+        type === 'beforeunload' &&
+        /no dialog is showing|already closed|already handled/i.test(errText)
+      ) {
+        const closed = await new Promise<DialogClosedParams | undefined>((resolve) => {
+          const timer = setTimeout(() => {
+            removeWaiter()
+            resolve(undefined)
+          }, 50)
+          timer.unref?.()
+          void closedPromise.then((value) => {
+            clearTimeout(timer)
+            resolve(value)
+          })
+        })
+        if (typeof closed?.result === 'boolean') {
+          if (closed.result) {
+            resolved = {
+              type,
+              message,
+              action: 'accept',
+              ...(action !== 'accept' ? { requestedAction: action } : {}),
+              ...(defaultValue !== '' ? { defaultValue } : {}),
+              timestamp: Date.now(),
+              windowId,
+            }
+          } else if (action === 'dismiss') {
+            resolved = {
+              type,
+              message,
+              action: 'dismiss',
+              ...(defaultValue !== '' ? { defaultValue } : {}),
+              timestamp: Date.now(),
+              windowId,
+            }
+          } else {
+            resolved = {
+              type,
+              message,
+              action: 'failed',
+              requestedAction: action,
+              error: 'Electron blocked beforeunload before CDP could accept it.',
+              ...(defaultValue !== '' ? { defaultValue } : {}),
+              timestamp: Date.now(),
+              windowId,
+            }
+          }
+        }
+      } else {
+        removeWaiter()
+      }
+
+      event = resolved ?? {
+        type,
+        message,
+        action: 'failed',
+        requestedAction: action,
+        error: errText,
+        ...(defaultValue !== '' ? { defaultValue } : {}),
+        timestamp: Date.now(),
+        windowId,
+      }
+    }
+
+    this.#dialogBuffer.push(event)
     if (this.#dialogBuffer.length > DIALOG_CAP) {
       this.#dialogBuffer.shift()
       this.#dialogOverflow += 1
@@ -1678,6 +1828,7 @@ export class CdpSession implements TransportSession {
 
   async dialogEvents(opts: DialogEventsOptions = {}): Promise<DialogEventsResult> {
     this.#requireNotDisposed()
+    await this.#settlePendingDialogs()
     const result: DialogEventsResult = {
       entries: [...this.#dialogBuffer],
       overflowed: this.#dialogOverflow,
@@ -2359,6 +2510,7 @@ export class CdpSession implements TransportSession {
   }
 
   #closeAll(): void {
+    this.#clearDialogClosedWaiters()
     for (const conn of this.#pool.values()) conn.close()
     this.#pool.clear()
     for (const entry of this.#opening.values()) {

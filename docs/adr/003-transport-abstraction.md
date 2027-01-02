@@ -710,3 +710,24 @@ and the injector has no renderer evaluation.
 A page that paints on its own timers still cannot show input while the clock is held. `fill` and
 `typeText` may therefore resolve with `{ effectVerified: false }` where they would otherwise reject with
 `TYPE_NO_EFFECT`, and the typing tools report it as `effect_verified: false`.
+
+## Status Update — 2027-01-02: honest dialog outcomes and Electron `beforeunload`
+
+`DialogEvent.action` widens from `DialogAction` (`'accept' | 'dismiss'`) to `DialogEventAction`
+(`DialogAction | 'failed'`), while `DialogPolicy` keeps `DialogAction`. `DialogEvent` adds two
+optional fields: `requestedAction?: DialogAction` and `error?: string`. Successful responses keep
+the exact previous shape with no extra keys. When a transport fails to apply the armed policy (for
+example, Electron resolves `beforeunload` synchronously via main-process `will-prevent-unload`
+before Chromium's modal dialog API can answer), the transport records the true outcome instead of
+silently logging the requested policy action:
+
+- Playwright synchronizes the `beforeunload` policy to an idempotent main-process
+  `will-prevent-unload` listener (bounded by a generation guard and timeout) so `accept` allows the
+  unload and `dismiss` leaves `event.defaultPrevented` untouched; when Playwright's
+  `dialog.accept()`/`dismiss()` rejects, the session consumes the matched `webContents` outcome.
+- CDP observes `Page.javascriptDialogClosed` on the target connection to determine whether the
+  renderer actually unloaded (`result: true`) or stayed (`result: false`). Because CDP lacks
+  main-process `will-prevent-unload` access, an armed `beforeunload: 'accept'` policy that Electron
+  blocks is recorded as `{ action: 'failed', requestedAction: 'accept', error }`.
+- When `dismiss` is armed but the app's own `will-prevent-unload` listener allows the unload, the
+  event records `{ action: 'accept', requestedAction: 'dismiss' }`.

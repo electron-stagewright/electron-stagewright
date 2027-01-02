@@ -477,6 +477,12 @@ export interface DialogOpeningParams {
   readonly defaultPrompt?: string
 }
 
+/** Shape of `Page.javascriptDialogClosed` event params (the slice we read). */
+export interface DialogClosedParams {
+  readonly result?: boolean
+  readonly userInput?: string
+}
+
 /** Validated renderer targets from `/json/list`; workers, devtools and other types are dropped. */
 export function asRendererTargets(value: unknown): readonly CdpTargetInfo[] {
   if (!Array.isArray(value)) return []

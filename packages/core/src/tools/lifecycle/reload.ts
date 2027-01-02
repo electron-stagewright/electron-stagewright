@@ -17,6 +17,13 @@ import { type AnyToolDefinition, defineTool } from '../types.js'
 import { buildWaitForSelectorBody } from '../wait/body.js'
 import { pollAcrossNavigation } from '../wait/poll.js'
 import { sleep } from '../wait/sleep.js'
+import {
+  captureDialogWatermark,
+  findPreventedUnload,
+  makeNavigationPreventedError,
+  PREVENTED_UNLOAD_GRACE_MS,
+  waitForPreventedUnload,
+} from './beforeunload.js'
 import { awaitRendererReady, DEFAULT_READY_TIMEOUT_MS, MAX_READY_TIMEOUT_MS } from './ready.js'
 
 /** Tags the current document, so the wait can tell the reloaded one apart. */
@@ -35,9 +42,10 @@ export const reloadTool: AnyToolDefinition = defineTool({
     '(default 5000), for the new page to render, like electron_launch; then optionally for',
     'waitForSelector to be visible, following redirects within the same budget. Use it instead of',
     'location.reload() in eval. ignoreCache does a hard reload. Refs from before the reload are gone.',
-    'Returns: { ok, session_id, renderer_ready, url }. Errors: WAIT_TIMEOUT (waitForSelector not',
-    'visible in time; details.navigating when a redirect was still loading; retryable), REF_NOT_FOUND',
-    '(no such window), TRANSPORT_UNSUPPORTED, NOT_RUNNING, BAD_ARGUMENT (invalid selector).',
+    'Returns: { ok, session_id, renderer_ready, url }. Errors: NAVIGATION_PREVENTED (blocked by',
+    'beforeunload; snapshots kept), WAIT_TIMEOUT (waitForSelector not visible in time;',
+    'details.navigating when still loading; retryable), REF_NOT_FOUND (no such window),',
+    'TRANSPORT_UNSUPPORTED, NOT_RUNNING, BAD_ARGUMENT (invalid selector).',
   ].join(' '),
   inputSchema: z.object({
     ignoreCache: z.boolean().optional().describe('Bypass the HTTP cache (hard reload).'),
@@ -84,27 +92,64 @@ export const reloadTool: AnyToolDefinition = defineTool({
       }
       await sleep(Math.min(NEW_DOCUMENT_POLL_MS, remaining()), ctx.signal)
     }
+    const watermark = await captureDialogWatermark(session)
     ctx.signal?.throwIfAborted()
     await session.reload({ kind: 'id', id: windowId }, { ignoreCache: args.ignoreCache === true })
-    // Refs from the stored snapshot point into the page being replaced.
-    ctx.snapshots.clear(managed.id)
+    const navStartedAt = ctx.now()
 
     // The old document keeps the mark until it unloads; checks during the swap may fail outright.
     let reloaded = false
-    for (;;) {
-      ctx.signal?.throwIfAborted()
-      try {
-        reloaded =
-          (await session.evaluate<unknown>('renderer', SAME_DOCUMENT_BODY, { mark })) !== true
-      } catch (err) {
-        if (!isRendererNavigation(err)) throw err
+    let prevented = false
+    try {
+      for (;;) {
+        ctx.signal?.throwIfAborted()
+        try {
+          reloaded =
+            (await session.evaluate<unknown>('renderer', SAME_DOCUMENT_BODY, { mark })) !== true
+        } catch (err) {
+          if (!isRendererNavigation(err)) throw err
+        }
+        if (reloaded) break
+        const blocked = await findPreventedUnload(session, windowId, watermark)
+        if (blocked !== undefined) {
+          prevented = true
+          return makeNavigationPreventedError(meta, 'reload', blocked, session.transport)
+        }
+        if (remaining() === 0) break
+        await sleep(Math.min(NEW_DOCUMENT_POLL_MS, remaining()), ctx.signal)
       }
-      if (reloaded || remaining() === 0) break
-      await sleep(Math.min(NEW_DOCUMENT_POLL_MS, remaining()), ctx.signal)
+      if (!reloaded) {
+        const graceMs = Math.max(0, PREVENTED_UNLOAD_GRACE_MS - (ctx.now() - navStartedAt))
+        const blocked = await waitForPreventedUnload(
+          session,
+          windowId,
+          watermark,
+          graceMs,
+          ctx.signal,
+        )
+        if (blocked !== undefined) {
+          prevented = true
+          return makeNavigationPreventedError(meta, 'reload', blocked, session.transport)
+        }
+      }
+    } finally {
+      // Refs from the stored snapshot point into the page being replaced, unless beforeunload kept it.
+      if (!prevented) ctx.snapshots.clear(managed.id)
     }
     const rendererReady = reloaded && (await awaitRendererReady(session, remaining(), ctx.signal))
 
     if (args.waitForSelector !== undefined) {
+      if (!reloaded) {
+        return makeError('WAIT_TIMEOUT', {
+          ...meta,
+          message: `The page was still navigating when the wait for "${args.waitForSelector}" ran out.`,
+          next_actions: [
+            `electron_wait_for_selector({ selector: ${JSON.stringify(args.waitForSelector)} })`,
+            'electron_snapshot()',
+          ],
+          details: { renderer_ready: false, navigating: true },
+        })
+      }
       const timeoutMs = remaining()
       const raw = await pollAcrossNavigation(
         ctx,

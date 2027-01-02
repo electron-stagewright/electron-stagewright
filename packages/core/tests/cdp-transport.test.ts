@@ -838,6 +838,98 @@ describe('CDP console + dialog capture', () => {
       defaultValue: 'x',
     })
   })
+
+  it('records action "failed", requestedAction, and error when Page.handleJavaScriptDialog rejects', async () => {
+    const { server, transport } = setup()
+    server.respond('Page.handleJavaScriptDialog', () => {
+      throw new Error('No dialog is showing')
+    })
+    const session = await transport.attach({ port: 9222 })
+    await session.setDialogPolicy({ action: 'accept', promptText: 'SECRET' })
+
+    server.emit('page/T1', 'Page.javascriptDialogOpening', {
+      type: 'prompt',
+      message: 'key?',
+      defaultPrompt: 'x',
+    })
+
+    const { entries } = await session.dialogEvents()
+    expect(entries).toHaveLength(1)
+    expect(entries[0]).toMatchObject({
+      type: 'prompt',
+      action: 'failed',
+      requestedAction: 'accept',
+      error: expect.stringContaining('No dialog is showing'),
+      defaultValue: 'x',
+    })
+    expect(entries[0]?.promptText).toBeUndefined()
+  })
+
+  it('maps Electron beforeunload No dialog is showing using Page.javascriptDialogClosed without leaking prior Closed events', async () => {
+    const { server, transport } = setup()
+    let failHandle = false
+    server.respond('Page.handleJavaScriptDialog', () => {
+      if (failHandle) throw new Error('No dialog is showing')
+      return {}
+    })
+    const session = await transport.attach({ port: 9222 })
+
+    // 1. Accepted confirm succeeds, and its Closed({ result: true }) arrives late (after handle finished).
+    await session.setDialogPolicy({ action: 'accept' })
+    server.emit('page/T1', 'Page.javascriptDialogOpening', { type: 'confirm', message: 'ok?' })
+    await session.dialogEvents({ clear: true })
+    server.emit('page/T1', 'Page.javascriptDialogClosed', { result: true })
+
+    // 2. Now Electron beforeunload fires with policy accept, handle throws No dialog is showing,
+    // and Closed({ result: false }) arrives — must NOT consume stale confirm Closed({ result: true })!
+    failHandle = true
+    server.emit('page/T1', 'Page.javascriptDialogOpening', { type: 'beforeunload', message: '' })
+    setTimeout(() => {
+      server.emit('page/T1', 'Page.javascriptDialogClosed', { result: false })
+    }, 5)
+    const rAcceptFailed = await session.dialogEvents({ clear: true })
+    expect(rAcceptFailed.entries[0]).toMatchObject({
+      type: 'beforeunload',
+      action: 'failed',
+      requestedAction: 'accept',
+      error: expect.any(String),
+    })
+
+    // 3. Default dismiss + Closed({ result: false }) records honest action: 'dismiss' with no error.
+    await session.setDialogPolicy({ action: 'dismiss' })
+    server.emit('page/T1', 'Page.javascriptDialogOpening', { type: 'beforeunload', message: '' })
+    setTimeout(() => {
+      server.emit('page/T1', 'Page.javascriptDialogClosed', { result: false })
+    }, 5)
+    const rDismiss = await session.dialogEvents({ clear: true })
+    expect(rDismiss.entries[0]).toMatchObject({ type: 'beforeunload', action: 'dismiss' })
+    expect((rDismiss.entries[0] as { error?: string }).error).toBeUndefined()
+
+    // 4. Dismiss policy + Closed({ result: true }) (app's own will-prevent-unload allowed it)
+    // records action: 'accept', requestedAction: 'dismiss'.
+    server.emit('page/T1', 'Page.javascriptDialogOpening', { type: 'beforeunload', message: '' })
+    setTimeout(() => {
+      server.emit('page/T1', 'Page.javascriptDialogClosed', { result: true })
+    }, 5)
+    const rAppAllowed = await session.dialogEvents({ clear: true })
+    expect(rAppAllowed.entries[0]).toMatchObject({
+      type: 'beforeunload',
+      action: 'accept',
+      requestedAction: 'dismiss',
+    })
+  })
+
+  it('cleans up pending beforeunload dialog waiters on target drop and session dispose', async () => {
+    const { server, transport } = setup()
+    server.respond('Page.handleJavaScriptDialog', () => {
+      throw new Error('No dialog is showing')
+    })
+    const session = await transport.attach({ port: 9222 })
+    server.emit('page/T1', 'Page.javascriptDialogOpening', { type: 'beforeunload', message: '' })
+    // Drop target immediately while waiter is pending — must settle cleanly without hanging.
+    server.emit('browser', 'Target.targetDestroyed', { targetId: 'T1' })
+    await session.dispose()
+  })
 })
 
 describe('CDP live target discovery', () => {

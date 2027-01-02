@@ -8,6 +8,13 @@
 import { randomUUID } from 'node:crypto'
 
 import { StagewrightError } from '../errors/registry.js'
+import {
+  BEFORE_UNLOAD_CONSUME_BODY,
+  BEFORE_UNLOAD_SYNC_BODY,
+  type BeforeUnloadConsumeArg,
+  type BeforeUnloadConsumeResult,
+  type BeforeUnloadSyncArg,
+} from './beforeunload-hook.js'
 import { copyDialogPolicy, resolveDialogResponse } from './dialog-policy.js'
 import { runDomStorage } from './dom-storage.js'
 import { ARM_FILE_DIALOGS_BODY, FILE_DIALOG_STATE_BODY } from './native-instrumentation.js'
@@ -173,6 +180,13 @@ export class PlaywrightSession implements TransportSession {
    * agent arms anything.
    */
   private dialogPolicy: DialogPolicy = { action: 'dismiss' }
+  /** Monotonic generation guarding main-process `will-prevent-unload` policy syncs. */
+  private dialogPolicyGeneration = 0
+  /** In-flight dialog handlers awaited briefly by `dialogEvents()` before reading the buffer. */
+  private readonly pendingDialogs = new Set<Promise<void>>()
+  /** Opportunistic cache of each page's CDP targetId for strict `webContents.id` event matching. */
+  private readonly pageTargetIds = new WeakMap<PWPage, string>()
+  private readonly pageTargetIdLoads = new WeakMap<PWPage, Promise<string | undefined>>()
 
   /** Pages that already have console/dialog/network listeners, so re-attach is a no-op. */
   private readonly capturedPages = new WeakSet<PWPage>()
@@ -238,9 +252,115 @@ export class PlaywrightSession implements TransportSession {
       app.on?.('close', () => {
         this.exited = true
       })
+      void this.syncBeforeUnloadHook(app, this.dialogPolicy, 0)
     } catch {
       // Event capture is best-effort; a dead app handle is not an error here.
     }
+  }
+
+  private trackDialog(promise: Promise<void>): void {
+    const tracked = promise
+      .catch(() => {})
+      .finally(() => {
+        this.pendingDialogs.delete(tracked)
+      })
+    this.pendingDialogs.add(tracked)
+  }
+
+  private async settlePendingDialogs(maxWaitMs = 200): Promise<void> {
+    if (this.pendingDialogs.size === 0) return
+    await timedOut(Promise.allSettled([...this.pendingDialogs]), maxWaitMs)
+  }
+
+  private cachePageTargetId(page: PWPage): Promise<string | undefined> {
+    const existing = this.pageTargetIds.get(page)
+    if (existing !== undefined) return Promise.resolve(existing)
+    const inflight = this.pageTargetIdLoads.get(page)
+    if (inflight !== undefined) return inflight
+    const load = (async (): Promise<string | undefined> => {
+      let cdp: PWCdpSession | undefined
+      try {
+        const context = page.context()
+        if (context.newCDPSession === undefined) return undefined
+        cdp = await context.newCDPSession(page)
+        const info = await cdp.send<{ readonly targetInfo?: { readonly targetId?: unknown } }>(
+          'Target.getTargetInfo',
+        )
+        const targetId = info.targetInfo?.targetId
+        if (typeof targetId === 'string' && targetId !== '') {
+          this.pageTargetIds.set(page, targetId)
+          return targetId
+        }
+      } catch {
+        // Best-effort; fake or closed pages may not expose CDP target info.
+      } finally {
+        if (cdp !== undefined) await cdp.detach().catch(() => undefined)
+        this.pageTargetIdLoads.delete(page)
+      }
+      return undefined
+    })()
+    this.pageTargetIdLoads.set(page, load)
+    return load
+  }
+
+  private evalMainBody<T = unknown>(app: PWElectronApp, body: string, arg?: unknown): Promise<T> {
+    const payload: EvalPayload = arg === undefined ? { body } : { body, arg }
+    return app.evaluate<T>(
+      (electronApp, input) =>
+        // oxlint-disable-next-line typescript/no-implied-eval
+        Function(
+          'electronApp',
+          'arg',
+          `"use strict"; return (async () => {\n${input.body}\n})()`,
+        )(electronApp, input.arg),
+      payload,
+    )
+  }
+
+  private async syncBeforeUnloadHook(
+    app: PWElectronApp | null,
+    policy: DialogPolicy,
+    generation: number,
+    timeoutMs = 500,
+  ): Promise<void> {
+    if (app === null || this.exited || timeoutMs <= 0) return
+    const action = resolveDialogResponse(policy, 'beforeunload').action
+    const oneShot = policy.oneShot === true && action === 'accept'
+    const arg: BeforeUnloadSyncArg = { action, oneShot, generation }
+    await timedOut(
+      this.evalMainBody(app, onGlobalThis(BEFORE_UNLOAD_SYNC_BODY), arg).catch(() => undefined),
+      timeoutMs,
+    )
+  }
+
+  private async consumeBeforeUnloadOutcome(
+    page: PWPage,
+    pageUrl: string | undefined,
+    receivedAt: number,
+  ): Promise<BeforeUnloadConsumeResult | null> {
+    const app = this.app
+    if (app === null || this.exited) return null
+    let result: BeforeUnloadConsumeResult | null = null
+    await timedOut(
+      (async () => {
+        const targetId = this.pageTargetIds.get(page) ?? (await this.cachePageTargetId(page))
+        const arg: BeforeUnloadConsumeArg = {
+          ...(targetId !== undefined ? { targetId } : {}),
+          ...(pageUrl !== undefined ? { url: pageUrl } : {}),
+          minAt: receivedAt - 5_000,
+        }
+        const res = await this.evalMainBody<BeforeUnloadConsumeResult | null>(
+          app,
+          onGlobalThis(BEFORE_UNLOAD_CONSUME_BODY),
+          arg,
+        )
+        if (res !== null && typeof res === 'object' && typeof res.allowed === 'boolean') {
+          result = res
+        }
+      })().catch(() => undefined),
+      200,
+    )
+    return result
   }
 
   /** Attach console + dialog + network listeners to `page` exactly once (later windows included). */
@@ -248,14 +368,13 @@ export class PlaywrightSession implements TransportSession {
     if (this.capturedPages.has(page)) return
     this.capturedPages.add(page)
     const windowId = this.idForWindow(page)
+    void this.cachePageTargetId(page)
     try {
       page.on('console', (message) => this.pushConsole(message, windowId))
       page.on('dialog', (dialog) => {
-        // `handleDialog` is fire-and-forget; a malformed dialog handle (a throwing
-        // getter) would otherwise surface as an unhandled rejection and, under Node's
-        // default `--unhandled-rejections=throw`, terminate the whole server. Swallow
-        // here so one bad dialog can never take down every live session.
-        void this.handleDialog(dialog, windowId).catch(() => {})
+        // `handleDialog` is fire-and-forget; track it so `dialogEvents()` can settle in-flight
+        // handlers and swallow rejections so one malformed dialog never terminates the server.
+        this.trackDialog(this.handleDialog(page, dialog, windowId))
       })
       // Network listeners attach unconditionally but are inert until capture is armed (they early-out
       // on a null filter). `requestfinished` reads the response (async); `requestfailed` is sync.
@@ -271,12 +390,19 @@ export class PlaywrightSession implements TransportSession {
   }
 
   /** Resolve a native JS dialog per the active policy and record what happened. */
-  private async handleDialog(dialog: PWDialog, windowId: string): Promise<void> {
+  private async handleDialog(page: PWPage, dialog: PWDialog, windowId: string): Promise<void> {
+    const receivedAt = Date.now()
+    let pageUrl: string | undefined
+    try {
+      pageUrl = page.url()
+    } catch {
+      pageUrl = undefined
+    }
     // Read the dialog's fields BEFORE responding — accept()/dismiss() can invalidate
     // the handle. A getter on a malformed/raced handle can itself throw; if it does,
     // we must STILL dismiss the dialog (below), or the renderer stays blocked on the
     // modal forever — Playwright disables its own auto-dismiss once a `dialog` listener
-    // is attached. So the read is wrapped, and the response runs in a `finally`.
+    // is attached.
     let fields: { type: string; message: string; defaultValue: string } | undefined
     try {
       fields = {
@@ -285,8 +411,6 @@ export class PlaywrightSession implements TransportSession {
         defaultValue: dialog.defaultValue(),
       }
     } catch {
-      // Malformed/raced handle: we have no reliable data to record, but we must not
-      // leave the dialog unresolved — fall through to the dismiss in `finally`.
       fields = undefined
     }
 
@@ -298,9 +422,19 @@ export class PlaywrightSession implements TransportSession {
     // lingering `accept` cannot silently confirm a later, unexpected dialog. Only a
     // real (readable) dialog consumes the one-shot grant.
     if (policy.oneShot === true && fields !== undefined) {
-      this.dialogPolicy = { action: 'dismiss' }
+      const revertedPolicy: DialogPolicy = { action: 'dismiss' }
+      this.dialogPolicy = revertedPolicy
+      this.dialogPolicyGeneration += 1
+      const revertedGeneration = this.dialogPolicyGeneration
+      if (resolveDialogResponse(policy, 'beforeunload').action === 'accept') {
+        // Revert main at the new generation so a synchronous reload cannot hit stale accept and an
+        // in-flight oneShot accept sync at the prior generation cannot overwrite main later.
+        await this.syncBeforeUnloadHook(this.app, revertedPolicy, revertedGeneration, 200)
+      }
     }
 
+    let failed = false
+    let caughtError: unknown
     try {
       // A dialog we could not read is always dismissed (never accepted), regardless of policy.
       if (action === 'accept' && fields !== undefined) {
@@ -308,22 +442,77 @@ export class PlaywrightSession implements TransportSession {
       } else {
         await dialog.dismiss()
       }
-    } catch {
-      // The dialog may already be handled or the page may have closed mid-flight;
-      // recording the event (when we have data) is still useful, so swallow and
-      // fall through.
+    } catch (err) {
+      failed = true
+      caughtError = err
     }
 
     // Only record a dialog whose fields we actually read — a malformed handle yields
     // no trustworthy type/message, so recording a fabricated entry would mislead a
     // post-mortem. It was still dismissed above, so the renderer is unblocked.
     if (fields === undefined) return
+
+    if (!failed) {
+      this.pushDialog({
+        type: fields.type,
+        message: fields.message,
+        action,
+        ...(fields.defaultValue !== '' ? { defaultValue: fields.defaultValue } : {}),
+        ...(promptText !== undefined ? { promptText } : {}),
+        timestamp: Date.now(),
+        windowId,
+      })
+      return
+    }
+
+    const errText = caughtError instanceof Error ? caughtError.message : String(caughtError)
+    if (fields.type === 'beforeunload') {
+      const outcome = await this.consumeBeforeUnloadOutcome(page, pageUrl, receivedAt)
+      if (outcome !== null) {
+        if (outcome.allowed) {
+          this.pushDialog({
+            type: fields.type,
+            message: fields.message,
+            action: 'accept',
+            ...(action !== 'accept' ? { requestedAction: action } : {}),
+            ...(fields.defaultValue !== '' ? { defaultValue: fields.defaultValue } : {}),
+            timestamp: Date.now(),
+            windowId,
+          })
+          return
+        }
+        if (action === 'dismiss') {
+          this.pushDialog({
+            type: fields.type,
+            message: fields.message,
+            action: 'dismiss',
+            ...(fields.defaultValue !== '' ? { defaultValue: fields.defaultValue } : {}),
+            timestamp: Date.now(),
+            windowId,
+          })
+          return
+        }
+        this.pushDialog({
+          type: fields.type,
+          message: fields.message,
+          action: 'failed',
+          requestedAction: action,
+          error: 'Electron blocked beforeunload before the accept policy took effect.',
+          ...(fields.defaultValue !== '' ? { defaultValue: fields.defaultValue } : {}),
+          timestamp: Date.now(),
+          windowId,
+        })
+        return
+      }
+    }
+
     this.pushDialog({
       type: fields.type,
       message: fields.message,
-      action,
+      action: 'failed',
+      requestedAction: action,
+      error: errText,
       ...(fields.defaultValue !== '' ? { defaultValue: fields.defaultValue } : {}),
-      ...(promptText !== undefined ? { promptText } : {}),
       timestamp: Date.now(),
       windowId,
     })
@@ -369,12 +558,16 @@ export class PlaywrightSession implements TransportSession {
   }
 
   async setDialogPolicy(policy: DialogPolicy): Promise<void> {
-    this.requireRunning()
-    this.dialogPolicy = copyDialogPolicy(policy)
+    const app = this.requireRunning()
+    const next = copyDialogPolicy(policy)
+    this.dialogPolicy = next
+    this.dialogPolicyGeneration += 1
+    await this.syncBeforeUnloadHook(app, next, this.dialogPolicyGeneration)
   }
 
   async dialogEvents(opts: DialogEventsOptions = {}): Promise<DialogEventsResult> {
     this.requireNotDisposed()
+    await this.settlePendingDialogs()
     // Snapshot the buffer (a copy) BEFORE an optional clear, so the returned
     // entries survive the flush.
     const result: DialogEventsResult = {
@@ -898,16 +1091,7 @@ export class PlaywrightSession implements TransportSession {
     // payloads. Prefer structured function serialization at any public API boundary
     // that accepts untrusted JavaScript.
     if (target === 'main') {
-      return app.evaluate<T>(
-        (electronApp, input) =>
-          // oxlint-disable-next-line typescript/no-implied-eval
-          Function(
-            'electronApp',
-            'arg',
-            `"use strict"; return (async () => {\n${input.body}\n})()`,
-          )(electronApp, input.arg),
-        payload,
-      )
+      return this.evalMainBody<T>(app, body, arg)
     }
     const { target: renderer, surfaceId } = await this.activeRenderer(
       'rendererEval',
@@ -939,6 +1123,7 @@ export class PlaywrightSession implements TransportSession {
     }
     const cdp = await context.newCDPSession(page)
     try {
+      await this.syncBeforeUnloadHook(app, this.dialogPolicy, this.dialogPolicyGeneration)
       await cdp.send('Page.reload', { ignoreCache: opts.ignoreCache === true })
     } finally {
       await cdp.detach().catch(() => undefined)
@@ -961,6 +1146,7 @@ export class PlaywrightSession implements TransportSession {
     }
     const cdp = await context.newCDPSession(page)
     try {
+      await this.syncBeforeUnloadHook(app, this.dialogPolicy, this.dialogPolicyGeneration)
       if (request.action === 'goto') {
         const res = await cdp.send<{ readonly errorText?: string }>('Page.navigate', {
           url: request.url,
@@ -1651,6 +1837,7 @@ export class PlaywrightSession implements TransportSession {
       )
       const targetId = targetInfo.targetInfo?.targetId
       if (typeof targetId === 'string') {
+        this.pageTargetIds.set(page, targetId)
         const resolved = await this.evaluate<RootSurfaceMetadata>(
           'main',
           ROOT_SURFACE_METADATA_BODY,
@@ -1762,6 +1949,8 @@ export class PlaywrightSession implements TransportSession {
    * does not settle in time — a hung renderer, a dev-server-backed session —
    * SIGKILLs the process so the caller never inherits an orphan it has no
    * handle to. Idempotent: a second call is a no-op reporting no escalation.
+   * Stopping multiple dirty windows cleanly requires a non-one-shot
+   * `beforeunload: 'accept'` policy.
    */
   async stopGracefully(opts: StopOptions): Promise<StopResult> {
     if (this.disposed) return { escalated: false }
@@ -1781,12 +1970,23 @@ export class PlaywrightSession implements TransportSession {
         return { escalated: true }
       }
 
-      return {
-        escalated: await closeWithinBudget(
+      let budget = opts.timeoutMs ?? STOP_GRACEFUL_BUDGET_MS
+      if (
+        resolveDialogResponse(this.dialogPolicy, 'beforeunload').action === 'accept' &&
+        budget > 0
+      ) {
+        const started = Date.now()
+        await this.syncBeforeUnloadHook(
           app,
-          opts.timeoutMs ?? STOP_GRACEFUL_BUDGET_MS,
-          this.killTree,
-        ),
+          this.dialogPolicy,
+          this.dialogPolicyGeneration,
+          Math.min(500, budget),
+        )
+        budget = Math.max(0, budget - (Date.now() - started))
+      }
+
+      return {
+        escalated: await closeWithinBudget(app, budget, this.killTree),
       }
     } finally {
       // Remove the launch shim after the app exits so Windows does not hold open file handles.

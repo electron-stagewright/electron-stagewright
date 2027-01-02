@@ -54,7 +54,8 @@ const DESCRIPTION = [
   'Arm the auto-responder for native JS dialogs (alert/confirm/prompt/beforeunload; default dismiss)',
   'and/or read observed dialogs. Pass action/perType/promptText/oneShot to arm; omit them to inspect.',
   'Read filters: type, since, limit (default 50, max 200), clear.',
-  'Returns: { ok, session_id, policy, entries, count, overflowed }.',
+  'Returns: { ok, session_id, policy, entries, count, overflowed } (entries include action',
+  '"accept"|"dismiss"|"failed", plus requestedAction/error on failure).',
   'Errors: NOT_RUNNING, BAD_ARGUMENT (promptText without accepting prompt, or oneShot without a policy).',
 ].join(' ')
 

@@ -24,6 +24,13 @@ import { type AnyToolDefinition, defineTool } from '../types.js'
 import { buildWaitForSelectorBody } from '../wait/body.js'
 import { pollAcrossNavigation } from '../wait/poll.js'
 import { sleep } from '../wait/sleep.js'
+import {
+  captureDialogWatermark,
+  findPreventedUnload,
+  makeNavigationPreventedError,
+  PREVENTED_UNLOAD_GRACE_MS,
+  waitForPreventedUnload,
+} from './beforeunload.js'
 import { awaitRendererReady, DEFAULT_READY_TIMEOUT_MS, MAX_READY_TIMEOUT_MS } from './ready.js'
 
 const MARK_BODY =
@@ -272,8 +279,9 @@ const DESCRIPTION = [
   'cross-origin transitions. Waits within readyTimeoutMs (default 5000) for readiness and optional',
   'waitForSelector. Full-document navigations clear prior refs; same-document transitions keep them.',
   'Returns: { ok, session_id, navigated, renderer_ready, previous_url, url }.',
-  'Errors: BAD_ARGUMENT (missing/conflicting path|url, blocked scheme/origin, rejected navigation,',
-  'invalid selector), WAIT_TIMEOUT (retryable), REF_NOT_FOUND, TRANSPORT_UNSUPPORTED, NOT_RUNNING.',
+  'Errors: NAVIGATION_PREVENTED (beforeunload blocked; snapshots kept), BAD_ARGUMENT',
+  '(missing/conflicting path|url, blocked scheme/origin, rejected navigation, invalid selector),',
+  'WAIT_TIMEOUT (retryable), REF_NOT_FOUND, TRANSPORT_UNSUPPORTED, NOT_RUNNING.',
 ].join(' ')
 
 /** `electron_navigate` — navigate to a same-origin URL/path or step back/forward in history. */
@@ -414,10 +422,29 @@ export const navigateTool: AnyToolDefinition = defineTool({
       request = { action }
     }
 
+    const watermark = await captureDialogWatermark(session)
     ctx.signal?.throwIfAborted()
     const nav = await session.navigate({ kind: 'id', id: windowId }, request)
+    const navStartedAt = ctx.now()
     if (!nav.navigated) {
       if (nav.errorText !== undefined) {
+        if (nav.errorText === 'net::ERR_ABORTED') {
+          const graceMs = Math.max(0, PREVENTED_UNLOAD_GRACE_MS - (ctx.now() - navStartedAt))
+          const blocked = await waitForPreventedUnload(
+            session,
+            windowId,
+            watermark,
+            graceMs,
+            ctx.signal,
+          )
+          if (blocked !== undefined) {
+            await session.evaluate('renderer', CLEAR_MARK_BODY, { mark }).catch(() => undefined)
+            return makeNavigationPreventedError(meta, 'navigate', blocked, session.transport, {
+              previous_url: previousUrl,
+              ...(targetUrl !== undefined ? { target_url: targetUrl } : {}),
+            })
+          }
+        }
         ctx.snapshots.clear(managed.id)
         return makeError('BAD_ARGUMENT', {
           ...meta,
@@ -468,8 +495,37 @@ export const navigateTool: AnyToolDefinition = defineTool({
           // Execution context teardown proves the previous document is being replaced.
           documentReplaced = true
         }
-        if (settled || remaining() === 0) break
+        if (settled) break
+        if (!documentReplaced) {
+          const blocked = await findPreventedUnload(session, windowId, watermark)
+          if (blocked !== undefined) {
+            await session.evaluate('renderer', CLEAR_MARK_BODY, { mark }).catch(() => undefined)
+            return makeNavigationPreventedError(meta, 'navigate', blocked, session.transport, {
+              previous_url: previousUrl,
+              ...(targetUrl !== undefined ? { target_url: targetUrl } : {}),
+            })
+          }
+        }
+        if (remaining() === 0) break
         await sleep(Math.min(NAV_POLL_MS, remaining()), ctx.signal)
+      }
+    }
+
+    if (!settled && !documentReplaced) {
+      const graceMs = Math.max(0, PREVENTED_UNLOAD_GRACE_MS - (ctx.now() - navStartedAt))
+      const blocked = await waitForPreventedUnload(
+        session,
+        windowId,
+        watermark,
+        graceMs,
+        ctx.signal,
+      )
+      if (blocked !== undefined) {
+        await session.evaluate('renderer', CLEAR_MARK_BODY, { mark }).catch(() => undefined)
+        return makeNavigationPreventedError(meta, 'navigate', blocked, session.transport, {
+          previous_url: previousUrl,
+          ...(targetUrl !== undefined ? { target_url: targetUrl } : {}),
+        })
       }
     }
 
