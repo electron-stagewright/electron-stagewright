@@ -8,6 +8,7 @@
 
 import { describe, expect, it, vi } from 'vite-plus/test'
 
+import { corsPreflightInfo, fetchHeaderEntries } from '../src/transports/cdp-helpers.js'
 import {
   applyResponse,
   buildFinishedEvent,
@@ -207,6 +208,63 @@ describe('cdp-network pure helpers', () => {
     expect(mapAbortReason('timedout')).toBe('TimedOut')
     expect(mapAbortReason('connectionrefused')).toBe('ConnectionRefused')
     expect(mapAbortReason('not-a-real-reason')).toBe('Failed')
+  })
+
+  it('fetchHeaderEntries and corsPreflightInfo gate on valid cross-origin HTTP(S) requests', () => {
+    expect(
+      fetchHeaderEntries(
+        { status: 200 },
+        { url: 'not a valid url', method: 'GET', headers: { Origin: 'app://test' } },
+      ),
+    ).toBeUndefined()
+    expect(
+      fetchHeaderEntries(
+        { status: 200 },
+        { url: 'https://api.test/x', method: 'GET', headers: { Origin: '   ' } },
+      ),
+    ).toBeUndefined()
+
+    expect(
+      corsPreflightInfo({
+        url: 'https://api.test/x',
+        method: 'POST',
+        headers: { Origin: 'app://test', 'Access-Control-Request-Method': 'POST' },
+      }),
+    ).toBeUndefined()
+    expect(
+      corsPreflightInfo({
+        url: 'https://api.test/x',
+        method: 'OPTIONS',
+        headers: { Origin: 'https://api.test', 'Access-Control-Request-Method': 'POST' },
+      }),
+    ).toBeUndefined()
+    expect(
+      corsPreflightInfo({
+        url: 'https://api.test/x',
+        method: 'OPTIONS',
+        headers: { Origin: 'app://test', 'Access-Control-Request-Method': 'POST\r\nBad: 1' },
+      }),
+    ).toBeUndefined()
+    expect(
+      corsPreflightInfo({
+        url: 'https://api.test/x',
+        method: 'OPTIONS',
+        headers: {
+          Origin: ' app://test ',
+          'Access-Control-Request-Method': ' PUT ',
+          'Access-Control-Request-Headers': ' authorization ',
+        },
+      }),
+    ).toEqual({
+      method: 'PUT',
+      headers: [
+        { name: 'access-control-allow-origin', value: 'app://test' },
+        { name: 'access-control-allow-methods', value: 'PUT' },
+        { name: 'access-control-allow-credentials', value: 'true' },
+        { name: 'vary', value: 'Origin' },
+        { name: 'access-control-allow-headers', value: 'authorization' },
+      ],
+    })
   })
 })
 
@@ -852,6 +910,543 @@ describe('CdpSession network stubbing', () => {
     const contentTypes = headers.filter((h) => h.name.toLowerCase() === 'content-type')
     expect(contentTypes).toHaveLength(1)
     expect(contentTypes[0]?.value).toBe('application/json')
+  })
+
+  it('adds auto-CORS headers on cross-origin HTTP(S) fulfills and records them in capture', async () => {
+    const { server, transport } = setup()
+    const session = await transport.attach({ port: 9222 })
+    await session.startNetworkCapture({ urls: ['/api/'] })
+    await session.stubNetwork({
+      urls: ['/api/data'],
+      fulfill: { status: 200, contentType: 'application/json', body: '{"ok":true}' },
+    })
+    const request = {
+      url: 'https://api.example.invalid/api/data',
+      method: 'GET',
+      headers: { Origin: 'app://test' },
+    }
+    server.emit('page/T1', 'Network.requestWillBeSent', { requestId: 'N1', request, type: 'Fetch' })
+    server.emit('page/T1', 'Fetch.requestPaused', { requestId: 'F1', networkId: 'N1', request })
+    await flush()
+    server.emit('page/T1', 'Network.loadingFinished', { requestId: 'N1' })
+    await flush()
+
+    const fulfilled = server.sentTo('page/T1', 'Fetch.fulfillRequest')[0]
+    expect(fulfilled?.params?.['responseHeaders']).toEqual([
+      { name: 'content-type', value: 'application/json' },
+      { name: 'access-control-allow-origin', value: 'app://test' },
+      { name: 'access-control-allow-credentials', value: 'true' },
+      { name: 'vary', value: 'Origin' },
+    ])
+    expect((await session.networkEvents()).events).toEqual([
+      expect.objectContaining({
+        status: 200,
+        responseHeaders: {
+          'content-type': 'application/json',
+          'access-control-allow-origin': 'app://test',
+          'access-control-allow-credentials': 'true',
+          vary: 'Origin',
+        },
+      }),
+    ])
+  })
+
+  it('echoes opaque Origin: null literally on both simple cross-origin requests and preflights', async () => {
+    const { server, transport } = setup()
+    const session = await transport.attach({ port: 9222 })
+    await session.stubNetwork({
+      urls: ['/api/opaque'],
+      methods: ['POST'],
+      fulfill: { status: 200, body: 'ok' },
+    })
+    server.emit('page/T1', 'Fetch.requestPaused', {
+      requestId: 'F-pre',
+      request: {
+        url: 'https://api.example.invalid/api/opaque',
+        method: 'OPTIONS',
+        headers: { Origin: 'null', 'Access-Control-Request-Method': 'POST' },
+      },
+    })
+    server.emit('page/T1', 'Fetch.requestPaused', {
+      requestId: 'F-post',
+      request: {
+        url: 'https://api.example.invalid/api/opaque',
+        method: 'POST',
+        headers: { Origin: 'null' },
+      },
+    })
+    await flush()
+
+    const fulfilled = server.sentTo('page/T1', 'Fetch.fulfillRequest')
+    expect(fulfilled).toHaveLength(2)
+    expect(fulfilled[0]?.params).toMatchObject({
+      requestId: 'F-pre',
+      responseCode: 204,
+      responseHeaders: expect.arrayContaining([
+        { name: 'access-control-allow-origin', value: 'null' },
+        { name: 'access-control-allow-methods', value: 'POST' },
+        { name: 'access-control-allow-credentials', value: 'true' },
+        { name: 'vary', value: 'Origin' },
+      ]),
+    })
+    expect(fulfilled[1]?.params).toMatchObject({
+      requestId: 'F-post',
+      responseCode: 200,
+      responseHeaders: [
+        { name: 'access-control-allow-origin', value: 'null' },
+        { name: 'access-control-allow-credentials', value: 'true' },
+        { name: 'vary', value: 'Origin' },
+      ],
+    })
+  })
+
+  it('does not add CORS headers for same-origin, missing Origin, non-HTTP(S) URLs, or CRLF Origin', async () => {
+    const { server, transport } = setup()
+    const session = await transport.attach({ port: 9222 })
+    await session.stubNetwork({
+      urls: ['/api/'],
+      fulfill: { status: 200, body: 'ok' },
+    })
+    const cases = [
+      {
+        requestId: 'F-same',
+        request: {
+          url: 'https://app.test/api/save',
+          method: 'POST',
+          headers: { Origin: 'https://app.test' },
+        },
+      },
+      {
+        requestId: 'F-no-origin',
+        request: { url: 'https://app.test/api/plain', method: 'GET' },
+      },
+      {
+        requestId: 'F-non-http',
+        request: {
+          url: 'app://test/api/x',
+          method: 'GET',
+          headers: { Origin: 'app://other' },
+        },
+      },
+      {
+        requestId: 'F-crlf',
+        request: {
+          url: 'https://api.example.invalid/api/crlf',
+          method: 'GET',
+          headers: { Origin: 'app://test\r\nX-Injected: 1' },
+        },
+      },
+    ]
+    for (const c of cases) {
+      server.emit('page/T1', 'Fetch.requestPaused', c)
+    }
+    await flush()
+
+    const fulfilled = server.sentTo('page/T1', 'Fetch.fulfillRequest')
+    expect(fulfilled).toHaveLength(cases.length)
+    for (const call of fulfilled) {
+      expect(call.params?.['responseHeaders']).toBeUndefined()
+    }
+  })
+
+  it('preserves explicit CORS headers unchanged and guards credentials/vary individually', async () => {
+    const { server, transport } = setup()
+    const session = await transport.attach({ port: 9222 })
+    await session.stubNetwork({
+      urls: ['/api/deny'],
+      fulfill: {
+        status: 200,
+        headers: { 'Access-Control-Allow-Origin': 'https://denied.invalid' },
+      },
+    })
+    await session.stubNetwork({
+      urls: ['/api/empty-acao'],
+      fulfill: { status: 200, headers: { 'Access-Control-Allow-Origin': '' } },
+    })
+    await session.stubNetwork({
+      urls: ['/api/wildcard'],
+      fulfill: { status: 200, headers: { 'Access-Control-Allow-Origin': '*' } },
+    })
+    await session.stubNetwork({
+      urls: ['/api/partial'],
+      fulfill: {
+        status: 200,
+        headers: {
+          'Access-Control-Expose-Headers': 'X-Id',
+          'Access-Control-Allow-Credentials': 'false',
+          Vary: 'Accept-Encoding',
+        },
+      },
+    })
+
+    for (const [requestId, path] of [
+      ['F-deny', '/api/deny'],
+      ['F-empty', '/api/empty-acao'],
+      ['F-wild', '/api/wildcard'],
+      ['F-partial', '/api/partial'],
+    ] as const) {
+      server.emit('page/T1', 'Fetch.requestPaused', {
+        requestId,
+        request: {
+          url: `https://api.example.invalid${path}`,
+          method: 'GET',
+          headers: { Origin: 'app://test' },
+        },
+      })
+    }
+    await flush()
+
+    const fulfilled = server.sentTo('page/T1', 'Fetch.fulfillRequest')
+    expect(fulfilled).toHaveLength(4)
+    expect(fulfilled[0]?.params?.['responseHeaders']).toEqual([
+      { name: 'Access-Control-Allow-Origin', value: 'https://denied.invalid' },
+    ])
+    expect(fulfilled[1]?.params?.['responseHeaders']).toEqual([
+      { name: 'Access-Control-Allow-Origin', value: '' },
+    ])
+    expect(fulfilled[2]?.params?.['responseHeaders']).toEqual([
+      { name: 'Access-Control-Allow-Origin', value: '*' },
+    ])
+    expect(fulfilled[3]?.params?.['responseHeaders']).toEqual([
+      { name: 'Access-Control-Expose-Headers', value: 'X-Id' },
+      { name: 'Access-Control-Allow-Credentials', value: 'false' },
+      { name: 'Vary', value: 'Accept-Encoding' },
+      { name: 'access-control-allow-origin', value: 'app://test' },
+    ])
+  })
+
+  it('auto-answers CORS preflight OPTIONS with 204, sanitizes requested headers, and captures 204', async () => {
+    const { server, transport } = setup()
+    const session = await transport.attach({ port: 9222 })
+    await session.startNetworkCapture({ urls: ['/api/'] })
+    await session.stubNetwork({
+      urls: ['/api/save'],
+      methods: ['POST'],
+      fulfill: { status: 201, body: 'created' },
+    })
+
+    // Case-insensitive request headers + valid Access-Control-Request-Headers.
+    const req1 = {
+      url: 'https://api.example.invalid/api/save',
+      method: 'OPTIONS',
+      headers: {
+        origin: 'app://test',
+        'access-control-request-method': 'POST',
+        'access-control-request-headers': 'content-type, authorization',
+      },
+    }
+    server.emit('page/T1', 'Network.requestWillBeSent', {
+      requestId: 'N-pre1',
+      request: req1,
+      type: 'Preflight',
+    })
+    server.emit('page/T1', 'Fetch.requestPaused', {
+      requestId: 'F-pre1',
+      networkId: 'N-pre1',
+      request: req1,
+    })
+
+    // Without Access-Control-Request-Headers, whitespace-only, and CRLF injection attempt.
+    server.emit('page/T1', 'Fetch.requestPaused', {
+      requestId: 'F-pre-nohdr',
+      request: {
+        url: 'https://api.example.invalid/api/save',
+        method: 'OPTIONS',
+        headers: { Origin: 'app://test', 'Access-Control-Request-Method': 'POST' },
+      },
+    })
+    server.emit('page/T1', 'Fetch.requestPaused', {
+      requestId: 'F-pre-ws',
+      request: {
+        url: 'https://api.example.invalid/api/save',
+        method: 'OPTIONS',
+        headers: {
+          Origin: 'app://test',
+          'Access-Control-Request-Method': 'POST',
+          'Access-Control-Request-Headers': '   ',
+        },
+      },
+    })
+    server.emit('page/T1', 'Fetch.requestPaused', {
+      requestId: 'F-pre-crlf',
+      request: {
+        url: 'https://api.example.invalid/api/save',
+        method: 'OPTIONS',
+        headers: {
+          Origin: 'app://test',
+          'Access-Control-Request-Method': 'POST',
+          'Access-Control-Request-Headers': 'content-type\r\nX-Evil: 1',
+        },
+      },
+    })
+
+    // Unmatched requested method (DELETE) and unmatched URL → Fetch.continueRequest.
+    server.emit('page/T1', 'Fetch.requestPaused', {
+      requestId: 'F-unmatched-method',
+      request: {
+        url: 'https://api.example.invalid/api/save',
+        method: 'OPTIONS',
+        headers: { Origin: 'app://test', 'Access-Control-Request-Method': 'DELETE' },
+      },
+    })
+    server.emit('page/T1', 'Fetch.requestPaused', {
+      requestId: 'F-unmatched-url',
+      request: {
+        url: 'https://api.example.invalid/other',
+        method: 'OPTIONS',
+        headers: { Origin: 'app://test', 'Access-Control-Request-Method': 'POST' },
+      },
+    })
+    await flush()
+    server.emit('page/T1', 'Network.loadingFinished', { requestId: 'N-pre1' })
+    await flush()
+
+    const fulfilled = server.sentTo('page/T1', 'Fetch.fulfillRequest')
+    expect(fulfilled).toHaveLength(4)
+    expect(fulfilled[0]?.params).toEqual({
+      requestId: 'F-pre1',
+      responseCode: 204,
+      responseHeaders: [
+        { name: 'access-control-allow-origin', value: 'app://test' },
+        { name: 'access-control-allow-methods', value: 'POST' },
+        { name: 'access-control-allow-credentials', value: 'true' },
+        { name: 'vary', value: 'Origin' },
+        { name: 'access-control-allow-headers', value: 'content-type, authorization' },
+      ],
+    })
+    for (const call of fulfilled.slice(1)) {
+      expect(call.params?.['responseCode']).toBe(204)
+      const hdrs = (call.params?.['responseHeaders'] ?? []) as { name: string; value: string }[]
+      expect(hdrs.some((h) => h.name === 'access-control-allow-headers')).toBe(false)
+    }
+
+    const continued = server.sentTo('page/T1', 'Fetch.continueRequest')
+    expect(continued.map((c) => c.params?.['requestId'])).toEqual([
+      'F-unmatched-method',
+      'F-unmatched-url',
+    ])
+
+    expect((await session.networkEvents()).events).toEqual([
+      expect.objectContaining({
+        method: 'OPTIONS',
+        status: 204,
+        responseHeaders: {
+          'access-control-allow-origin': 'app://test',
+          'access-control-allow-methods': 'POST',
+          'access-control-allow-credentials': 'true',
+          vary: 'Origin',
+          'access-control-allow-headers': 'content-type, authorization',
+        },
+      }),
+    ])
+  })
+
+  it('auto-answers preflight 204 for abort stubs so the actual request hits the configured abort', async () => {
+    const { server, transport } = setup()
+    const session = await transport.attach({ port: 9222 })
+    await session.stubNetwork({
+      urls: ['/api/abort'],
+      methods: ['POST'],
+      abort: 'connectionrefused',
+    })
+    server.emit('page/T1', 'Fetch.requestPaused', {
+      requestId: 'F-pre',
+      request: {
+        url: 'https://api.example.invalid/api/abort',
+        method: 'OPTIONS',
+        headers: { Origin: 'app://test', 'Access-Control-Request-Method': 'POST' },
+      },
+    })
+    server.emit('page/T1', 'Fetch.requestPaused', {
+      requestId: 'F-post',
+      request: {
+        url: 'https://api.example.invalid/api/abort',
+        method: 'POST',
+        headers: { Origin: 'app://test' },
+      },
+    })
+    await flush()
+
+    expect(server.sentTo('page/T1', 'Fetch.fulfillRequest')).toEqual([
+      expect.objectContaining({
+        params: expect.objectContaining({ requestId: 'F-pre', responseCode: 204 }),
+      }),
+    ])
+    expect(server.sentTo('page/T1', 'Fetch.failRequest')).toEqual([
+      expect.objectContaining({
+        params: { requestId: 'F-post', errorReason: 'ConnectionRefused' },
+      }),
+    ])
+  })
+
+  it('does not consume times, sleep delayMs, or disarm Fetch on preflight (including mixed-method stubs)', async () => {
+    const { server, transport } = setup()
+    const session = await transport.attach({ port: 9222 })
+    await session.stubNetwork({
+      urls: ['/api/once'],
+      methods: ['POST'],
+      times: 1,
+      delayMs: 200,
+      fulfill: { status: 201, body: 'once' },
+    })
+
+    // Preflight must finish immediately without waiting 200ms or consuming times: 1.
+    server.emit('page/T1', 'Fetch.requestPaused', {
+      requestId: 'F-pre',
+      request: {
+        url: 'https://api.example.invalid/api/once',
+        method: 'OPTIONS',
+        headers: { Origin: 'app://test', 'Access-Control-Request-Method': 'POST' },
+      },
+    })
+    await flush()
+    expect(server.sentTo('page/T1', 'Fetch.fulfillRequest')).toHaveLength(1)
+    expect(server.sentTo('page/T1', 'Fetch.fulfillRequest')[0]?.params?.['responseCode']).toBe(204)
+    expect(server.sentTo('page/T1', 'Fetch.disable')).toHaveLength(0)
+
+    // Mixed-method stub (POST + OPTIONS) also gets automatic 204 without consuming times.
+    await session.stubNetwork({
+      urls: ['/api/mixed'],
+      methods: ['POST', 'OPTIONS'],
+      times: 1,
+      fulfill: { status: 202, body: 'mixed' },
+    })
+    server.emit('page/T1', 'Fetch.requestPaused', {
+      requestId: 'F-mixed-pre',
+      request: {
+        url: 'https://api.example.invalid/api/mixed',
+        method: 'OPTIONS',
+        headers: { Origin: 'app://test', 'Access-Control-Request-Method': 'POST' },
+      },
+    })
+    await flush()
+    expect(server.sentTo('page/T1', 'Fetch.fulfillRequest')[1]?.params?.['responseCode']).toBe(204)
+
+    // Real POST consumes /api/mixed times: 1 (and /api/once still active).
+    server.emit('page/T1', 'Fetch.requestPaused', {
+      requestId: 'F-mixed-post',
+      request: {
+        url: 'https://api.example.invalid/api/mixed',
+        method: 'POST',
+        headers: { Origin: 'app://test' },
+      },
+    })
+    await flush()
+    expect(server.sentTo('page/T1', 'Fetch.fulfillRequest')[2]?.params?.['responseCode']).toBe(202)
+    expect(server.sentTo('page/T1', 'Fetch.disable')).toHaveLength(0)
+
+    // Now /api/mixed is expired; another preflight for /api/mixed continues to network.
+    server.emit('page/T1', 'Fetch.requestPaused', {
+      requestId: 'F-mixed-expired-pre',
+      request: {
+        url: 'https://api.example.invalid/api/mixed',
+        method: 'OPTIONS',
+        headers: { Origin: 'app://test', 'Access-Control-Request-Method': 'POST' },
+      },
+    })
+    await flush()
+    expect(
+      server.sentTo('page/T1', 'Fetch.continueRequest').map((c) => c.params?.['requestId']),
+    ).toEqual(['F-mixed-expired-pre'])
+
+    // Real POST for /api/once waits delayMs, fulfills 201 with CORS headers, and disarms Fetch.
+    server.emit('page/T1', 'Fetch.requestPaused', {
+      requestId: 'F-once-post',
+      request: {
+        url: 'https://api.example.invalid/api/once',
+        method: 'POST',
+        headers: { Origin: 'app://test' },
+      },
+    })
+    await new Promise((resolve) => setTimeout(resolve, 260))
+    expect(server.sentTo('page/T1', 'Fetch.fulfillRequest')[3]?.params).toMatchObject({
+      requestId: 'F-once-post',
+      responseCode: 201,
+      responseHeaders: [
+        { name: 'access-control-allow-origin', value: 'app://test' },
+        { name: 'access-control-allow-credentials', value: 'true' },
+        { name: 'vary', value: 'Origin' },
+      ],
+    })
+    expect(server.sentTo('page/T1', 'Fetch.disable')).toHaveLength(1)
+  })
+
+  it('honors explicit OPTIONS-only override verbatim without auto-CORS and respects times and non-preflight OPTIONS', async () => {
+    const { server, transport } = setup()
+    const session = await transport.attach({ port: 9222 })
+    // Earlier catch-all stub registered BEFORE the explicit OPTIONS override.
+    await session.stubNetwork({
+      urls: ['/api/'],
+      fulfill: { status: 200, body: 'catch-all' },
+    })
+    await session.stubNetwork({
+      urls: ['/api/blocked'],
+      methods: ['OPTIONS'],
+      times: 1,
+      fulfill: { status: 403 },
+    })
+
+    // 1. Preflight hits the explicit OPTIONS override (403) verbatim — NO auto-CORS headers injected.
+    server.emit('page/T1', 'Fetch.requestPaused', {
+      requestId: 'F-pre-override',
+      request: {
+        url: 'https://api.example.invalid/api/blocked',
+        method: 'OPTIONS',
+        headers: { Origin: 'app://test', 'Access-Control-Request-Method': 'POST' },
+      },
+    })
+    await flush()
+    expect(server.sentTo('page/T1', 'Fetch.fulfillRequest')[0]?.params).toEqual({
+      requestId: 'F-pre-override',
+      responseCode: 403,
+    })
+
+    // 2. Explicit override's times: 1 is now exhausted; next preflight falls back to auto-204 for the catch-all.
+    server.emit('page/T1', 'Fetch.requestPaused', {
+      requestId: 'F-pre-after-expiry',
+      request: {
+        url: 'https://api.example.invalid/api/blocked',
+        method: 'OPTIONS',
+        headers: { Origin: 'app://test', 'Access-Control-Request-Method': 'POST' },
+      },
+    })
+    await flush()
+    expect(server.sentTo('page/T1', 'Fetch.fulfillRequest')[1]?.params?.['responseCode']).toBe(204)
+
+    // 3. Explicit OPTIONS override with status 204 and no headers still emits NO auto-CORS headers.
+    await session.stubNetwork({
+      urls: ['/api/bare-204'],
+      methods: ['OPTIONS'],
+      fulfill: { status: 204 },
+    })
+    server.emit('page/T1', 'Fetch.requestPaused', {
+      requestId: 'F-pre-bare',
+      request: {
+        url: 'https://api.example.invalid/api/bare-204',
+        method: 'OPTIONS',
+        headers: { Origin: 'app://test', 'Access-Control-Request-Method': 'POST' },
+      },
+    })
+    await flush()
+    expect(server.sentTo('page/T1', 'Fetch.fulfillRequest')[2]?.params).toEqual({
+      requestId: 'F-pre-bare',
+      responseCode: 204,
+    })
+
+    // 4. Non-preflight OPTIONS (no Access-Control-Request-Method) uses normal first-match (catch-all 200).
+    server.emit('page/T1', 'Fetch.requestPaused', {
+      requestId: 'F-manual-options',
+      request: {
+        url: 'https://api.example.invalid/api/bare-204',
+        method: 'OPTIONS',
+        headers: { Origin: 'app://test' },
+      },
+    })
+    await flush()
+    expect(server.sentTo('page/T1', 'Fetch.fulfillRequest')[3]?.params).toMatchObject({
+      requestId: 'F-manual-options',
+      responseCode: 200,
+    })
   })
 })
 

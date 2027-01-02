@@ -129,7 +129,7 @@
   },
   {
     "path": "packages/plugin-network/tests/network-smoke.test.ts",
-    "tests": 3
+    "tests": 4
   },
   {
     "path": "packages/plugin-production/tests/smoke.test.ts",

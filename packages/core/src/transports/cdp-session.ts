@@ -84,6 +84,7 @@ import {
   asCreatedWindowTarget,
   asRendererTargets,
   cdpCookieToStorage,
+  corsPreflightInfo,
   delay,
   destroyedTargetId,
   fetchHeaderEntries,
@@ -727,9 +728,44 @@ export class CdpSession implements TransportSession {
       this.#pruneExpiredStubs()
       const url = params.request.url
       const method = params.request.method
-      const active = this.#networkStubs.find(
-        (entry) => entry.remaining > 0 && matchesNetworkFilter({ url, method }, entry.stub),
-      )
+      const preflight = corsPreflightInfo(params.request)
+      let active: ActiveStub | undefined
+      if (preflight !== undefined) {
+        // Explicit OPTIONS-only stubs override auto-preflight; mixed-method stubs (e.g. POST + OPTIONS)
+        // still get the automatic 204 so the real request reaches the stub without consuming `times`.
+        const explicitOptions = this.#networkStubs.find(
+          (entry) =>
+            entry.remaining > 0 &&
+            entry.stub.methods !== undefined &&
+            entry.stub.methods.length > 0 &&
+            matchesNetworkFilter({ url, method }, entry.stub) &&
+            !matchesNetworkFilter({ url, method: preflight.method }, entry.stub),
+        )
+        if (explicitOptions !== undefined) {
+          active = explicitOptions
+        } else if (
+          this.#networkStubs.some(
+            (entry) =>
+              entry.remaining > 0 &&
+              matchesNetworkFilter({ url, method: preflight.method }, entry.stub),
+          )
+        ) {
+          this.#recordFulfilled(targetId, params, { status: 204 }, preflight.headers)
+          await conn.send('Fetch.fulfillRequest', {
+            requestId,
+            responseCode: 204,
+            responseHeaders: preflight.headers,
+          })
+          return
+        } else {
+          await conn.send('Fetch.continueRequest', { requestId })
+          return
+        }
+      } else {
+        active = this.#networkStubs.find(
+          (entry) => entry.remaining > 0 && matchesNetworkFilter({ url, method }, entry.stub),
+        )
+      }
       if (active === undefined) {
         await conn.send('Fetch.continueRequest', { requestId })
         return
@@ -748,7 +784,10 @@ export class CdpSession implements TransportSession {
         return
       }
       const fulfill = active.stub.fulfill ?? {}
-      const headers = fetchHeaderEntries(fulfill)
+      const headers = fetchHeaderEntries(
+        fulfill,
+        preflight === undefined ? params.request : undefined,
+      )
       this.#recordFulfilled(targetId, params, fulfill, headers)
       await conn.send('Fetch.fulfillRequest', {
         requestId,
