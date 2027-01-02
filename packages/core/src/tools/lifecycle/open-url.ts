@@ -26,7 +26,7 @@ import { z } from 'zod'
 import { makeError, makeSuccess } from '../../errors/envelope.js'
 import { inspectDefaultElectron } from '../../runtime/default-electron.js'
 import { assertCapability } from '../../transports/index.js'
-import { findDeniedLaunchArgs, isDeniedEnvKey } from '../../transports/launch-args.js'
+import { findDeniedLaunchArgs, sanitizeInheritedAppEnv } from '../../transports/launch-args.js'
 import { sessionIdField } from '../schema.js'
 import { type AnyToolDefinition, defineTool } from '../types.js'
 
@@ -252,6 +252,8 @@ export interface OpenUrlToolDeps {
   readonly resolveDefaultExecutablePath?: () => Promise<string | undefined>
   /** Grace window (ms) before escalating a timed-out/aborted secondary process to SIGKILL. */
   readonly killGraceMs?: number
+  /** Platform override for inherited env sanitization. Defaults to `process.platform`. */
+  readonly platform?: NodeJS.Platform
 }
 
 const inputSchema = z
@@ -413,25 +415,6 @@ async function defaultResolveExecutablePath(): Promise<string | undefined> {
   return status.ok ? status.executablePath : undefined
 }
 
-function buildSecondInstanceEnv(
-  launchEnv: Readonly<Record<string, string>> | undefined,
-): Record<string, string> {
-  const env: Record<string, string> = {}
-  for (const [key, value] of Object.entries(process.env)) {
-    if (value !== undefined) env[key] = value
-  }
-  // Match Playwright's primary launch: an Electron-based MCP host's ELECTRON_RUN_AS_NODE or a
-  // host NODE_OPTIONS preload must not reach the app.
-  delete env['ELECTRON_RUN_AS_NODE']
-  delete env['NODE_OPTIONS']
-  if (launchEnv !== undefined) {
-    for (const [key, value] of Object.entries(launchEnv)) {
-      if (!isDeniedEnvKey(key)) env[key] = value
-    }
-  }
-  return env
-}
-
 function filterSafeLaunchArgs(args: readonly string[] | undefined): string[] {
   if (args === undefined || args.length === 0) return []
   const denied = new Set(findDeniedLaunchArgs(args))
@@ -451,6 +434,7 @@ export function makeOpenUrlTool(deps: OpenUrlToolDeps = {}): AnyToolDefinition {
   const spawnProc: OpenUrlSpawnProcess = deps.spawnProcess ?? defaultSpawnProcess
   const resolveDefaultExe = deps.resolveDefaultExecutablePath ?? defaultResolveExecutablePath
   const killGraceMs = deps.killGraceMs ?? SECOND_INSTANCE_KILL_GRACE_MS
+  const hostPlatform = deps.platform ?? process.platform
 
   return defineTool({
     name: 'electron_open_url',
@@ -589,7 +573,7 @@ export function makeOpenUrlTool(deps: OpenUrlToolDeps = {}): AnyToolDefinition {
       try {
         child = spawnProc(executablePath, spawnArgs, {
           ...(launch.cwd !== undefined ? { cwd: launch.cwd } : {}),
-          env: buildSecondInstanceEnv(launch.env),
+          env: sanitizeInheritedAppEnv(process.env, launch.env, hostPlatform),
           stdio: 'ignore',
           shell: false,
           windowsHide: true,

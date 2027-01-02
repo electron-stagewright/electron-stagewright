@@ -143,3 +143,55 @@ export function extractUserDataDirArgs(
   }
   return values
 }
+
+/**
+ * Host environment variables that break or subvert launched Electron apps when inherited
+ * from an Electron-based MCP host or parent Node process.
+ */
+const STRIPPED_INHERITED_APP_ENV_KEYS: ReadonlySet<string> = new Set([
+  'ELECTRON_RUN_AS_NODE',
+  'NODE_OPTIONS',
+])
+
+function isStrippedInheritedAppEnvKey(key: string, platform: NodeJS.Platform): boolean {
+  return STRIPPED_INHERITED_APP_ENV_KEYS.has(platform === 'win32' ? key.toUpperCase() : key)
+}
+
+/**
+ * Whether `baseEnv` defines any inherited key that must be stripped before spawning an Electron
+ * app (`ELECTRON_RUN_AS_NODE` or `NODE_OPTIONS`, matched case-insensitively on Windows).
+ */
+export function hasStrippedInheritedAppEnvKey(
+  baseEnv: NodeJS.ProcessEnv,
+  platform: NodeJS.Platform = process.platform,
+): boolean {
+  for (const [key, value] of Object.entries(baseEnv)) {
+    if (typeof value === 'string' && isStrippedInheritedAppEnvKey(key, platform)) return true
+  }
+  return false
+}
+
+/**
+ * Copy string entries from `baseEnv` while stripping inherited `ELECTRON_RUN_AS_NODE` and
+ * `NODE_OPTIONS` (case-insensitively on Windows), then overlay allowed `launchEnv` keys.
+ */
+export function sanitizeInheritedAppEnv(
+  baseEnv: NodeJS.ProcessEnv,
+  launchEnv?: Readonly<Record<string, string>>,
+  platform: NodeJS.Platform = process.platform,
+): Record<string, string> {
+  const entries = new Map<string, string>()
+  for (const [key, value] of Object.entries(baseEnv)) {
+    if (typeof value === 'string' && !isStrippedInheritedAppEnvKey(key, platform)) {
+      entries.set(key, value)
+    }
+  }
+  if (launchEnv !== undefined) {
+    for (const [key, value] of Object.entries(launchEnv)) {
+      if (typeof value === 'string' && !isDeniedEnvKey(key)) {
+        entries.set(key, value)
+      }
+    }
+  }
+  return Object.fromEntries(entries)
+}

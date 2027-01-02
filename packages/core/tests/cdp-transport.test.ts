@@ -257,6 +257,103 @@ describe('CDPTransport.launch', () => {
     expect(child.killSignals).toEqual([])
   })
 
+  it('strips inherited ELECTRON_RUN_AS_NODE and NODE_OPTIONS on launch (with and without opts.env, plus win32 mixed case)', async () => {
+    const runLaunch = async (
+      platform: NodeJS.Platform,
+      envOverrides: Record<string, string | undefined>,
+      launchEnv?: Readonly<Record<string, string>>,
+    ): Promise<NodeJS.ProcessEnv | undefined> => {
+      const saved = new Map<string, string | undefined>()
+      for (const [k, v] of Object.entries(envOverrides)) {
+        saved.set(k, process.env[k])
+        if (v === undefined) delete process.env[k]
+        else process.env[k] = v
+      }
+      try {
+        const server = new FakeCdpServer()
+        const child = new FakeChildProcess()
+        const spawnCalls: Array<{ readonly options: SpawnOptions }> = []
+        const fetchJson: FetchJson = async (url) => {
+          if (url.endsWith('/json/version')) return { webSocketDebuggerUrl: BROWSER_WS }
+          if (url.endsWith('/json/list')) {
+            return [
+              {
+                id: 'T1',
+                type: 'page',
+                title: 'Packaged',
+                url: 'app://packaged.html',
+                webSocketDebuggerUrl: PAGE_T1_WS,
+              },
+            ]
+          }
+          throw new Error(`unexpected discovery url ${url}`)
+        }
+        const transport = new CDPTransport({
+          wsFactory: server.factory,
+          fetchJson,
+          platform,
+          reserveLoopbackPort: async () => 9334,
+          spawnProcess: (_command, _args, options) => {
+            spawnCalls.push({ options })
+            return child.asChildProcess()
+          },
+          killProcess: () => {
+            child.kill('SIGKILL')
+          },
+          defaultMethodTimeoutMs: 250,
+        })
+        server.respond('Browser.close', () => {
+          queueMicrotask(() => child.exit(0))
+          return {}
+        })
+
+        const session = await transport.launch({
+          executablePath: '/Applications/Packaged.app/Contents/MacOS/Packaged',
+          ...(launchEnv !== undefined ? { env: launchEnv } : {}),
+        })
+        await transport.stop(session, { timeoutMs: 100 })
+        return spawnCalls[0]?.options.env
+      } finally {
+        for (const [k, v] of saved) {
+          if (v === undefined) delete process.env[k]
+          else process.env[k] = v
+        }
+      }
+    }
+
+    const withoutOptsEnv = await runLaunch('linux', {
+      ELECTRON_RUN_AS_NODE: '1',
+      NODE_OPTIONS: '--require /tmp/preload.js',
+      STAGEWRIGHT_CDP_KEEP: 'kept',
+    })
+    expect(withoutOptsEnv?.['ELECTRON_RUN_AS_NODE']).toBeUndefined()
+    expect(withoutOptsEnv?.['NODE_OPTIONS']).toBeUndefined()
+    expect(withoutOptsEnv?.['STAGEWRIGHT_CDP_KEEP']).toBe('kept')
+
+    const withOptsEnv = await runLaunch(
+      'darwin',
+      {
+        ELECTRON_RUN_AS_NODE: '',
+        NODE_OPTIONS: '--inspect',
+        STAGEWRIGHT_CDP_KEEP: 'kept',
+      },
+      { APP_MODE: 'e2e' },
+    )
+    expect(withOptsEnv?.['ELECTRON_RUN_AS_NODE']).toBeUndefined()
+    expect(withOptsEnv?.['NODE_OPTIONS']).toBeUndefined()
+    expect(withOptsEnv?.['STAGEWRIGHT_CDP_KEEP']).toBe('kept')
+    expect(withOptsEnv?.['APP_MODE']).toBe('e2e')
+
+    const win32Env = await runLaunch('win32', {
+      electron_run_as_node: '1',
+      Node_Options: '--require /tmp/win.js',
+      STAGEWRIGHT_CDP_KEEP: 'win-kept',
+    })
+    expect(win32Env?.['electron_run_as_node']).toBeUndefined()
+    expect(win32Env?.['Node_Options']).toBeUndefined()
+    expect(win32Env?.['STAGEWRIGHT_CDP_KEEP']).toBe('win-kept')
+  })
+
   it('adds the Linux basic store by default, respects an explicit store, and supports system mode', async () => {
     const launches: readonly {
       readonly options: Parameters<CDPTransport['launch']>[0]

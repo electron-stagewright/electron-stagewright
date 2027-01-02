@@ -19,6 +19,7 @@ import {
   readResolvedPlaywrightVersion,
 } from '../runtime/playwright-electron-compat.js'
 import { credentialStoreArgs } from './credential-store.js'
+import { hasStrippedInheritedAppEnvKey, sanitizeInheritedAppEnv } from './launch-args.js'
 import type { PWElectron, PWModule } from './playwright-electron-api.js'
 import type { KillProcessTree } from './process-tree.js'
 import { TRANSPORT_ID } from './pw-helpers.js'
@@ -158,14 +159,13 @@ export async function loadPlaywrightElectron(
 
 export function mergeEnv(
   env: Readonly<Record<string, string>> | undefined,
+  baseEnv: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform,
 ): Record<string, string> | undefined {
-  if (env === undefined) return undefined
-  const base = Object.fromEntries(
-    Object.entries(process.env).filter(
-      (entry): entry is [string, string] => entry[1] !== undefined,
-    ),
-  )
-  return { ...base, ...env }
+  if (env === undefined && !hasStrippedInheritedAppEnvKey(baseEnv, platform)) {
+    return undefined
+  }
+  return sanitizeInheritedAppEnv(baseEnv, env, platform)
 }
 
 /**
@@ -198,7 +198,7 @@ export function buildPlaywrightLaunchOptions(
     ...callerArgs,
   ]
   const args = opts.appPath !== undefined ? [opts.appPath, ...switches] : switches
-  const env = mergeEnv(opts.env)
+  const env = mergeEnv(opts.env, process.env, platform)
 
   return {
     ...(opts.executablePath !== undefined ? { executablePath: opts.executablePath } : {}),

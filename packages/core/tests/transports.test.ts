@@ -43,6 +43,7 @@ import {
   buildPlaywrightLaunchOptions,
   loadPlaywrightElectron,
 } from '../src/transports/playwright-electron.js'
+import { mergeEnv } from '../src/transports/pw-launch.js'
 import { NOTIFICATION_HOOK_BODY } from '../src/transports/native-instrumentation.js'
 import {
   bodyContentTypeAllowed,
@@ -780,6 +781,92 @@ describe('PlaywrightElectronTransport', () => {
         delete process.env['STAGEWRIGHT_TEST_KEEP']
       } else {
         process.env['STAGEWRIGHT_TEST_KEEP'] = oldValue
+      }
+    }
+  })
+
+  it('mergeEnv omits env on clean host env, strips inherited ELECTRON_RUN_AS_NODE/NODE_OPTIONS, and blocks denied launchEnv keys', () => {
+    expect(mergeEnv(undefined, { PATH: '/usr/bin', NODE_ENV: 'test' }, 'linux')).toBeUndefined()
+    expect(mergeEnv(undefined, { PATH: 'C:\\Windows', NODE_ENV: 'test' }, 'win32')).toBeUndefined()
+    expect(
+      mergeEnv(undefined, { PATH: '/usr/bin', electron_run_as_node: '1' }, 'linux'),
+    ).toBeUndefined()
+
+    expect(
+      mergeEnv(
+        undefined,
+        { PATH: '/usr/bin', ELECTRON_RUN_AS_NODE: '1', NODE_OPTIONS: '--inspect' },
+        'linux',
+      ),
+    ).toEqual({ PATH: '/usr/bin' })
+
+    expect(
+      mergeEnv(
+        undefined,
+        { PATH: 'C:\\Windows', electron_run_as_node: '', Node_Options: '--require C:\\x.js' },
+        'win32',
+      ),
+    ).toEqual({ PATH: 'C:\\Windows' })
+
+    expect(
+      mergeEnv(
+        {
+          APP_MODE: 'test',
+          ELECTRON_RUN_AS_NODE: '1',
+          node_options: '--inspect',
+          LD_PRELOAD: '/tmp/evil.so',
+        },
+        { PATH: '/usr/bin', ELECTRON_RUN_AS_NODE: '1', NODE_OPTIONS: '--require /tmp/a.js' },
+        'darwin',
+      ),
+    ).toEqual({ PATH: '/usr/bin', APP_MODE: 'test' })
+  })
+
+  it('buildPlaywrightLaunchOptions strips host ELECTRON_RUN_AS_NODE and NODE_OPTIONS across caller env modes and win32 casing', () => {
+    const targetUpper = new Set(['ELECTRON_RUN_AS_NODE', 'NODE_OPTIONS'])
+    const saved = new Map<string, string>()
+    for (const key of Object.keys(process.env)) {
+      if (targetUpper.has(key.toUpperCase())) {
+        const value = process.env[key]
+        if (value !== undefined) saved.set(key, value)
+        delete process.env[key]
+      }
+    }
+    try {
+      const cleanOpts = buildPlaywrightLaunchOptions({ appPath: '/abs/main.js' }, 'linux')
+      expect(cleanOpts.env).toBeUndefined()
+
+      process.env['ELECTRON_RUN_AS_NODE'] = '1'
+      process.env['NODE_OPTIONS'] = '--require /tmp/preload.js'
+
+      const omittedCallerEnv = buildPlaywrightLaunchOptions({ appPath: '/abs/main.js' }, 'linux')
+      expect(omittedCallerEnv.env).toBeDefined()
+      expect(omittedCallerEnv.env?.['ELECTRON_RUN_AS_NODE']).toBeUndefined()
+      expect(omittedCallerEnv.env?.['NODE_OPTIONS']).toBeUndefined()
+
+      const withCallerEnv = buildPlaywrightLaunchOptions(
+        { appPath: '/abs/main.js', env: { STAGEWRIGHT_CUSTOM: 'yes' } },
+        'darwin',
+      )
+      expect(withCallerEnv.env?.['STAGEWRIGHT_CUSTOM']).toBe('yes')
+      expect(withCallerEnv.env?.['ELECTRON_RUN_AS_NODE']).toBeUndefined()
+      expect(withCallerEnv.env?.['NODE_OPTIONS']).toBeUndefined()
+
+      delete process.env['ELECTRON_RUN_AS_NODE']
+      delete process.env['NODE_OPTIONS']
+      process.env['electron_run_as_node'] = '1'
+      process.env['Node_Options'] = '--inspect'
+
+      const win32Opts = buildPlaywrightLaunchOptions({ appPath: '/abs/main.js' }, 'win32')
+      expect(win32Opts.env).toBeDefined()
+      expect(win32Opts.env?.['electron_run_as_node']).toBeUndefined()
+      expect(win32Opts.env?.['Node_Options']).toBeUndefined()
+    } finally {
+      for (const key of Object.keys(process.env)) {
+        if (targetUpper.has(key.toUpperCase())) delete process.env[key]
+      }
+      for (const [key, value] of saved) {
+        process.env[key] = value
       }
     }
   })
