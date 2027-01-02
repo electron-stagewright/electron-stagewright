@@ -1,5 +1,6 @@
 /** Unit tests for the root-confined baseline reader. */
 
+import type * as FsPromises from 'node:fs/promises'
 import { mkdtemp, realpath, rm, symlink, truncate, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
@@ -11,7 +12,7 @@ import { readConfinedFile, VisualPathError } from '../src/storage.js'
 
 const hooks = vi.hoisted(() => ({ afterRealpath: undefined as (() => Promise<void>) | undefined }))
 vi.mock('node:fs/promises', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('node:fs/promises')>()
+  const actual = await importOriginal<typeof FsPromises>()
   return {
     ...actual,
     realpath: async (target: string) => {
