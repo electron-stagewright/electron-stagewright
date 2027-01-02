@@ -15,7 +15,13 @@
 import process from 'node:process'
 import type { Readable, Writable } from 'node:stream'
 
-import { type McpServer, StdioServerTransport } from './mcp-sdk.js'
+import {
+  type McpServer,
+  type ProtocolEra,
+  serveStdio,
+  type StdioServerHandle,
+  StdioServerTransport,
+} from './mcp-sdk.js'
 
 import { definePluginsInfoTool, loadPlugins } from '../plugins/index.js'
 import type { LoadedPluginInfo, StagewrightPlugin } from '../plugins/index.js'
@@ -112,8 +118,8 @@ export interface ConnectStdioOptions {
 /** The assembled server and its collaborators. */
 export interface StagewrightServer {
   /**
-   * The underlying `@modelcontextprotocol/server` v2 `McpServer` (for advanced embedders /
-   * notifications). Embedders must pass v2 transports and handlers.
+   * Underlying MCP SDK v2 `McpServer` for direct embedders; returns a ready legacy instance
+   * before {@link connectStdio} negotiates, then the live negotiated stdio instance.
    */
   readonly mcp: McpServer
   /** The tool dispatcher. */
@@ -259,49 +265,63 @@ export async function createServer(opts: CreateServerOptions = {}): Promise<Stag
     opts.tools === undefined ? toolProfile : 'custom',
     DEFAULT_TOOLS,
   )
-  const mcp = new EvidenceMcpServer(
-    { name: SERVER_NAME, version: SERVER_VERSION },
-    {
-      capabilities: { tools: { listChanged: false } },
-      // Surfaced in InitializeResult so a host can prime the model with the cross-tool conventions
-      // every tool would otherwise re-teach — the protocol-native channel for ADR-007's agent-UX rules.
-      instructions: [
-        'Every tool returns a JSON envelope discriminated by `ok`. On failure, branch on the stable',
-        '`code` (not the prose `error`); `retryable` says whether retrying may help and `next_actions`',
-        'suggests the recovery call. Start a session with electron_launch (or electron_attach), then',
-        'thread the returned `session_id` through every later call, and end it with electron_stop.',
-        'Read state with electron_snapshot({ format: "text" }) (compact, far fewer tokens than JSON;',
-        'pass since: "last" for deltas) or electron_find, and assert with the expect_* family.',
-        ...(opts.tools === undefined && toolProfile !== 'full'
-          ? [
-              `Active core tool profile: ${toolProfile} (--tool-profile ${
-                toolProfile === 'minimal'
-                  ? 'essential|testing|debug|full'
-                  : toolProfile === 'essential'
-                    ? 'testing|debug|full'
-                    : 'full'
-              } widens it).`,
-            ]
-          : []),
-        'The electron_eval_* tools appear only when the eval policy permits their target: --allow-eval',
-        'for both, or --allow-eval=main / --allow-eval=renderer for least privilege. Long-running',
-        'calls may emit optional MCP progress notifications when the host requests them; hosts may',
-        'ignore those updates, so always rely on the final tool response for completion and outcome.',
-        'Screenshots and trace exports may include an artifact and resource_link. Read that MCP',
-        'resource before artifact.expires_at; the local path remains available after the link expires.',
-        'To check a UI change end to end, follow the resource stagewright://docs/verify-desktop-change.',
-        ...(recipeNote !== undefined ? [recipeNote] : []),
-      ].join(' '),
-    },
-  )
-  dispatcher.bindToMcpServer(mcp, () => mcp.supportsResourceLinks)
-  registerArtifactResources(mcp, artifacts)
-  registerAgentResources(mcp, {
-    activeProfile: opts.tools === undefined ? toolProfile : 'custom',
+  const serverInfo = { name: SERVER_NAME, version: SERVER_VERSION }
+  const mcpOptions = {
+    capabilities: { tools: { listChanged: false } },
+    // Surfaced in InitializeResult and server/discover so hosts prime models with cross-tool rules.
+    instructions: [
+      'Every tool returns a JSON envelope discriminated by `ok`. On failure, branch on the stable',
+      '`code` (not the prose `error`); `retryable` says whether retrying may help and `next_actions`',
+      'suggests the recovery call. Start a session with electron_launch (or electron_attach), then',
+      'thread the returned `session_id` through every later call, and end it with electron_stop.',
+      'Read state with electron_snapshot({ format: "text" }) (compact, far fewer tokens than JSON;',
+      'pass since: "last" for deltas) or electron_find, and assert with the expect_* family.',
+      ...(opts.tools === undefined && toolProfile !== 'full'
+        ? [
+            `Active core tool profile: ${toolProfile} (--tool-profile ${
+              toolProfile === 'minimal'
+                ? 'essential|testing|debug|full'
+                : toolProfile === 'essential'
+                  ? 'testing|debug|full'
+                  : 'full'
+            } widens it).`,
+          ]
+        : []),
+      'The electron_eval_* tools appear only when the eval policy permits their target: --allow-eval',
+      'for both, or --allow-eval=main / --allow-eval=renderer for least privilege. Long-running',
+      'calls may emit optional MCP progress notifications when the host requests them; hosts may',
+      'ignore those updates, so always rely on the final tool response for completion and outcome.',
+      'Screenshots and trace exports may include an artifact and resource_link. Read that MCP',
+      'resource before artifact.expires_at; the local path remains available after the link expires.',
+      'To check a UI change end to end, follow the resource stagewright://docs/verify-desktop-change.',
+      ...(recipeNote !== undefined ? [recipeNote] : []),
+    ].join(' '),
+  }
+  const agentResourceRegistration = {
+    activeProfile: opts.tools === undefined ? toolProfile : ('custom' as const),
     visibleCoreToolCount: coreTools.filter((tool) => dispatcher.has(tool.name)).length,
     visibleToolCount: dispatcher.list().length,
     ...(recipeNote !== undefined ? { recipeNote } : {}),
-  })
+  }
+
+  // Factory for serveStdio (which may probe modern and fall back to legacy): only wires a fresh
+  // EvidenceMcpServer onto the already-assembled dispatcher, artifacts, and resources — never
+  // reloads plugins or recreates sessions/stores.
+  const createMcpInstance = (era: ProtocolEra = 'legacy'): EvidenceMcpServer => {
+    const instance = new EvidenceMcpServer(serverInfo, mcpOptions, era)
+    dispatcher.bindToMcpServer(instance, () => instance.supportsResourceLinks)
+    registerArtifactResources(instance, artifacts)
+    registerAgentResources(instance, agentResourceRegistration)
+    return instance
+  }
+
+  const defaultMcp = createMcpInstance('legacy')
+  let activeMcp: EvidenceMcpServer | undefined
+  let stdioHandle: StdioServerHandle | undefined
+  let stdioTransport: StdioServerTransport | undefined
+  let detachStdioListeners: (() => void) | undefined
+  let closingStdioHandle = false
+  let closeTransportError: unknown
 
   let closing: Promise<void> | undefined
   let settleClosed!: { resolve: () => void; reject: (error: unknown) => void }
@@ -315,8 +335,53 @@ export async function createServer(opts: CreateServerOptions = {}): Promise<Stag
     // Dispose sessions and tear down plugins even if the MCP close rejects — a failed
     // protocol shutdown must never leave a launched Electron process orphaned or leak
     // a plugin's registered error codes.
+    const handle = stdioHandle
+    stdioHandle = undefined
+    const transport = stdioTransport
+    stdioTransport = undefined
+    const active = activeMcp
+    detachStdioListeners?.()
+    detachStdioListeners = undefined
+    // Start transport.close() synchronously before any await so a stdin-end close does not
+    // let StdioServerTransport's own listener close and swallow a teardown failure first.
+    const wireClose = transport?.close()
+    let closeError: unknown
     try {
-      await mcp.close()
+      if (wireClose !== undefined) {
+        try {
+          await wireClose
+        } catch (err) {
+          closeError = err
+        }
+      }
+      if (handle !== undefined) {
+        // serveStdio swallows wire/instance close errors into options.onerror; capture them
+        // during handle.close() so teardown still rejects and signals a failed shutdown.
+        closingStdioHandle = true
+        try {
+          await handle.close()
+        } catch (err) {
+          if (closeError === undefined) closeError = err
+        } finally {
+          closingStdioHandle = false
+        }
+        if (closeError === undefined && closeTransportError !== undefined) {
+          closeError = closeTransportError
+        }
+      }
+      if (active !== undefined) {
+        try {
+          await active.close()
+        } catch (err) {
+          if (closeError === undefined) closeError = err
+        }
+      }
+      try {
+        await defaultMcp.close()
+      } catch (err) {
+        if (closeError === undefined) closeError = err
+      }
+      if (closeError !== undefined) throw closeError
     } finally {
       artifacts.close()
       snapshots.clearAll()
@@ -333,7 +398,9 @@ export async function createServer(opts: CreateServerOptions = {}): Promise<Stag
   }
 
   return {
-    mcp,
+    get mcp(): McpServer {
+      return activeMcp ?? defaultMcp
+    },
     dispatcher,
     sessions,
     transports,
@@ -341,7 +408,14 @@ export async function createServer(opts: CreateServerOptions = {}): Promise<Stag
     closed,
     close,
     async connectStdio(options: ConnectStdioOptions = {}): Promise<void> {
+      if (closing !== undefined) {
+        throw new Error('Server is closed and cannot connect over stdio.')
+      }
+      if (stdioHandle !== undefined || defaultMcp.isConnected()) {
+        throw new Error('Server is already connected.')
+      }
       const stdin = options.stdin ?? process.stdin
+      const stdout = options.stdout ?? process.stdout
       // A launched app keeps the event loop alive, so end-of-input or a transport that closes
       // itself (stdout EPIPE, oversize input; it then pauses stdin) must tear the server down.
       const shutdownOn = (reason: string) => (): void => {
@@ -353,13 +427,46 @@ export async function createServer(opts: CreateServerOptions = {}): Promise<Stag
           })
         })
       }
-      stdin.once('end', shutdownOn('stdin closed'))
-      stdin.once('close', shutdownOn('stdin closed'))
-      const transport = new StdioServerTransport(stdin, options.stdout ?? process.stdout)
-      // Deferred so a close fired from inside teardown's own mcp.close() sees `closing` set.
+      const onStdinClosed = shutdownOn('stdin closed')
+      stdin.once('end', onStdinClosed)
+      stdin.once('close', onStdinClosed)
+      detachStdioListeners = () => {
+        stdin.off('end', onStdinClosed)
+        stdin.off('close', onStdinClosed)
+      }
+      const transport = new StdioServerTransport(stdin, stdout)
+      stdioTransport = transport
+      stdioHandle = serveStdio(
+        ({ era }) => {
+          const instance = createMcpInstance(era)
+          if (closing === undefined) activeMcp = instance
+          return instance
+        },
+        {
+          transport,
+          onerror: (error) => {
+            if (closingStdioHandle) {
+              if (closeTransportError === undefined) closeTransportError = error
+              return
+            }
+            if (closing !== undefined) return
+            logger.warn('Stdio transport error', {
+              error: error instanceof Error ? error.message : String(error),
+            })
+          },
+        },
+      )
+      // serveStdio overwrites wire.onclose synchronously before returning; chain after it so
+      // both SDK cleanup and server teardown run on stdout EPIPE or oversize-frame closes.
+      const sdkOnClose = transport.onclose
       const onTransportClosed = shutdownOn('stdio transport closed')
-      transport.onclose = () => queueMicrotask(onTransportClosed)
-      await mcp.connect(transport)
+      transport.onclose = () => {
+        try {
+          sdkOnClose?.()
+        } finally {
+          queueMicrotask(onTransportClosed)
+        }
+      }
     },
   }
 }
