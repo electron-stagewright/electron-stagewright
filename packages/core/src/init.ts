@@ -94,8 +94,8 @@ export interface InitDeps {
   readonly writeStderr?: (chunk: string) => void
 }
 
-export const DEFAULT_PLAYWRIGHT_PIN = '1.66.0'
-export const DEFAULT_ELECTRON_PIN = '45.7.0'
+export const DEFAULT_PLAYWRIGHT_PIN = '1.66.1'
+export const DEFAULT_ELECTRON_PIN = '45.8.3'
 const SERVER_NAME = 'electron-stagewright'
 const ELECTRON_INSTALL_TIMEOUT_MS = 5 * 60 * 1000
 const WIN32_CMD_METACHARS = /[&|<>^%()"!\r\n]/

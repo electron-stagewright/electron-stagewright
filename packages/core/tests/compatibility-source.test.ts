@@ -1,10 +1,10 @@
-import { readFile } from 'node:fs/promises'
+import { readdir, readFile } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { beforeAll, describe, expect, it } from 'vite-plus/test'
 
-import { DEFAULT_PLAYWRIGHT_PIN } from '../src/init.js'
+import { DEFAULT_ELECTRON_PIN, DEFAULT_PLAYWRIGHT_PIN } from '../src/init.js'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..')
 const FIELD_PREFIX = 'Source-resolved Electron:'
@@ -52,6 +52,33 @@ function assertPinnedPlaywrightMatchesLock(lock: string, pin: string): void {
   if (playwright !== pin) {
     throw new Error(
       `DEFAULT_PLAYWRIGHT_PIN (${pin}) differs from pnpm-lock.yaml packages/core playwright (${playwright}).`,
+    )
+  }
+}
+
+function assertPinnedElectronMatchesLock(lock: string, pin: string): void {
+  const { electron } = sourceTuple(lock)
+  if (electron !== pin) {
+    throw new Error(
+      `DEFAULT_ELECTRON_PIN (${pin}) differs from pnpm-lock.yaml packages/core electron (${electron}).`,
+    )
+  }
+}
+
+interface WorkspaceElectronSpec {
+  readonly pkg: string
+  readonly range: string
+}
+
+function assertWorkspaceElectronAligned(
+  specs: readonly WorkspaceElectronSpec[],
+  expectedRange: string,
+): void {
+  const drifted = specs.filter((spec) => spec.range !== expectedRange)
+  if (drifted.length > 0) {
+    const details = drifted.map((spec) => `${spec.pkg} (${spec.range})`).join(', ')
+    throw new Error(
+      `Workspace devDependencies.electron drifted from packages/core (${expectedRange}): ${details}`,
     )
   }
 }
@@ -145,6 +172,45 @@ describe('source resolution is distinct from compatibility qualification', () =>
     expect(() => assertPinnedPlaywrightMatchesLock(lock, '1.63.0')).toThrow(
       'DEFAULT_PLAYWRIGHT_PIN',
     )
+  })
+
+  it('keeps DEFAULT_ELECTRON_PIN aligned with the frozen lockfile version', () => {
+    expect(() => assertPinnedElectronMatchesLock(lock, DEFAULT_ELECTRON_PIN)).not.toThrow()
+    expect(() => assertPinnedElectronMatchesLock(lock, '45.0.0')).toThrow('DEFAULT_ELECTRON_PIN')
+  })
+
+  it('keeps workspace devDependencies.electron ranges aligned with packages/core', async () => {
+    const entries = await readdir(path.join(root, 'packages'), { withFileTypes: true })
+    const specs: WorkspaceElectronSpec[] = []
+    for (const entry of entries) {
+      if (!entry.isDirectory()) continue
+      const rel = `packages/${entry.name}/package.json`
+      let raw: string
+      try {
+        raw = await readText(rel)
+      } catch {
+        continue
+      }
+      const manifest = JSON.parse(raw) as {
+        readonly devDependencies?: Record<string, string>
+      }
+      const range = manifest.devDependencies?.['electron']
+      if (range !== undefined) {
+        specs.push({ pkg: rel, range })
+      }
+    }
+
+    const coreSpec = specs.find((spec) => spec.pkg === 'packages/core/package.json')
+    expect(coreSpec?.range).toBeDefined()
+    expect(specs.length).toBeGreaterThan(1)
+    const coreRange = coreSpec?.range ?? ''
+    expect(() => assertWorkspaceElectronAligned(specs, coreRange)).not.toThrow()
+    expect(() =>
+      assertWorkspaceElectronAligned(
+        [...specs, { pkg: 'packages/example/package.json', range: '^45.0.0' }],
+        coreRange,
+      ),
+    ).toThrow('packages/example/package.json (^45.0.0)')
   })
 
   it('refuses an absent importer instead of looking at unrelated package snapshots', () => {

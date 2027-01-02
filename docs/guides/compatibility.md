@@ -34,14 +34,14 @@ Chromium security patches, and Electron Stagewright does not accept regressions 
 
 ### Source resolution (not a qualification claim)
 
-Source-resolved Electron: `45.7.0`; Playwright: `1.66.0`.
+Source-resolved Electron: `45.8.3`; Playwright: `1.66.1`.
 
 These exact development versions come from the `packages/core` importer in the frozen lockfile.
 A unit consistency test checks only this source-resolution field. Installation or source checking
 does not promote a combination to real-runtime verified compatibility.
 
-The install commands in the README and guides pin this same pair (`electron@45.7.0`,
-`playwright@1.66.0`), so a documented install uses the versions the real-Electron CI jobs run.
+The install commands in the README and guides pin this same pair (`electron@45.8.3`,
+`playwright@1.66.1`), so a documented install uses the versions the real-Electron CI jobs run.
 Playwright `1.66` requires Electron 32 or newer; projects pinned to an older Electron major must
 stay on a compatible Playwright release (note that Playwright `< 1.64.1` can miss startup windows
 that have not navigated yet).
@@ -65,7 +65,7 @@ that have not navigated yet).
   also passed. These results certify that historical review tree, not every later edit,
   sibling-PR combination, or release. PR #86 was subsequently merged.
 
-For the Electron 45.7.0 / Playwright 1.66.0 tree (and any later tree), qualification remains pending until
+For the Electron 45.8.3 / Playwright 1.66.1 tree (and any later tree), qualification remains pending until
 its own required Ubuntu/macOS/Windows real-Electron results, Electron 43/44/45 compatibility
 matrix results, packed-CLI evidence and four-framework real-MCP result are recorded. Every reviewed
 scenario, including native-addon recovery, must execute on all three platforms; the runner rejects a
