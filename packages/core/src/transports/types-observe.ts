@@ -31,7 +31,7 @@ export interface ConsoleStream {
  * buffer read by `TransportSession.consoleLogs`. All fields are JSON-serialisable.
  */
 export interface ConsoleEntry {
-  /** Console level reported by the renderer (`'log'`, `'info'`, `'warning'`, `'error'`, `'debug'`, …). */
+  /** Console level reported by the renderer (`'log'`, `'info'`, `'warning'`, `'error'`, `'debug'`, `'pageerror'`, …). */
   readonly type: string
   /** The message text. */
   readonly text: string
@@ -59,6 +59,8 @@ export interface ConsoleEntry {
 export interface ConsoleLogsResult {
   readonly entries: readonly ConsoleEntry[]
   readonly overflowed: number
+  /** Monotonic counter incremented whenever the console buffer is cleared or reset. */
+  readonly clearGeneration?: number
 }
 
 /** How the dialog auto-responder resolves a native JS dialog. */
@@ -243,6 +245,8 @@ export interface NetworkEventsOptions {
 export interface NetworkEventsResult {
   readonly events: readonly NetworkEvent[]
   readonly overflowed: number
+  /** Monotonic counter incremented whenever the network buffer is cleared, armed, or stopped. */
+  readonly clearGeneration?: number
 }
 
 /** The canned response a {@link NetworkStub} fulfills a matched request with. JSON-serialisable. */

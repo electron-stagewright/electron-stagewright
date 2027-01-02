@@ -181,6 +181,9 @@ export interface TransportSession {
   /** Disarm network capture and clear its buffer. Safe to call when not capturing (a no-op). */
   stopNetworkCapture(): Promise<void>
 
+  /** Count of in-flight/pending-recording requests started at `>= sinceMs`, or `undefined` if untracked. */
+  inFlightNetworkCount?(sinceMs?: number): number | undefined
+
   // --- Network stubbing surface (requires `capabilities.canIntercept`) ---
   // The MODIFY half of "intercept": a registered stub fulfills or aborts the requests matching its
   // allowlist. Independent of capture (a stubbed request is still captured). A transport that cannot

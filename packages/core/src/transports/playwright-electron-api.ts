@@ -69,9 +69,12 @@ export interface PWPage {
   keyboard: { press(key: string): Promise<void>; type(text: string): Promise<void> }
   mouse: { wheel(deltaX: number, deltaY: number): Promise<void> }
   on(event: 'console', handler: (message: PWConsoleMessage) => void): void
+  on(event: 'pageerror', handler: (error: Error) => void): void
   on(event: 'dialog', handler: (dialog: PWDialog) => void): void
+  on(event: 'request', handler: (request: PWRequest) => void): void
   on(event: 'requestfinished', handler: (request: PWRequest) => void): void
   on(event: 'requestfailed', handler: (request: PWRequest) => void): void
+  on(event: 'close', handler: () => void): void
   // route/unroute return `Promise<unknown>` rather than `Promise<void>`: real Playwright (>= 1.60)
   // resolves `route` to a Disposable, which would not overlap a `void` shim and would break the
   // structural cast of the imported module. The transport ignores the resolved value.

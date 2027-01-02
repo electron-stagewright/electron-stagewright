@@ -42,7 +42,7 @@ export const consoleLogsTool: AnyToolDefinition = defineTool({
     type: z
       .union([z.string(), z.array(z.string()).min(1)])
       .optional()
-      .describe('Console level(s) to include, e.g. "error" or ["warning", "error"].'),
+      .describe('Level(s) to include, e.g. "error", "pageerror", or ["warning", "error"].'),
     match: z
       .string()
       .max(MAX_USER_REGEX_LENGTH)

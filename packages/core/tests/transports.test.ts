@@ -143,9 +143,12 @@ function createFakePage(
   // actionability options ({ force, timeoutMs } -> { force, timeout }).
   const interactions: { readonly method: string; readonly args: readonly unknown[] }[] = []
   const consoleHandlers: ((message: unknown) => void)[] = []
+  const pageErrorHandlers: ((error: Error) => void)[] = []
   const dialogHandlers: ((dialog: unknown) => void)[] = []
+  const requestHandlers: ((request: unknown) => void)[] = []
   const requestFinishedHandlers: ((request: unknown) => void)[] = []
   const requestFailedHandlers: ((request: unknown) => void)[] = []
+  const closeHandlers: (() => void)[] = []
   const routeHandlers: { url: string; handler: (route: PWRoute) => void | Promise<void> }[] = []
   // Records page.clock calls so the PlaywrightSession clock-seam tests can assert the mapping
   // (installClock -> install, advanceClock -> fastForward, setFixedTime -> setSystemTime+pauseAt, etc.).
@@ -321,18 +324,84 @@ function createFakePage(
     consoleHandlers,
     dialogHandlers,
     on(
-      event: 'console' | 'dialog' | 'requestfinished' | 'requestfailed',
+      event:
+        | 'console'
+        | 'pageerror'
+        | 'dialog'
+        | 'request'
+        | 'requestfinished'
+        | 'requestfailed'
+        | 'close',
       handler:
         | ((message: PWConsoleMessage) => void)
+        | ((error: Error) => void)
         | ((dialog: PWDialog) => void)
-        | ((request: PWRequest) => void),
+        | ((request: PWRequest) => void)
+        | (() => void),
     ) {
       if (event === 'console') consoleHandlers.push(handler as (arg: unknown) => void)
+      else if (event === 'pageerror') pageErrorHandlers.push(handler as (error: Error) => void)
       else if (event === 'dialog') dialogHandlers.push(handler as (arg: unknown) => void)
+      else if (event === 'request') requestHandlers.push(handler as (arg: unknown) => void)
       else if (event === 'requestfinished')
         requestFinishedHandlers.push(handler as (arg: unknown) => void)
       else if (event === 'requestfailed')
         requestFailedHandlers.push(handler as (arg: unknown) => void)
+      else if (event === 'close') closeHandlers.push(handler as () => void)
+    },
+    emitPageError(error: Error) {
+      for (const handler of pageErrorHandlers) handler(error)
+    },
+    emitClose() {
+      for (const handler of closeHandlers) handler()
+    },
+    emitRequestStart(spec: {
+      url: string
+      method?: string
+      resourceType?: string
+      requestHeaders?: Record<string, string>
+      postData?: string
+      status?: number
+      responseHeaders?: Record<string, string>
+      responseBody?: string
+      onResponse?: () => Promise<void>
+      errorText?: string
+    }): {
+      readonly request: PWRequest
+      finish: () => void
+      fail: (errorText?: string) => void
+    } {
+      let currentFailure: { errorText: string } | null = null
+      const request: PWRequest = {
+        url: () => spec.url,
+        method: () => spec.method ?? 'GET',
+        resourceType: () => spec.resourceType ?? 'fetch',
+        headers: () => spec.requestHeaders ?? {},
+        postData: () => spec.postData ?? null,
+        timing: () => ({ startTime: 0, responseEnd: -1 }),
+        failure: () => currentFailure,
+        response: async () => {
+          if (spec.onResponse !== undefined) await spec.onResponse()
+          return spec.status === undefined
+            ? null
+            : {
+                status: () => spec.status as number,
+                headers: () => spec.responseHeaders ?? {},
+                body: async () => Buffer.from(spec.responseBody ?? '', 'utf8'),
+              }
+        },
+      }
+      for (const handler of requestHandlers) handler(request)
+      return {
+        request,
+        finish: () => {
+          for (const handler of requestFinishedHandlers) handler(request)
+        },
+        fail: (errorText?: string) => {
+          currentFailure = { errorText: errorText ?? spec.errorText ?? 'net::ERR_FAILED' }
+          for (const handler of requestFailedHandlers) handler(request)
+        },
+      }
     },
     emitConsole(message: { type: string; text: string; location?: unknown }) {
       const msg = {
@@ -1709,6 +1778,69 @@ describe('PlaywrightSession network capture', () => {
 
     await session.dispose()
     await expect(session.networkEvents()).rejects.toMatchObject({ code: 'NOT_RUNNING' })
+  })
+
+  it('captures uncaught pageerror events into consoleLogs as type pageerror', async () => {
+    const { page, session } = await launchWithPage()
+    page.emitPageError(new Error('Uncaught boom'))
+    const { entries, clearGeneration } = await session.consoleLogs()
+    expect(clearGeneration).toBe(0)
+    expect(entries).toHaveLength(1)
+    expect(entries[0]).toMatchObject({
+      type: 'pageerror',
+      text: 'Uncaught boom',
+    })
+  })
+
+  it('tracks inFlightNetworkCount(sinceMs), holds count across async response reads, ignores pre-existing streams, and clears on page close', async () => {
+    const { page, session } = await launchWithPage()
+    await session.startNetworkCapture({ urls: ['/api/'] })
+    expect(session.inFlightNetworkCount?.()).toBe(0)
+
+    // Pre-existing SSE stream started before the watermark.
+    page.emitRequestStart({ url: 'https://app.test/api/stream', status: 200 })
+    const watermarkMs = Date.now() + 5
+    await new Promise((resolve) => setTimeout(resolve, 10))
+
+    // Pre-existing stream is excluded when filtering by sinceMs.
+    expect(session.inFlightNetworkCount?.()).toBe(1)
+    expect(session.inFlightNetworkCount?.(watermarkMs)).toBe(0)
+
+    // Triggered request with a deferred response() promise: count stays 1 until pushNetwork finishes.
+    let resolveResponse!: () => void
+    const responseGate = new Promise<void>((resolve) => {
+      resolveResponse = resolve
+    })
+    const triggered = page.emitRequestStart({
+      url: 'https://app.test/api/fail',
+      status: 500,
+      onResponse: () => responseGate,
+    })
+    expect(session.inFlightNetworkCount?.(watermarkMs)).toBe(1)
+
+    triggered.finish()
+    await flush()
+    // requestfinished fired, but request.response() is still pending -> must still be counted!
+    expect(session.inFlightNetworkCount?.(watermarkMs)).toBe(1)
+    expect((await session.networkEvents()).events).toHaveLength(0)
+
+    resolveResponse()
+    await flush()
+    expect(session.inFlightNetworkCount?.(watermarkMs)).toBe(0)
+    expect((await session.networkEvents()).events).toHaveLength(1)
+
+    // Closing the page clears abandoned in-flight requests (like the still-open SSE stream).
+    expect(session.inFlightNetworkCount?.()).toBe(1)
+    page.emitClose()
+    expect(session.inFlightNetworkCount?.()).toBe(0)
+
+    // clearGeneration advances when networkEvents({ clear: true }) or startNetworkCapture resets the buffer.
+    const beforeClear = await session.networkEvents({ clear: true })
+    const afterClear = await session.networkEvents()
+    expect(afterClear.clearGeneration).toBeGreaterThan(beforeClear.clearGeneration ?? -1)
+    await session.startNetworkCapture({ urls: ['/api/'] })
+    const afterRearm = await session.networkEvents()
+    expect(afterRearm.clearGeneration).toBeGreaterThan(afterClear.clearGeneration ?? -1)
   })
 
   it('drops an in-flight request whose response resolves after stop (no ghost event)', async () => {

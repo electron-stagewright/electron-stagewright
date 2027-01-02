@@ -34,6 +34,7 @@ import {
   typeTool,
 } from '../src/tools/interaction/index.js'
 import { launchTool, stopTool } from '../src/tools/lifecycle/index.js'
+import type { PostActionObservation } from '../src/tools/observe-action.js'
 import { getTextTool } from '../src/tools/read/index.js'
 import { snapshotTool } from '../src/tools/snapshot/index.js'
 
@@ -158,6 +159,101 @@ describe('interaction smoke (real Electron)', () => {
         selector: '#editor',
       })) as SuccessResponse & { text: string }
       expect(content.text).toContain('hello')
+
+      const stopped = await dispatcher.dispatch('electron_stop', { sessionId })
+      expect(stopped.ok).toBe(true)
+    },
+    60_000,
+  )
+
+  it.skipIf(!RUN_E2E)(
+    'observes delayed 500 + DOM update + uncaught error and full navigation on click({ observe: true })',
+    async () => {
+      const snapshots = new SnapshotStore()
+      const transports = new TransportRegistry({ transports: [new PlaywrightElectronTransport()] })
+      const dispatcher = new Dispatcher({ sessions, snapshots, transports })
+      dispatcher.registerAll([launchTool, snapshotTool, clickTool, stopTool])
+
+      const launched = await dispatcher.dispatch('electron_launch', { main: FIXTURE_MAIN })
+      const sessionId = (launched as SuccessResponse & { session_id: string }).session_id
+      const managed = sessions.resolve(sessionId)
+
+      await managed.session.startNetworkCapture({ urls: ['https://observe.local/api/'] })
+      await managed.session.stubNetwork({
+        urls: ['https://observe.local/api/fail'],
+        fulfill: {
+          status: 500,
+          contentType: 'application/json',
+          headers: { 'x-secret': 'never-expose' },
+          body: '{"secret":"never-expose"}',
+        },
+        delayMs: 60,
+      })
+      await managed.session.evaluate(
+        'renderer',
+        `
+        const btn = document.createElement('button');
+        btn.id = 'observe-trigger';
+        btn.textContent = 'Trigger';
+        btn.addEventListener('click', () => {
+          fetch('https://observe.local/api/fail').then(() => {
+            const h = document.createElement('h2');
+            h.textContent = 'Request failed banner';
+            document.body.appendChild(h);
+          });
+          setTimeout(() => {
+            throw new Error('observe-smoke-uncaught');
+          }, 0);
+        });
+        document.body.appendChild(btn);
+
+        const navBtn = document.createElement('button');
+        navBtn.id = 'observe-nav';
+        navBtn.textContent = 'Navigate';
+        navBtn.addEventListener('click', () => {
+          const next = new URL(location.href);
+          next.searchParams.set('observed-nav', '1');
+          location.assign(next.href);
+        });
+        document.body.appendChild(navBtn);
+        return true;
+        `,
+      )
+      await dispatcher.dispatch('electron_snapshot', { sessionId })
+
+      const clicked = (await dispatcher.dispatch('electron_click', {
+        sessionId,
+        selector: '#observe-trigger',
+        observe: true,
+      })) as SuccessResponse & { observation?: PostActionObservation }
+      expect(clicked.ok).toBe(true)
+      expect(clicked.observation?.kind).toBe('diff')
+      expect(clicked.observation?.network_settled).toBe(true)
+      expect(clicked.observation?.diff_text).toContain('Request failed banner')
+      expect(
+        clicked.observation?.errors.some(
+          (e) => e.type === 'pageerror' && e.text.includes('observe-smoke-uncaught'),
+        ),
+      ).toBe(true)
+      expect(clicked.observation?.failed_requests).toEqual([
+        expect.objectContaining({
+          method: 'GET',
+          url: 'https://observe.local/api/fail',
+          status: 500,
+        }),
+      ])
+      expect(JSON.stringify(clicked.observation?.failed_requests)).not.toContain('never-expose')
+
+      const navigated = (await dispatcher.dispatch('electron_click', {
+        sessionId,
+        selector: '#observe-nav',
+        observe: true,
+      })) as SuccessResponse & { observation?: PostActionObservation }
+      expect(navigated.ok).toBe(true)
+      expect(navigated.observation?.renderer_reloaded).toBe(true)
+      expect(navigated.observation?.kind).toBe('full')
+      expect(navigated.observation?.url_changed).toBe(true)
+      expect(navigated.observation?.url).toContain('observed-nav=1')
 
       const stopped = await dispatcher.dispatch('electron_stop', { sessionId })
       expect(stopped.ok).toBe(true)

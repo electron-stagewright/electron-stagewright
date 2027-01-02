@@ -448,7 +448,8 @@ describe('InjectorSession surface', () => {
       args: [{ value: 'main says hi' }],
     })
 
-    const { entries } = await session.consoleLogs()
+    const { entries, clearGeneration } = await session.consoleLogs()
+    expect(clearGeneration).toBe(0)
     expect(entries).toHaveLength(1)
     expect(entries[0]).toMatchObject({ type: 'warning', text: 'main says hi' })
   })

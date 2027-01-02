@@ -12,7 +12,8 @@ import { z } from 'zod'
 import { makeError, makeSuccess } from '../../errors/envelope.js'
 import { assertCapability } from '../../transports/index.js'
 import { isRendererNavigation } from '../../transports/navigation.js'
-import { sessionIdField } from '../schema.js'
+import { captureObserveWatermark, collectPostActionObservation } from '../observe-action.js'
+import { observeField, sessionIdField } from '../schema.js'
 import { type AnyToolDefinition, defineTool } from '../types.js'
 import { buildWaitForSelectorBody } from '../wait/body.js'
 import { pollAcrossNavigation } from '../wait/poll.js'
@@ -20,7 +21,7 @@ import { sleep } from '../wait/sleep.js'
 import { awaitRendererReady, DEFAULT_READY_TIMEOUT_MS, MAX_READY_TIMEOUT_MS } from './ready.js'
 
 /** Tags the current document, so the wait can tell the reloaded one apart. */
-const MARK_BODY = 'globalThis.__stagewrightReloadMark = arg.mark; return true'
+const MARK_BODY = 'globalThis.__stagewrightReloadMark = arg.mark; return location.href'
 const SAME_DOCUMENT_BODY = 'return globalThis.__stagewrightReloadMark === arg.mark'
 const URL_BODY = 'return location.href'
 /** Interval between checks for the new document. */
@@ -35,7 +36,7 @@ export const reloadTool: AnyToolDefinition = defineTool({
     '(default 5000), for the new page to render, like electron_launch; then optionally for',
     'waitForSelector to be visible, following redirects within the same budget. Use it instead of',
     'location.reload() in eval. ignoreCache does a hard reload. Refs from before the reload are gone.',
-    'Returns: { ok, session_id, renderer_ready, url }. Errors: WAIT_TIMEOUT (waitForSelector not',
+    'Returns: { ok, session_id, renderer_ready, url, observation? }. Errors: WAIT_TIMEOUT (waitForSelector not',
     'visible in time; details.navigating when a redirect was still loading; retryable), REF_NOT_FOUND',
     '(no such window), TRANSPORT_UNSUPPORTED, NOT_RUNNING, BAD_ARGUMENT (invalid selector).',
   ].join(' '),
@@ -54,6 +55,7 @@ export const reloadTool: AnyToolDefinition = defineTool({
       .optional()
       .describe('Budget in ms for the new page and waitForSelector. Default 5000.'),
     windowId: z.string().optional().describe('Window to reload and select. Default: active.'),
+    observe: observeField,
     sessionId: sessionIdField,
   }),
   operationType: 'command',
@@ -74,16 +76,25 @@ export const reloadTool: AnyToolDefinition = defineTool({
     const remaining = (): number => Math.max(0, deadline - ctx.now())
     const mark = randomUUID()
     // A page that is already navigating cannot be tagged yet; try again on its next document.
+    let markedUrlRaw: unknown
     for (;;) {
       ctx.signal?.throwIfAborted()
       try {
-        await session.evaluate('renderer', MARK_BODY, { mark })
+        markedUrlRaw = await session.evaluate('renderer', MARK_BODY, { mark })
         break
       } catch (err) {
         if (!isRendererNavigation(err) || remaining() === 0) throw err
       }
       await sleep(Math.min(NEW_DOCUMENT_POLL_MS, remaining()), ctx.signal)
     }
+    const previousUrl =
+      typeof markedUrlRaw === 'string' && markedUrlRaw !== ''
+        ? markedUrlRaw
+        : windows.find((window) => window.id === windowId)?.url
+    const observe = args.observe === true
+    const watermark = observe
+      ? await captureObserveWatermark(ctx, session, managed.transport, managed.id)
+      : undefined
     ctx.signal?.throwIfAborted()
     await session.reload({ kind: 'id', id: windowId }, { ignoreCache: args.ignoreCache === true })
     // Refs from the stored snapshot point into the page being replaced.
@@ -146,11 +157,21 @@ export const reloadTool: AnyToolDefinition = defineTool({
       const after = await session.windowsList().catch(() => [])
       return after.find((window) => window.id === windowId)?.url ?? ''
     })
+    const observation =
+      observe && watermark !== undefined
+        ? await collectPostActionObservation(ctx, managed, watermark, {
+            // `ctx.snapshots.clear(managed.id)` ran unconditionally above, so prior refs are gone even on timeout.
+            documentReplaced: true,
+            ...(previousUrl !== undefined ? { previousUrl } : {}),
+            alreadyWaitedReady: true,
+          })
+        : undefined
     return makeSuccess(
       {
         session_id: managed.id,
         renderer_ready: rendererReady,
         url: typeof url === 'string' ? url : '',
+        ...(observation !== undefined ? { observation } : {}),
       },
       meta,
     )

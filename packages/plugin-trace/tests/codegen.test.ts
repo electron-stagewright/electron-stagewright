@@ -1649,7 +1649,14 @@ describe('Playwright codegen argument accounting, env safety, and window/visibil
       ],
       electron_stop: [{ force: true, timeoutMs: 5000 }],
       electron_click: [
-        { selector: '#a', button: 'right', clickCount: 2, force: true, timeoutMs: 1000 },
+        {
+          selector: '#a',
+          button: 'right',
+          clickCount: 2,
+          force: true,
+          timeoutMs: 1000,
+          observe: true,
+        },
         { ref: 3 },
       ],
       electron_hover: [{ selector: '#a', force: true, timeoutMs: 1000 }, { ref: 3 }],
@@ -1658,7 +1665,7 @@ describe('Playwright codegen argument accounting, env safety, and window/visibil
         { ref: 3, targetRef: 4 },
       ],
       electron_type: [
-        { selector: '#a', text: 'hello', force: true, timeoutMs: 1000 },
+        { selector: '#a', text: 'hello', force: true, timeoutMs: 1000, observe: true },
         { ref: 3, text: 'world' },
       ],
       electron_keyboard_type: [
@@ -1669,11 +1676,12 @@ describe('Playwright codegen argument accounting, env safety, and window/visibil
           timeoutMs: 1000,
           waitForFocusMs: 500,
           requireEditable: true,
+          observe: true,
         },
         { ref: 3, text: 'def' },
       ],
       electron_type_into_editor: [
-        { selector: '#ed', text: 'code', replace: true, timeoutMs: 1000 },
+        { selector: '#ed', text: 'code', replace: true, timeoutMs: 1000, observe: true },
         { ref: 3, text: 'more' },
       ],
       electron_key: [
@@ -1684,15 +1692,16 @@ describe('Playwright codegen argument accounting, env safety, and window/visibil
           timeoutMs: 1000,
           waitForFocusMs: 300,
           requireEditable: true,
+          observe: true,
         },
         { ref: 3, keys: ['Tab', 'Enter'] },
       ],
       electron_check: [
-        { selector: '#c', checked: false, force: true, timeoutMs: 1000 },
+        { selector: '#c', checked: false, force: true, timeoutMs: 1000, observe: true },
         { ref: 3 },
       ],
       electron_select_option: [
-        { selector: '#s', values: ['a'], force: true, timeoutMs: 1000 },
+        { selector: '#s', values: ['a'], force: true, timeoutMs: 1000, observe: true },
         { ref: 3, values: ['b'] },
       ],
       electron_set_files: [
@@ -1705,7 +1714,7 @@ describe('Playwright codegen argument accounting, env safety, and window/visibil
         { dx: 10, dy: 200, timeoutMs: 1000 },
       ],
       electron_reload: [
-        { waitForSelector: '#ok', readyTimeoutMs: 1500 },
+        { waitForSelector: '#ok', readyTimeoutMs: 1500, observe: true },
         { ignoreCache: true, windowId: 'win-1' },
       ],
       electron_set_window_size: [{ width: 800, height: 600, area: 'content', windowId: 'win-1' }],
@@ -1795,8 +1804,8 @@ describe('Playwright codegen argument accounting, env safety, and window/visibil
         if (rendered.commentedSteps > 0) continue
         // Dropping any argument must change the export: it was either translated or reported.
         for (const key of Object.keys(args)) {
-          // Session admission is a Stagewright rule with nothing to export.
-          if (key === 'allowMultiple') continue
+          // Session admission and post-action observation are Stagewright-only flags with nothing to export.
+          if (key === 'allowMultiple' || key === 'observe') continue
           const rest = Object.fromEntries(Object.entries(args).filter(([name]) => name !== key))
           expect(renderCase(toolName, rest).code, `${toolName}.${key} was dropped`).not.toBe(
             rendered.code,
@@ -1807,6 +1816,74 @@ describe('Playwright codegen argument accounting, env safety, and window/visibil
         expect(probed.code).toContain('option "probeOption" was not translated')
       }
     }
+  })
+
+  it('ignores boolean observe cleanly on observed tools without flagging partialSteps, while rejecting observe on electron_hover', () => {
+    const baseLaunch = {
+      tool: 'electron_launch',
+      args: { main: '/app/main.js' },
+      captureSession: '$stagewright.session.1',
+      expect: { ok: true },
+    }
+    const observedTools: ReadonlyArray<readonly [string, Record<string, unknown>]> = [
+      ['electron_click', { selector: '#go' }],
+      ['electron_type', { selector: '#in', text: 'hi' }],
+      ['electron_keyboard_type', { selector: '#in', text: 'hi' }],
+      ['electron_type_into_editor', { selector: '#ed', text: 'hi' }],
+      ['electron_key', { key: 'Enter' }],
+      ['electron_check', { selector: '#cb' }],
+      ['electron_select_option', { selector: '#sel', values: ['a'] }],
+      ['electron_reload', {}],
+    ]
+    for (const [tool, baseArgs] of observedTools) {
+      const withoutObserve = renderPlaywrightSpec(
+        makeSpec([
+          baseLaunch,
+          {
+            tool,
+            args: { sessionId: '$stagewright.session.1', ...baseArgs },
+            expect: { ok: true },
+          },
+        ]),
+      )
+      const withTrue = renderPlaywrightSpec(
+        makeSpec([
+          baseLaunch,
+          {
+            tool,
+            args: { sessionId: '$stagewright.session.1', ...baseArgs, observe: true },
+            expect: { ok: true },
+          },
+        ]),
+      )
+      const withFalse = renderPlaywrightSpec(
+        makeSpec([
+          baseLaunch,
+          {
+            tool,
+            args: { sessionId: '$stagewright.session.1', ...baseArgs, observe: false },
+            expect: { ok: true },
+          },
+        ]),
+      )
+      expect(withTrue.partialSteps, `${tool}(observe: true)`).toBe(0)
+      expect(withFalse.partialSteps, `${tool}(observe: false)`).toBe(0)
+      expect(withTrue.code, `${tool} true`).toBe(withoutObserve.code)
+      expect(withFalse.code, `${tool} false`).toBe(withoutObserve.code)
+    }
+
+    const hoverObserved = renderPlaywrightSpec(
+      makeSpec([
+        baseLaunch,
+        {
+          tool: 'electron_hover',
+          args: { sessionId: '$stagewright.session.1', selector: '#go', observe: true },
+          expect: { ok: true },
+        },
+      ]),
+    )
+    expect(hoverObserved.partialSteps).toBeGreaterThan(0)
+    expect(hoverObserved.code).toContain('option "observe" was not translated')
   })
 
   it('exports relative detected_main from raw traces and promoted specs for empty electron_launch({})', () => {
