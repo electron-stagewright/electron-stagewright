@@ -38,6 +38,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import { StagewrightError } from '../errors/registry.js'
+import { rethrowNodePermissionDenied } from '../runtime/node-permission.js'
 import { findDeniedEnvKeys, findDeniedLaunchArgs } from './launch-args.js'
 import { buildInstrumentationShim } from './native-instrumentation.js'
 import type { PWElectron, PWElectronApp, PWPage } from './playwright-electron-api.js'
@@ -179,6 +180,7 @@ export class PlaywrightElectronTransport implements ITransport {
     } catch (cause) {
       await removeShimDir(shimDir)
       if (cause instanceof StagewrightError) throw cause
+      rethrowNodePermissionDenied(cause)
       const message = cause instanceof Error ? cause.message : String(cause)
       if (opts.executablePath === undefined && isMissingElectronRuntime(message)) {
         throw electronRuntimeMissing(
