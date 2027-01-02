@@ -120,8 +120,8 @@ UTF-8 byte caps without splitting multi-byte characters or surrogate pairs:
   top-level `truncated` unless `text` was also shortened).
 - **Total serialized `entries`** is capped at **256 KiB** UTF-8, keeping the newest entries in
   oldest-first order. When older entries are dropped by this budget, `count` equals
-  `entries.length` and `omitted` reports how many filtered entries were dropped. Small logs omit
-  `truncated`, `text_chars`, `url_truncated`, and `omitted`.
+  `entries.length` and `omitted` reports how many entries within `limit` were dropped by the byte
+  budget. Small logs omit `truncated`, `text_chars`, `url_truncated`, and `omitted`.
 
 ## Native dialogs
 

@@ -38,6 +38,16 @@ function readMetaSessionId(raw: unknown): string | undefined {
   }
 }
 
+function resolveBoundedSessionId(preferred?: string): string | undefined {
+  if (preferred !== undefined) return preferred
+  const ambient = getSessionId()
+  return ambient !== undefined &&
+    ambient.length > 0 &&
+    ambient.length <= MAX_COPIED_SESSION_ID_CHARS
+    ? ambient
+    : undefined
+}
+
 function readOriginalErrorCode(raw: unknown): string | undefined {
   try {
     if (typeof raw !== 'object' || raw === null) return undefined
@@ -194,10 +204,28 @@ export class ToolResultCodec {
     return ajv
   }
 
-  #failure(message: string, startedAt: number): ToolResult {
-    const result = makeError('INTERNAL_ERROR', { message, startedAt, now: this.#now })
+  #boundedError(
+    preferredSessionId: string | undefined,
+    build: (sessionId: string | undefined) => ToolResult,
+  ): ToolResult {
+    const resolvedSessionId = resolveBoundedSessionId(preferredSessionId)
+    const result =
+      resolvedSessionId === undefined
+        ? runWithSessionContext(undefined, () => build(undefined))
+        : build(resolvedSessionId)
     this.#texts.set(result, preparedWire(result, JSON.stringify(result)))
     return result
+  }
+
+  #failure(message: string, startedAt: number): ToolResult {
+    return this.#boundedError(undefined, (sessionId) =>
+      makeError('INTERNAL_ERROR', {
+        message,
+        ...(sessionId !== undefined ? { session_id: sessionId } : {}),
+        startedAt,
+        now: this.#now,
+      }),
+    )
   }
 
   #tooLarge(
@@ -211,23 +239,14 @@ export class ToolResultCodec {
       ...(bytes !== undefined ? { bytes } : {}),
       ...(originalCode !== undefined ? { original_code: originalCode } : {}),
     }
-    const ambient = getSessionId()
-    const resolvedSessionId =
-      sessionId ??
-      (ambient !== undefined && ambient.length > 0 && ambient.length <= MAX_COPIED_SESSION_ID_CHARS
-        ? ambient
-        : undefined)
-    const build = () =>
+    return this.#boundedError(sessionId, (resolvedSessionId) =>
       makeError('RESULT_TOO_LARGE', {
         details,
         ...(resolvedSessionId !== undefined ? { session_id: resolvedSessionId } : {}),
         startedAt,
         now: this.#now,
-      })
-    const result =
-      resolvedSessionId === undefined ? runWithSessionContext(undefined, build) : build()
-    this.#texts.set(result, preparedWire(result, JSON.stringify(result)))
-    return result
+      }),
+    )
   }
 
   /** Keep legacy JSON text first; declared schemas always retain structuredContent. */

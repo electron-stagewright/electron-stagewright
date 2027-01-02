@@ -721,5 +721,42 @@ describe('dispatcher MCP binding', () => {
       expect(result.isError).toBe(true)
       expect(envelopeOf(result)).toMatchObject({ ok: false, code: 'INTERNAL_ERROR' })
     })
+
+    it('drops an oversized ambient sessionId in INTERNAL_ERROR fallback envelopes while preserving bounded ones', async () => {
+      const badJsonTool = defineTool({
+        name: 'test_failure_session_cap',
+        description: 'Trigger ToolResultCodec.#failure() with an ambient sessionId.',
+        inputSchema: z.object({ sessionId: z.string() }),
+        outputSchema: z.object({ value: z.string() }),
+        operationType: 'query',
+        handler: async () => makeSuccess({ value: 'ok', extra: 1n }),
+      })
+      const client = await connectClient([badJsonTool])
+
+      const bounded = (await client.callTool({
+        name: 'test_failure_session_cap',
+        arguments: { sessionId: 'sess-normal' },
+      })) as CallToolResult
+      expect(bounded.isError).toBe(true)
+      expect(envelopeOf(bounded)).toMatchObject({
+        ok: false,
+        code: 'INTERNAL_ERROR',
+        _meta: { session_id: 'sess-normal' },
+      })
+
+      const oversized = (await client.callTool({
+        name: 'test_failure_session_cap',
+        arguments: { sessionId: 's'.repeat(6_000_000) },
+      })) as CallToolResult
+      expect(oversized.isError).toBe(true)
+      const env = envelopeOf(oversized)
+      expect(env).toMatchObject({ ok: false, code: 'INTERNAL_ERROR' })
+      expect(
+        Object.prototype.hasOwnProperty.call(env['_meta'] as Record<string, unknown>, 'session_id'),
+      ).toBe(false)
+      const line = serializeMessage({ jsonrpc: '2.0', id: 1, result: oversized })
+      expect(() => new ReadBuffer().append(Buffer.from(line))).not.toThrow()
+      expect(Buffer.byteLength(line)).toBeLessThan(4096)
+    })
   })
 })
