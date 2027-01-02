@@ -352,14 +352,14 @@ export async function assertInstalledMcpSdkParity(scratchDir) {
   return { server, client }
 }
 
-async function packWorkspacePackage(packageName, tarballPrefix, label, packDir) {
+async function packWorkspacePackage(shortName, label, packDir) {
   await execPackageCommand(
     'pnpm',
-    ['--filter', packageName, 'pack', '--pack-destination', packDir],
+    ['--filter', `@electron-stagewright/${shortName}`, 'pack', '--pack-destination', packDir],
     { cwd: ROOT, maxBuffer: 8 * 1024 * 1024 },
   )
   const filename = (await readdir(packDir)).find(
-    (entry) => entry.startsWith(tarballPrefix) && entry.endsWith('.tgz'),
+    (entry) => entry.startsWith(`electron-stagewright-${shortName}-`) && entry.endsWith('.tgz'),
   )
   if (filename === undefined) throw new Error(`pnpm pack did not produce the ${label} tarball`)
   return path.join(packDir, filename)
@@ -407,42 +407,24 @@ async function main() {
       )
     }
     const coreTarball = path.join(packDir, filename)
-    const a11yTarball = await packWorkspacePackage(
-      '@electron-stagewright/plugin-a11y',
-      'electron-stagewright-plugin-a11y-',
-      'a11y plugin',
-      a11yPackDir,
-    )
+    const a11yTarball = await packWorkspacePackage('plugin-a11y', 'a11y plugin', a11yPackDir)
     const visualTarball = await packWorkspacePackage(
-      '@electron-stagewright/plugin-visual',
-      'electron-stagewright-plugin-visual-',
+      'plugin-visual',
       'visual plugin',
       visualPackDir,
     )
     const productionTarball = await packWorkspacePackage(
-      '@electron-stagewright/plugin-production',
-      'electron-stagewright-plugin-production-',
+      'plugin-production',
       'production plugin',
       productionPackDir,
     )
-    const traceTarball = await packWorkspacePackage(
-      '@electron-stagewright/plugin-trace',
-      'electron-stagewright-plugin-trace-',
-      'trace plugin',
-      tracePackDir,
-    )
+    const traceTarball = await packWorkspacePackage('plugin-trace', 'trace plugin', tracePackDir)
     const webmcpTarball = await packWorkspacePackage(
-      '@electron-stagewright/plugin-webmcp',
-      'electron-stagewright-plugin-webmcp-',
+      'plugin-webmcp',
       'webmcp plugin',
       webmcpPackDir,
     )
-    const demoTarball = await packWorkspacePackage(
-      '@electron-stagewright/demo',
-      'electron-stagewright-demo-',
-      'demo',
-      demoPackDir,
-    )
+    const demoTarball = await packWorkspacePackage('demo', 'demo', demoPackDir)
     const [playwrightVersion, electronVersion] = await Promise.all([
       packageVersion('playwright'),
       packageVersion('electron'),

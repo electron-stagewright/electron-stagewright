@@ -1,19 +1,19 @@
 /**
- * Shared timer bounds and unref helpers for host supervisor transports and lifecycle logic.
+ * Timer bounds and helpers shared by the host and its worker and utility-process transports.
  *
  * @module
  */
 
-/** Maximum signed 32-bit timeout accepted by Node timers (`setTimeout`/`setInterval`). */
+/** Largest delay Node timers accept; anything above it fires after 1 ms. */
 export const MAX_TIMER_MS = 2_147_483_647
 
-/** Allow a background watchdog timer not to keep the Node event loop alive on its own. */
+/** Keep a timer from holding the event loop open; timers without `unref` pass through. */
 export function unref(timer: ReturnType<typeof setTimeout>): ReturnType<typeof setTimeout> {
   ;(timer as { unref?: () => void }).unref?.()
   return timer
 }
 
-/** Return `value` when it is a finite integer/number within `[0, MAX_TIMER_MS]`, else undefined. */
+/** Return `value` when it is a finite number within `[0, MAX_TIMER_MS]`, else undefined. */
 export function validTimerMs(value: number | undefined): number | undefined {
   return typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= MAX_TIMER_MS
     ? value

@@ -484,8 +484,13 @@ export function createStoragePlugin(): StagewrightPlugin {
               sessionMeta,
             )
           }
-          // Guaranteed defined: the XOR check above returned when both key and keys were absent.
-          const key = args.key as string
+          const key = args.key
+          if (key === undefined) {
+            return makeError('BAD_ARGUMENT', {
+              ...errMeta,
+              message: 'storage_kv action "get" requires key or keys.',
+            })
+          }
           return makeSuccess({ scope, origin: read.origin, key, value: valueOf(key) }, sessionMeta)
         }
         case 'set': {

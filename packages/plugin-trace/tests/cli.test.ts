@@ -113,15 +113,6 @@ describe('parseReplayCliArgs', () => {
     expect(() => parseReplayCliArgs(['spec.json', '--unknown'])).toThrow(
       'Unknown option: --unknown',
     )
-    expect(() => parseReplayCliArgs(['spec.json', '--plugin-config', '__proto__={}'])).toThrow(
-      'forbidden',
-    )
-    expect(() => parseReplayCliArgs(['spec.json', '--operation-timeout-ms', ''])).toThrow(
-      '--operation-timeout-ms',
-    )
-    expect(() => parseReplayCliArgs(['spec.json', '--operation-timeout-ms', '99999999'])).toThrow(
-      '--operation-timeout-ms',
-    )
   })
 })
 

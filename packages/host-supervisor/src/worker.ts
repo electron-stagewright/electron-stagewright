@@ -11,9 +11,6 @@ import { checkTimerMs, unref } from './timers.js'
 /** Default bound on how long `kill()` waits for `worker.terminate()` to settle. */
 export const DEFAULT_WORKER_KILL_GRACE_MS = 2_000
 
-const checkKillGraceMs = (value: number | undefined): number | undefined =>
-  checkTimerMs('killGraceMs', value)
-
 function toError(cause: unknown): Error {
   return cause instanceof Error
     ? cause
@@ -56,7 +53,8 @@ const createNodeWorker = (entry: string | URL, options: WorkerOptions): WorkerLi
 
 export function workerThreadTransport(options: WorkerThreadTransportOptions): HostTransport {
   const create = options.createWorker ?? createNodeWorker
-  const defaultKillGraceMs = checkKillGraceMs(options.killGraceMs) ?? DEFAULT_WORKER_KILL_GRACE_MS
+  const defaultKillGraceMs =
+    checkTimerMs('killGraceMs', options.killGraceMs) ?? DEFAULT_WORKER_KILL_GRACE_MS
   return {
     launch(): HostChannel {
       const worker = create(options.entry, {
@@ -123,7 +121,7 @@ export function workerThreadTransport(options: WorkerThreadTransportOptions): Ho
           exitListeners.push(listener)
         },
         kill: (graceMs?: number) => {
-          const effectiveGraceMs = checkKillGraceMs(graceMs) ?? defaultKillGraceMs
+          const effectiveGraceMs = checkTimerMs('killGraceMs', graceMs) ?? defaultKillGraceMs
           if (exited || terminating) return
           terminating = true
           terminateTimer = unref(

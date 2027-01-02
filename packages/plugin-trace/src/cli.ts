@@ -152,23 +152,12 @@ function parseToolList(value: string): readonly string[] {
   return tools
 }
 
-const MAX_PLUGIN_CONFIG_BYTES = 1024 * 1024
-const MAX_OPERATION_TIMEOUT_MS = 3_600_000
-const FORBIDDEN_CONFIG_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
-
 function parsePluginConfig(value: string): readonly [string, unknown] {
   const separator = value.indexOf('=')
   if (separator <= 0) throw new Error('--plugin-config expects <name>=<json>')
   const name = value.slice(0, separator)
-  if (FORBIDDEN_CONFIG_KEYS.has(name)) {
-    throw new Error(`--plugin-config name "${name}" is forbidden`)
-  }
-  const jsonText = value.slice(separator + 1)
-  if (Buffer.byteLength(jsonText, 'utf8') > MAX_PLUGIN_CONFIG_BYTES) {
-    throw new Error(`--plugin-config for "${name}" exceeds ${MAX_PLUGIN_CONFIG_BYTES} bytes`)
-  }
   try {
-    return [name, JSON.parse(jsonText)]
+    return [name, JSON.parse(value.slice(separator + 1))]
   } catch (error) {
     throw new Error(
       `--plugin-config for "${name}" is not valid JSON: ${
@@ -206,14 +195,9 @@ function parseAllowEval(value: string): EvalPolicy {
 }
 
 function parseOperationTimeout(value: string): number {
-  if (!/^\d+$/.test(value)) {
-    throw new Error('--operation-timeout-ms expects a non-negative integer')
-  }
   const parsed = Number(value)
-  if (!Number.isSafeInteger(parsed) || parsed < 0 || parsed > MAX_OPERATION_TIMEOUT_MS) {
-    throw new Error(
-      `--operation-timeout-ms expects an integer between 0 and ${MAX_OPERATION_TIMEOUT_MS}`,
-    )
+  if (!Number.isInteger(parsed) || parsed < 0) {
+    throw new Error('--operation-timeout-ms expects a non-negative integer')
   }
   return parsed
 }

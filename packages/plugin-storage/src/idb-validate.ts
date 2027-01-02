@@ -1,8 +1,5 @@
 /**
- * Stateless IndexedDB response validators and reusable Zod key/range schemas.
- *
- * Extracted from `createStoragePlugin` so schemas and type guards are allocated once at module
- * load instead of per plugin instance.
+ * Stateless IndexedDB response validators and Zod key/range schemas.
  *
  * @module
  */
