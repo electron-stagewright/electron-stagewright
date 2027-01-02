@@ -2986,34 +2986,34 @@ describe('PlaywrightSession native UI', () => {
       const { session } = await launchWindowKeySession(electronModule, 'darwin', 'T1')
 
       // Custom click
-      expect(await session.press('CmdOrCtrl+S', { target: 'window' } as never)).toEqual({
+      expect(await session.press('CmdOrCtrl+S', { target: 'window' })).toEqual({
         menuItem: { label: 'Save', accelerator: 'CmdOrCtrl+S' },
       })
       // Non-native macOS role via Plus/= equivalence on darwin
-      expect(await session.press('Meta+=', { target: 'window' } as never)).toEqual({
+      expect(await session.press('Meta+=', { target: 'window' })).toEqual({
         menuItem: { label: 'Zoom In', role: 'zoomin', accelerator: 'CommandOrControl+Plus' },
       })
       // Responder role with registerAccelerator:false
-      expect(await session.press('CmdOrCtrl+C', { target: 'window' } as never)).toEqual({
+      expect(await session.press('CmdOrCtrl+C', { target: 'window' })).toEqual({
         menuItem: { label: 'Copy', role: 'copy', accelerator: 'CmdOrCtrl+C' },
       })
       // Hidden item with acceleratorWorksWhenHidden:true
-      expect(await session.press('CmdOrCtrl+H', { target: 'window' } as never)).toEqual({
+      expect(await session.press('CmdOrCtrl+H', { target: 'window' })).toEqual({
         menuItem: { label: 'Hidden Action', accelerator: 'CmdOrCtrl+H' },
       })
       // Lifecycle role quit scheduled via setImmediate
-      expect(await session.press('CmdOrCtrl+Q', { target: 'window' } as never)).toEqual({
+      expect(await session.press('CmdOrCtrl+Q', { target: 'window' })).toEqual({
         menuItem: { label: 'Quit', role: 'quit', accelerator: 'CmdOrCtrl+Q' },
       })
       expect(calls).not.toContain('app.quit')
       await new Promise((r) => setImmediate(r))
       expect(calls).toContain('app.quit')
       // Uninstrumented AppKit-only role fails loudly
-      await expect(
-        session.press('CmdOrCtrl+Alt+H', { target: 'window' } as never),
-      ).rejects.toMatchObject({ code: 'TRANSPORT_UNSUPPORTED' })
+      await expect(session.press('CmdOrCtrl+Alt+H', { target: 'window' })).rejects.toMatchObject({
+        code: 'TRANSPORT_UNSUPPORTED',
+      })
       // Unmatched key falls back to sendInputEvent
-      expect(await session.press('Escape', { target: 'window' } as never)).toEqual({
+      expect(await session.press('Escape', { target: 'window' })).toEqual({
         menuItem: null,
       })
 
@@ -3072,7 +3072,7 @@ describe('PlaywrightSession native UI', () => {
         },
       }
       const { session } = await launchWindowKeySession(electronModule, 'darwin', 'GUEST-1')
-      await expect(session.press('CmdOrCtrl+A', { target: 'window' } as never)).resolves.toEqual({
+      await expect(session.press('CmdOrCtrl+A', { target: 'window' })).resolves.toEqual({
         menuItem: { label: 'Select All', role: 'selectall', accelerator: 'CmdOrCtrl+A' },
       })
       expect(calls).toEqual(['guest.selectAll'])
@@ -3093,9 +3093,9 @@ describe('PlaywrightSession native UI', () => {
         Menu: { getApplicationMenu: () => null },
       }
       const { session } = await launchWindowKeySession(electronModule, 'darwin', 'STALE-TARGET')
-      await expect(
-        session.press('CmdOrCtrl+S', { target: 'window' } as never),
-      ).rejects.toMatchObject({ code: 'REF_NOT_FOUND' })
+      await expect(session.press('CmdOrCtrl+S', { target: 'window' })).rejects.toMatchObject({
+        code: 'REF_NOT_FOUND',
+      })
     })
 
     it('on linux focuses win+targetWc, sends lowercase keyCode for unshifted letter, allows bare-Xvfb single-window fallback, and fails with WAIT_TIMEOUT when another window or DevTools holds focus', async () => {
@@ -3148,7 +3148,7 @@ describe('PlaywrightSession native UI', () => {
         },
       }
       const { session } = await launchWindowKeySession(electronModule, 'linux', 'T1')
-      expect(await session.press('CmdOrCtrl+S', { target: 'window' } as never)).toEqual({
+      expect(await session.press('CmdOrCtrl+S', { target: 'window' })).toEqual({
         menuItem: { label: 'Save', accelerator: 'CmdOrCtrl+S' },
       })
       expect(sent).toEqual([
@@ -3172,7 +3172,7 @@ describe('PlaywrightSession native UI', () => {
       }
       const { session: contested } = await launchWindowKeySession(contestedElectron, 'linux', 'T1')
       await expect(
-        contested.press('CmdOrCtrl+S', { target: 'window' } as never),
+        contested.press('CmdOrCtrl+S', { target: 'window', timeoutMs: 40 }),
       ).rejects.toMatchObject({ code: 'WAIT_TIMEOUT' })
 
       // Two windows where focus stays on other window -> WAIT_TIMEOUT
@@ -3191,7 +3191,7 @@ describe('PlaywrightSession native UI', () => {
       }
       const { session: multiWin } = await launchWindowKeySession(multiWinElectron, 'linux', 'T1')
       await expect(
-        multiWin.press('CmdOrCtrl+S', { target: 'window' } as never),
+        multiWin.press('CmdOrCtrl+S', { target: 'window', timeoutMs: 40 }),
       ).rejects.toMatchObject({ code: 'WAIT_TIMEOUT' })
 
       // Single-window bare Xvfb (no focused window or webContents) -> proceeds to sendInputEvent
@@ -3211,7 +3211,7 @@ describe('PlaywrightSession native UI', () => {
         },
       }
       const { session: xvfb } = await launchWindowKeySession(xvfbElectron, 'linux', 'T1')
-      expect(await xvfb.press('CmdOrCtrl+S', { target: 'window' } as never)).toEqual({
+      expect(await xvfb.press('CmdOrCtrl+S', { target: 'window', timeoutMs: 40 })).toEqual({
         menuItem: { label: 'Save', accelerator: 'CmdOrCtrl+S' },
       })
       expect(xvfbSent).toHaveLength(2)
@@ -3315,16 +3315,16 @@ describe('PlaywrightSession native UI', () => {
       }
       try {
         const { session } = await launchWindowKeySession(electronModule, 'darwin', 'T1')
-        await session.press('CmdOrCtrl+M', { target: 'window' } as never)
-        await session.press('Control+Meta+F', { target: 'window' } as never)
-        await session.press('Meta+H', { target: 'window' } as never)
-        await session.press('CmdOrCtrl+W', { target: 'window' } as never)
+        await session.press('CmdOrCtrl+M', { target: 'window' })
+        await session.press('Control+Meta+F', { target: 'window' })
+        await session.press('Meta+H', { target: 'window' })
+        await session.press('CmdOrCtrl+W', { target: 'window' })
         expect(calls).not.toContain('win.close')
         await new Promise((r) => setImmediate(r))
-        await session.press('CmdOrCtrl+Alt+H', { target: 'window' } as never)
-        await expect(
-          session.press('CmdOrCtrl+Alt+A', { target: 'window' } as never),
-        ).rejects.toMatchObject({ code: 'TRANSPORT_UNSUPPORTED' })
+        await session.press('CmdOrCtrl+Alt+H', { target: 'window' })
+        await expect(session.press('CmdOrCtrl+Alt+A', { target: 'window' })).rejects.toMatchObject({
+          code: 'TRANSPORT_UNSUPPORTED',
+        })
 
         expect(calls).toEqual([
           'win.minimize',
@@ -3371,7 +3371,7 @@ describe('PlaywrightSession native UI', () => {
             },
           }
           const { session: s } = await launchWindowKeySession(mod, plat, 'T1')
-          const outcome = await s.press(pressed, { target: 'window' } as never)
+          const outcome = await s.press(pressed, { target: 'window' })
           expect(Boolean(outcome && 'menuItem' in outcome && outcome.menuItem !== null)).toBe(
             expected,
           )
@@ -3380,6 +3380,279 @@ describe('PlaywrightSession native UI', () => {
         if (prevRegistry !== undefined) g[MENU_CLICK_REGISTRY_GLOBAL] = prevRegistry
         else delete g[MENU_CLICK_REGISTRY_GLOBAL]
       }
+    })
+
+    it('guards isDestroyed across close/keyDown/focus-poll, sanitizes click errors, bounds cycles, and gates platform menu flags', async () => {
+      // 1. Closing on keyDown skips keyUp instead of crashing on destroyed webContents.
+      let destroyed = false
+      const events: string[] = []
+      const closingWc = {
+        isDestroyed: () => destroyed,
+        focus: () => undefined,
+        sendInputEvent: (ev: { type: string }) => {
+          events.push(ev.type)
+          if (ev.type === 'keyDown') destroyed = true
+          else if (destroyed) throw new Error('Object has been destroyed')
+        },
+      }
+      const closingWin = {
+        webContents: closingWc,
+        isDestroyed: () => destroyed,
+        focus: () => undefined,
+      }
+      const { session: linuxClosing } = await launchWindowKeySession(
+        {
+          BrowserWindow: {
+            fromWebContents: () => closingWin,
+            getFocusedWindow: () => closingWin,
+            getAllWindows: () => [closingWin],
+          },
+          webContents: {
+            fromDevToolsTargetId: () => closingWc,
+            getFocusedWebContents: () => closingWc,
+          },
+          Menu: { getApplicationMenu: () => null },
+        },
+        'linux',
+        'T1',
+      )
+      await expect(linuxClosing.press('Control+W', { target: 'window' })).resolves.toEqual({
+        menuItem: null,
+      })
+      expect(events).toEqual(['keyDown'])
+
+      // 2. macOS deferred close checks isDestroyed() before calling win.close() (no uncaught throw).
+      let macWinDestroyed = false
+      const macWin = {
+        isDestroyed: () => macWinDestroyed,
+        close: () => {
+          if (macWinDestroyed) throw new Error('Object has been destroyed')
+        },
+      }
+      const macWc = { isDestroyed: () => false, sendInputEvent: () => undefined }
+      const { session: macClose } = await launchWindowKeySession(
+        {
+          BrowserWindow: {
+            fromWebContents: () => macWin,
+            getFocusedWindow: () => macWin,
+            getAllWindows: () => [macWin],
+          },
+          webContents: { fromDevToolsTargetId: () => macWc },
+          Menu: {
+            getApplicationMenu: () => ({
+              items: [
+                {
+                  label: 'Close',
+                  role: 'close',
+                  accelerator: 'CmdOrCtrl+W',
+                  enabled: true,
+                  visible: true,
+                },
+              ],
+            }),
+          },
+        },
+        'darwin',
+        'T1',
+      )
+      await macClose.press('CmdOrCtrl+W', { target: 'window' })
+      macWinDestroyed = true
+      await new Promise((r) => setImmediate(r))
+
+      // 3. Destroyed targetWc returns REF_NOT_FOUND before dispatching.
+      const deadWc = { isDestroyed: () => true, sendInputEvent: () => undefined }
+      const { session: deadSession } = await launchWindowKeySession(
+        {
+          BrowserWindow: { fromWebContents: () => null, getAllWindows: () => [] },
+          webContents: { fromDevToolsTargetId: () => deadWc },
+          Menu: { getApplicationMenu: () => null },
+        },
+        'darwin',
+        'T1',
+      )
+      await expect(deadSession.press('CmdOrCtrl+S', { target: 'window' })).rejects.toMatchObject({
+        code: 'REF_NOT_FOUND',
+      })
+
+      // 4. Platform-gated acceleratorWorksWhenHidden (macOS-only) and registerAccelerator (Linux/Win-only).
+      const platformMenu = {
+        items: [
+          {
+            label: 'Hidden Mac Only',
+            accelerator: 'CmdOrCtrl+H',
+            enabled: true,
+            visible: false,
+            acceleratorWorksWhenHidden: true,
+            click: () => undefined,
+          },
+          {
+            label: 'Copy No Reg',
+            role: 'copy',
+            accelerator: 'CmdOrCtrl+C',
+            registerAccelerator: false,
+            enabled: true,
+            visible: true,
+          },
+          {
+            label: 'Custom No Reg',
+            accelerator: 'CmdOrCtrl+K',
+            registerAccelerator: false,
+            enabled: true,
+            visible: true,
+            click: () => undefined,
+          },
+        ],
+      }
+      const liveWc = {
+        isDestroyed: () => false,
+        focus: () => undefined,
+        copy: () => undefined,
+        sendInputEvent: () => undefined,
+      }
+      const liveWin = {
+        webContents: liveWc,
+        isDestroyed: () => false,
+        focus: () => undefined,
+      }
+      const makePlatMod = () => ({
+        BrowserWindow: {
+          fromWebContents: () => liveWin,
+          getFocusedWindow: () => liveWin,
+          getAllWindows: () => [liveWin],
+        },
+        webContents: {
+          fromDevToolsTargetId: () => liveWc,
+          getFocusedWebContents: () => liveWc,
+        },
+        Menu: { getApplicationMenu: () => platformMenu },
+      })
+      const { session: linuxPlat } = await launchWindowKeySession(makePlatMod(), 'linux', 'T1')
+      // Linux ignores acceleratorWorksWhenHidden and honors registerAccelerator:false even on copy.
+      expect(await linuxPlat.press('CmdOrCtrl+H', { target: 'window' })).toEqual({ menuItem: null })
+      expect(await linuxPlat.press('CmdOrCtrl+C', { target: 'window' })).toEqual({ menuItem: null })
+      expect(await linuxPlat.press('CmdOrCtrl+K', { target: 'window' })).toEqual({ menuItem: null })
+      // macOS honors acceleratorWorksWhenHidden and ignores registerAccelerator:false.
+      const { session: macPlat } = await launchWindowKeySession(makePlatMod(), 'darwin', 'T1')
+      expect(await macPlat.press('CmdOrCtrl+H', { target: 'window' })).toMatchObject({
+        menuItem: { label: 'Hidden Mac Only' },
+      })
+      expect(await macPlat.press('CmdOrCtrl+K', { target: 'window' })).toMatchObject({
+        menuItem: { label: 'Custom No Reg' },
+      })
+
+      // 5. Cyclic submenu + cyclic hostWebContents terminate cleanly, and throwing click is sanitized.
+      const cyclicMenu: {
+        label: string
+        type: string
+        enabled: boolean
+        visible: boolean
+        submenu: { items: unknown[] }
+      } = {
+        label: 'Loop',
+        type: 'submenu',
+        enabled: true,
+        visible: true,
+        submenu: { items: [] },
+      }
+      cyclicMenu.submenu.items.push(cyclicMenu)
+      const cyclicWc: {
+        hostWebContents?: unknown
+        isDestroyed: () => boolean
+        sendInputEvent: () => void
+      } = {
+        isDestroyed: () => false,
+        sendInputEvent: () => undefined,
+      }
+      cyclicWc.hostWebContents = cyclicWc
+      const { session: cyclicSession } = await launchWindowKeySession(
+        {
+          BrowserWindow: { fromWebContents: () => null, getAllWindows: () => [] },
+          webContents: { fromDevToolsTargetId: () => cyclicWc },
+          Menu: {
+            getApplicationMenu: () => ({
+              items: [
+                cyclicMenu,
+                {
+                  label: 'Explode',
+                  accelerator: 'CmdOrCtrl+E',
+                  enabled: true,
+                  visible: true,
+                  click: () => {
+                    throw new Error('handler kaboom')
+                  },
+                },
+                {
+                  label: 'Proto',
+                  accelerator: 'CmdOrCtrl+constructor',
+                  enabled: true,
+                  visible: true,
+                  click: () => undefined,
+                },
+              ],
+            }),
+          },
+        },
+        'darwin',
+        'T1',
+      )
+      await expect(cyclicSession.press('Escape', { target: 'window' })).resolves.toEqual({
+        menuItem: null,
+      })
+      await expect(cyclicSession.press('CmdOrCtrl+E', { target: 'window' })).rejects.toThrow(
+        'menu item handler threw: handler kaboom',
+      )
+    })
+
+    it('invokeApplicationMenu backtracks across duplicate visible submenus and leaf-before-submenu paths with bounded traversal', async () => {
+      const fired: string[] = []
+      const cyclic: {
+        label: string
+        visible: boolean
+        enabled: boolean
+        submenu: { items: unknown[] }
+      } = {
+        label: 'Loop',
+        visible: true,
+        enabled: true,
+        submenu: { items: [] },
+      }
+      cyclic.submenu.items.push(cyclic)
+      const menu = {
+        items: [
+          { label: 'File', visible: true, enabled: true, click: () => fired.push('leaf-file') },
+          {
+            label: 'File',
+            visible: true,
+            enabled: true,
+            submenu: {
+              items: [
+                { label: 'Open', visible: true, enabled: true, click: () => fired.push('open') },
+              ],
+            },
+          },
+          {
+            label: '&File',
+            visible: true,
+            enabled: true,
+            submenu: {
+              items: [
+                { label: '&Save', visible: true, enabled: true, click: () => fired.push('save') },
+              ],
+            },
+          },
+          cyclic,
+        ],
+      }
+      const { session } = await launchWithMenu({ Menu: { getApplicationMenu: () => menu } })
+      expect(await session.invokeApplicationMenuItem(['File', 'Save'])).toEqual({
+        invoked: true,
+        label: '&Save',
+      })
+      expect(await session.invokeApplicationMenuItem(['Loop', 'Loop', 'Missing'])).toEqual({
+        invoked: false,
+        reason: 'not_found',
+      })
+      expect(fired).toEqual(['save'])
     })
   })
 })

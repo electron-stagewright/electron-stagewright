@@ -1368,7 +1368,13 @@ export class PlaywrightSession implements TransportSession {
     const { target, rootPage } = await this.activeRenderer('interaction')
     if (opts.target === 'window') {
       const targetId = await this.targetIdForPage(rootPage)
-      return await sendWindowKey(this.requireRunning(), targetId, key, this.platform)
+      return await sendWindowKey(
+        this.requireRunning(),
+        targetId,
+        key,
+        this.platform,
+        opts.timeoutMs,
+      )
     }
     if (opts.selector === undefined) {
       if (target !== rootPage) await target.evaluate(() => window.focus())

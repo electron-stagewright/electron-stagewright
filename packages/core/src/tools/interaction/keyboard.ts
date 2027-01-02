@@ -17,9 +17,12 @@ import { z } from 'zod'
 
 import { TARGET_RESOLVER_FN } from '../../snapshot/resolve-target.js'
 import { makeError, makeSuccess } from '../../errors/envelope.js'
+import { isRendererNavigation } from '../../transports/navigation.js'
 import { StagewrightError } from '../../errors/registry.js'
+import { rethrowNodePermissionDenied } from '../../runtime/node-permission.js'
 import {
   assertCapability,
+  type KeyPressOptions,
   type KeyPressOutcome,
   type NativeMenu,
   type PressOptions,
@@ -30,7 +33,9 @@ import {
   EDITING_MENU_ROLES,
   findMenuAcceleratorMatch,
   isShortcutCandidate,
+  parseWindowKey,
   stripMenuMnemonic,
+  usesAltGr,
 } from '../../transports/key-accelerator.js'
 import { isPageClockHeld } from '../../transports/page-clock.js'
 import { loadInjectedWalker, runProbe } from '../snapshot/inject.js'
@@ -38,6 +43,7 @@ import { type AnyToolDefinition, type ToolContext, defineTool } from '../types.j
 import { sleep } from '../wait/sleep.js'
 import { refField, selectorField, sessionIdField, forceField, timeoutField } from './schema.js'
 import {
+  MAX_TIMEOUT_MS,
   resolveActionOptions,
   resolveOptionalTarget,
   runInteraction,
@@ -426,6 +432,52 @@ export const typeIntoEditorTool: AnyToolDefinition = defineTool({
     }),
 })
 
+/** Max length of a single-line window-key error message. */
+const MAX_WINDOW_ERROR_LENGTH = 300
+
+function shortenWindowError(message: string): string {
+  const firstLine = message.split('\n', 1)[0] ?? message
+  return firstLine.length > MAX_WINDOW_ERROR_LENGTH
+    ? `${firstLine.slice(0, MAX_WINDOW_ERROR_LENGTH)}…`
+    : firstLine
+}
+
+function classifyWindowError(
+  err: unknown,
+  meta: { readonly startedAt: number; readonly now: () => number; readonly session_id: string },
+) {
+  rethrowNodePermissionDenied(err)
+  const rawMessage = err instanceof Error ? err.message : String(err)
+  const message = shortenWindowError(rawMessage)
+  if (err instanceof StagewrightError) {
+    const base = {
+      ...meta,
+      message,
+      ...(err.hint !== undefined ? { hint: err.hint } : {}),
+      ...(err.nextActions !== undefined ? { next_actions: [...err.nextActions] } : {}),
+    }
+    if (err.details !== undefined) {
+      try {
+        return makeError(err.code, { ...base, details: err.details })
+      } catch {
+        // Drop non-serializable details rather than failing error reporting.
+      }
+    }
+    return makeError(err.code, base)
+  }
+  if (isRendererNavigation(err)) {
+    return makeError('RENDERER_NAVIGATED', {
+      ...meta,
+      message,
+      next_actions: ['electron_snapshot()'],
+    })
+  }
+  if (/timeout|timed out/i.test(message)) {
+    return makeError('WAIT_TIMEOUT', { ...meta, message })
+  }
+  return makeError('INTERNAL_ERROR', { ...meta, message })
+}
+
 /** Build `electron_key` — press a single key/chord or an ordered sequence of keys. */
 export function makeKeyTool(deps: KeyboardToolDeps = {}): AnyToolDefinition {
   const loadBundle = deps.loadBundle ?? loadInjectedWalker
@@ -499,47 +551,64 @@ export function makeKeyTool(deps: KeyboardToolDeps = {}): AnyToolDefinition {
         const meta = { startedAt: ctx.startedAt, now: ctx.now, session_id: managed.id }
         assertCapability(managed.transport, 'supportsInteraction')
         assertCapability(managed.transport, 'canAccessNativeUI')
-        if (args.key !== undefined) {
-          ctx.signal?.throwIfAborted()
-          const outcome = await managed.session.press(args.key, { target: 'window' })
-          const menuItem = outcome?.menuItem ?? null
+        const windowKeys = args.key !== undefined ? [args.key] : (args.keys as readonly string[])
+        // Pre-validate every chord before dispatching key 1 so an invalid later chord does not
+        // leave earlier shortcuts half-executed.
+        for (const chord of windowKeys) {
+          parseWindowKey(chord, platform)
+        }
+        const windowOpts: KeyPressOptions = {
+          target: 'window',
+          ...(args.timeoutMs !== undefined
+            ? { timeoutMs: Math.min(MAX_TIMEOUT_MS, Math.max(0, args.timeoutMs)) }
+            : {}),
+        }
+        try {
+          if (args.key !== undefined) {
+            ctx.signal?.throwIfAborted()
+            const outcome = await managed.session.press(args.key, windowOpts)
+            const menuItem = outcome?.menuItem ?? null
+            return makeSuccess(
+              {
+                session_id: managed.id,
+                key: args.key,
+                target: 'window' as const,
+                menu_item: menuItem,
+                ...(menuItem === null
+                  ? {
+                      note: 'Dispatched to the window, but no enabled application menu accelerator matched this key.',
+                    }
+                  : {}),
+              },
+              meta,
+            )
+          }
+          const keys = args.keys as readonly string[]
+          const menuItems: Array<KeyPressOutcome['menuItem']> = []
+          for (const key of keys) {
+            ctx.signal?.throwIfAborted()
+            const outcome = await managed.session.press(key, windowOpts)
+            menuItems.push(outcome?.menuItem ?? null)
+          }
+          const anyMatched = menuItems.some((item) => item !== null)
           return makeSuccess(
             {
               session_id: managed.id,
-              key: args.key,
+              keys,
               target: 'window' as const,
-              menu_item: menuItem,
-              ...(menuItem === null
+              menu_items: menuItems,
+              ...(!anyMatched
                 ? {
-                    note: 'Dispatched to the window, but no enabled application menu accelerator matched this key.',
+                    note: 'Dispatched to the window, but no enabled application menu accelerator matched these keys.',
                   }
                 : {}),
             },
             meta,
           )
+        } catch (err) {
+          if (ctx.signal?.aborted === true) throw err
+          return classifyWindowError(err, meta)
         }
-        const keys = args.keys as readonly string[]
-        const menuItems: Array<KeyPressOutcome['menuItem']> = []
-        for (const key of keys) {
-          ctx.signal?.throwIfAborted()
-          const outcome = await managed.session.press(key, { target: 'window' })
-          menuItems.push(outcome?.menuItem ?? null)
-        }
-        const anyMatched = menuItems.some((item) => item !== null)
-        return makeSuccess(
-          {
-            session_id: managed.id,
-            keys,
-            target: 'window' as const,
-            menu_items: menuItems,
-            ...(!anyMatched
-              ? {
-                  note: 'Dispatched to the window, but no enabled application menu accelerator matched these keys.',
-                }
-              : {}),
-          },
-          meta,
-        )
       }
 
       return runInteraction(ctx, args, async (session, _meta, transport) => {
@@ -572,6 +641,12 @@ export function makeKeyTool(deps: KeyboardToolDeps = {}): AnyToolDefinition {
           for (const key of requestedKeys) {
             const matched = findMenuAcceleratorMatch(menu, key, platform)
             if (matched === null) continue
+            if (
+              usesAltGr(key) ||
+              (matched.accelerator !== undefined && usesAltGr(matched.accelerator))
+            ) {
+              continue
+            }
             const isEditingRole =
               matched.role !== undefined && EDITING_MENU_ROLES.has(matched.role.toLowerCase())
             if (focused?.editable === true && isEditingRole) continue

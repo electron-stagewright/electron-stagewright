@@ -288,6 +288,63 @@ describe('native-ui plugin', () => {
     ).toMatchObject({ ok: true, found: true, item: { role: 'zoomin' } })
   })
 
+  it('bounds backtracking on adversarial deep duplicate-sibling menus and cyclic submenus', async () => {
+    const session = new FakeSession()
+    // Build a 16-level 3-way branching DAG (3^16 = 43,046,721 paths from 16 nodes) where every
+    // node is "Dup" and the target leaf "Missing" does not exist. Without a visit budget this hangs.
+    let node: NativeMenu['items'][number] = {
+      label: 'Dup',
+      type: 'normal',
+      enabled: true,
+      visible: true,
+    }
+    for (let depth = 0; depth < 15; depth += 1) {
+      node = {
+        label: 'Dup',
+        type: 'submenu',
+        enabled: true,
+        visible: true,
+        submenu: [node, node, node],
+      }
+    }
+    session.applicationMenu = { items: [node] }
+    const server = await open(session)
+    const sessionId = await launch(server)
+
+    const start = Date.now()
+    const res = await server.dispatcher.dispatch('native_menu', {
+      sessionId,
+      action: 'item',
+      path: [...Array.from({ length: 15 }, () => 'Dup'), 'Missing'],
+    })
+    expect(res).toMatchObject({ ok: true, found: false })
+    expect(Date.now() - start).toBeLessThan(200)
+
+    // Cyclic submenu terminates without RangeError
+    const cyclic: {
+      label: string
+      type: 'submenu'
+      enabled: boolean
+      visible: boolean
+      submenu: unknown[]
+    } = {
+      label: 'Loop',
+      type: 'submenu',
+      enabled: true,
+      visible: true,
+      submenu: [],
+    }
+    cyclic.submenu.push(cyclic)
+    session.applicationMenu = { items: [cyclic] } as unknown as NativeMenu
+    await expect(
+      server.dispatcher.dispatch('native_menu', {
+        sessionId,
+        action: 'item',
+        path: ['Loop', 'Loop', 'Missing'],
+      }),
+    ).resolves.toMatchObject({ ok: true, found: false })
+  })
+
   it('rejects missing, empty, or mismatched menu arguments with BAD_ARGUMENT', async () => {
     const session = new FakeSession()
     session.applicationMenu = SAMPLE_MENU

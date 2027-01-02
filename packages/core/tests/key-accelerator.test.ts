@@ -120,8 +120,18 @@ describe('parseWindowKey', () => {
     expect(parseWindowKey('F12', 'linux').keyCode).toBe('F12')
   })
 
-  it('rejects AltGr, unknown modifiers, unknown keys, and malformed chords with BAD_ARGUMENT', () => {
-    for (const bad of ['AltGr+E', 'Hyper+S', 'Control+', '+S', '', 'Control+NotARealKey']) {
+  it('rejects AltGr, unknown modifiers, unknown keys, prototype property names, and malformed chords with BAD_ARGUMENT', () => {
+    for (const bad of [
+      'AltGr+E',
+      'Hyper+S',
+      'Control+',
+      '+S',
+      '',
+      'Control+NotARealKey',
+      'Control+constructor',
+      'CmdOrCtrl+__proto__',
+      'toString',
+    ]) {
       expect(() => parseWindowKey(bad, 'linux')).toThrowError(/BAD_ARGUMENT|AltGr|modifier|key/i)
       try {
         parseWindowKey(bad, 'linux')
@@ -153,10 +163,12 @@ describe('matchesMenuAccelerator', () => {
     expect(matchesMenuAccelerator('CmdOrCtrl+S', 'CmdOrCtrl+Shift+S', 'darwin')).toBe(false)
   })
 
-  it('allows AltGr during menu comparison and returns false on unparseable chords', () => {
+  it('allows AltGr during menu comparison, rejects prototype property lookups, and returns false on unparseable chords', () => {
     expect(matchesMenuAccelerator('AltGr+E', 'AltGr+E', 'linux')).toBe(true)
     expect(matchesMenuAccelerator('Alt+E', 'AltGr+E', 'linux')).toBe(false)
     expect(matchesMenuAccelerator('Control+', 'CmdOrCtrl+S', 'linux')).toBe(false)
+    expect(matchesMenuAccelerator('constructor', '__proto__', 'linux')).toBe(false)
+    expect(matchesMenuAccelerator('Control+constructor', 'Control+toString', 'linux')).toBe(false)
   })
 })
 
@@ -215,6 +227,26 @@ describe('findMenuAcceleratorMatch', () => {
     expect(findMenuAcceleratorMatch(menu, 'ControlOrMeta+O', 'darwin')).toBeNull()
     expect(findMenuAcceleratorMatch(menu, 'ControlOrMeta+K', 'darwin')).toBeNull()
     expect(findMenuAcceleratorMatch(null, 'ControlOrMeta+S', 'darwin')).toBeNull()
+  })
+
+  it('terminates cleanly on cyclic menu submenus', () => {
+    const cyclic: {
+      label: string
+      type: 'submenu'
+      enabled: boolean
+      visible: boolean
+      submenu: unknown[]
+    } = {
+      label: 'Loop',
+      type: 'submenu',
+      enabled: true,
+      visible: true,
+      submenu: [],
+    }
+    cyclic.submenu.push(cyclic)
+    expect(
+      findMenuAcceleratorMatch({ items: [cyclic] } as unknown as NativeMenu, 'Control+S', 'linux'),
+    ).toBeNull()
   })
 
   it('exports macOS role tables and editing roles', () => {

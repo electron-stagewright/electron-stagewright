@@ -261,7 +261,7 @@ describe('electron_key window target and menu-accelerator hints', () => {
     const { dispatcher, session } = setupKeyTool({ platform: 'darwin' })
     const pressSpy = vi.spyOn(session, 'press').mockResolvedValue({
       menuItem: { label: 'Save', accelerator: 'CmdOrCtrl+S' },
-    } as never)
+    })
 
     const res = await dispatcher.dispatch('electron_key', {
       key: 'CmdOrCtrl+S',
@@ -279,7 +279,7 @@ describe('electron_key window target and menu-accelerator hints', () => {
 
   it('reports menu_item null and an actionable note when no menu accelerator matched in window mode', async () => {
     const { dispatcher, session } = setupKeyTool({ platform: 'linux' })
-    vi.spyOn(session, 'press').mockResolvedValue({ menuItem: null } as never)
+    vi.spyOn(session, 'press').mockResolvedValue({ menuItem: null })
 
     const res = (await dispatcher.dispatch('electron_key', {
       key: 'CmdOrCtrl+J',
@@ -297,8 +297,8 @@ describe('electron_key window target and menu-accelerator hints', () => {
   it('returns menu_items array for keys sequences in window mode', async () => {
     const { dispatcher, session } = setupKeyTool({ platform: 'darwin' })
     vi.spyOn(session, 'press')
-      .mockResolvedValueOnce({ menuItem: { label: 'Save', accelerator: 'CmdOrCtrl+S' } } as never)
-      .mockResolvedValueOnce({ menuItem: null } as never)
+      .mockResolvedValueOnce({ menuItem: { label: 'Save', accelerator: 'CmdOrCtrl+S' } })
+      .mockResolvedValueOnce({ menuItem: null })
 
     const res = await dispatcher.dispatch('electron_key', {
       keys: ['CmdOrCtrl+S', 'Escape'],
@@ -441,5 +441,73 @@ describe('electron_key window target and menu-accelerator hints', () => {
     } finally {
       vi.useRealTimers()
     }
+  })
+
+  it('suppresses page-mode target="window" hint when the matched accelerator uses AltGr', async () => {
+    const { dispatcher, session } = setupKeyTool({ platform: 'linux' })
+    session.applicationMenu = {
+      items: [
+        {
+          label: 'Insert',
+          type: 'submenu',
+          enabled: true,
+          visible: true,
+          submenu: [
+            {
+              label: 'Euro',
+              type: 'normal',
+              enabled: true,
+              visible: true,
+              accelerator: 'AltGr+E',
+            },
+          ],
+        },
+      ],
+    }
+    const res = (await dispatcher.dispatch('electron_key', {
+      key: 'AltGr+E',
+    })) as SuccessResponse & { note?: string }
+    expect(res.ok).toBe(true)
+    expect(res.note).toBeUndefined()
+  })
+
+  it('forwards clamped timeoutMs to session.press in window mode', async () => {
+    const { dispatcher, session } = setupKeyTool({ platform: 'linux' })
+    const pressSpy = vi.spyOn(session, 'press').mockResolvedValue({ menuItem: null })
+    await dispatcher.dispatch('electron_key', {
+      key: 'CmdOrCtrl+S',
+      target: 'window',
+      timeoutMs: 1200,
+    })
+    expect(pressSpy).toHaveBeenCalledWith('CmdOrCtrl+S', { target: 'window', timeoutMs: 1200 })
+  })
+
+  it('pre-validates all chords in keys before dispatching key 1 in window mode', async () => {
+    const { dispatcher, session } = setupKeyTool({ platform: 'linux' })
+    const pressSpy = vi.spyOn(session, 'press').mockResolvedValue({ menuItem: null })
+    const res = (await dispatcher.dispatch('electron_key', {
+      keys: ['CmdOrCtrl+S', 'AltGr+E'],
+      target: 'window',
+    })) as ErrorResponse
+    expect(res).toMatchObject({ ok: false, code: 'BAD_ARGUMENT' })
+    expect(pressSpy).not.toHaveBeenCalled()
+  })
+
+  it('classifies non-StagewrightError window failures cleanly without multi-line stacks or DOM similar_refs', async () => {
+    const evaluate = vi.fn(async () => ({ found: false }))
+    const { dispatcher, session } = setupKeyTool({ evaluate, platform: 'darwin' })
+    vi.spyOn(session, 'press').mockRejectedValue(
+      new Error('menu item handler threw: boom\n    at secret/internal.js:12:3'),
+    )
+    const res = (await dispatcher.dispatch('electron_key', {
+      key: 'CmdOrCtrl+S',
+      target: 'window',
+    })) as ErrorResponse
+    expect(res).toMatchObject({ ok: false, code: 'INTERNAL_ERROR' })
+    expect(res.error).toBe('menu item handler threw: boom')
+    expect(res.error).not.toContain('secret/internal.js')
+    expect(res.details).toBeUndefined()
+    expect(res).not.toHaveProperty('similar_refs')
+    expect(evaluate).not.toHaveBeenCalled()
   })
 })

@@ -186,31 +186,60 @@ export async function invokeApplicationMenu(
         const submenuIndex = keys.indexOf('submenu')
         return clickIndex !== -1 && submenuIndex !== -1 && clickIndex < submenuIndex
       }
-      let items: unknown = (root as { items?: unknown }).items
-      let item: RawItem | null = null
-      for (const seg of segments) {
-        const arr = (Array.isArray(items) ? (items as RawItem[]) : []).filter(
-          (i) => i.visible !== false,
-        )
-        const exact = arr.find((i) => i.label === seg || i.role === seg)
-        if (exact !== undefined) {
-          item = exact
-        } else {
-          const segLower = seg.toLowerCase()
-          item =
-            arr.find((i) => {
-              const label = typeof i.label === 'string' ? i.label : ''
-              const role = typeof i.role === 'string' ? i.role : ''
-              return (
-                stripMnemonic(label) === seg || (role !== '' && role.toLowerCase() === segLower)
-              )
-            }) ?? null
+      const MAX_PATH_VISITS = 2000
+      let pathVisits = 0
+      const inStack = new Set<object>()
+      const walkInvokePath = (
+        list: readonly unknown[],
+        index: number,
+        disabledAncestor: boolean,
+      ): { item: RawItem; disabled: boolean } | null => {
+        const seg = segments[index]
+        if (seg === undefined || pathVisits >= MAX_PATH_VISITS) return null
+        const visible = (list as RawItem[]).filter((i) => i.visible !== false)
+        const segLower = seg.toLowerCase()
+        const exact: RawItem[] = []
+        const fuzzy: RawItem[] = []
+        for (const candidate of visible) {
+          if (candidate.label === seg || candidate.role === seg) {
+            exact.push(candidate)
+          } else {
+            const label = typeof candidate.label === 'string' ? candidate.label : ''
+            const role = typeof candidate.role === 'string' ? candidate.role : ''
+            if (stripMnemonic(label) === seg || (role !== '' && role.toLowerCase() === segLower)) {
+              fuzzy.push(candidate)
+            }
+          }
         }
-        if (item === null) return { invoked: false, reason: 'not_found' }
-        if (item.enabled === false) return { invoked: false, reason: 'disabled' }
-        items = submenuItems(item) ?? []
+        const ordered = [...exact, ...fuzzy]
+        if (index === segments.length - 1) {
+          const leaf = ordered[0]
+          if (leaf === undefined) return null
+          return { item: leaf, disabled: disabledAncestor || leaf.enabled === false }
+        }
+        for (const candidate of ordered) {
+          if (pathVisits >= MAX_PATH_VISITS) return null
+          if (inStack.has(candidate as object)) continue
+          const nested = submenuItems(candidate)
+          if (nested === null) continue
+          pathVisits += 1
+          inStack.add(candidate as object)
+          const found = walkInvokePath(
+            nested,
+            index + 1,
+            disabledAncestor || candidate.enabled === false,
+          )
+          inStack.delete(candidate as object)
+          if (found !== null) return found
+        }
+        return null
       }
-      if (item === null) return { invoked: false, reason: 'not_found' }
+      const rootItems = (root as { items?: unknown }).items
+      const resolved =
+        segments.length > 0 && Array.isArray(rootItems) ? walkInvokePath(rootItems, 0, false) : null
+      if (resolved === null) return { invoked: false, reason: 'not_found' }
+      if (resolved.disabled) return { invoked: false, reason: 'disabled' }
+      const item = resolved.item
       if (typeof item.role === 'string' && item.role !== '')
         return { invoked: false, reason: 'role' }
       if (item.type === 'submenu' || submenuItems(item) !== null)
@@ -280,9 +309,11 @@ export async function sendWindowKey(
   targetId: string | undefined,
   key: string,
   platformOverride?: NodeJS.Platform,
+  focusTimeoutMs?: number,
 ): Promise<KeyPressOutcome> {
   const platform = platformOverride ?? process.platform
   const parsed = parseWindowKey(key, platform)
+  const boundedFocusTimeoutMs = Math.max(0, focusTimeoutMs ?? 500)
   const result = await app.evaluate<WindowKeyEvalResult>(
     async (electron, payload) => {
       const mod = electron as {
@@ -311,6 +342,7 @@ export async function sendWindowKey(
           metaKey: boolean
         }
         platform: string
+        focusTimeoutMs: number
         keyAliases: Record<string, string>
         nonNativeRoles: readonly string[]
         responderRoleMethods: Record<string, string>
@@ -329,18 +361,27 @@ export async function sendWindowKey(
 
       interface RawWebContents {
         hostWebContents?: RawWebContents | null
+        isDestroyed?: () => boolean
         focus?: () => void
         sendInputEvent?: (ev: Record<string, unknown>) => void
         [key: string]: unknown
       }
       interface RawBrowserWindow {
         webContents?: RawWebContents
+        isDestroyed?: () => boolean
         focus?: () => void
         close?: () => void
         minimize?: () => void
         isFullScreen?: () => boolean
         setFullScreen?: (flag: boolean) => void
       }
+
+      const wcDestroyed = (wc: RawWebContents | null | undefined): boolean =>
+        wc === null ||
+        wc === undefined ||
+        (typeof wc.isDestroyed === 'function' && wc.isDestroyed())
+      const winDestroyed = (w: RawBrowserWindow | null | undefined): boolean =>
+        w === null || w === undefined || (typeof w.isDestroyed === 'function' && w.isDestroyed())
 
       let targetWc: RawWebContents | null = null
       if (typeof arg.targetId === 'string') {
@@ -356,14 +397,24 @@ export async function sendWindowKey(
         const fallbackWin = (focusedWin ?? allWindows[0]) as RawBrowserWindow | undefined
         targetWc = fallbackWin?.webContents ?? null
       }
-      if (targetWc === null || targetWc === undefined) {
-        return { dispatched: false, reason: 'no_web_contents' }
+      if (wcDestroyed(targetWc)) {
+        return { dispatched: false, reason: 'target_not_found' }
       }
+      const liveTargetWc = targetWc as RawWebContents
 
       // Walk `<webview>` guests up to their host webContents solely to locate the owning BrowserWindow.
-      let hostWc: RawWebContents = targetWc
-      while (hostWc.hostWebContents !== null && hostWc.hostWebContents !== undefined) {
+      const seenWc = new Set<object>()
+      let hostWc: RawWebContents = liveTargetWc
+      let hostDepth = 0
+      while (
+        hostWc.hostWebContents !== null &&
+        hostWc.hostWebContents !== undefined &&
+        hostDepth < 16 &&
+        !seenWc.has(hostWc)
+      ) {
+        seenWc.add(hostWc)
         hostWc = hostWc.hostWebContents
+        hostDepth += 1
       }
       const win = ((typeof mod.BrowserWindow?.fromWebContents === 'function'
         ? mod.BrowserWindow.fromWebContents(hostWc)
@@ -433,7 +484,10 @@ export async function sendWindowKey(
         const digitKey = /^Digit([0-9])$/.exec(rawKey)
         const fnKey = /^f([1-9]|1\d|2[0-4])$/i.exec(rawKey)
         const numpadKey = /^(?:num|numpad)([0-9])$/i.exec(rawKey)
-        const aliasHit = arg.keyAliases[rawKey.toLowerCase()]
+        const rawLower = rawKey.toLowerCase()
+        const aliasHit = Object.prototype.hasOwnProperty.call(arg.keyAliases, rawLower)
+          ? arg.keyAliases[rawLower]
+          : undefined
         if (keyLetter?.[1] !== undefined) canonicalKey = keyLetter[1].toLowerCase()
         else if (digitKey?.[1] !== undefined) canonicalKey = digitKey[1]
         else if (aliasHit !== undefined) canonicalKey = aliasHit
@@ -494,24 +548,42 @@ export async function sendWindowKey(
         typeof mod.Menu?.getApplicationMenu === 'function' ? mod.Menu.getApplicationMenu() : null
       let matchedItem: RawMenuItem | null = null
       let matchedAccel = ''
-      const walkMenu = (items: unknown): void => {
-        if (!Array.isArray(items) || matchedItem !== null) return
+      const MAX_MENU_DEPTH = 32
+      const MAX_MENU_NODES = 10_000
+      const visitedMenuNodes = new Set<object>()
+      let visitedMenuCount = 0
+      const walkMenu = (items: unknown, depth: number): void => {
+        if (
+          !Array.isArray(items) ||
+          matchedItem !== null ||
+          depth > MAX_MENU_DEPTH ||
+          visitedMenuCount >= MAX_MENU_NODES
+        ) {
+          return
+        }
         for (const raw of items as RawMenuItem[]) {
-          if (matchedItem !== null) return
+          if (matchedItem !== null || visitedMenuCount >= MAX_MENU_NODES) return
+          if (raw === null || typeof raw !== 'object') continue
+          if (visitedMenuNodes.has(raw as object)) continue
+          visitedMenuNodes.add(raw as object)
+          visitedMenuCount += 1
           if (raw.enabled === false) continue
           const subItems = raw.submenu?.items
           if (Array.isArray(subItems)) {
             if (raw.visible === false) continue
-            walkMenu(subItems)
+            if (raw.submenu !== null && typeof raw.submenu === 'object') {
+              if (visitedMenuNodes.has(raw.submenu as object)) continue
+              visitedMenuNodes.add(raw.submenu as object)
+            }
+            walkMenu(subItems, depth + 1)
             continue
           }
-          if (raw.visible === false && raw.acceleratorWorksWhenHidden !== true) continue
-          const roleLower = str(raw.role).toLowerCase()
-          const isResponder = Object.prototype.hasOwnProperty.call(
-            arg.responderRoleMethods,
-            roleLower,
-          )
-          if (raw.registerAccelerator === false && !isResponder) continue
+          // Electron documents `acceleratorWorksWhenHidden` as macOS-only and
+          // `registerAccelerator: false` as Linux/Windows-only.
+          if (raw.visible === false) {
+            if (arg.platform !== 'darwin' || raw.acceleratorWorksWhenHidden !== true) continue
+          }
+          if (arg.platform !== 'darwin' && raw.registerAccelerator === false) continue
           const effAccel =
             str(raw.userAccelerator) ||
             str(raw.accelerator) ||
@@ -526,7 +598,7 @@ export async function sendWindowKey(
         }
       }
       if (root !== null && root !== undefined) {
-        walkMenu((root as { items?: unknown }).items)
+        walkMenu((root as { items?: unknown }).items, 0)
       }
 
       const menuItem: KeyPressOutcome['menuItem'] =
@@ -541,18 +613,39 @@ export async function sendWindowKey(
           : null
 
       const sendInput = (): boolean => {
-        if (typeof targetWc.sendInputEvent !== 'function') return false
-        targetWc.sendInputEvent({
+        if (wcDestroyed(liveTargetWc) || typeof liveTargetWc.sendInputEvent !== 'function') {
+          return false
+        }
+        liveTargetWc.sendInputEvent({
           type: 'keyDown',
           keyCode: arg.parsed.keyCode,
           modifiers: [...arg.parsed.modifiers],
         })
-        targetWc.sendInputEvent({
-          type: 'keyUp',
-          keyCode: arg.parsed.keyCode,
-          modifiers: [...arg.parsed.modifiers],
-        })
+        if (!wcDestroyed(liveTargetWc)) {
+          liveTargetWc.sendInputEvent({
+            type: 'keyUp',
+            keyCode: arg.parsed.keyCode,
+            modifiers: [...arg.parsed.modifiers],
+          })
+        }
         return true
+      }
+
+      const invokeClickSanitized = (
+        clickFn: (e: unknown, w: unknown, wc: unknown) => void,
+        clickEvent: unknown,
+      ): void => {
+        try {
+          clickFn(
+            clickEvent,
+            winDestroyed(win) ? undefined : (win ?? undefined),
+            wcDestroyed(liveTargetWc) ? undefined : liveTargetWc,
+          )
+        } catch (err) {
+          throw new Error(
+            'menu item handler threw: ' + (err instanceof Error ? err.message : String(err)),
+          )
+        }
       }
 
       if (arg.platform === 'darwin') {
@@ -568,12 +661,15 @@ export async function sendWindowKey(
             metaKey: arg.parsed.metaKey,
           }
           if (Object.prototype.hasOwnProperty.call(arg.responderRoleMethods, roleLower)) {
+            if (wcDestroyed(liveTargetWc)) {
+              return { dispatched: false, reason: 'target_not_found' }
+            }
             const method = arg.responderRoleMethods[roleLower]
-            const fn = typeof method === 'string' ? targetWc[method] : undefined
+            const fn = typeof method === 'string' ? liveTargetWc[method] : undefined
             if (typeof fn !== 'function') {
               return { dispatched: false, reason: 'unsupported_role', role }
             }
-            ;(fn as () => void).call(targetWc)
+            ;(fn as () => void).call(liveTargetWc)
             return { dispatched: true, menuItem }
           }
           if (arg.lifecycleRoles.includes(roleLower)) {
@@ -582,21 +678,30 @@ export async function sendWindowKey(
                 return { dispatched: false, reason: 'unsupported_role', role }
               }
               setImmediate(() => {
-                mod.app?.quit?.()
+                try {
+                  mod.app?.quit?.()
+                } catch {
+                  // Ignore shutdown races after app.evaluate has returned.
+                }
               })
               return { dispatched: true, menuItem }
             }
             if (roleLower === 'close') {
-              if (win === null || typeof win.close !== 'function') {
+              if (winDestroyed(win) || typeof win?.close !== 'function') {
                 return { dispatched: false, reason: 'target_not_found' }
               }
+              const targetWin = win
               setImmediate(() => {
-                win.close?.()
+                try {
+                  if (!winDestroyed(targetWin)) targetWin.close?.()
+                } catch {
+                  // Ignore races if the window closed before setImmediate fired.
+                }
               })
               return { dispatched: true, menuItem }
             }
             if (roleLower === 'minimize') {
-              if (win === null || typeof win.minimize !== 'function') {
+              if (winDestroyed(win) || typeof win?.minimize !== 'function') {
                 return { dispatched: false, reason: 'target_not_found' }
               }
               win.minimize()
@@ -604,9 +709,9 @@ export async function sendWindowKey(
             }
             if (roleLower === 'togglefullscreen') {
               if (
-                win === null ||
-                typeof win.setFullScreen !== 'function' ||
-                typeof win.isFullScreen !== 'function'
+                winDestroyed(win) ||
+                typeof win?.setFullScreen !== 'function' ||
+                typeof win?.isFullScreen !== 'function'
               ) {
                 return { dispatched: false, reason: 'target_not_found' }
               }
@@ -623,10 +728,9 @@ export async function sendWindowKey(
           }
           if (roleLower === '' || arg.nonNativeRoles.includes(roleLower)) {
             if (typeof item.click === 'function') {
-              ;(item.click as (e: unknown, w: unknown, wc: unknown) => void)(
+              invokeClickSanitized(
+                item.click as (e: unknown, w: unknown, wc: unknown) => void,
                 clickEvent,
-                win ?? undefined,
-                targetWc,
               )
             } else if (roleLower !== '') {
               return { dispatched: false, reason: 'unsupported_role', role }
@@ -648,10 +752,9 @@ export async function sendWindowKey(
           if (!hasAppClick) {
             return { dispatched: false, reason: 'unsupported_role', role }
           }
-          ;(item.click as (e: unknown, w: unknown, wc: unknown) => void)(
+          invokeClickSanitized(
+            item.click as (e: unknown, w: unknown, wc: unknown) => void,
             clickEvent,
-            win ?? undefined,
-            targetWc,
           )
           return { dispatched: true, menuItem }
         }
@@ -661,8 +764,9 @@ export async function sendWindowKey(
 
       // Linux / Windows: focus the target window + webContents before sendInputEvent so Views
       // routes menu commands to the intended surface.
-      win?.focus?.()
-      targetWc.focus?.()
+      if (!winDestroyed(win)) win?.focus?.()
+      if (wcDestroyed(liveTargetWc)) return { dispatched: false, reason: 'target_not_found' }
+      liveTargetWc.focus?.()
       const hasFocusQueries =
         typeof mod.BrowserWindow?.getFocusedWindow === 'function' ||
         typeof mod.webContents?.getFocusedWebContents === 'function'
@@ -682,19 +786,25 @@ export async function sendWindowKey(
         const winOk =
           win === null || typeof mod.BrowserWindow?.getFocusedWindow !== 'function' || fw === win
         const wcOk =
-          typeof mod.webContents?.getFocusedWebContents !== 'function' || fwc === targetWc
+          typeof mod.webContents?.getFocusedWebContents !== 'function' || fwc === liveTargetWc
         return winOk && wcOk
       }
       if (!isFocused()) {
-        const deadline = Date.now() + 500
+        const deadline = Date.now() + arg.focusTimeoutMs
         while (!isFocused() && Date.now() < deadline) {
+          if (wcDestroyed(liveTargetWc) || (win !== null && winDestroyed(win))) {
+            return { dispatched: false, reason: 'target_not_found' }
+          }
           await new Promise((resolve) => setTimeout(resolve, 20))
         }
+      }
+      if (wcDestroyed(liveTargetWc) || (win !== null && winDestroyed(win))) {
+        return { dispatched: false, reason: 'target_not_found' }
       }
       if (!isFocused()) {
         const { fw, fwc } = readFocus()
         const anotherFocused =
-          (fw !== null && win !== null && fw !== win) || (fwc !== null && fwc !== targetWc)
+          (fw !== null && win !== null && fw !== win) || (fwc !== null && fwc !== liveTargetWc)
         if (allWindows.length > 1 || anotherFocused) {
           return { dispatched: false, reason: 'focus_timeout' }
         }
@@ -708,6 +818,7 @@ export async function sendWindowKey(
         ...(targetId !== undefined ? { targetId } : {}),
         parsed,
         platform,
+        focusTimeoutMs: boundedFocusTimeoutMs,
         keyAliases: CANONICAL_KEY_ALIASES,
         nonNativeRoles: MAC_NON_NATIVE_ROLES,
         responderRoleMethods: MAC_RESPONDER_ROLE_METHODS,

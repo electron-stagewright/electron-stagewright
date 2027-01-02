@@ -195,6 +195,13 @@ export function isShortcutCandidate(chord: string): boolean {
   return split.modifiers.some((m) => m.toLowerCase() !== 'shift')
 }
 
+/** True when `chord` contains an `AltGr` modifier (unsupported by window-level dispatch). */
+export function usesAltGr(chord: string): boolean {
+  const split = splitChordTokens(chord)
+  if (split === null) return false
+  return split.modifiers.some((m) => m.toLowerCase() === 'altgr')
+}
+
 interface ParsedInternal {
   readonly keyCode: string
   readonly canonicalKey: string
@@ -249,7 +256,7 @@ function normalizeKey(
     return { canonicalKey: d, keyCode: d }
   }
   const lower = rawKey.toLowerCase()
-  const named = NAMED_KEYS[lower]
+  const named = Object.hasOwn(NAMED_KEYS, lower) ? NAMED_KEYS[lower] : undefined
   if (named !== undefined) {
     return { canonicalKey: named[0], keyCode: named[1] }
   }
@@ -379,6 +386,9 @@ export function matchesMenuAccelerator(
   return false
 }
 
+const MAX_MENU_DEPTH = 32
+const MAX_MENU_NODES = 10_000
+
 /** Find the first enabled, visible application menu item whose accelerator matches `chord`. */
 export function findMenuAcceleratorMatch(
   menu: NativeMenu | null,
@@ -386,11 +396,20 @@ export function findMenuAcceleratorMatch(
   platform: NodeJS.Platform = process.platform,
 ): NativeMenuItem | null {
   if (menu === null) return null
-  const walk = (items: readonly NativeMenuItem[]): NativeMenuItem | null => {
+  const visited = new Set<object>()
+  let visitedNodes = 0
+  const walk = (items: readonly NativeMenuItem[], depth: number): NativeMenuItem | null => {
+    if (depth > MAX_MENU_DEPTH || visitedNodes >= MAX_MENU_NODES) return null
     for (const item of items) {
+      if (visitedNodes >= MAX_MENU_NODES) return null
+      if (visited.has(item)) continue
+      visited.add(item)
+      visitedNodes += 1
       if (!item.enabled || !item.visible) continue
       if (item.submenu !== undefined) {
-        const nested = walk(item.submenu)
+        if (visited.has(item.submenu)) continue
+        visited.add(item.submenu)
+        const nested = walk(item.submenu, depth + 1)
         if (nested !== null) return nested
         continue
       }
@@ -404,5 +423,5 @@ export function findMenuAcceleratorMatch(
     }
     return null
   }
-  return walk(menu.items)
+  return walk(menu.items, 0)
 }

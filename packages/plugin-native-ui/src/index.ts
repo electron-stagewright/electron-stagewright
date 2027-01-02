@@ -115,15 +115,20 @@ export function createNativeUiPlugin(): StagewrightPlugin {
     },
   )
 
+  /** Hard visit budget per path-resolution pass so duplicate-sibling submenus cannot blow up exponentially. */
+  const MAX_PATH_VISITS = 2000
+
   /** Walk a label/role path through the menu tree; prefer visible paths first, then fall back to all items. */
   function walkPath(
     items: readonly NativeMenuItem[],
     path: readonly string[],
     index: number,
     visibleOnly: boolean,
+    budget: { visited: number },
+    inStack: Set<object>,
   ): NativeMenuItem | null {
     const segment = path[index]
-    if (segment === undefined) return null
+    if (segment === undefined || budget.visited >= MAX_PATH_VISITS) return null
     const pool = visibleOnly ? items.filter((i) => i.visible !== false) : items
     const segLower = segment.toLowerCase()
     const exact: NativeMenuItem[] = []
@@ -141,8 +146,12 @@ export function createNativeUiPlugin(): StagewrightPlugin {
     const ordered = [...exact, ...fuzzy]
     if (index === path.length - 1) return ordered[0] ?? null
     for (const candidate of ordered) {
-      if (candidate.submenu === undefined) continue
-      const found = walkPath(candidate.submenu, path, index + 1, visibleOnly)
+      if (budget.visited >= MAX_PATH_VISITS) return null
+      if (candidate.submenu === undefined || inStack.has(candidate)) continue
+      budget.visited += 1
+      inStack.add(candidate)
+      const found = walkPath(candidate.submenu, path, index + 1, visibleOnly, budget, inStack)
+      inStack.delete(candidate)
       if (found !== null) return found
     }
     return null
@@ -150,7 +159,10 @@ export function createNativeUiPlugin(): StagewrightPlugin {
 
   function findByPath(menu: NativeMenu | null, path: readonly string[]): NativeMenuItem | null {
     if (menu === null || path.length === 0) return null
-    return walkPath(menu.items, path, 0, true) ?? walkPath(menu.items, path, 0, false)
+    return (
+      walkPath(menu.items, path, 0, true, { visited: 0 }, new Set()) ??
+      walkPath(menu.items, path, 0, false, { visited: 0 }, new Set())
+    )
   }
 
   const sessionField = sessionIdField
