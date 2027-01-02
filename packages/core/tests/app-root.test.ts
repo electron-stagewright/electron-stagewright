@@ -202,7 +202,6 @@ describe('launch-args and env security policy', () => {
 
   it('blocks denied env keys with embedded equals signs and ignores prototype keys safely', () => {
     const nullProtoEnv: Record<string, string> = Object.assign(Object.create(null), {
-      __proto__: '1',
       constructor: '1',
       toString: '1',
       'ENV=evil': '1',
@@ -213,7 +212,9 @@ describe('launch-args and env security policy', () => {
       ' ENV': '1',
       'ENV ': '1',
     })
+    nullProtoEnv['__proto__'] = '1'
 
+    expect(Object.hasOwn(nullProtoEnv, '__proto__')).toBe(true)
     expect(findDeniedEnvKeys(nullProtoEnv)).toEqual([
       'ENV=evil',
       'BASH_ENV=/tmp/hook.sh',
