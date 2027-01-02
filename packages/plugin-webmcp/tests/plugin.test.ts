@@ -436,6 +436,59 @@ describe('webmcp plugin — hardened server-side Ajv validation', () => {
     expect(validateToolArgs(schema({ $ref: '#/b' }), { id: 1 })).toEqual({ ok: true })
   })
 
+  it('refuses asynchronous schemas, whose result Ajv returns as a promise', () => {
+    const body = { type: 'object', properties: { x: { type: 'number' } }, required: ['x'] }
+    const schemas = [
+      { $async: true, ...body },
+      // The reference makes Ajv await before it reaches the costly check.
+      {
+        $async: true,
+        properties: { a: { $ref: '#/$defs/a' }, ids: { uniqueItems: true } },
+        $defs: { a: { $async: true, description: 'd'.repeat(20_000) } },
+      },
+      { allOf: [{ $async: true, ...body }] },
+      { allOf: [{ $ref: '#/$defs/a' }], $defs: { a: { $async: true, ...body } } },
+      { allOf: [{ $ref: '#/x' }], x: { $async: true, ...body } },
+    ]
+    for (const dialect of [{}, { $schema: 'http://json-schema.org/draft-07/schema#' }]) {
+      for (const schema of schemas) {
+        expect(validateToolArgs({ ...dialect, ...schema }, { x: 1 })).toEqual({
+          ok: false,
+          kind: 'invalid_schema',
+          message: expect.stringContaining('($async)'),
+        })
+      }
+      const property = { ...dialect, properties: { $async: { type: 'boolean' } } }
+      expect(validateToolArgs(property, { $async: true })).toEqual({ ok: true })
+    }
+  })
+
+  it('refuses array indexes with leading zeros, which Ajv does not resolve to an item', () => {
+    const schema = (index: string) => ({
+      allOf: [{}, { $ref: `#/allOf/${index}` }],
+      x: { $id: '#/allOf/00', required: ['id'] },
+    })
+    expect(validateToolArgs(schema('0'), {})).toEqual({ ok: true })
+    expect(validateToolArgs(schema('00'), {})).toMatchObject({
+      kind: 'invalid_schema',
+      message: expect.stringContaining('unresolved local $ref'),
+    })
+  })
+
+  it('clips the $ref text it repeats in an error', () => {
+    const long = 'A'.repeat(15_000)
+    const cyclic = { $ref: `#/$defs/${long}` }
+    for (const [schema, reason] of [
+      [{ allOf: [{ $ref: `https://example.test/${long}` }] }, 'non-local'],
+      [{ allOf: [{ $ref: `#/${long}` }] }, 'unresolved'],
+      [{ allOf: [cyclic], $defs: { [long]: cyclic } }, 'cyclic'],
+    ] as const) {
+      const result = validateToolArgs(schema, {}) as { readonly message: string }
+      expect(result.message).toContain(reason)
+      expect(result.message.length).toBeLessThan(400)
+    }
+  })
+
   it('never lets a nested $id change which target a $ref reaches', () => {
     const passesThrough = {
       allOf: [{ $ref: '#/x/n/y' }],
@@ -1851,19 +1904,54 @@ describe('webmcp plugin — traversal budgets', () => {
     ).toMatchObject({ ok: true, result: text, truncated: false })
   })
 
-  it('counts undefined-valued keys against the result budget', () => {
+  it.each(boundaries)('limits the undefined-valued keys it reads in $name', async (boundary) => {
     let reads = 0
-    const target: Record<string, undefined> = {}
-    for (let i = 0; i < 100_000; i++) target[`k${i}`] = undefined
+    const target = Object.fromEntries(
+      Array.from({ length: 100_000 }, (_, i) => [`k${i}`, undefined]),
+    )
     const value = new Proxy(target, {
       get() {
         reads += 1
         return undefined
       },
     })
-    expect(boundInvokeResult(value, false)).toMatchObject({ truncated: true })
-    expect(reads).toBeLessThanOrEqual(2 * MAX_RESULT_CHARS + 100)
+    const result = await boundary.run(value)
+    if (boundary.name === 'validateToolArgs') {
+      expect(result).toMatchObject({ message: expect.stringContaining('64000 undefined-valued') })
+    } else {
+      expect(result).toMatchObject(boundary.expected as object)
+    }
+    expect(reads).toBeLessThanOrEqual(64_000 + 100)
   })
+
+  it('does not count undefined-valued keys as size', async () => {
+    const sparse = (bytes: number) => {
+      const gone = { title: undefined, default: undefined, examples: undefined }
+      const properties = Object.fromEntries(
+        Array.from({ length: 1_500 }, (_, i) => [`p${i}`, { ...gone, type: 'string' }]),
+      )
+      const schema = { properties, description: '' }
+      schema.description = 'd'.repeat(bytes - JSON.stringify(schema).length)
+      return schema
+    }
+    const schema = sparse(MAX_SCHEMA_BYTES)
+    const plain = JSON.parse(JSON.stringify(schema)) as unknown
+    expect(validateToolArgs(schema, {}, 60_000)).toEqual({ ok: true })
+    expect(boundToolDescriptor({ inputSchema: schema }).inputSchema).toEqual(schema)
+    const list = (inputSchema: unknown) =>
+      makeRendererEvaluator({ tools: () => [{ name: 'sparse', inputSchema }] })(
+        'renderer',
+        buildListToolsBody(),
+        {},
+      )
+    expect(await list(schema)).toMatchObject({ tools: [{ inputSchema: plain }] })
+    expect(await list(sparse(MAX_SCHEMA_BYTES + 1))).toMatchObject({
+      tools: [{ inputSchema: SCHEMA_TOO_LARGE }],
+    })
+
+    const result = { list: Array.from({ length: 10_000 }, () => ({ gone: undefined })) }
+    expect(boundInvokeResult(result, false)).toEqual({ result, truncated: false })
+  }, 60_000)
 
   it('charges placeholders by their own length, so they cannot inflate a cloned schema', async () => {
     const listed = (await makeRendererEvaluator({

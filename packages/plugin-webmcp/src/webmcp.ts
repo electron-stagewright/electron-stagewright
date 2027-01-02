@@ -246,6 +246,12 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 const SCHEMA_SIZE_MESSAGE = `Tool inputSchema exceeds limit (${MAX_SCHEMA_BYTES} bytes).`
 
 /**
+ * Undefined-valued keys one value may hold. JSON omits them, so they do not count towards its size,
+ * but each one still costs a read.
+ */
+const MAX_UNDEFINED_KEYS = 64_000
+
+/**
  * JSON length of a leaf or an empty container. Never more than the real one: escapes and
  * multi-byte text are left to an exact check.
  */
@@ -259,13 +265,13 @@ function minJsonLength(value: unknown): number {
 
 /**
  * Deep-clone a JSON value while enforcing maximum depth and rejecting cycles. `budget.left` is
- * charged a lower bound of the JSON length, so a schema that fits is never refused here.
+ * charged a lower bound of the JSON length, so a schema that fits is never refused for its size.
  */
 function cloneBounded(
   value: unknown,
   depth: number,
   seen: Set<object>,
-  budget: { left: number },
+  budget: { left: number; undefinedKeys: number },
 ):
   | { readonly ok: true; readonly value: unknown }
   | { readonly ok: false; readonly message: string } {
@@ -314,9 +320,16 @@ function cloneBounded(
         return { ok: false, message: 'Tool inputSchema contains an own "__proto__" key.' }
       }
       const entry = (value as Record<string, unknown>)[key]
-      budget.left -= entry === undefined ? 1 : comma + key.length + 3
+      if (entry === undefined) {
+        budget.undefinedKeys -= 1
+        if (budget.undefinedKeys >= 0) continue
+        return {
+          ok: false,
+          message: `Tool inputSchema has more than ${MAX_UNDEFINED_KEYS} undefined-valued keys.`,
+        }
+      }
+      budget.left -= comma + key.length + 3
       if (budget.left < 0) return { ok: false, message: SCHEMA_SIZE_MESSAGE }
-      if (entry === undefined) continue
       comma = 1
       const cloned = cloneBounded(entry, depth + 1, seen, budget)
       if (!cloned.ok) return cloned
@@ -339,6 +352,10 @@ function unsupportedRefForm(node: Record<string, unknown>, isRoot: boolean): str
   if ('$dynamicRef' in node || '$recursiveRef' in node) {
     return 'Tool inputSchema uses unsupported dynamic schema references ($dynamicRef/$recursiveRef).'
   }
+  // Ajv would return a promise, which reads as valid and keeps running past the deadline.
+  if (node['$async']) {
+    return 'Tool inputSchema uses unsupported asynchronous validation ($async).'
+  }
   // A nested $id re-bases `#/...` for Ajv, so the root-relative ref budget would miss it.
   if (!isRoot && '$id' in node) {
     return 'Tool inputSchema declares a nested $id; only the root schema may set $id.'
@@ -346,7 +363,7 @@ function unsupportedRefForm(node: Record<string, unknown>, isRoot: boolean): str
   if ('$ref' in node) {
     const ref = node['$ref']
     if (typeof ref !== 'string' || !LOCAL_REF_RE.test(ref)) {
-      return `Tool inputSchema contains a non-local, root, or percent-encoded $ref (${JSON.stringify(ref)}); only local #/... pointers are permitted.`
+      return `Tool inputSchema contains a non-local, root, or percent-encoded $ref (${JSON.stringify(ref).slice(0, 200)}); only local #/... pointers are permitted.`
     }
   }
   return undefined
@@ -409,7 +426,7 @@ function resolveJsonPointer(root: Record<string, unknown>, pointer: string): unk
   let current: unknown = root
   for (const segment of segments) {
     if (Array.isArray(current)) {
-      const index = /^\d+$/.test(segment) ? Number(segment) : -1
+      const index = /^(?:0|[1-9]\d*)$/.test(segment) ? Number(segment) : -1
       if (index < 0 || index >= current.length) return undefined
       current = current[index]
     } else if (isPlainObject(current)) {
@@ -444,7 +461,7 @@ function verifyRefGraph(root: Record<string, unknown>): {
     if (typeof node['$ref'] === 'string') {
       const pointer = node['$ref']
       if (activeRefs.has(pointer)) {
-        return `Tool inputSchema contains a cyclic $ref (${pointer}).`
+        return `Tool inputSchema contains a cyclic $ref (${pointer.slice(0, 200)}).`
       }
       expansions += 1
       if (expansions > MAX_REF_EXPANSIONS) {
@@ -452,7 +469,7 @@ function verifyRefGraph(root: Record<string, unknown>): {
       }
       const target = resolveJsonPointer(root, pointer)
       if (target === undefined) {
-        return `Tool inputSchema contains an unresolved local $ref, or one that passes through a nested $id (${pointer}).`
+        return `Tool inputSchema contains an unresolved local $ref, or one that passes through a nested $id (${pointer.slice(0, 200)}).`
       }
       if (expandedChars <= MAX_INLINED_REF_CHARS) expandedChars += JSON.stringify(target).length
       activeRefs.add(pointer)
@@ -553,7 +570,10 @@ export function validateToolArgs(
     }
   }
 
-  const cloned = cloneBounded(rawSchema, 0, new Set(), { left: MAX_SCHEMA_BYTES })
+  const cloned = cloneBounded(rawSchema, 0, new Set(), {
+    left: MAX_SCHEMA_BYTES,
+    undefinedKeys: MAX_UNDEFINED_KEYS,
+  })
   if (!cloned.ok || !isPlainObject(cloned.value)) {
     return {
       ok: false,
@@ -619,7 +639,7 @@ export function validateToolArgs(
       ajv.removeKeyword('pattern')
       const validate = ajv.compile(schema)
       // Can throw too, for example when the generated code overflows the stack.
-      valid = validate(args)
+      valid = validate(args) === true
       errors = validate.errors
     }, deadlineMs)
   } catch (err) {
@@ -676,18 +696,23 @@ export function boundOptionalText(value: unknown, maxChars: number): string | un
 
 /**
  * JSON text of `value`, or `false` once it exceeds `maxChars`, without reading the rest.
- * Throws like `JSON.stringify`. Undefined-valued keys count 1 each although JSON omits them,
- * so they cannot be read without limit.
+ * Throws like `JSON.stringify`. More than {@link MAX_UNDEFINED_KEYS} also counts as exceeding it.
  */
 function stringifyWithin(value: unknown, maxChars: number): string | undefined | false {
   const overBudget = new Error('over budget')
   // Every entry is charged a comma except the first of a container; the 1 pays for the root's.
   let left = maxChars + 1
+  let undefinedKeys = MAX_UNDEFINED_KEYS
   let previous: unknown
   try {
     // A `function`, because `this` is the holder: array indexes are not part of the output.
     const text = JSON.stringify(value, function (this: unknown, key: string, entry: unknown) {
-      if (entry !== undefined && key !== '' && !Array.isArray(this)) left -= key.length + 3
+      if (entry === undefined && !Array.isArray(this)) {
+        undefinedKeys -= 1
+        if (undefinedKeys < 0) throw overBudget
+        return entry
+      }
+      if (key !== '' && !Array.isArray(this)) left -= key.length + 3
       left -= minJsonLength(entry) + (this === previous ? 0 : 1)
       if (left < 0) throw overBudget
       previous = entry
@@ -805,6 +830,7 @@ const MAX_URL_CHARS = ${MAX_URL_CHARS};
 const MAX_ORIGIN_CHARS = ${MAX_ORIGIN_CHARS};
 const MAX_SCHEMA_BYTES = ${MAX_SCHEMA_BYTES};
 const MAX_LIST_RESPONSE_BYTES = ${MAX_LIST_RESPONSE_BYTES};
+const MAX_UNDEFINED_KEYS = ${MAX_UNDEFINED_KEYS};
 const SCHEMA_TOO_LARGE = ${JSON.stringify(SCHEMA_TOO_LARGE)};
 const UNSERIALIZABLE_SCHEMA = ${JSON.stringify(UNSERIALIZABLE_SCHEMA)};
 const ANNOTATION_KEYS = ${JSON.stringify(ANNOTATION_KEYS)};
@@ -1002,11 +1028,15 @@ function safeCloneJson(value, depth, seen, budget) {
       // Assigning it would set the copy's prototype and hide the key from the server.
       if (key === '__proto__') budget.failed ??= UNSERIALIZABLE_SCHEMA;
       if (budget.failed !== undefined) break;
-      const cloned = safeCloneJson(value[key], depth + 1, seen, budget);
-      if (cloned === undefined) continue;
+      const entry = value[key];
+      if (entry === undefined) {
+        budget.undefinedKeys -= 1;
+        if (budget.undefinedKeys < 0) budget.failed ??= SCHEMA_TOO_LARGE;
+        continue;
+      }
       charge(budget, comma + key.length + 3);
       comma = 1;
-      out[key] = cloned;
+      out[key] = safeCloneJson(entry, depth + 1, seen, budget);
     }
     return out;
   } catch {
@@ -1019,7 +1049,7 @@ function safeCloneJson(value, depth, seen, budget) {
 // Call once per tool: a getter can answer differently each time, and the server must validate
 // the same copy that the TOCTOU fingerprint describes.
 function cloneToolSchema(tool) {
-  const budget = { left: MAX_SCHEMA_BYTES, failed: undefined };
+  const budget = { left: MAX_SCHEMA_BYTES, undefinedKeys: MAX_UNDEFINED_KEYS, failed: undefined };
   try {
     const cloned = safeCloneJson(tool?.inputSchema, 0, new Set(), budget);
     if (budget.failed !== undefined) return budget.failed;
