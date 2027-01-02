@@ -15,6 +15,7 @@ import { createRequire } from 'node:module'
 import { basename, dirname, join } from 'node:path'
 
 import { satisfies } from '../plugins/semver.js'
+import { rethrowNodePermissionDenied } from './node-permission.js'
 
 export const PLAYWRIGHT_ELECTRON_32_FLOOR = '1.66.0'
 export const ELECTRON_MIN_FOR_PLAYWRIGHT_166 = '32.0.0'
@@ -74,13 +75,24 @@ export function checkPlaywrightElectronCompatibility(
   return undefined
 }
 
+export interface ResolvedPlaywrightVersionDeps {
+  readonly resolve?: (specifier: string) => string
+  readonly readFile?: (path: string, encoding: BufferEncoding) => Promise<string>
+}
+
 /** Read the resolved Playwright package version without importing Playwright's entry point. */
-export async function readResolvedPlaywrightVersion(): Promise<string | undefined> {
+export async function readResolvedPlaywrightVersion(
+  deps: ResolvedPlaywrightVersionDeps = {},
+): Promise<string | undefined> {
+  const resolve =
+    deps.resolve ?? ((specifier: string) => createRequire(import.meta.url).resolve(specifier))
+  const read = deps.readFile ?? readFile
   try {
-    const packageJsonPath = createRequire(import.meta.url).resolve('playwright/package.json')
-    const manifest = JSON.parse(await readFile(packageJsonPath, 'utf8')) as { version?: unknown }
+    const packageJsonPath = resolve('playwright/package.json')
+    const manifest = JSON.parse(await read(packageJsonPath, 'utf8')) as { version?: unknown }
     return typeof manifest.version === 'string' ? manifest.version : undefined
-  } catch {
+  } catch (cause) {
+    rethrowNodePermissionDenied(cause)
     return undefined
   }
 }

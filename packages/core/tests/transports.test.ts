@@ -812,9 +812,20 @@ describe('PlaywrightElectronTransport', () => {
     await explicitOff.dispose()
   })
 
-  it.each(['1.58.2', 'v1.58.2'])(
-    'fails closed with TRANSPORT_UNSUPPORTED when chromiumSandbox is requested on Playwright %s (< 1.59.0)',
-    async (pwVersion) => {
+  it.each([
+    { raw: '1.58.2', expectedVersion: '1.58.2' },
+    { raw: 'v1.58.2', expectedVersion: '1.58.2' },
+    { raw: '1.59.0-alpha.1', expectedVersion: '1.59.0-alpha.1' },
+    { raw: 'v1.59.0-rc.1', expectedVersion: '1.59.0-rc.1' },
+    { raw: 'not-a-version', expectedVersion: 'not-a-version' },
+    { raw: '1.58.2.0', expectedVersion: '1.58.2.0' },
+    { raw: '1.58.x', expectedVersion: '1.58.x' },
+    { raw: '', expectedVersion: null },
+    { raw: 'v', expectedVersion: null },
+    { raw: undefined, expectedVersion: null },
+  ])(
+    'fails closed with TRANSPORT_UNSUPPORTED when chromiumSandbox is requested on Playwright $raw',
+    async ({ raw, expectedVersion }) => {
       const launched: unknown[] = []
       const electron = await loadPlaywrightElectron({
         importPlaywright: async () => ({
@@ -826,7 +837,7 @@ describe('PlaywrightElectronTransport', () => {
           },
         }),
         inspectElectron: async () => ({ ok: true, executablePath: '/abs/Electron' }),
-        readPlaywrightVersion: async () => pwVersion,
+        readPlaywrightVersion: async () => raw,
       })
 
       await expect(
@@ -835,7 +846,7 @@ describe('PlaywrightElectronTransport', () => {
         code: 'TRANSPORT_UNSUPPORTED',
         details: {
           reason: 'playwright_chromium_sandbox_unsupported',
-          playwright_version: '1.58.2',
+          playwright_version: expectedVersion,
           min_playwright_version: '1.59.0',
         },
       })
@@ -843,7 +854,7 @@ describe('PlaywrightElectronTransport', () => {
     },
   )
 
-  it.each(['1.59.0', undefined])(
+  it.each(['1.59.0', 'v1.59.0', '1.66.0'])(
     'allows chromiumSandbox on Playwright version %s',
     async (pwVersion) => {
       const app = createFakeElectronApp([])

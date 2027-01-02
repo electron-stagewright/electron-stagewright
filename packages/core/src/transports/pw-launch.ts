@@ -5,7 +5,6 @@
  */
 
 import { StagewrightError } from '../errors/registry.js'
-import { satisfies } from '../plugins/semver.js'
 import {
   INSTALL_ELECTRON_REMEDY,
   NPX_PREFIX_REMEDY,
@@ -40,6 +39,30 @@ export interface PlaywrightElectronTransportOptions {
 }
 
 const PLAYWRIGHT_CHROMIUM_SANDBOX_FLOOR = '1.59.0'
+const STRICT_SEMVER_PATTERN =
+  /^v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/i
+
+function checkPlaywrightChromiumSandboxVersion(rawVersion: string | undefined): {
+  readonly supported: boolean
+  readonly normalized: string | null
+} {
+  if (rawVersion === undefined) return { supported: false, normalized: null }
+  const trimmed = rawVersion.trim()
+  const normalized = trimmed.replace(/^v/i, '')
+  const match = STRICT_SEMVER_PATTERN.exec(trimmed)
+  if (match === null) {
+    return { supported: false, normalized: normalized === '' ? null : normalized }
+  }
+  const major = Number(match[1])
+  const minor = Number(match[2])
+  const patch = Number(match[3])
+  const prerelease = match[4]
+  const supported =
+    major > 1 ||
+    (major === 1 && minor > 59) ||
+    (major === 1 && minor === 59 && (patch > 0 || prerelease === undefined))
+  return { supported, normalized }
+}
 
 export interface PlaywrightLaunchOptions {
   readonly executablePath?: string
@@ -126,27 +149,21 @@ export async function loadPlaywrightElectron(
       }
       if (opts.chromiumSandbox === true) {
         const rawPlaywrightVersion = await getPlaywrightVersion()
-        const normalized = rawPlaywrightVersion?.trim().replace(/^v/i, '')
-        if (normalized !== undefined && normalized !== '') {
-          let unsupported = false
-          try {
-            unsupported = satisfies(normalized, `<${PLAYWRIGHT_CHROMIUM_SANDBOX_FLOOR}`)
-          } catch {
-            unsupported = false
-          }
-          if (unsupported) {
-            throw new StagewrightError(
-              'TRANSPORT_UNSUPPORTED',
-              `chromiumSandbox requires playwright >= ${PLAYWRIGHT_CHROMIUM_SANDBOX_FLOOR}, but resolved playwright is ${normalized}; older releases ignore chromiumSandbox and still pass --no-sandbox on Linux.`,
-              {
-                transport: TRANSPORT_ID,
-                reason: 'playwright_chromium_sandbox_unsupported',
-                playwright_version: normalized,
-                min_playwright_version: PLAYWRIGHT_CHROMIUM_SANDBOX_FLOOR,
-              },
-              `Upgrade playwright to >= ${PLAYWRIGHT_CHROMIUM_SANDBOX_FLOOR}, or omit --chromium-sandbox.`,
-            )
-          }
+        const { supported, normalized } =
+          checkPlaywrightChromiumSandboxVersion(rawPlaywrightVersion)
+        if (!supported) {
+          const foundLabel = normalized === null ? 'unknown' : normalized
+          throw new StagewrightError(
+            'TRANSPORT_UNSUPPORTED',
+            `chromiumSandbox requires playwright >= ${PLAYWRIGHT_CHROMIUM_SANDBOX_FLOOR}, but resolved playwright version is ${foundLabel}; older or unverified releases may ignore chromiumSandbox and still pass --no-sandbox on Linux.`,
+            {
+              transport: TRANSPORT_ID,
+              reason: 'playwright_chromium_sandbox_unsupported',
+              playwright_version: normalized,
+              min_playwright_version: PLAYWRIGHT_CHROMIUM_SANDBOX_FLOOR,
+            },
+            `Upgrade playwright to >= ${PLAYWRIGHT_CHROMIUM_SANDBOX_FLOOR}, or omit --chromium-sandbox.`,
+          )
         }
       }
       let targetElectronVersion: string | undefined
