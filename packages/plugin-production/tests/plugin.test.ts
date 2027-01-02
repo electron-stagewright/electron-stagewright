@@ -27,7 +27,7 @@ import { afterEach, describe, expect, it } from 'vite-plus/test'
 
 import packageJson from '../package.json' with { type: 'json' }
 import productionPlugin, { createProductionPlugin } from '../src/index.js'
-import type { RawWebPreferencesInspection } from '../src/webpreferences.js'
+import type { RawWebPreferencesInspection, WebPreferencesSnapshot } from '../src/webpreferences.js'
 
 const created: string[] = []
 const lifecycle = new TestLifecycle()
@@ -250,15 +250,23 @@ describe('production plugin (in-process)', () => {
 describe('production_expect_secure_webpreferences (in-process)', () => {
   const MAIN_ONLY: EvalPolicy = { main: true, renderer: false }
 
+  const DEFAULT_WEB_PREFERENCES: WebPreferencesSnapshot = {
+    nodeIntegration: false,
+    contextIsolation: true,
+    sandbox: true,
+    webSecurity: true,
+    nodeIntegrationInWorker: false,
+    nodeIntegrationInSubFrames: false,
+    allowRunningInsecureContent: false,
+    experimentalFeatures: false,
+    webviewTag: false,
+    navigateOnDragDrop: null,
+  }
+
   function securePayload(
-    overrides: Partial<{
-      nodeIntegration: boolean | null
-      contextIsolation: boolean | null
-      sandbox: boolean | null
-      webSecurity: boolean | null
-      available: boolean
-    }> = {},
+    overrides: Partial<WebPreferencesSnapshot> & { available?: boolean } = {},
   ): RawWebPreferencesInspection {
+    const { available = true, ...prefOverrides } = overrides
     return {
       ok: true,
       skipped_devtools: 0,
@@ -269,12 +277,10 @@ describe('production_expect_secure_webpreferences (in-process)', () => {
           type: 'window',
           title: 'Demo',
           url: 'file:///app/index.html',
-          available: overrides.available ?? true,
+          available,
           web_preferences: {
-            nodeIntegration: overrides.nodeIntegration ?? false,
-            contextIsolation: overrides.contextIsolation ?? true,
-            sandbox: overrides.sandbox ?? true,
-            webSecurity: overrides.webSecurity ?? true,
+            ...DEFAULT_WEB_PREFERENCES,
+            ...prefOverrides,
           },
         },
       ],
@@ -381,8 +387,8 @@ describe('production_expect_secure_webpreferences (in-process)', () => {
     ).toMatchObject({ ok: false, code: 'production.MAIN_EVAL_UNSUPPORTED' })
   })
 
-  it('passes when all windows have secure webPreferences', async () => {
-    const { server, sessionId } = await openWithPayload(securePayload())
+  it('passes when all windows have secure webPreferences and preserves null omitted flags', async () => {
+    const { server, sessionId } = await openWithPayload(securePayload({ navigateOnDragDrop: null }))
     expect(
       await server.dispatcher.dispatch('production_expect_secure_webpreferences', { sessionId }),
     ).toMatchObject({
@@ -392,6 +398,22 @@ describe('production_expect_secure_webpreferences (in-process)', () => {
       checked_count: 1,
       insecure_count: 0,
       findings: [],
+      windows: [
+        {
+          web_preferences: {
+            nodeIntegration: false,
+            contextIsolation: true,
+            sandbox: true,
+            webSecurity: true,
+            nodeIntegrationInWorker: false,
+            nodeIntegrationInSubFrames: false,
+            allowRunningInsecureContent: false,
+            experimentalFeatures: false,
+            webviewTag: false,
+            navigateOnDragDrop: null,
+          },
+        },
+      ],
     })
   })
 
@@ -436,7 +458,7 @@ describe('production_expect_secure_webpreferences (in-process)', () => {
     })
   })
 
-  it('fails on webSecurity: false unless allowWebSecurityFalse is true', async () => {
+  it('fails on webSecurity: false unless allowWebSecurityFalse is true, and still enforces allowRunningInsecureContent', async () => {
     const { server, sessionId } = await openWithPayload(securePayload({ webSecurity: false }))
     expect(
       await server.dispatcher.dispatch('production_expect_secure_webpreferences', { sessionId }),
@@ -453,6 +475,92 @@ describe('production_expect_secure_webpreferences (in-process)', () => {
         allowWebSecurityFalse: true,
       }),
     ).toMatchObject({ ok: true, passed: true, checked_count: 1 })
+
+    const coupled = await openWithPayload(
+      securePayload({ webSecurity: false, allowRunningInsecureContent: true }),
+    )
+    expect(
+      await coupled.server.dispatcher.dispatch('production_expect_secure_webpreferences', {
+        sessionId: coupled.sessionId,
+        allowWebSecurityFalse: true,
+      }),
+    ).toMatchObject({
+      ok: false,
+      code: 'production.INSECURE_WEBPREFERENCES',
+      details: {
+        findings: [{ setting: 'allowRunningInsecureContent', actual: true, expected: false }],
+      },
+    })
+  })
+
+  it('fails on each of the six additional critical webPreferences flags', async () => {
+    for (const flag of [
+      'nodeIntegrationInWorker',
+      'nodeIntegrationInSubFrames',
+      'allowRunningInsecureContent',
+      'experimentalFeatures',
+      'webviewTag',
+      'navigateOnDragDrop',
+    ] as const) {
+      const { server, sessionId } = await openWithPayload(securePayload({ [flag]: true }))
+      expect(
+        await server.dispatcher.dispatch('production_expect_secure_webpreferences', { sessionId }),
+      ).toMatchObject({
+        ok: false,
+        code: 'production.INSECURE_WEBPREFERENCES',
+        details: {
+          findings: [{ setting: flag, actual: true, expected: false }],
+        },
+      })
+    }
+  })
+
+  it('fails on webviewTag: true unless allowWebviewTag is true', async () => {
+    const { server, sessionId } = await openWithPayload(securePayload({ webviewTag: true }))
+    expect(
+      await server.dispatcher.dispatch('production_expect_secure_webpreferences', {
+        sessionId,
+        allowWebviewTag: false,
+      }),
+    ).toMatchObject({
+      ok: false,
+      code: 'production.INSECURE_WEBPREFERENCES',
+      details: {
+        findings: [{ setting: 'webviewTag', actual: true, expected: false }],
+      },
+    })
+    expect(
+      await server.dispatcher.dispatch('production_expect_secure_webpreferences', {
+        sessionId,
+        allowWebviewTag: true,
+      }),
+    ).toMatchObject({ ok: true, passed: true, checked_count: 1 })
+  })
+
+  it('rejects a legacy 4-key payload from main-process inspection with production.INSPECTION_FAILED', async () => {
+    const { server, sessionId } = await openWithPayload({
+      ok: true,
+      skipped_devtools: 0,
+      entries: [
+        {
+          web_contents_id: 1,
+          window_id: 1,
+          type: 'window',
+          title: 'Legacy',
+          url: 'file:///app/index.html',
+          available: true,
+          web_preferences: {
+            nodeIntegration: false,
+            contextIsolation: true,
+            sandbox: true,
+            webSecurity: true,
+          },
+        },
+      ],
+    })
+    expect(
+      await server.dispatcher.dispatch('production_expect_secure_webpreferences', { sessionId }),
+    ).toMatchObject({ ok: false, code: 'production.INSPECTION_FAILED' })
   })
 
   it('returns production.NO_WINDOWS when no inspectable windows remain', async () => {

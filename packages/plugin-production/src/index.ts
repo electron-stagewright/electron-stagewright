@@ -81,7 +81,13 @@ const expectSecureWebPreferencesSchema = z
     allowWebSecurityFalse: z
       .boolean()
       .optional()
-      .describe('Allow webSecurity: false without failing (default false; not recommended).'),
+      .describe(
+        'Allow webSecurity: false without failing (default false; not recommended). Still checks allowRunningInsecureContent, which Electron enables unless explicitly set to false.',
+      ),
+    allowWebviewTag: z
+      .boolean()
+      .optional()
+      .describe('Allow webviewTag: true without failing (default false; prefer WebContentsView).'),
   })
   .strict()
 
@@ -187,7 +193,12 @@ export function createProductionPlugin(): StagewrightPlugin {
       'Inspect effective webPreferences of open BrowserWindow and non-DevTools webContents in the',
       'running session (requires --allow-eval=main and supportsMainEval). Fails if any window has',
       'nodeIntegration: true, contextIsolation: false, sandbox: false, webSecurity: false (unless',
-      'allowWebSecurityFalse is true), or uninspectable webPreferences.',
+      'allowWebSecurityFalse is true), nodeIntegrationInWorker: true,',
+      'nodeIntegrationInSubFrames: true, allowRunningInsecureContent: true,',
+      'experimentalFeatures: true, webviewTag: true (unless allowWebviewTag is true),',
+      'navigateOnDragDrop: true, or uninspectable webPreferences. The 4 core flags fail closed on',
+      'null; omitted additional flags (such as navigateOnDragDrop on Electron 45) report null',
+      'without failing.',
       'Returns: { ok, session_id, passed, checked_count, insecure_count, excluded_count,',
       'skipped_devtools, windows, findings }.',
       'Errors: production.INSECURE_WEBPREFERENCES (with per-window findings and next_actions),',
@@ -253,6 +264,7 @@ export function createProductionPlugin(): StagewrightPlugin {
         ...(args.allowWebSecurityFalse === undefined
           ? {}
           : { allowWebSecurityFalse: args.allowWebSecurityFalse }),
+        ...(args.allowWebviewTag === undefined ? {} : { allowWebviewTag: args.allowWebviewTag }),
       })
 
       if (evaluation.checked_count === 0) {
@@ -374,7 +386,7 @@ export function createProductionPlugin(): StagewrightPlugin {
       INSECURE_WEBPREFERENCES: {
         http: 409,
         retryable: false,
-        hint: 'Harden the reported BrowserWindow/webContents webPreferences (nodeIntegration: false, contextIsolation: true, sandbox: true, webSecurity: true) and re-run.',
+        hint: 'Harden the reported BrowserWindow/webContents webPreferences (contextIsolation/sandbox/webSecurity true; nodeIntegration, worker/subframe Node, insecure content, experimentalFeatures, webviewTag, and navigateOnDragDrop false) and re-run.',
       },
     },
     tools: [validateTool, expectSecureWebPreferencesTool],

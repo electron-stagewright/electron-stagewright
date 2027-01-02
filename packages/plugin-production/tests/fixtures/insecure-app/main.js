@@ -15,6 +15,13 @@ void app.whenReady().then(() => {
       nodeIntegration: true,
       contextIsolation: false,
       sandbox: false,
+      webSecurity: false,
+      nodeIntegrationInWorker: true,
+      nodeIntegrationInSubFrames: true,
+      // Omit allowRunningInsecureContent so Electron's webSecurity: false coupling sets it to true.
+      experimentalFeatures: true,
+      webviewTag: true,
+      navigateOnDragDrop: true,
     },
   })
   void win.loadFile(join(fixtureDir, 'index.html'))

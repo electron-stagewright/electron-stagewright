@@ -14,8 +14,11 @@ versus **`warn` (advisory hardening gap)** and **`fail` (verified bad)**. Only `
 
 `production_expect_secure_webpreferences` inspects a running Electron session (requiring
 `--allow-eval=main` and `supportsMainEval`) and fails if any non-DevTools window or `webContents`
-runs with `nodeIntegration: true`, `contextIsolation: false`, `sandbox: false`, or
-`webSecurity: false`.
+runs with `nodeIntegration: true`, `contextIsolation: false`, `sandbox: false`,
+`webSecurity: false` (unless `allowWebSecurityFalse: true`), `nodeIntegrationInWorker: true`,
+`nodeIntegrationInSubFrames: true`, `allowRunningInsecureContent: true`,
+`experimentalFeatures: true`, `webviewTag: true` (unless `allowWebviewTag: true`), or
+`navigateOnDragDrop: true`.
 
 ## Use it without MCP
 
@@ -178,14 +181,28 @@ The loader namespaces the tools under the plugin name `production`:
   `production.NOT_A_BUNDLE` (a `.app` path is not a directory), or
   `production.UNSUPPORTED_ARTIFACT` (unsupported file type).
 
-- **`production_expect_secure_webpreferences`** `{ sessionId?, excludeWindowIds?, allowWebSecurityFalse? }`
+- **`production_expect_secure_webpreferences`** `{ sessionId?, excludeWindowIds?, allowWebSecurityFalse?, allowWebviewTag? }`
   — inspect effective `webPreferences` across all open `BrowserWindow` and non-DevTools
   `webContents` instances in the running session. Requires `--allow-eval=main` (hidden from
   `tools/list` otherwise) and `supportsMainEval`. Fails with `production.INSECURE_WEBPREFERENCES`
   (including per-window findings and remediation `next_actions`) if any inspected renderer has
   `nodeIntegration: true`, `contextIsolation: false`, `sandbox: false`, `webSecurity: false`
-  (unless `allowWebSecurityFalse: true`), or uninspectable `webPreferences`. Errors:
-  `production.INSECURE_WEBPREFERENCES`, `production.EVAL_REQUIRED`,
+  (unless `allowWebSecurityFalse: true`), `nodeIntegrationInWorker: true`,
+  `nodeIntegrationInSubFrames: true`, `allowRunningInsecureContent: true`,
+  `experimentalFeatures: true`, `webviewTag: true` (unless `allowWebviewTag: true`),
+  `navigateOnDragDrop: true`, or uninspectable `webPreferences`.
+  - **`webSecurity: false` coupling:** Electron implicitly sets `allowRunningInsecureContent: true`
+    when `webSecurity: false` is configured alone. `allowWebSecurityFalse: true` does not waive
+    `allowRunningInsecureContent`; apps that legitimately disable `webSecurity` must explicitly set
+    `allowRunningInsecureContent: false`.
+  - **`null` semantics and Electron 45 `navigateOnDragDrop`:** The 4 core flags (`nodeIntegration`,
+    `contextIsolation`, `sandbox`, `webSecurity`) fail closed when `null`. The 6 additional flags
+    report `null` without failing when Electron omits them from `getLastWebPreferences()`. Electron
+    45 omits `navigateOnDragDrop` even when enabled, so `navigateOnDragDrop` appears as `null`
+    (unverified) on Electron 45; verify it statically and guard navigation with `will-navigate`
+    listeners.
+
+  Errors: `production.INSECURE_WEBPREFERENCES`, `production.EVAL_REQUIRED`,
   `production.MAIN_EVAL_UNSUPPORTED`, `production.NO_WINDOWS`, `production.INSPECTION_FAILED`,
   `NOT_RUNNING`, `BAD_ARGUMENT`.
 

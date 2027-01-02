@@ -103,6 +103,22 @@ describe('production plugin smoke (real CLIs & real Electron)', () => {
         checked_count: 1,
         insecure_count: 0,
         findings: [],
+        windows: [
+          {
+            web_preferences: {
+              nodeIntegration: false,
+              contextIsolation: true,
+              sandbox: true,
+              webSecurity: true,
+              nodeIntegrationInWorker: false,
+              nodeIntegrationInSubFrames: false,
+              allowRunningInsecureContent: false,
+              experimentalFeatures: false,
+              webviewTag: false,
+              navigateOnDragDrop: null,
+            },
+          },
+        ],
       })
 
       expect((await server.dispatcher.dispatch('electron_stop', { sessionId })).ok).toBe(true)
@@ -138,12 +154,28 @@ describe('production plugin smoke (real CLIs & real Electron)', () => {
           insecure_count: 1,
         },
       })
-      const findings = (
-        checked as { details?: { findings?: ReadonlyArray<{ setting: string }> } }
-      ).details?.findings?.map((f) => f.setting)
-      expect(findings).toContain('nodeIntegration')
-      expect(findings).toContain('contextIsolation')
-      expect(findings).toContain('sandbox')
+      const details = (
+        checked as {
+          details?: {
+            findings?: ReadonlyArray<{ setting: string }>
+            windows?: ReadonlyArray<{ web_preferences?: Record<string, boolean | null> }>
+          }
+        }
+      ).details
+      const findings = details?.findings?.map((f) => f.setting)
+      expect(findings).toEqual([
+        'nodeIntegration',
+        'contextIsolation',
+        'sandbox',
+        'webSecurity',
+        'nodeIntegrationInWorker',
+        'nodeIntegrationInSubFrames',
+        'allowRunningInsecureContent',
+        'experimentalFeatures',
+        'webviewTag',
+      ])
+      // Electron 45 omits navigateOnDragDrop from getLastWebPreferences() even when enabled.
+      expect(details?.windows?.[0]?.web_preferences?.['navigateOnDragDrop']).toBeNull()
 
       expect((await server.dispatcher.dispatch('electron_stop', { sessionId })).ok).toBe(true)
     },
