@@ -60,8 +60,20 @@ The loader namespaces each tool under the plugin name `network`:
   canned response (status 100-599, headers/contentType/body, default 200) or ABORT them (`abort`, a
   Playwright-compatible simulated network-failure reason such as `failed` — mutually exclusive with
   the fulfill fields). `times` expires the stub after N uses; `delayMs` simulates a slow endpoint.
-  Multiple stubs may be active (first match wins); a stubbed request is still captured. Returns
-  `{ stubbed, abort? }`.
+  Multiple stubs may be active (first match wins, except over CDP where an explicit
+  `methods: ["OPTIONS"]` stub takes priority over an earlier catch-all for CORS preflights); a
+  stubbed request is still captured. For cross-origin `http:`/`https:` requests carrying an `Origin`
+  header (including custom-scheme renderers such as `app://`), both transports automatically append
+  `access-control-allow-origin`, `access-control-allow-credentials: true`, and `vary: Origin` unless
+  `access-control-allow-origin` is already present in `headers`, and automatically answer CORS
+  preflight `OPTIONS` requests with `204` without consuming `times`. To simulate a CORS failure on
+  either transport, set an explicit non-matching or empty `access-control-allow-origin` header (for
+  example `headers: { "access-control-allow-origin": "https://denied.invalid" }` or `""`). Over CDP,
+  an explicit `methods: ["OPTIONS"]` preflight override is sent verbatim without auto-injected CORS
+  headers (so an allowing override must explicitly supply `access-control-allow-origin` and any
+  required `access-control-allow-methods`, `access-control-allow-headers`, or
+  `access-control-allow-credentials` headers); Playwright launch mode answers preflights before
+  `page.route` and ignores `OPTIONS` stubs for preflights. Returns `{ stubbed, abort? }`.
 - **`network_unstub`** `{ url?, sessionId? }` — remove stubs and restore live traffic: all of them,
   or only those whose `urls` allowlist includes `url` (exact match). Idempotent. Returns
   `{ unstubbed }`.
@@ -113,8 +125,9 @@ in-process plugin (ADR-004) the operator chose to load.
   `page.on(...)` + `page.route(...)`, and on the **CDP** (attach-mode) transport via the Network domain
   (capture + bodies) and the Fetch domain (stub). Either works once its session reports `canIntercept`.
   `network_stub` fulfills or aborts; a stubbed request is still captured (its event shows the stubbed
-  status and, with `captureBodies`, the stubbed body). Modifying an in-flight response body mid-stream
-  is not offered.
+  status and, with `captureBodies`, the stubbed body). CDP attach captures may also include CORS
+  preflight `OPTIONS` events that Playwright launch captures omit. Modifying an in-flight response
+  body mid-stream is not offered.
 - **Body capture caps exposure, not buffering.** `maxBodyBytes` bounds the bytes that reach the agent;
   the underlying transport may still buffer the whole response to read it. The text-ish content-type
   gate keeps large binary payloads (images, archives) out of capture.

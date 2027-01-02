@@ -11,7 +11,13 @@ import process from 'node:process'
 
 import { StagewrightError } from '../errors/registry.js'
 import type { CdpConnection, WebSocketFactory } from './cdp-connection.js'
-import { applyResponse, type CdpResponse, type InflightRequest } from './cdp-network.js'
+import {
+  applyResponse,
+  type CdpRequestPaused,
+  type CdpResponse,
+  type InflightRequest,
+} from './cdp-network.js'
+import { headerValue } from './network-filter.js'
 import type {
   NetworkStub,
   NetworkStubResponse,
@@ -274,9 +280,126 @@ export function applyFulfilled(inflight: InflightRequest, fulfilled: FulfilledRe
   if (fulfilled.body !== undefined) inflight.fulfilledBody = fulfilled.body
 }
 
+const HTTP_TOKEN_RE = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/
+
+function hasControlChars(value: string, allowTab: boolean): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i)
+    if (code === 0x09) {
+      if (!allowTab) return true
+      continue
+    }
+    if (code <= 0x1f || code === 0x7f) return true
+  }
+  return false
+}
+
+function trimHttpOws(value: string): string {
+  let start = 0
+  let end = value.length
+  while (start < end && (value.charCodeAt(start) === 0x20 || value.charCodeAt(start) === 0x09)) {
+    start += 1
+  }
+  while (
+    end > start &&
+    (value.charCodeAt(end - 1) === 0x20 || value.charCodeAt(end - 1) === 0x09)
+  ) {
+    end -= 1
+  }
+  return value.slice(start, end)
+}
+
+function cleanHeaderFieldValue(value: string | undefined): string | undefined {
+  if (value === undefined || hasControlChars(value, true)) return undefined
+  const trimmed = trimHttpOws(value)
+  return trimmed === '' ? undefined : trimmed
+}
+
+function cleanOriginHeader(value: string | undefined): string | undefined {
+  const trimmed = cleanHeaderFieldValue(value)
+  if (trimmed === undefined) return undefined
+  if (hasControlChars(trimmed, false) || /\s/.test(trimmed)) return undefined
+  return trimmed
+}
+
+function cleanHttpToken(value: string | undefined): string | undefined {
+  const trimmed = cleanHeaderFieldValue(value)
+  if (trimmed === undefined || !HTTP_TOKEN_RE.test(trimmed)) return undefined
+  return trimmed
+}
+
+function isCrossOriginHttpRequest(url: string, origin: string): boolean {
+  let parsed: URL
+  try {
+    parsed = new URL(url)
+  } catch {
+    return false
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false
+  if (origin === 'null') return true
+  try {
+    const parsedOrigin = new URL(origin)
+    if (
+      parsedOrigin.origin !== 'null' &&
+      parsedOrigin.pathname === '/' &&
+      parsedOrigin.search === '' &&
+      parsedOrigin.hash === '' &&
+      parsedOrigin.username === '' &&
+      parsedOrigin.password === ''
+    ) {
+      return parsed.origin !== parsedOrigin.origin
+    }
+  } catch {
+    // Non-URL origin tokens fall back to raw comparison.
+  }
+  return parsed.origin !== origin
+}
+
+/** Synthesized CORS preflight details for a cross-origin HTTP(S) `OPTIONS` preflight request. */
+export interface CorsPreflightInfo {
+  readonly method: string
+  readonly headers: readonly { name: string; value: string }[]
+}
+
+/**
+ * Detect a browser-initiated cross-origin CORS preflight (`OPTIONS` + `Origin` +
+ * `Access-Control-Request-Method`) and build its `204` response headers.
+ */
+export function corsPreflightInfo(
+  request: CdpRequestPaused['request'],
+): CorsPreflightInfo | undefined {
+  if (request.method.toUpperCase() !== 'OPTIONS') return undefined
+  const requestHeaders = request.headers ?? {}
+  const origin = cleanOriginHeader(headerValue(requestHeaders, 'origin'))
+  const requestedMethod = cleanHttpToken(
+    headerValue(requestHeaders, 'access-control-request-method'),
+  )
+  if (
+    origin === undefined ||
+    requestedMethod === undefined ||
+    !isCrossOriginHttpRequest(request.url, origin)
+  ) {
+    return undefined
+  }
+  const headers: { name: string; value: string }[] = [
+    { name: 'access-control-allow-origin', value: origin },
+    { name: 'access-control-allow-methods', value: requestedMethod },
+    { name: 'access-control-allow-credentials', value: 'true' },
+    { name: 'vary', value: 'Origin' },
+  ]
+  const requestedHeaders = cleanHeaderFieldValue(
+    headerValue(requestHeaders, 'access-control-request-headers'),
+  )
+  if (requestedHeaders !== undefined) {
+    headers.push({ name: 'access-control-allow-headers', value: requestedHeaders })
+  }
+  return { method: requestedMethod, headers }
+}
+
 /** Translate a fulfill response into CDP `Fetch.fulfillRequest` header entries (name/value pairs). */
 export function fetchHeaderEntries(
   fulfill: NetworkStubResponse,
+  request?: CdpRequestPaused['request'],
 ): readonly { name: string; value: string }[] | undefined {
   const entries: { name: string; value: string }[] = []
   const headerHasContentType =
@@ -289,6 +412,21 @@ export function fetchHeaderEntries(
   }
   if (fulfill.headers !== undefined) {
     for (const [name, value] of Object.entries(fulfill.headers)) entries.push({ name, value })
+  }
+  if (request !== undefined) {
+    const origin = cleanOriginHeader(headerValue(request.headers ?? {}, 'origin'))
+    if (origin !== undefined && isCrossOriginHttpRequest(request.url, origin)) {
+      const hasHeader = (lower: string) => entries.some((e) => e.name.toLowerCase() === lower)
+      if (!hasHeader('access-control-allow-origin')) {
+        entries.push({ name: 'access-control-allow-origin', value: origin })
+        if (!hasHeader('access-control-allow-credentials')) {
+          entries.push({ name: 'access-control-allow-credentials', value: 'true' })
+        }
+        if (!hasHeader('vary')) {
+          entries.push({ name: 'vary', value: 'Origin' })
+        }
+      }
+    }
   }
   return entries.length > 0 ? entries : undefined
 }
