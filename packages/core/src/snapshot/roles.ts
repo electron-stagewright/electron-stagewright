@@ -16,7 +16,7 @@
 import type { SnapshotRole } from './schema.js'
 
 /** ARIA role strings the walker recognises. Maps onto `SnapshotRole` directly. */
-const ARIA_ROLE_ALLOW: ReadonlySet<SnapshotRole> = new Set<SnapshotRole>([
+export const ARIA_ROLE_ALLOW: ReadonlySet<SnapshotRole> = new Set<SnapshotRole>([
   'button',
   'link',
   'checkbox',

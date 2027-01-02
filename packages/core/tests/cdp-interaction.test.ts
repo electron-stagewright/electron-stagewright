@@ -124,6 +124,7 @@ function setup(point: PointOverrides = {}, platform: NodeJS.Platform = 'linux') 
       }
       if (arg['confirm'] === true) {
         confirmPolls += 1
+        if (confirmPolls > 40) throw new Error('INFINITE_POLL_LOOP')
         if (checkCfg?.confirmError !== undefined) throw checkCfg.confirmError
         if (checkCfg?.afterClick === 'slot-missing') {
           return { result: { value: { status: 'slot-missing' } } }
@@ -588,6 +589,24 @@ describe('CDP value-setting interaction', () => {
       code: 'ELEMENT_NOT_VISIBLE',
     })
     expect(invisible.cleanupTokens).toHaveLength(1)
+
+    // Non-finite timeoutMs (NaN / Infinity) falls back to CHECK_SETTLE_MS instead of looping forever.
+    const nanTimeout = setup({ check: { checked: false, afterClick: 'ignore' } })
+    const nanSession = await nanTimeout.transport.attach({ port: 9222 })
+    await expect(
+      nanSession.setChecked('#nan', true, { timeoutMs: Number.NaN }),
+    ).rejects.toMatchObject({
+      code: 'CHECK_NOT_CONFIRMED',
+      details: { selector: '#nan', requested: true, actual: false },
+    })
+    expect(nanTimeout.getConfirmPolls()).toBeLessThanOrEqual(40)
+
+    const infTimeout = setup({ check: { checked: false, flipOnPoll: 2 } })
+    const infSession = await infTimeout.transport.attach({ port: 9222 })
+    await expect(
+      infSession.setChecked('#inf', true, { timeoutMs: Number.POSITIVE_INFINITY }),
+    ).resolves.toBeUndefined()
+    expect(infTimeout.getConfirmPolls()).toBe(2)
   })
 
   it('setChecked pins click and confirmation to the initial surface', async () => {
@@ -737,6 +756,20 @@ describe('CDP value-setting interaction', () => {
         </div>
         <label id="lbl-link"><a id="inner-link" href="/terms"><span>Terms</span></a><input type="checkbox"></label>
         <div id="sw-wrap" role="switch" aria-checked="true"><span id="sw-child">On</span></div>
+        <div id="fallback-sw" role="custom-switch switch" aria-checked="true">Fallback Switch</div>
+        <div id="role-btn-cb" role="button checkbox" aria-checked="false">Button Wins</div>
+        <div id="tree-fb" role="treeitem" aria-checked="false">
+          <div id="tree-fb-btn" role="custom-action button">Delete</div>
+        </div>
+        <div id="aria-cb-unassoc" role="checkbox" aria-checked="false">
+          <label id="unassoc-lbl"><span id="unassoc-span">Accept</span></label>
+        </div>
+        <button id="aria-sw-unassoc" type="button" role="switch" aria-checked="true">
+          <label id="sw-unassoc-lbl">Dark mode</label>
+        </button>
+        <div id="tree-assoc-txt" role="treeitem" aria-checked="false">
+          <label id="assoc-txt-lbl"><input type="text"><span>Name</span></label>
+        </div>
         <button id="plain-btn" type="button">Go</button>
         <button id="pressed-btn" type="button" aria-pressed="true">Bold</button>
         <input id="txt" type="text">
@@ -789,9 +822,44 @@ describe('CDP value-setting interaction', () => {
         disabled: false,
         isRadio: false,
       })
+      await expect(
+        run({ selector: '#fallback-sw', token: 'n9', requested: true }),
+      ).resolves.toEqual({
+        status: 'ok',
+        checked: true,
+        disabled: false,
+        isRadio: false,
+      })
+      await expect(
+        run({ selector: '#unassoc-span', token: 'n10', requested: false }),
+      ).resolves.toEqual({
+        status: 'ok',
+        checked: false,
+        disabled: false,
+        isRadio: false,
+      })
+      await expect(
+        run({ selector: '#unassoc-lbl', token: 'n11', requested: false }),
+      ).resolves.toEqual({
+        status: 'ok',
+        checked: false,
+        disabled: false,
+        isRadio: false,
+      })
+      await expect(
+        run({ selector: '#sw-unassoc-lbl', token: 'n12', requested: true }),
+      ).resolves.toEqual({
+        status: 'ok',
+        checked: true,
+        disabled: false,
+        isRadio: false,
+      })
       for (const bad of [
         '#tree-link',
         '#tree-btn',
+        '#tree-fb-btn',
+        '#role-btn-cb',
+        '#assoc-txt-lbl',
         '#inner-link',
         '#inner-link span',
         '#plain-btn',

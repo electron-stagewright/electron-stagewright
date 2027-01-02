@@ -24,6 +24,7 @@
  */
 
 import { TARGET_RESOLVER_FN } from '../snapshot/resolve-target.js'
+import { ARIA_ROLE_ALLOW } from '../snapshot/roles.js'
 import { CHECKED_ROLES } from '../snapshot/state.js'
 import { StagewrightError } from '../errors/registry.js'
 import { macEditingCommands } from './mac-editing-commands.js'
@@ -342,20 +343,25 @@ if (arg && arg.cleanup === true) {
 }
 const CHECKABLE_ROLES = ${JSON.stringify(CHECKABLE_ROLES)};
 const RADIO_ROLES = ${JSON.stringify(RADIO_ROLES)};
+const RECOGNIZED_ROLES = new Set(${JSON.stringify([...ARIA_ROLE_ALLOW])});
 const isNativeCheckable = (node) =>
   (node.tagName || '').toUpperCase() === 'INPUT' &&
   (node.type === 'checkbox' || node.type === 'radio');
 const roleOf = (node) => {
   const raw = (node.getAttribute('role') || '').trim().toLowerCase();
-  return raw ? raw.split(/\\s+/)[0] : '';
+  if (!raw) return '';
+  for (const token of raw.split(/\\s+/)) {
+    if (RECOGNIZED_ROLES.has(token)) return token;
+  }
+  return '';
 };
 const isCheckable = (node) => isNativeCheckable(node) || CHECKABLE_ROLES.includes(roleOf(node));
 const resolveControl = (el) => {
   for (let cur = el; cur; cur = cur.parentElement) {
     if (isCheckable(cur)) return cur;
     const tag = (cur.tagName || '').toUpperCase();
-    if (tag === 'LABEL') {
-      return cur.control && isCheckable(cur.control) ? cur.control : null;
+    if (tag === 'LABEL' && cur.control) {
+      return isCheckable(cur.control) ? cur.control : null;
     }
     if (
       (tag === 'A' && cur.hasAttribute('href')) ||

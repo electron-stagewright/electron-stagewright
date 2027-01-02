@@ -99,18 +99,19 @@ export const selectOptionTool: AnyToolDefinition = defineTool({
 function checkFailure(err: unknown, selector: string, checked: boolean): never {
   if (err instanceof StagewrightError) throw err
   const msg = err instanceof Error ? err.message : String(err)
-  if (!checked && /cannot uncheck radio/i.test(msg)) {
+  const firstLine = (msg.split('\n', 1)[0] ?? msg).trim()
+  if (!checked && /(?:^|:\s*)(?:Error:\s*)?Cannot uncheck radio button\b/i.test(firstLine)) {
     throw new StagewrightError(
       'BAD_ARGUMENT',
       'Radio buttons cannot be unchecked; use checked: true on another radio in the group.',
     )
   }
-  if (/not a checkbox or radio button/i.test(msg)) {
+  if (/(?:^|:\s*)(?:Error:\s*)?Not a checkbox or radio button$/i.test(firstLine)) {
     throw new StagewrightError('BAD_ARGUMENT', `"${selector}" is not a checkable control.`, {
       selector,
     })
   }
-  if (/clicking the checkbox did not change its state/i.test(msg)) {
+  if (/(?:^|:\s*)(?:Error:\s*)?Clicking the checkbox did not change its state$/i.test(firstLine)) {
     throw new StagewrightError(
       'CHECK_NOT_CONFIRMED',
       `Clicking "${selector}" did not leave it in checked=${String(checked)} state.`,

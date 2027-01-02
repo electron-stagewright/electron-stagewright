@@ -2208,7 +2208,9 @@ export class CdpSession implements TransportSession {
     requested: boolean,
     timeoutMs?: number,
   ): Promise<void> {
-    const budgetMs = Math.min(Math.max(0, timeoutMs ?? CHECK_SETTLE_MS), CHECK_SETTLE_MS)
+    const requestedBudget =
+      typeof timeoutMs === 'number' && Number.isFinite(timeoutMs) ? timeoutMs : CHECK_SETTLE_MS
+    const budgetMs = Math.min(Math.max(0, requestedBudget), CHECK_SETTLE_MS)
     const deadline = Date.now() + budgetMs
     let lastActual: CheckedValue | null = null
     for (;;) {
