@@ -534,6 +534,226 @@ describe('buildDocsSite (full build against the real docs)', () => {
     expect(throwingEnv.window.document.documentElement.getAttribute('data-theme')).toBe('dark')
     throwingEnv.dom.window.close()
   }, 15_000)
+
+  it('scrolls search results relative to .search-results rather than <dialog>', async () => {
+    const html = await readFile(path.join(outDir, 'tool-reference.html'), 'utf8')
+    const indexJson = JSON.parse(
+      await readFile(path.join(outDir, 'search-index.json'), 'utf8'),
+    ) as SearchIndexEntry[]
+    const { dom, window } = createSiteDom(html, {
+      url: 'http://127.0.0.1/tool-reference.html',
+      fetchImpl: async () => ({ ok: true, json: async () => indexJson }),
+    })
+    const doc = window.document
+    const results = doc.getElementById('search-results')
+    const input = doc.getElementById('search-input') as HTMLInputElement | null
+    expect(results).not.toBeNull()
+    expect(input).not.toBeNull()
+    if (!results || !input) return
+
+    doc.getElementById('search-trigger')?.click()
+    await flushMicrotasks()
+    input.value = 'snapshot'
+    input.dispatchEvent(new window.Event('input', { bubbles: true }))
+
+    const links = [...results.querySelectorAll('a[role="option"]')]
+    expect(links.length).toBeGreaterThanOrEqual(4)
+    const headerOffset = window.getComputedStyle(results).position === 'relative' ? 0 : 92
+    Object.defineProperty(results, 'clientHeight', { configurable: true, value: 150 })
+    for (const [idx, link] of links.entries()) {
+      Object.defineProperty(link, 'offsetTop', {
+        configurable: true,
+        value: headerOffset + idx * 60,
+      })
+      Object.defineProperty(link, 'offsetHeight', { configurable: true, value: 60 })
+    }
+    results.scrollTop = 0
+
+    for (let i = 0; i < 3; i++) {
+      input.dispatchEvent(
+        new window.KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }),
+      )
+    }
+    expect(input.getAttribute('aria-activedescendant')).toBe('search-opt-3')
+    expect(results.scrollTop).toBeGreaterThan(0)
+
+    for (let i = 0; i < 3; i++) {
+      input.dispatchEvent(
+        new window.KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true, cancelable: true }),
+      )
+    }
+    expect(input.getAttribute('aria-activedescendant')).toBe('search-opt-0')
+    expect(results.scrollTop).toBe(0)
+    dom.window.close()
+  }, 15_000)
+
+  it('keeps static aria-label="Dark theme" with dynamic aria-pressed on #theme-toggle', async () => {
+    const html = await readFile(path.join(outDir, 'tool-reference.html'), 'utf8')
+    expect(html).toContain('id="theme-toggle"')
+    expect(html).toContain('aria-label="Dark theme"')
+
+    const { dom, window } = createSiteDom(html, {
+      url: 'http://127.0.0.1/tool-reference.html',
+      prefersDark: false,
+    })
+    const themeBtn = window.document.getElementById('theme-toggle')
+    expect(themeBtn?.getAttribute('aria-label')).toBe('Dark theme')
+    expect(themeBtn?.getAttribute('aria-pressed')).toBe('false')
+
+    themeBtn?.click()
+    expect(themeBtn?.getAttribute('aria-label')).toBe('Dark theme')
+    expect(themeBtn?.getAttribute('aria-pressed')).toBe('true')
+
+    themeBtn?.click()
+    expect(themeBtn?.getAttribute('aria-label')).toBe('Dark theme')
+    expect(themeBtn?.getAttribute('aria-pressed')).toBe('false')
+    dom.window.close()
+  }, 15_000)
+
+  it('does not hijack Cmd/Ctrl+Shift+K while preserving Caps Lock Ctrl+K', async () => {
+    const html = await readFile(path.join(outDir, 'tool-reference.html'), 'utf8')
+    const { dom, window } = createSiteDom(html, {
+      url: 'http://127.0.0.1/tool-reference.html',
+    })
+    const doc = window.document
+    const dialog = doc.getElementById('search-dialog') as HTMLDialogElement | null
+
+    const ctrlShiftK = new window.KeyboardEvent('keydown', {
+      key: 'K',
+      ctrlKey: true,
+      shiftKey: true,
+      bubbles: true,
+      cancelable: true,
+    })
+    doc.dispatchEvent(ctrlShiftK)
+    expect(ctrlShiftK.defaultPrevented).toBe(false)
+    expect(dialog?.open).toBe(false)
+
+    const metaShiftK = new window.KeyboardEvent('keydown', {
+      key: 'K',
+      metaKey: true,
+      shiftKey: true,
+      bubbles: true,
+      cancelable: true,
+    })
+    doc.dispatchEvent(metaShiftK)
+    expect(metaShiftK.defaultPrevented).toBe(false)
+    expect(dialog?.open).toBe(false)
+
+    const capsCtrlK = new window.KeyboardEvent('keydown', {
+      key: 'K',
+      ctrlKey: true,
+      shiftKey: false,
+      bubbles: true,
+      cancelable: true,
+    })
+    doc.dispatchEvent(capsCtrlK)
+    expect(capsCtrlK.defaultPrevented).toBe(true)
+    expect(dialog?.open).toBe(true)
+    dom.window.close()
+  }, 15_000)
+
+  it('gates search setup on native <dialog> support and catches showModal InvalidStateError', async () => {
+    const html = await readFile(path.join(outDir, 'tool-reference.html'), 'utf8')
+    let fetchCount = 0
+    const noDialogEnv = createSiteDom(html, {
+      url: 'http://127.0.0.1/tool-reference.html',
+      polyfillDialog: false,
+      fetchImpl: async () => {
+        fetchCount++
+        return { ok: true, json: async () => [] }
+      },
+    })
+    const noDialogErrors: unknown[] = []
+    noDialogEnv.window.addEventListener('error', (ev) => {
+      noDialogErrors.push(ev.error)
+      ev.preventDefault()
+    })
+    const noDialogTrigger = noDialogEnv.window.document.getElementById('search-trigger')
+    expect(noDialogTrigger?.hidden).toBe(true)
+    expect(noDialogTrigger && noDialogEnv.window.getComputedStyle(noDialogTrigger).display).toBe(
+      'none',
+    )
+    noDialogTrigger?.click()
+
+    const ctrlK = new noDialogEnv.window.KeyboardEvent('keydown', {
+      key: 'k',
+      ctrlKey: true,
+      bubbles: true,
+      cancelable: true,
+    })
+    noDialogEnv.window.document.dispatchEvent(ctrlK)
+    expect(ctrlK.defaultPrevented).toBe(false)
+
+    const slash = new noDialogEnv.window.KeyboardEvent('keydown', {
+      key: '/',
+      bubbles: true,
+      cancelable: true,
+    })
+    noDialogEnv.window.document.dispatchEvent(slash)
+    expect(slash.defaultPrevented).toBe(false)
+    expect(fetchCount).toBe(0)
+    expect(noDialogErrors).toEqual([])
+    noDialogEnv.dom.window.close()
+
+    const invalidStateEnv = createSiteDom(html, {
+      url: 'http://127.0.0.1/tool-reference.html',
+      showModalImpl() {
+        throw new Error('InvalidStateError')
+      },
+    })
+    const invalidStateErrors: unknown[] = []
+    invalidStateEnv.window.addEventListener('error', (ev) => {
+      invalidStateErrors.push(ev.error)
+      ev.preventDefault()
+    })
+    invalidStateEnv.window.document.getElementById('search-trigger')?.click()
+    expect(invalidStateErrors).toEqual([])
+    invalidStateEnv.dom.window.close()
+  }, 15_000)
+
+  it('bounds search query length, deduplicates tokens, and truncates #search-status', async () => {
+    const html = await readFile(path.join(outDir, 'tool-reference.html'), 'utf8')
+    expect(html).toContain('maxlength="200"')
+    const indexJson = JSON.parse(
+      await readFile(path.join(outDir, 'search-index.json'), 'utf8'),
+    ) as SearchIndexEntry[]
+    const { dom, window } = createSiteDom(html, {
+      url: 'http://127.0.0.1/tool-reference.html',
+      fetchImpl: async () => ({ ok: true, json: async () => indexJson }),
+    })
+    const doc = window.document
+    const input = doc.getElementById('search-input') as HTMLInputElement | null
+    const statusEl = doc.getElementById('search-status')
+    const results = doc.getElementById('search-results')
+    expect(input?.getAttribute('maxlength')).toBe('200')
+
+    doc.getElementById('search-trigger')?.click()
+    await flushMicrotasks()
+
+    const startMs = performance.now()
+    if (input) {
+      input.value = 'x'.repeat(65_536)
+      input.dispatchEvent(new window.Event('input', { bubbles: true }))
+    }
+    expect(performance.now() - startMs).toBeLessThan(1000)
+    expect(statusEl?.textContent).toBe(`No results for "${'x'.repeat(60)}…".`)
+
+    // Clamping happens before .trim(): >200 leading spaces becomes an empty query.
+    if (input) {
+      input.value = `${' '.repeat(250)}snapshot`
+      input.dispatchEvent(new window.Event('input', { bubbles: true }))
+    }
+    expect(statusEl?.textContent).toBe('Type to search documentation.')
+
+    // Repeated tokens are deduplicated so later unique tokens still participate in matching.
+    if (input) {
+      input.value = `${'snapshot '.repeat(12)}zzznomatch`
+      input.dispatchEvent(new window.Event('input', { bubbles: true }))
+    }
+    expect(results?.querySelectorAll('a[role="option"]').length).toBe(0)
+    dom.window.close()
+  }, 15_000)
 })
 
 describe('sectionForOutput', () => {
@@ -676,6 +896,8 @@ function createSiteDom(
     prefersDark?: boolean
     initialTheme?: string
     throwingStorage?: boolean
+    polyfillDialog?: boolean
+    showModalImpl?: (this: HTMLDialogElement) => void
     fetchImpl?: (input: unknown) => Promise<{ ok: boolean; json: () => Promise<unknown> }>
   } = {},
 ): { dom: JSDOM; window: DOMWindow } {
@@ -694,17 +916,21 @@ function createSiteDom(
         win.localStorage.setItem('sw-theme', opts.initialTheme)
       }
 
-      const proto = win.HTMLDialogElement.prototype as HTMLDialogElement & {
-        showModal?: () => void
-        close?: () => void
-      }
-      proto.showModal = function showModal(this: HTMLDialogElement) {
-        this.setAttribute('open', '')
-      }
-      proto.close = function close(this: HTMLDialogElement) {
-        if (!this.hasAttribute('open')) return
-        this.removeAttribute('open')
-        this.dispatchEvent(new win.Event('close'))
+      if (opts.polyfillDialog !== false) {
+        const proto = win.HTMLDialogElement.prototype as HTMLDialogElement & {
+          showModal?: () => void
+          close?: () => void
+        }
+        proto.showModal =
+          opts.showModalImpl ??
+          function showModal(this: HTMLDialogElement) {
+            this.setAttribute('open', '')
+          }
+        proto.close = function close(this: HTMLDialogElement) {
+          if (!this.hasAttribute('open')) return
+          this.removeAttribute('open')
+          this.dispatchEvent(new win.Event('close'))
+        }
       }
 
       Object.defineProperty(win, 'ResizeObserver', {

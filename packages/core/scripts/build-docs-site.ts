@@ -497,6 +497,7 @@ a{color:var(--accent);text-decoration:none}
 .topbar-controls{display:none}
 .js .topbar-controls{display:flex;align-items:center;gap:8px;flex:0 0 auto}
 .search-trigger{display:inline-flex;align-items:center;gap:9px;min-height:44px;min-width:44px;padding:0 12px;border:1px solid var(--line-2);border-radius:9px;background:color-mix(in srgb,var(--bg-elev) 82%,transparent);color:var(--muted);font-family:var(--font-sans);font-size:13px;font-weight:520;cursor:pointer;transition:border-color .16s,color .16s,background .16s}
+.search-trigger[hidden]{display:none}
 .search-trigger:hover{border-color:var(--accent);color:var(--fg);background:var(--bg-elev)}
 .search-trigger__kbd{font-family:var(--font-mono);font-size:10.5px;font-weight:600;color:var(--faint);background:var(--surface);border:1px solid var(--line);border-radius:5px;padding:2px 6px;line-height:1.2}
 .theme-toggle{display:inline-flex;align-items:center;justify-content:center;width:44px;height:44px;padding:0;border:1px solid var(--line-2);border-radius:9px;background:color-mix(in srgb,var(--bg-elev) 82%,transparent);color:var(--muted);cursor:pointer;transition:border-color .16s,color .16s,background .16s}
@@ -700,7 +701,7 @@ dialog:modal{overscroll-behavior:contain}
 .search-close kbd{font:inherit}
 .search-status{padding:8px 16px;font-family:var(--font-mono);font-size:11px;color:var(--faint);border-bottom:1px solid var(--line)}
 .search-status:empty{display:none}
-.search-results{flex:1 1 auto;min-height:0;overflow:auto;overscroll-behavior:contain;padding:8px}
+.search-results{position:relative;flex:1 1 auto;min-height:0;overflow:auto;overscroll-behavior:contain;padding:8px}
 .search-result{display:block;padding:10px 12px;margin:2px 0;border-radius:9px;border:1px solid transparent;color:var(--fg);transition:background .14s,border-color .14s}
 .search-result:hover{background:var(--surface);border-color:var(--line)}
 .search-result.is-active,.search-result[aria-selected="true"]{background:var(--accent-soft);border-color:color-mix(in srgb,var(--accent) 42%,transparent)}
@@ -1314,7 +1315,6 @@ const CLIENT_SCRIPT = String.raw`
   function syncThemeUi() {
     if (!themeBtn) return
     var current = effectiveTheme()
-    themeBtn.setAttribute('aria-label', current === 'dark' ? 'Switch to light theme' : 'Switch to dark theme')
     themeBtn.setAttribute('aria-pressed', current === 'dark' ? 'true' : 'false')
   }
   if (themeBtn) {
@@ -1359,9 +1359,18 @@ const CLIENT_SCRIPT = String.raw`
   if (searchKbd && typeof navigator !== 'undefined' && /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent || '')) {
     searchKbd.textContent = '⌘K'
   }
-  if (searchDialog && searchInput && searchResults) {
+  var supportsDialog = Boolean(
+    searchDialog &&
+      typeof searchDialog.showModal === 'function' &&
+      typeof searchDialog.close === 'function',
+  )
+  if (!supportsDialog) {
+    if (searchTrigger) searchTrigger.hidden = true
+  } else if (searchInput && searchResults) {
     var rootPrefix = root.getAttribute('data-root') || ''
     var currentPage = root.getAttribute('data-page') || ''
+    var MAX_QUERY_LEN = 200
+    var MAX_STATUS_QUERY_LEN = 60
     var SAFE_PATH_RE = /^(?:[a-z0-9][a-z0-9._-]*\/)*[a-z0-9][a-z0-9._-]*\.html$/i
     var SAFE_HASH_RE = /^[\p{L}\p{N}][\p{L}\p{N}._-]*$/u
     var indexData = null
@@ -1392,7 +1401,7 @@ const CLIENT_SCRIPT = String.raw`
         .then(function (data) {
           if (!Array.isArray(data)) throw new Error('Invalid index')
           indexData = data
-          if (searchDialog.open && searchInput.value.trim() !== '') {
+          if (searchDialog.open && searchInput.value.slice(0, MAX_QUERY_LEN).trim() !== '') {
             renderSearchResults(searchInput.value)
           }
           return indexData
@@ -1521,7 +1530,8 @@ const CLIENT_SCRIPT = String.raw`
       window.location.href = link.href
     }
     function renderSearchResults(rawQuery) {
-      var query = rawQuery.trim()
+      var clamped = typeof rawQuery === 'string' ? rawQuery.slice(0, MAX_QUERY_LEN) : ''
+      var query = clamped.trim()
       if (!query) {
         clearResults('Type to search documentation.')
         return
@@ -1536,7 +1546,15 @@ const CLIENT_SCRIPT = String.raw`
         return
       }
       var queryLower = query.toLowerCase()
-      var tokens = queryLower.split(/\s+/).filter(Boolean).slice(0, 10)
+      var rawTokens = queryLower.split(/\s+/)
+      var tokens = []
+      var seenTokens = Object.create(null)
+      for (var ti = 0; ti < rawTokens.length && tokens.length < 10; ti++) {
+        var rt = rawTokens[ti]
+        if (!rt || seenTokens[rt]) continue
+        seenTokens[rt] = true
+        tokens.push(rt)
+      }
       var scored = []
       for (var i = 0; i < indexData.length; i++) {
         var entry = indexData[i]
@@ -1608,7 +1626,13 @@ const CLIENT_SCRIPT = String.raw`
         activeIndex = -1
         searchInput.setAttribute('aria-expanded', 'false')
         searchInput.removeAttribute('aria-activedescendant')
-        if (searchStatus) searchStatus.textContent = 'No results for "' + query + '".'
+        if (searchStatus) {
+          var echoed =
+            query.length > MAX_STATUS_QUERY_LEN
+              ? query.slice(0, MAX_STATUS_QUERY_LEN) + '…'
+              : query
+          searchStatus.textContent = 'No results for "' + echoed + '".'
+        }
         return
       }
       for (var r = 0; r < top.length; r++) {
@@ -1676,13 +1700,17 @@ const CLIENT_SCRIPT = String.raw`
       }
     }
     function openSearch() {
-      if (searchDialog.open) return
+      if (searchDialog.open || !searchDialog.isConnected) return
       if (root.classList.contains('nav-open')) closeNav(true)
+      try {
+        searchDialog.showModal()
+      } catch (_) {
+        return
+      }
       loadIndex()
-      searchDialog.showModal()
       searchInput.focus()
       searchInput.select()
-      if (searchInput.value.trim() !== '') renderSearchResults(searchInput.value)
+      if (searchInput.value.slice(0, MAX_QUERY_LEN).trim() !== '') renderSearchResults(searchInput.value)
       else clearResults('Type to search documentation.')
     }
     if (searchTrigger) {
@@ -1726,7 +1754,7 @@ const CLIENT_SCRIPT = String.raw`
       }
     })
     document.addEventListener('keydown', function (e) {
-      if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key && e.key.toLowerCase() === 'k') {
+      if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key && e.key.toLowerCase() === 'k') {
         e.preventDefault()
         if (searchDialog.open) searchDialog.close()
         else openSearch()
@@ -1942,7 +1970,7 @@ function renderTemplate(
 <span class="search-trigger__label">Search</span>
 <kbd class="search-trigger__kbd" id="search-kbd">Ctrl K</kbd>
 </button>
-<button class="theme-toggle" id="theme-toggle" type="button" aria-label="Switch to dark theme" aria-pressed="false">
+<button class="theme-toggle" id="theme-toggle" type="button" aria-label="Dark theme" aria-pressed="false">
 <svg class="icon-sun" viewBox="0 0 20 20" width="18" height="18" aria-hidden="true"><circle cx="10" cy="10" r="3.5" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M10 2.5v2M10 15.5v2M2.5 10h2M15.5 10h2M4.7 4.7l1.4 1.4M13.9 13.9l1.4 1.4M15.3 4.7l-1.4 1.4M6.1 13.9l-1.4 1.4" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
 <svg class="icon-moon" viewBox="0 0 20 20" width="18" height="18" aria-hidden="true"><path d="M15.8 12.6A6.5 6.5 0 0 1 7.4 4.2a6.6 6.6 0 1 0 8.4 8.4Z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/></svg>
 </button>
@@ -1979,7 +2007,7 @@ ${tocHtml}
 <div class="search-panel">
 <div class="search-head">
 <svg class="search-icon" viewBox="0 0 20 20" width="18" height="18" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.75" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="m13 13 4.2 4.2" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
-<input id="search-input" class="search-input" type="text" inputmode="search" role="combobox" autocomplete="off" spellcheck="false" placeholder="Search documentation…" aria-label="Search documentation" aria-autocomplete="list" aria-expanded="false" aria-controls="search-results">
+<input id="search-input" class="search-input" type="text" inputmode="search" role="combobox" maxlength="200" autocomplete="off" spellcheck="false" placeholder="Search documentation…" aria-label="Search documentation" aria-autocomplete="list" aria-expanded="false" aria-controls="search-results">
 <button id="search-close" class="search-close" type="button" aria-label="Close search"><kbd>Esc</kbd></button>
 </div>
 <div id="search-status" class="search-status" role="status" aria-live="polite"></div>
