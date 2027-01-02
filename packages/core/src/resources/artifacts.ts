@@ -10,6 +10,7 @@ import {
 export const ARTIFACT_MIME_TYPES = [
   'image/png',
   'image/jpeg',
+  'video/quicktime',
   'application/x-ndjson',
   'application/json',
   'text/html',
@@ -55,7 +56,8 @@ interface Entry {
   readonly expiresAt: number
 }
 
-const isBlobType = (mimeType: string): boolean => mimeType.startsWith('image/')
+const isBlobType = (mimeType: string): boolean =>
+  mimeType.startsWith('image/') || mimeType.startsWith('video/')
 
 /** Size of the JSON string a text artifact becomes on read; quotes and control bytes expand. */
 function escapedTextBytes(bytes: Uint8Array): number {

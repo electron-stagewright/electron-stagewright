@@ -321,6 +321,7 @@ export async function createServer(opts: CreateServerOptions = {}): Promise<Stag
       artifacts.close()
       snapshots.clearAll()
       await sessions.disposeAll()
+      await dispatcher.close()
       if (pluginResult) await pluginResult.teardownAll()
     }
   }

@@ -51,6 +51,7 @@ import { runWithSessionContext } from '../errors/session-context.js'
 import { hostPermissionDenied, isNodePermissionDenied } from '../runtime/node-permission.js'
 import type { ArtifactStore } from '../resources/artifacts.js'
 import { toolResponseJsonSchema } from '../tools/output-schema.js'
+import { VideoRecordingManager } from '../tools/observe/recording-manager.js'
 import { compareMcpToolNames, type ToolProfile } from '../tools/profiles.js'
 import {
   type AnyToolDefinition,
@@ -59,6 +60,7 @@ import {
   type DispatchRecord,
   type EvalTarget,
   type ProgressReporter,
+  type RecordingObserver,
   type ToolAnnotations,
   type ToolContext,
   type ToolResult,
@@ -403,6 +405,7 @@ const CONSOLIDATED_TOOL_REPLACEMENTS: Readonly<Record<string, string>> = {
 export class Dispatcher {
   readonly #tools = new Map<string, AnyToolDefinition>()
   readonly #artifacts: ArtifactStore | undefined
+  readonly #recordings: VideoRecordingManager
   readonly #sessions: SessionManager
   readonly #transports: TransportRegistry
   readonly #snapshots: SnapshotStore
@@ -455,6 +458,12 @@ export class Dispatcher {
     if (opts.appRoot !== undefined) this.#appRoot = path.resolve(opts.appRoot)
     if (opts.launchDefaultMain !== undefined) this.#launchDefaultMain = opts.launchDefaultMain
     this.#now = opts.now ?? Date.now
+    this.#recordings = new VideoRecordingManager({
+      now: this.#now,
+      maxArtifactBytes: () => this.#artifacts?.maxArtifactBytes,
+      subscribeSessionEnding: (listener) =>
+        this.#sessions.onSessionEnding((event) => listener(event.sessionId)),
+    })
     this.#resultCodec = new ToolResultCodec(this.#logger, this.#now)
     this.#status = opts.status ?? new ServerStatus({ now: this.#now })
     this.#toolProfile = opts.toolProfile
@@ -465,6 +474,10 @@ export class Dispatcher {
     }))
     this.#sessions.onSessionEnd((event) => {
       this.#status.clearSession(event.sessionId)
+      if (this.#recordings.hasActiveForSession(event.sessionId)) {
+        return this.#recordings.onSessionEnd(event.sessionId)
+      }
+      return undefined
     })
     this.#slowMs = opts.slowOpThresholdMs ?? SLOW_OP_THRESHOLD_MS
     this.#operationTimeoutMs = opts.operationTimeoutMs ?? DEFAULT_OPERATION_TIMEOUT_MS
@@ -546,6 +559,21 @@ export class Dispatcher {
     return () => {
       this.#guards.delete(guard)
     }
+  }
+
+  /** Per-dispatcher window video recording manager. */
+  get recordings(): VideoRecordingManager {
+    return this.#recordings
+  }
+
+  /** Register a best-effort observer for window video recording start/stop events. */
+  addRecordingObserver(observer: RecordingObserver): () => void {
+    return this.#recordings.addObserver(observer)
+  }
+
+  /** Finalize any remaining recordings and await in-flight disk writes before shutdown. */
+  async close(): Promise<void> {
+    await this.#recordings.closeAll()
   }
 
   /**
@@ -1011,6 +1039,8 @@ export class Dispatcher {
         this.#redispatch(tool, dispatchArgs, progress, operation.signal),
       validate: (tool, validateArgs) => this.validate(tool, validateArgs),
       addDispatchGuard: (guard) => this.addGuard(guard),
+      recordings: this.#recordings,
+      addRecordingObserver: (observer) => this.addRecordingObserver(observer),
     }
 
     try {

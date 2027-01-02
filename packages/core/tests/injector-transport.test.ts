@@ -801,4 +801,19 @@ describe('InjectorSession busy main-thread diagnosis', () => {
       'reply:Debugger.disable',
     ])
   })
+
+  it('declares canRecordVideo: false and rejects startScreencast with NOT_IMPLEMENTED', async () => {
+    const { transport } = setup()
+    expect(transport.capabilities.canRecordVideo).toBe(false)
+    const session = await transport.inject({ pid: 4242 })
+    expect(session.startScreencast).toBeTypeOf('function')
+    await expect(
+      session.startScreencast?.(
+        { kind: 'index', index: 0 },
+        { quality: 75 },
+        { onFrame: () => {} },
+      ),
+    ).rejects.toMatchObject({ code: 'NOT_IMPLEMENTED' })
+    await session.dispose()
+  })
 })

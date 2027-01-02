@@ -47,6 +47,11 @@ import type {
   NotificationCaptureFilter,
   PressOptions,
   ReloadOptions,
+  ScreencastEndReason,
+  ScreencastFrame,
+  ScreencastHandle,
+  ScreencastListener,
+  ScreencastOptions,
   WebStorageRequest,
   WebStorageResponse,
   ScreenshotOptions,
@@ -115,6 +120,10 @@ export interface FakeSessionOptions {
   readonly screenshotResult?: Buffer
   /** Cap for the simulated network ring buffer (default 1000); set small to exercise overflow. */
   readonly networkCap?: number
+  /** When true, `ScreencastHandle.stop()` never resolves (simulates a hung renderer/CDP stop). */
+  readonly hangScreencastStop?: boolean
+  /** When set, `startScreencast` rejects with this error. */
+  readonly screencastError?: Error
 }
 
 /** In-memory {@link TransportSession}. Tracks dispose calls for idempotency tests. */
@@ -189,6 +198,8 @@ export class FakeSession implements TransportSession {
     if (opts.dialogPolicy !== undefined)
       this.#dialogPolicy = this.#copyDialogPolicy(opts.dialogPolicy)
     this.#screenshotResult = opts.screenshotResult ?? Buffer.alloc(0)
+    this.#hangScreencastStop = opts.hangScreencastStop === true
+    this.#screencastError = opts.screencastError
     this.#networkCap = opts.networkCap ?? 1000
   }
 
@@ -473,6 +484,14 @@ export class FakeSession implements TransportSession {
   /** Recorded screenshot calls, for asserting window targeting / clip / format. */
   readonly screenshotCalls: { readonly target: WindowRef; readonly opts?: ScreenshotOptions }[] = []
   readonly #screenshotResult: Buffer
+  readonly #hangScreencastStop: boolean
+  readonly #screencastError: Error | undefined
+  readonly screencastCalls: { readonly target: WindowRef; readonly opts: ScreencastOptions }[] = []
+  readonly #screencasts = new Map<
+    string,
+    { readonly listener: ScreencastListener; stopped: boolean }
+  >()
+  screencastStopCount = 0
 
   /** Throw the configured interaction error, if any, before recording a call. */
   #failIfConfigured(): void {
@@ -565,6 +584,61 @@ export class FakeSession implements TransportSession {
   async screenshot(target: WindowRef, opts?: ScreenshotOptions): Promise<Buffer> {
     this.screenshotCalls.push({ target, ...(opts !== undefined ? { opts } : {}) })
     return this.#screenshotResult
+  }
+
+  async startScreencast(
+    target: WindowRef,
+    opts: ScreencastOptions,
+    listener: ScreencastListener,
+  ): Promise<ScreencastHandle> {
+    if (this.#screencastError !== undefined) throw this.#screencastError
+    this.screencastCalls.push({ target, opts })
+    const windowId = this.#resolveWindowId(target)
+    const entry = { listener, stopped: false }
+    this.#screencasts.set(windowId, entry)
+    return {
+      stop: async () => {
+        if (entry.stopped) return
+        entry.stopped = true
+        this.screencastStopCount += 1
+        if (this.#screencasts.get(windowId) === entry) this.#screencasts.delete(windowId)
+        if (this.#hangScreencastStop) {
+          await new Promise<void>(() => {})
+        }
+      },
+    }
+  }
+
+  /** Push a synthetic screencast frame into an active fake screencast (default: only/first active). */
+  async emitScreencastFrame(frame: ScreencastFrame, windowId?: string): Promise<void> {
+    const entry =
+      windowId !== undefined
+        ? this.#screencasts.get(windowId)
+        : this.#screencasts.values().next().value
+    if (entry === undefined || entry.stopped) return
+    await entry.listener.onFrame(frame)
+  }
+
+  /** End an active fake screencast from the transport side (e.g. window_closed / disconnected). */
+  endScreencast(reason: ScreencastEndReason, windowId?: string): void {
+    const key = windowId ?? this.#screencasts.keys().next().value
+    if (key === undefined) return
+    const entry = this.#screencasts.get(key)
+    if (entry === undefined || entry.stopped) return
+    entry.stopped = true
+    this.#screencasts.delete(key)
+    entry.listener.onEnded?.(reason)
+  }
+
+  #resolveWindowId(target: WindowRef): string {
+    if (target.kind === 'id') return target.id
+    if (target.kind === 'index') return this.#windows[target.index]?.id ?? `win-${target.index}`
+    const match = this.#windows.find((w) =>
+      typeof target.pattern === 'string'
+        ? w.title === target.pattern
+        : target.pattern.test(w.title),
+    )
+    return match?.id ?? this.#windows[0]?.id ?? 'win-0'
   }
 
   async windowsList(): Promise<readonly WindowDescriptor[]> {

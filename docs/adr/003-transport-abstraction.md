@@ -710,3 +710,21 @@ and the injector has no renderer evaluation.
 A page that paints on its own timers still cannot show input while the clock is held. `fill` and
 `typeText` may therefore resolve with `{ effectVerified: false }` where they would otherwise reject with
 `TYPE_NO_EFFECT`, and the typing tools report it as `effect_verified: false`.
+
+## Status Update — 2027-01-02: optional `startScreencast` seam (`canRecordVideo`)
+
+`TransportCapabilities` gains the optional flag `canRecordVideo?: boolean`, and `TransportSession`
+gains the optional method `startScreencast?(target, opts, listener): Promise<ScreencastHandle>`.
+Absent capability means `false`, preserving backward compatibility for custom transports.
+Playwright (`PlaywrightSession`, via a dedicated per-recording `PWCdpSession`) and CDP
+(`CdpSession`, via its pooled page `CdpConnection`) implement `startScreencast` over
+`Page.startScreencast` / `Page.screencastFrame` / `Page.screencastFrameAck` / `Page.stopScreencast`
+and declare `canRecordVideo: true`. Both wrap `listener.onFrame` in `try/finally` so
+`Page.screencastFrameAck` fires even when consumer processing fails (preventing Chromium's
+unacked-frame stall), and pass raw base64 (`dataBase64`) so throttled frames skip decoding. In
+`CdpSession`, `handle.stop()` preserves the pooled `CdpConnection` for subsequent commands, whereas
+`detach()`, `dispose()`, and `stopGracefully()` unsubscribe, send `Page.stopScreencast` best-effort
+without awaiting it, notify `onEnded('session_ended')`, and close all pooled sockets as before.
+`InjectorTransport` declares `canRecordVideo: false` and rejects `startScreencast` with
+`NOT_IMPLEMENTED`. `electron_record_start` and `electron_record_stop` build on this seam with a
+shared pure-TypeScript QuickTime `.mov` (Photo-JPEG) writer.

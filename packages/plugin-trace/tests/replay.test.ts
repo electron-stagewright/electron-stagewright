@@ -334,4 +334,46 @@ describe('replayTrace — option flags', () => {
     expect(report).toMatchObject({ replayed: 0, matched: 0, diverged: 0, skipped: 0 })
     expect(report.calls).toEqual([])
   })
+
+  it('replays a v2 trace containing recording records without failing', async () => {
+    const { readTraceV2, TRACE_FORMAT_VERSION } = await import('../src/recorder.js')
+    const parsed = readTraceV2([
+      {
+        kind: 'header',
+        format: 'stagewright-trace',
+        version: TRACE_FORMAT_VERSION,
+        started_at: 1_000,
+        core_version: '0.13.0',
+      },
+      {
+        kind: 'recording',
+        event: 'start',
+        session_id: 'S1',
+        window_id: 'W1',
+        path: '/tmp/clip.mov',
+        started_at: 1_005,
+        format: 'mov',
+      },
+      { ...callRec('electron_snapshot', { sessionId: 'S1' }, { sessionId: 'S1' }), seq: 1 },
+      {
+        kind: 'recording',
+        event: 'stop',
+        session_id: 'S1',
+        window_id: 'W1',
+        path: '/tmp/clip.mov',
+        started_at: 1_005,
+        ended_at: 1_205,
+        duration_ms: 200,
+        bytes: 2048,
+        frames: 4,
+        format: 'mov',
+        stopped_reason: 'manual',
+      },
+      { kind: 'footer', complete: true, calls: 1, overflowed: false },
+    ])
+    expect(parsed.recordings).toHaveLength(2)
+    const dispatch = vi.fn(async () => okResult('S2'))
+    const report = await replayTrace(parsed.calls, { dispatch, validate: neverValidate })
+    expect(report).toMatchObject({ replayed: 1, matched: 1, diverged: 0, skipped: 0 })
+  })
 })

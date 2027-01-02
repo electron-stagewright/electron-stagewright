@@ -225,9 +225,11 @@ plugins share the server's grants.
 - which hosts are reached: `--allow-net` is all or nothing.
 
 `--app-root` confines launch paths, `--user-data-dir`, the files given to `electron_set_files` and
-`electron_drop_file`, and `electron_screenshot` output (which may also go to `--screenshot-dir`). It
-does not confine every path a plugin tool receives: `trace_start` output, for example, is not checked.
-Load only the plugins you need.
+`electron_drop_file`, and explicit `path`/`dir` outputs passed to `electron_screenshot` and
+`electron_record_start` (which may also go to `--screenshot-dir`). Explicit video recording paths
+are verified before any parent directory is created, temp files open with `0o600` permissions and
+`O_NOFOLLOW`, and symlinked final destinations are refused. It does not confine every path a plugin
+tool receives: `trace_start` output, for example, is not checked. Load only the plugins you need.
 
 `--allow-child-process` can bypass the model. Node prints a warning on stderr for that flag and for
 `--allow-net`.
@@ -309,6 +311,8 @@ other-instance URIs are rejected. Replacing an output file or symlink cannot red
 read. Shutdown clears retained bytes; expiry does not delete the local artifact.
 
 Clients connected to the same server can read its issued links. The links are not public HTTP
-URLs, authentication tokens for another service, or durable cross-session identifiers. Screenshots
-and traces can contain app data; the existing explicit capture/recording and redaction policies
-remain applicable. A trace's screenshot links expire independently rather than being bundled.
+URLs, authentication tokens for another service, or durable cross-session identifiers. Screenshots,
+window video recordings (`video/quicktime`), and traces can contain sensitive on-screen app data
+(passwords, tokens, personal information); the existing explicit capture/recording and redaction
+policies remain applicable. A trace's screenshot and video links expire independently rather than
+being bundled.

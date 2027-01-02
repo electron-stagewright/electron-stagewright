@@ -77,6 +77,8 @@ export const TESTING_CORE_TOOL_NAMES = [
   'electron_get_computed_style',
   'electron_focused_element',
   'electron_elements_list',
+  'electron_record_start',
+  'electron_record_stop',
   'electron_wait',
   'electron_wait_for_event',
 ] as const
@@ -96,6 +98,8 @@ export const DEBUG_CORE_TOOL_NAMES = [
   'electron_get_computed_style',
   'electron_focused_element',
   'electron_elements_list',
+  'electron_record_start',
+  'electron_record_stop',
   'electron_wait',
   'electron_wait_for_event',
 ] as const

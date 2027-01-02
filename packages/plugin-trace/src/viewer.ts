@@ -25,6 +25,7 @@ import {
   type BudgetStatus,
   type ParsedTrace,
   type TraceCallRecord,
+  type TraceRecordingRecord,
 } from './recorder.js'
 
 /**
@@ -115,6 +116,42 @@ function tables(parsed: ParsedTrace, topN: number): string {
   </section>`
 }
 
+/** Render the "Video recordings" section when the trace captured window recording events. */
+function recordingsSection(recordings: readonly TraceRecordingRecord[] | undefined): string {
+  if (recordings === undefined || recordings.length === 0) return ''
+  const rows = recordings
+    .map((r) => {
+      const pathCell =
+        typeof r.path === 'string'
+          ? `<code>${escapeHtml(r.path)}</code>`
+          : '<span class="empty">none</span>'
+      const framesCell =
+        typeof r.frames === 'number' && Number.isFinite(r.frames)
+          ? escapeHtml(String(r.frames))
+          : '—'
+      const durationCell =
+        typeof r.duration_ms === 'number' && Number.isFinite(r.duration_ms)
+          ? `${escapeHtml(String(r.duration_ms))} ms`
+          : '—'
+      const bytesCell =
+        typeof r.bytes === 'number' && Number.isFinite(r.bytes) ? escapeHtml(String(r.bytes)) : '—'
+      const reasonCell =
+        typeof r.stopped_reason === 'string' && r.stopped_reason.length > 0
+          ? escapeHtml(r.stopped_reason)
+          : '—'
+      const startedCell =
+        typeof r.started_at === 'number' && Number.isFinite(r.started_at)
+          ? escapeHtml(formatTime(r.started_at))
+          : '—'
+      return `<tr><td><span class="badge badge-ok">${escapeHtml(String(r.event ?? ''))}</span></td><td>${escapeHtml(String(r.window_id ?? ''))}</td><td>${pathCell}</td><td class="num">${framesCell}</td><td class="num">${durationCell}</td><td class="num">${bytesCell}</td><td>${reasonCell}</td><td class="time">${startedCell}</td></tr>`
+    })
+    .join('')
+  return `<section class="recordings">
+    <h2>Video recordings</h2>
+    <table><thead><tr><th>Event</th><th>Window</th><th>Path</th><th class="num">Frames</th><th class="num">Duration</th><th class="num">Bytes</th><th>Reason</th><th>Started</th></tr></thead><tbody>${rows}</tbody></table>
+  </section>`
+}
+
 /** Render one timeline entry as a native `<details>` (no JS needed to expand). */
 function timelineEntry(call: TraceCallRecord, index: number): string {
   const outcome = call.ok ? 'ok' : 'err'
@@ -178,6 +215,7 @@ ${incomplete}
 </section>
 ${budgetBar(budget)}
 ${tables(parsed, topN)}
+${recordingsSection(parsed.recordings)}
 <section class="timeline">
   <div class="timeline-head">
     <h2>Timeline</h2>

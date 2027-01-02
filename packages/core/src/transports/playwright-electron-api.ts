@@ -72,6 +72,8 @@ export interface PWPage {
   on(event: 'dialog', handler: (dialog: PWDialog) => void): void
   on(event: 'requestfinished', handler: (request: PWRequest) => void): void
   on(event: 'requestfailed', handler: (request: PWRequest) => void): void
+  on(event: 'close', handler: () => void): void
+  off?(event: 'close', handler: () => void): void
   // route/unroute return `Promise<unknown>` rather than `Promise<void>`: real Playwright (>= 1.60)
   // resolves `route` to a Disposable, which would not overlap a `void` shim and would break the
   // structural cast of the imported module. The transport ignores the resolved value.
@@ -143,9 +145,11 @@ export interface PWContext {
   newCDPSession?(page: PWPage | PWFrame): Promise<PWCdpSession>
 }
 
-/** Minimal Chromium DevTools session used only to identify a Playwright page's target id. */
+/** Minimal Chromium DevTools session used for target lookup and page screencast. */
 export interface PWCdpSession {
   send<T = unknown>(method: string, params?: Record<string, unknown>): Promise<T>
+  on?(event: string, handler: (params: unknown) => void): void
+  off?(event: string, handler: (params: unknown) => void): void
   detach(): Promise<void>
 }
 

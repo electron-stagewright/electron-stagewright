@@ -609,6 +609,10 @@ class InjectorSession implements TransportSession {
     return Promise.reject(notImplemented('screenshot'))
   }
 
+  startScreencast(): Promise<never> {
+    return Promise.reject(notImplemented('startScreencast'))
+  }
+
   async consoleLogs(): Promise<ConsoleLogsResult> {
     this.#requireRunning()
     return { entries: [...this.#consoleBuffer], overflowed: this.#consoleOverflow }
@@ -862,6 +866,7 @@ export class InjectorTransport implements ITransport {
     supportsInteraction: false,
     supportsSurfaceTargeting: false,
     supportsPinnedEvaluate: false,
+    canRecordVideo: false,
   }
 
   readonly #wsFactory: WebSocketFactory | undefined

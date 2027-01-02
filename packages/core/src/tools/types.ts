@@ -26,6 +26,13 @@ import type { SessionManager } from '../server/session-manager.js'
 import type { SnapshotStore } from '../server/snapshot-store.js'
 import type { ServerStatusReader } from '../server/status-types.js'
 import type { TransportRegistry } from '../server/transport-registry.js'
+import type {
+  RecordingEvent,
+  RecordingObserver,
+  VideoRecordingManager,
+} from './observe/recording-manager.js'
+
+export type { RecordingEvent, RecordingObserver }
 
 /**
  * The value a tool handler resolves to. It is exactly the agent-facing response
@@ -265,6 +272,10 @@ export interface ToolContext {
    * MUST be cheap, synchronous, and must not throw (a throw is caught and treated as allow).
    */
   readonly addDispatchGuard: (guard: DispatchGuard) => () => void
+  /** Per-dispatcher window video recording manager. */
+  readonly recordings?: VideoRecordingManager
+  /** Register a best-effort observer for window video recording start/stop events. */
+  readonly addRecordingObserver?: (observer: RecordingObserver) => () => void
 }
 
 /**

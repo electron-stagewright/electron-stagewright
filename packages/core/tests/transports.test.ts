@@ -321,11 +321,12 @@ function createFakePage(
     consoleHandlers,
     dialogHandlers,
     on(
-      event: 'console' | 'dialog' | 'requestfinished' | 'requestfailed',
+      event: 'console' | 'dialog' | 'requestfinished' | 'requestfailed' | 'close',
       handler:
         | ((message: PWConsoleMessage) => void)
         | ((dialog: PWDialog) => void)
-        | ((request: PWRequest) => void),
+        | ((request: PWRequest) => void)
+        | (() => void),
     ) {
       if (event === 'console') consoleHandlers.push(handler as (arg: unknown) => void)
       else if (event === 'dialog') dialogHandlers.push(handler as (arg: unknown) => void)
@@ -3656,5 +3657,107 @@ describe('network body helpers', () => {
     expect(bodyContentTypeAllowed('application/vnd.api+json', DEFAULT_BODY_CONTENT_TYPES)).toBe(
       true,
     )
+  })
+})
+
+describe('PlaywrightSession startScreencast', () => {
+  it('acks every frame even when onFrame throws and notifies onEnded on page close', async () => {
+    const cdpSent: Array<{ method: string; params?: Record<string, unknown> }> = []
+    const cdpListeners = new Map<string, Set<(params: unknown) => void>>()
+    const pageCloseHandlers = new Set<() => void>()
+    let detachCount = 0
+
+    const fakeCdp = {
+      send: async (method: string, params?: Record<string, unknown>) => {
+        cdpSent.push({ method, ...(params !== undefined ? { params } : {}) })
+        return {}
+      },
+      on: (event: string, handler: (params: unknown) => void) => {
+        let set = cdpListeners.get(event)
+        if (set === undefined) {
+          set = new Set()
+          cdpListeners.set(event, set)
+        }
+        set.add(handler)
+      },
+      off: (event: string, handler: (params: unknown) => void) => {
+        cdpListeners.get(event)?.delete(handler)
+      },
+      detach: async () => {
+        detachCount += 1
+      },
+    }
+
+    const basePage = createFakePage('Screencast')
+    const page = {
+      ...basePage,
+      on(event: string, handler: (...args: unknown[]) => void) {
+        if (event === 'close') {
+          pageCloseHandlers.add(handler as () => void)
+          return
+        }
+        ;(basePage.on as (e: string, h: (...args: unknown[]) => void) => void)(event, handler)
+      },
+      off(event: string, handler: () => void) {
+        if (event === 'close') pageCloseHandlers.delete(handler)
+      },
+      context: () => ({
+        ...basePage.context(),
+        newCDPSession: async () => fakeCdp,
+      }),
+    }
+
+    const app = createFakeElectronApp([page as ReturnType<typeof createFakePage>])
+    const transport = new PlaywrightElectronTransport({
+      loadElectron: async () => ({ launch: async () => app }),
+    })
+    expect(transport.capabilities.canRecordVideo).toBe(true)
+    const session = await transport.launch({ appPath: '/abs/main.js' })
+
+    const frames: string[] = []
+    const ended: string[] = []
+    if (session.startScreencast === undefined) throw new Error('Expected startScreencast')
+    const handle = await session.startScreencast(
+      { kind: 'index', index: 0 },
+      { quality: 75, maxWidth: 640, maxHeight: 480 },
+      {
+        onFrame: async (frame) => {
+          frames.push(frame.dataBase64)
+          if (frames.length === 3) throw new Error('boom')
+        },
+        onEnded: (reason) => ended.push(reason),
+      },
+    )
+
+    for (let i = 1; i <= 5; i++) {
+      for (const listener of cdpListeners.get('Page.screencastFrame') ?? []) {
+        listener({
+          data: Buffer.from(`pw-${i}`).toString('base64'),
+          sessionId: i,
+          metadata: { timestamp: i, deviceWidth: 640, deviceHeight: 480 },
+        })
+      }
+    }
+    await new Promise((r) => setTimeout(r, 30))
+
+    expect(frames).toHaveLength(5)
+    expect(cdpSent.filter((c) => c.method === 'Page.screencastFrameAck')).toHaveLength(5)
+    await handle.stop()
+    expect(cdpSent.some((c) => c.method === 'Page.stopScreencast')).toBe(true)
+    expect(detachCount).toBe(1)
+
+    // Second screencast ended by page close
+    await session.startScreencast(
+      { kind: 'index', index: 0 },
+      { quality: 75 },
+      {
+        onFrame: () => {},
+        onEnded: (reason) => ended.push(reason),
+      },
+    )
+    for (const h of [...pageCloseHandlers]) h()
+    expect(ended).toEqual(['window_closed'])
+
+    await session.dispose()
   })
 })

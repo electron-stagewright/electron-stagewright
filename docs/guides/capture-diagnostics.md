@@ -226,10 +226,31 @@ The MCP delivery channel remains `production_validate`; see the
 progress receives delayed per-check phases for a long validation run, without exposing the
 inspected path.
 
-**A capture can hold secrets.** Screenshots, console logs, traces, and IPC payloads record whatever
-the app exposed. Configure `redact` for structured trace arguments and IPC payload fields before
-capturing, but do not treat it as a screenshot, console-output, or arbitrary-result scrubber; write
-artifacts only where you control access — see the [security model](./security-model.md).
+**A capture can hold secrets.** Screenshots, window video recordings, console logs, traces, and IPC
+payloads record whatever the app exposed. Configure `redact` for structured trace arguments and IPC
+payload fields before capturing, but do not treat it as a screenshot, video, console-output, or
+arbitrary-result scrubber; write artifacts only where you control access — see the
+[security model](./security-model.md).
+
+## Video recording
+
+For animations, transitions, and multi-step flows where a single screenshot misses timing, start the
+server with `--tool-profile testing` (or `debug` / `full`) and bracket the flow with
+`electron_record_start` and `electron_record_stop`:
+
+- Recordings stream CDP screencast JPEG frames into a self-contained QuickTime `.mov` (Photo-JPEG)
+  file with variable-frame-rate timing and zero external runtime dependencies (`ffmpeg` is not
+  required).
+- Output path precedence matches `electron_screenshot`: explicit absolute `path` > explicit absolute
+  `dir` > `--screenshot-dir` > OS temp dir. Explicit `path`/`dir` targets are confined to
+  `--app-root` / `--screenshot-dir`, written via `0o600` temp files, and atomically renamed.
+- Recordings capture only the targeted renderer page (native dialogs, OS menus, and other windows do
+  not appear) and stop automatically on `maxDurationMs` (default 30s), `maxBytes` (default 25 MiB),
+  mid-recording window resize (`frame_size_changed`), window close, or session stop.
+- `electron_record_stop` returns the finalized path and metadata (never inline bytes) plus an
+  optional portable `video/quicktime` MCP artifact resource when within server size limits. When a
+  trace is active, recording start/stop events are linked automatically in the trace artifact and
+  offline HTML viewer.
 
 ---
 

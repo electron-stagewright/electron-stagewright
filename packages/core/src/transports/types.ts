@@ -48,6 +48,9 @@ import type {
   NetworkEventsOptions,
   NetworkEventsResult,
   NetworkStub,
+  ScreencastHandle,
+  ScreencastListener,
+  ScreencastOptions,
 } from './types-observe.js'
 import type {
   ClickOptions,
@@ -112,6 +115,16 @@ export interface TransportSession {
 
   /** Capture a screenshot of the given window. */
   screenshot(target: WindowRef, opts?: ScreenshotOptions): Promise<Buffer>
+
+  /**
+   * Optional: start streaming JPEG frames from a window via CDP `Page.startScreencast`.
+   * Gated by `capabilities.canRecordVideo`.
+   */
+  startScreencast?(
+    target: WindowRef,
+    opts: ScreencastOptions,
+    listener: ScreencastListener,
+  ): Promise<ScreencastHandle>
 
   /** Reload the given window's page. Resolves once the reload is issued, not when it is ready. */
   reload(target: WindowRef, opts?: ReloadOptions): Promise<void>

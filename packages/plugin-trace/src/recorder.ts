@@ -15,7 +15,7 @@
 import { appendFile, mkdir, open, readFile, rename, stat } from 'node:fs/promises'
 import path from 'node:path'
 
-import type { DispatchRecord } from '@electron-stagewright/core'
+import type { DispatchRecord, RecordingEvent } from '@electron-stagewright/core'
 
 import { toProjectRelativeMain } from './path-safety.js'
 
@@ -75,8 +75,29 @@ export interface TraceCallRecord {
   readonly result: unknown
 }
 
+/** One recorded window video recording lifecycle event (v2 extension). */
+export interface TraceRecordingRecord {
+  readonly kind: 'recording'
+  readonly event: 'start' | 'stop'
+  readonly session_id: string
+  readonly window_id: string
+  readonly path: string | null
+  readonly started_at: number
+  readonly ended_at?: number
+  readonly duration_ms?: number
+  readonly bytes?: number
+  readonly frames?: number
+  readonly format: string
+  readonly stopped_reason?: string
+}
+
 /** A line of a v1 or v2 trace artifact. */
-export type TraceRecord = TraceMetaRecord | TraceHeaderRecord | TraceCallRecord | TraceFooterRecord
+export type TraceRecord =
+  | TraceMetaRecord
+  | TraceHeaderRecord
+  | TraceCallRecord
+  | TraceRecordingRecord
+  | TraceFooterRecord
 
 /** Default warn-threshold fraction: `near_budget` trips once spent reaches 80% of the budget. */
 export const DEFAULT_WARN_THRESHOLD = 0.8
@@ -118,6 +139,7 @@ export interface TraceSummary {
   readonly total_estimated_tokens: number
   readonly overflowed: boolean
   readonly budget?: BudgetStatus
+  readonly recordings?: readonly TraceRecordingRecord[]
 }
 
 /** Sensitive property names redacted by default when `redactSecureDefaults` is enabled. */
@@ -208,8 +230,10 @@ export class Recorder {
   #captured: Buffer[] = []
   #capturedBytes = 0
   #captureOverflow = false
+  static readonly #MAX_RECORDING_EVENTS = 256
   readonly #byTool = new Map<string, { calls: number; estimated_tokens: number }>()
   readonly #largest: TraceCallRecord[] = []
+  readonly #recordings: TraceRecordingRecord[] = []
   #pendingIndex = 0
   #drain: Promise<void> | undefined
   #writeError: unknown
@@ -351,6 +375,39 @@ export class Recorder {
     this.#rememberLargest(call)
     if (this.#writeError === undefined) {
       const line = `${JSON.stringify(call)}\n`
+      this.#capture(line)
+      this.#pending.push(line)
+      this.#ensureDrain()
+    }
+  }
+
+  #redactStringField(key: string, value: string): string {
+    return this.#redact.has(normalizeRedactKey(key)) ? '[redacted]' : value
+  }
+
+  /** Record a window video recording start/stop event (capped independently of `#maxRecords`). */
+  recordVideoEvent(event: RecordingEvent): void {
+    if (this.#state !== 'recording') return
+    if (this.#recordings.length >= Recorder.#MAX_RECORDING_EVENTS) return
+    const record: TraceRecordingRecord = {
+      kind: 'recording',
+      event: event.event,
+      session_id: this.#redactStringField('session_id', event.session_id),
+      window_id: this.#redactStringField('window_id', event.window_id),
+      path: event.path !== null ? this.#redactStringField('path', event.path) : null,
+      started_at: event.started_at,
+      ...(event.ended_at !== undefined ? { ended_at: event.ended_at } : {}),
+      ...(event.duration_ms !== undefined ? { duration_ms: event.duration_ms } : {}),
+      ...(event.bytes !== undefined ? { bytes: event.bytes } : {}),
+      ...(event.frames !== undefined ? { frames: event.frames } : {}),
+      format: event.format,
+      ...(event.stopped_reason !== undefined
+        ? { stopped_reason: this.#redactStringField('stopped_reason', event.stopped_reason) }
+        : {}),
+    }
+    this.#recordings.push(record)
+    if (this.#writeError === undefined) {
+      const line = `${JSON.stringify(record)}\n`
       this.#capture(line)
       this.#pending.push(line)
       this.#ensureDrain()
@@ -518,6 +575,7 @@ export class Recorder {
       total_estimated_tokens: this.#totalTokens,
       overflowed: this.#overflowed,
       ...(budget !== undefined ? { budget } : {}),
+      ...(this.#recordings.length > 0 ? { recordings: [...this.#recordings] } : {}),
     }
   }
 }
@@ -584,6 +642,7 @@ export interface ParsedTrace {
   readonly header?: TraceHeaderRecord
   readonly footer?: TraceFooterRecord
   readonly calls: readonly TraceCallRecord[]
+  readonly recordings?: readonly TraceRecordingRecord[]
 }
 
 /** Whether the parsed artifact reports a record-cap overflow. */
@@ -646,6 +705,7 @@ export function readTraceV2(records: readonly unknown[]): ParsedTrace {
   }
   const header = first as unknown as TraceHeaderRecord
   const calls: TraceCallRecord[] = []
+  const recordings: TraceRecordingRecord[] = []
   let footer: TraceFooterRecord | undefined
   for (let index = 1; index < records.length; index += 1) {
     const record = asRecord(records[index])
@@ -656,6 +716,11 @@ export function readTraceV2(records: readonly unknown[]): ParsedTrace {
         throw new Error('Invalid v2 trace call sequence')
       }
       calls.push(call)
+      continue
+    }
+    if (record['kind'] === 'recording') {
+      if (footer !== undefined) throw new Error('Invalid v2 trace: recording after footer')
+      recordings.push(validateRecording(record))
       continue
     }
     if (record['kind'] !== 'footer' || footer !== undefined || index !== records.length - 1) {
@@ -676,6 +741,7 @@ export function readTraceV2(records: readonly unknown[]): ParsedTrace {
     header,
     ...(footer !== undefined ? { footer } : {}),
     calls,
+    ...(recordings.length > 0 ? { recordings } : {}),
   }
 }
 
@@ -732,6 +798,35 @@ function validateCall(record: Record<string, unknown>): TraceCallRecord {
     throw new Error('Invalid trace call record: detected_main must be a string')
   }
   return record as unknown as TraceCallRecord
+}
+
+function validateRecording(record: Record<string, unknown>): TraceRecordingRecord {
+  if (record['event'] !== 'start' && record['event'] !== 'stop') {
+    throw new Error('Invalid trace recording record: event must be start or stop')
+  }
+  if (typeof record['session_id'] !== 'string' || typeof record['window_id'] !== 'string') {
+    throw new Error('Invalid trace recording record: missing session_id or window_id')
+  }
+  if (record['path'] !== null && typeof record['path'] !== 'string') {
+    throw new Error('Invalid trace recording record: path must be a string or null')
+  }
+  if (
+    typeof record['started_at'] !== 'number' ||
+    !Number.isFinite(record['started_at']) ||
+    typeof record['format'] !== 'string'
+  ) {
+    throw new Error('Invalid trace recording record: missing started_at or format')
+  }
+  for (const numField of ['ended_at', 'duration_ms', 'bytes', 'frames'] as const) {
+    const val = record[numField]
+    if (val !== undefined && (typeof val !== 'number' || !Number.isFinite(val))) {
+      throw new Error(`Invalid trace recording record: ${numField} must be a finite number`)
+    }
+  }
+  if (record['stopped_reason'] !== undefined && typeof record['stopped_reason'] !== 'string') {
+    throw new Error('Invalid trace recording record: stopped_reason must be a string')
+  }
+  return record as unknown as TraceRecordingRecord
 }
 
 function isNodeError(error: unknown, code: string): boolean {

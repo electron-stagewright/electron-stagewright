@@ -1537,4 +1537,80 @@ describe('CDP stop / dispose lifecycle', () => {
 
     await session.detach()
   })
+
+  it('streams screencast frames with 1 ack per frame (even when onFrame throws), preserves pooled connection on stop(), and closes on detach/dispose', async () => {
+    const server = new FakeCdpServer()
+    server.respond('Page.enable', () => ({}))
+    server.respond('Page.startScreencast', () => ({}))
+    server.respond('Page.stopScreencast', () => ({}))
+    server.respond('Page.screencastFrameAck', () => ({}))
+    server.respond('Page.captureScreenshot', () => ({
+      data: Buffer.from('ok-shot').toString('base64'),
+    }))
+    const fetchJson = async (url: string) =>
+      url.endsWith('/json/version')
+        ? { webSocketDebuggerUrl: BROWSER_WS }
+        : [
+            {
+              id: 'T1',
+              type: 'page',
+              title: 'App',
+              url: 'http://localhost:3000/home',
+              webSocketDebuggerUrl: PAGE_T1_WS,
+            },
+          ]
+    const transport = new CDPTransport({ wsFactory: server.factory, fetchJson })
+    expect(transport.capabilities.canRecordVideo).toBe(true)
+    const session = await transport.attach({ port: 9222 })
+
+    const received: string[] = []
+    const ended: string[] = []
+    if (session.startScreencast === undefined) throw new Error('Expected startScreencast')
+    const handle = await session.startScreencast(
+      { kind: 'id', id: 'T1' },
+      { quality: 75, maxWidth: 800, maxHeight: 600 },
+      {
+        onFrame: async (frame) => {
+          received.push(frame.dataBase64)
+          if (received.length === 2) throw new Error('consumer failure')
+        },
+        onEnded: (reason) => {
+          ended.push(reason)
+        },
+      },
+    )
+
+    for (let i = 1; i <= 5; i++) {
+      server.emit(PAGE_T1_WS, 'Page.screencastFrame', {
+        data: Buffer.from(`frame-${i}`).toString('base64'),
+        sessionId: i,
+        metadata: { timestamp: i * 0.1, deviceWidth: 800, deviceHeight: 600 },
+      })
+    }
+    await new Promise((r) => setTimeout(r, 30))
+
+    expect(received).toHaveLength(5)
+    const acks = server.sent.filter((m) => m.method === 'Page.screencastFrameAck')
+    expect(acks).toHaveLength(5)
+    expect(acks.map((a) => (a.params as { sessionId: number }).sessionId)).toEqual([1, 2, 3, 4, 5])
+
+    // handle.stop() keeps pooled CdpConnection usable for subsequent calls
+    await handle.stop()
+    expect(server.sent.some((m) => m.method === 'Page.stopScreencast')).toBe(true)
+    const shot = await session.screenshot({ kind: 'id', id: 'T1' })
+    expect(shot.toString('utf8')).toBe('ok-shot')
+
+    // Active screencast receives onEnded('session_ended') on detach() and closes pooled sockets
+    const endedOnDetach: string[] = []
+    await session.startScreencast(
+      { kind: 'id', id: 'T1' },
+      { quality: 75 },
+      {
+        onFrame: () => {},
+        onEnded: (reason) => endedOnDetach.push(reason),
+      },
+    )
+    await session.detach()
+    expect(endedOnDetach).toEqual(['session_ended'])
+  })
 })

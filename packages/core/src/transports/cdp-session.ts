@@ -142,6 +142,11 @@ import type {
   EvaluateOptions,
   PressOptions,
   ReloadOptions,
+  ScreencastEndReason,
+  ScreencastFrame,
+  ScreencastHandle,
+  ScreencastListener,
+  ScreencastOptions,
   ScreenshotOptions,
   ScrollOptions,
   StopOptions,
@@ -220,6 +225,7 @@ export class CdpSession implements TransportSession {
   /** Stub responses for requests whose `requestWillBeSent` has not arrived yet, keyed like `#inflight`. */
   readonly #fulfilledAhead = new Map<string, FulfilledResponse>()
   #networkStubs: ActiveStub[] = []
+  readonly #activeScreencasts = new Set<() => void>()
 
   constructor(
     browser: CdpConnection,
@@ -1235,6 +1241,123 @@ export class CdpSession implements TransportSession {
       })
     }
     return Buffer.from(result.data, 'base64')
+  }
+
+  async startScreencast(
+    target: WindowRef,
+    opts: ScreencastOptions,
+    listener: ScreencastListener,
+  ): Promise<ScreencastHandle> {
+    await this.#ensureConnected()
+    const info = await this.#resolveTarget(target)
+    const conn = await this.connectionFor(info)
+    await conn.enable('Page')
+
+    let stopped = false
+    let endedNotified = false
+    const notifyEnded = (reason: ScreencastEndReason): void => {
+      if (endedNotified) return
+      endedNotified = true
+      try {
+        listener.onEnded?.(reason)
+      } catch {
+        // Screencast end observers must not break connection cleanup.
+      }
+    }
+
+    const frameHandler = (raw: unknown): void => {
+      if (stopped) return
+      const payload = raw as {
+        readonly data?: unknown
+        readonly sessionId?: unknown
+        readonly metadata?: {
+          readonly timestamp?: unknown
+          readonly deviceWidth?: unknown
+          readonly deviceHeight?: unknown
+        }
+      }
+      if (typeof payload?.data !== 'string' || typeof payload?.sessionId !== 'number') return
+      const frameSessionId = payload.sessionId
+      const frame: ScreencastFrame = {
+        dataBase64: payload.data,
+        ...(typeof payload.metadata?.timestamp === 'number'
+          ? { timestamp: payload.metadata.timestamp }
+          : {}),
+        ...(typeof payload.metadata?.deviceWidth === 'number'
+          ? { deviceWidth: payload.metadata.deviceWidth }
+          : {}),
+        ...(typeof payload.metadata?.deviceHeight === 'number'
+          ? { deviceHeight: payload.metadata.deviceHeight }
+          : {}),
+      }
+      void (async () => {
+        try {
+          if (!stopped) await listener.onFrame(frame)
+        } catch {
+          // Consumer errors must not suppress Page.screencastFrameAck.
+        } finally {
+          if (!stopped) {
+            await conn
+              .send('Page.screencastFrameAck', { sessionId: frameSessionId })
+              .catch(() => undefined)
+          }
+        }
+      })()
+    }
+
+    let offFrame: () => void = () => {}
+    let offClose: () => void = () => {}
+
+    const closeHandler = (): void => {
+      if (stopped) return
+      stopped = true
+      this.#activeScreencasts.delete(teardown)
+      offFrame()
+      offClose()
+      notifyEnded(this.#disposed ? 'session_ended' : 'window_closed')
+    }
+
+    const teardown = (): void => {
+      if (stopped) return
+      stopped = true
+      this.#activeScreencasts.delete(teardown)
+      offFrame()
+      offClose()
+      void conn.send('Page.stopScreencast').catch(() => undefined)
+      notifyEnded('session_ended')
+    }
+
+    this.#activeScreencasts.add(teardown)
+    offFrame = conn.on('Page.screencastFrame', frameHandler)
+    offClose = conn.onClose(closeHandler)
+
+    try {
+      await conn.send('Page.startScreencast', {
+        format: 'jpeg',
+        quality: opts.quality,
+        ...(opts.maxWidth !== undefined ? { maxWidth: opts.maxWidth } : {}),
+        ...(opts.maxHeight !== undefined ? { maxHeight: opts.maxHeight } : {}),
+        everyNthFrame: opts.everyNthFrame ?? 1,
+      })
+    } catch (err) {
+      stopped = true
+      this.#activeScreencasts.delete(teardown)
+      offFrame()
+      offClose()
+      throw err
+    }
+
+    return {
+      stop: async (): Promise<void> => {
+        if (stopped) return
+        stopped = true
+        this.#activeScreencasts.delete(teardown)
+        offFrame()
+        offClose()
+        // Keep the pooled CdpConnection open for subsequent commands on this target.
+        await conn.send('Page.stopScreencast').catch(() => undefined)
+      },
+    }
   }
 
   async windowsList(): Promise<readonly WindowDescriptor[]> {
@@ -2303,6 +2426,7 @@ export class CdpSession implements TransportSession {
   async stopGracefully(opts: StopOptions): Promise<StopResult> {
     if (this.#disposed) return { escalated: false }
     this.#disposed = true
+    this.#stopScreencastsForTeardown()
     let escalated = false
     if (opts.force === true) {
       escalated = await this.#killAndReap()
@@ -2358,7 +2482,13 @@ export class CdpSession implements TransportSession {
     return killed
   }
 
+  #stopScreencastsForTeardown(): void {
+    for (const stopScreencast of [...this.#activeScreencasts]) stopScreencast()
+    this.#activeScreencasts.clear()
+  }
+
   #closeAll(): void {
+    this.#stopScreencastsForTeardown()
     for (const conn of this.#pool.values()) conn.close()
     this.#pool.clear()
     for (const entry of this.#opening.values()) {

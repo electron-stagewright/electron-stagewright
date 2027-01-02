@@ -27,6 +27,8 @@ export {
   type DispatchGuardCall,
   type ProgressReporter,
   type ProgressUpdate,
+  type RecordingEvent,
+  type RecordingObserver,
   defineTool,
 } from './types.js'
 

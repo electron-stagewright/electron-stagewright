@@ -74,6 +74,7 @@ import { renderTraceHtml } from './viewer.js'
 interface ActiveRecording {
   readonly recorder: Recorder
   readonly unsubscribe: () => void
+  readonly unobserveRecording?: () => void
   readonly unguard?: () => void
 }
 
@@ -295,6 +296,9 @@ export function createTracePlugin(): StagewrightPlugin {
         if (rec.tool.startsWith(`${TRACE_NAMESPACE}_`)) return
         recorder.record(rec)
       })
+      const unobserveRecording = ctx.addRecordingObserver?.((event) => {
+        recorder.recordVideoEvent(event)
+      })
       // Enforcement (opt-in): once over budget, veto further non-trace dispatches. Skipping trace_*
       // is essential — otherwise an over-budget agent could never call trace_stop to recover.
       const enforce = (args.enforce ?? config.current.enforceBudget) && budget !== undefined
@@ -315,7 +319,12 @@ export function createTracePlugin(): StagewrightPlugin {
             })
           })
         : undefined
-      active = { recorder, unsubscribe, ...(unguard !== undefined ? { unguard } : {}) }
+      active = {
+        recorder,
+        unsubscribe,
+        ...(unobserveRecording !== undefined ? { unobserveRecording } : {}),
+        ...(unguard !== undefined ? { unguard } : {}),
+      }
       const budgetStatus = recorder.budgetStatus()
       return makeSuccess(
         {
@@ -355,6 +364,24 @@ export function createTracePlugin(): StagewrightPlugin {
           warn_threshold: z.number(),
         })
         .optional(),
+      recordings: z
+        .array(
+          z.object({
+            kind: z.literal('recording'),
+            event: z.enum(['start', 'stop']),
+            session_id: z.string(),
+            window_id: z.string(),
+            path: z.string().nullable(),
+            started_at: z.number(),
+            ended_at: z.number().optional(),
+            duration_ms: z.number().optional(),
+            bytes: z.number().optional(),
+            frames: z.number().optional(),
+            format: z.string(),
+            stopped_reason: z.string().optional(),
+          }),
+        )
+        .optional(),
       ...artifactOutputFields,
     }),
     operationType: 'command',
@@ -384,6 +411,7 @@ export function createTracePlugin(): StagewrightPlugin {
         }
         active = undefined
         current.unsubscribe()
+        current.unobserveRecording?.()
         current.unguard?.()
         const bytes = current.recorder.takeCapturedBytes()
         ctx.signal?.throwIfAborted()
@@ -838,6 +866,7 @@ export function createTracePlugin(): StagewrightPlugin {
         const current = active
         active = undefined
         current.unsubscribe()
+        current.unobserveRecording?.()
         current.unguard?.()
         await current.recorder.stop().catch(() => undefined)
       }
@@ -886,6 +915,7 @@ export type {
   TraceHeaderRecord,
   TraceFooterRecord,
   TraceCallRecord,
+  TraceRecordingRecord,
   TraceSummary,
   TokensReport,
   ParsedTrace,
