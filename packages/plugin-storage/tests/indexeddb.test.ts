@@ -294,6 +294,7 @@ describe('INDEXEDDB_BODY', () => {
       author: owner,
       editor: owner,
       size: 42n,
+      hugeSize: 1n << 100_000n,
       tags: new Set(['x']),
       counts: new Map([['k', 1n]]),
     }
@@ -309,6 +310,7 @@ describe('INDEXEDDB_BODY', () => {
       author: { name: 'Ada' },
       editor: { name: 'Ada' },
       size: { __type: 'BigInt', value: '42' },
+      hugeSize: { __type: 'BigInt' },
       tags: { __type: 'Set', values: ['x'] },
       counts: { __type: 'Map', entries: [['k', { __type: 'BigInt', value: '1' }]] },
       self: { __type: 'Circular' },

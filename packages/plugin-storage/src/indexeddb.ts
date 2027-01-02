@@ -150,7 +150,13 @@ export const INDEXEDDB_BODY = `
     const walk = (v, seen, depth) => {
       charge(typeof v === 'string' ? v.length + 8 : 8);
       if (v === undefined) return null;
-      if (typeof v === 'bigint') return { __type: 'BigInt', value: String(v) };
+      if (typeof v === 'bigint') {
+        // Converting a huge BigInt is slow and its text is long; past 4096 bits report only the type.
+        if (BigInt.asIntN(4096, v) !== v) return { __type: 'BigInt' };
+        const value = String(v);
+        charge(value.length);
+        return { __type: 'BigInt', value: value };
+      }
       if (v === null || typeof v !== 'object') return v;
       if (v instanceof Date) return v.toISOString();
       if (typeof Blob !== 'undefined' && v instanceof Blob) return { __type: 'Blob', byteLength: v.size };

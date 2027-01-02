@@ -346,7 +346,7 @@ describe('replaySpec', () => {
     }
   })
 
-  it('still runs bounded repetitions such as an IPv4 address', async () => {
+  it('still runs fixed-count repetitions such as grouped digits', async () => {
     const spec: ReplaySpec = {
       format: 'stagewright-replay',
       version: 1,
@@ -356,11 +356,11 @@ describe('replaySpec', () => {
         {
           tool: 'regex',
           args: {},
-          expect: { result: { mode: 'regex', value: '(\\d{1,3}\\.){3}\\d{1,3}' } },
+          expect: { result: { mode: 'regex', value: '\\d{1,3}(?:,\\d{3})+' } },
         },
       ],
     }
-    const report = await replaySpec(spec, { dispatch: async () => result({ host: '10.0.0.1' }) })
+    const report = await replaySpec(spec, { dispatch: async () => result({ total: '1,234,567' }) })
     expect(report.passed).toBe(true)
   })
 

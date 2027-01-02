@@ -29,6 +29,13 @@ describe('describeRegexSafety', () => {
       '(\\d{1,3})+',
       '(a?){40}',
       '((a?){10}){4}',
+      '(\\d{1,3}\\.){3}',
+      '(a{1,10}){5}(a{1,10}){5}$',
+      '(\\u{61}+)+$', // with the `u` flag the braces belong to the escape
+      '(\\p{L}+)+$',
+      '(?<w>a)(\\k<w>+)+$',
+      `(a+c{${'9'.repeat(309)}})+$`,
+      'x{(a+)+$', // an unclosed brace is a literal
     ]) {
       expect(describeRegexSafety(evil), evil).not.toBeNull()
     }
@@ -50,8 +57,8 @@ describe('describeRegexSafety', () => {
       '(?:foo|bar)+',
       '(?<word>abc)+',
       '(?:foo)?bar',
-      '(?:\\d{1,3}\\.){3}\\d{1,3}',
-      '(?:[0-9a-f]{1,4}:){7}[0-9a-f]{1,4}',
+      '(?:[0-9a-f]{4}-){3}',
+      '(?:\\p{L}|\\d)+',
       '\\d{1,3}(?:,\\d{3})*',
     ]) {
       expect(describeRegexSafety(safe), safe).toBeNull()
