@@ -73,12 +73,27 @@ output.
 
 ### Plugin with bundled agent skills
 
-The repository also ships a plugin manifest ([`.claude-plugin/plugin.json`](.claude-plugin/plugin.json))
-and four Agent Skills under `skills/` (`verify-desktop-change`, `assert-ui-state`,
-`capture-diagnostics`, and `doctor`) generated from the public guides and validated against the live
-tool manifest. Load it in Claude Code with `claude --plugin-dir /abs/path/to/electron-stagewright`
-(after priming Electron once with `install-electron`), or see
-[Install as a plugin with skills](docs/guides/connect-your-mcp-client.md#install-as-a-plugin-with-skills).
+The repository ships a Claude Code plugin manifest
+([`.claude-plugin/plugin.json`](.claude-plugin/plugin.json)), a marketplace catalog
+([`.claude-plugin/marketplace.json`](.claude-plugin/marketplace.json)), and four Agent Skills under
+`skills/` (`verify-desktop-change`, `assert-ui-state`, `capture-diagnostics`, and `doctor`)
+generated from the public guides and validated against the live tool manifest.
+
+Install from the marketplace after priming Electron once with `install-electron` (omitting
+`--scope` enables the plugin across all workspaces, so pass `--scope local` or `--scope project`
+from your Electron project root):
+
+```bash
+# Terminal (Claude Code 2.1.292+):
+claude plugin install electron-stagewright \
+  --marketplace electron-stagewright/electron-stagewright --scope local
+```
+
+Or run `/plugin install electron-stagewright --marketplace electron-stagewright/electron-stagewright`
+inside a Claude Code session and pick local or project scope in the plugin details view. For local
+plugin development, use `claude --plugin-dir /abs/path/to/electron-stagewright`. See
+[Install as a plugin with skills](docs/guides/connect-your-mcp-client.md#install-as-a-plugin-with-skills)
+for two-step install, updates, uninstall, and the native Windows `init`/`cmd.exe` note.
 
 ### For AI agents (minimal playbook)
 

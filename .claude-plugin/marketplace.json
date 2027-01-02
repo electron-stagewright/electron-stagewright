@@ -1,0 +1,37 @@
+{
+  "$schema": "https://anthropic.com/claude-code/marketplace.schema.json",
+  "name": "electron-stagewright",
+  "owner": {
+    "name": "johnny4young",
+    "email": "johnny.iv.young@gmail.com"
+  },
+  "metadata": {
+    "description": "Agentic UX testing for real Electron apps: launch, inspect, interact, assert, and capture evidence through MCP.",
+    "version": "0.13.0"
+  },
+  "plugins": [
+    {
+      "name": "electron-stagewright",
+      "source": "./",
+      "description": "Agentic UX testing for real Electron apps: launch, inspect, interact, assert, and capture evidence through MCP.",
+      "version": "0.13.0",
+      "author": {
+        "name": "johnny4young",
+        "email": "johnny.iv.young@gmail.com"
+      },
+      "homepage": "https://electron-stagewright.github.io/electron-stagewright/",
+      "repository": "https://github.com/electron-stagewright/electron-stagewright",
+      "license": "MIT",
+      "keywords": [
+        "electron",
+        "mcp",
+        "playwright",
+        "testing",
+        "automation",
+        "desktop-testing",
+        "stagewright"
+      ],
+      "category": "testing"
+    }
+  ]
+}

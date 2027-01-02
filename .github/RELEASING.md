@@ -54,7 +54,8 @@ Follow this top to bottom. It publishes to npm by hand and to the MCP Registry f
 
 **Prerequisites**
 
-- A clean, up-to-date `main`, and `pnpm verify` green.
+- A release branch cut from a clean, up-to-date `main`, with `pnpm verify` green; hold other
+  merges to `main` until the release PR lands.
 - `npm whoami` shows you logged in with a 2FA session — run `npm login --auth-type=web` if not.
 - Publish rights on the `@electron-stagewright` npm scope, and public membership of the
   `electron-stagewright` GitHub org (for the MCP Registry step).
@@ -62,24 +63,39 @@ Follow this top to bottom. It publishes to npm by hand and to the MCP Registry f
 **Steps**
 
 1. **Bump versions.** Raise the `version` of each package being released. If `core` changes, also
-   bump `server.json` (repo root) to the same core version; `packages/core/package.json`'s `mcpName`,
-   `server.json`, and the npm `core` version must all match. Independent versioning applies — a
-   plugin-only change bumps just that plugin (see the `workspace:*` note below).
+   bump `server.json` (repo root) to the same core version and regenerate
+   `.claude-plugin/plugin.json` and `.claude-plugin/marketplace.json` via
+   `pnpm --filter @electron-stagewright/core build:resources` (or `pnpm build`);
+   `packages/core/package.json`'s `mcpName`, `server.json`, `.claude-plugin/plugin.json`,
+   `.claude-plugin/marketplace.json`, and the npm `core` version must all match. Keep the release
+   PR **unmerged** (off `main`) until `core` is published on npm so `main`'s `"source": "./"`
+   marketplace catalog never points at an unpublished npm version. Land any `skills/` edits that
+   depend on unreleased `core` behavior in the release PR rather than ahead of npm publish.
+   Independent versioning applies — a plugin-only change bumps just that plugin (see the
+   `workspace:*` note below).
 2. **Validate.** `pnpm install && pnpm verify && pnpm release:validate`. The last packs every tarball
-   and asks npm to validate it without publishing.
+   and asks npm to validate it without publishing. When the Claude Code CLI is installed locally,
+   also run `claude plugin validate --strict .`.
 3. **Build.** `pnpm build` — `dist/` is the only published content, so it must be current.
-4. **Publish to npm.** `pnpm -r publish --no-git-checks --otp <code>`, where `<code>` is a fresh
-   six-digit 2FA code (the bare number, no angle brackets). pnpm publishes in dependency order (so a
-   plugin's pinned core version exists first), rewrites `workspace:*` to the exact version, and skips
-   private packages and any version already on npm. **A brand-new package publishes its first version
-   here too — no special setup.** If a code expires mid-run (an `auth-and-writes` account needs a code
+4. **Publish to npm.** Run from the release branch before merging to `main`:
+   `pnpm -r publish --no-git-checks --otp <code>`, where `<code>` is a fresh six-digit 2FA code
+   (the bare number, no angle brackets). pnpm publishes in dependency order (so a plugin's pinned
+   core version exists first), rewrites `workspace:*` to the exact version, and skips private
+   packages and any version already on npm. **A brand-new package publishes its first version here
+   too — no special setup.** If a code expires mid-run (an `auth-and-writes` account needs a code
    per write), just re-run the same command with a new code; already-published versions are skipped.
-5. **Tag and cut the GitHub release.** `git tag vX.Y.Z && git push origin vX.Y.Z` matching the core
-   version, then `gh release create vX.Y.Z --generate-notes` (or the Actions/UI equivalent).
-6. **Publish to the MCP Registry.** Once the npm version is live, `gh workflow run mcp-registry.yml`,
-   then follow it with `gh run watch <run-id>`. It authenticates from Actions via OIDC and publishes
-   `server.json`. Only an in-org Actions run can publish the `io.github.electron-stagewright/*`
-   namespace — see [MCP Registry details](#mcp-registry-details).
+5. **Merge, tag, and cut the GitHub release.** Once `core` is live on npm, merge the release PR
+   into `main` (or push the release commit to `main`) so `main`'s `.claude-plugin/marketplace.json`
+   and `.claude-plugin/plugin.json` match npm. Confirm `git diff --exit-code <published-sha> main`
+   is empty (so the tagged tree matches what was published), then tag `vX.Y.Z` on `main`, push the
+   tag (`git tag vX.Y.Z && git push origin vX.Y.Z`), and run
+   `gh release create vX.Y.Z --generate-notes` (or the Actions/UI equivalent) — strictly before
+   Step 6.
+6. **Publish to the MCP Registry.** Once the npm version is live and `main` is updated,
+   `gh workflow run mcp-registry.yml`, then follow it with `gh run watch <run-id>`. It
+   authenticates from Actions via OIDC and publishes `server.json`. Only an in-org Actions run can
+   publish the `io.github.electron-stagewright/*` namespace — see
+   [MCP Registry details](#mcp-registry-details).
 7. **Verify.**
    - npm: each package page shows the new version, then run `pnpm published:npx:smoke` from the
      release checkout. It uses a fresh temporary npm and Electron cache, absorbs the first Electron
@@ -91,6 +107,8 @@ Follow this top to bottom. It publishes to npm by hand and to the MCP Registry f
      property of that sandbox rather than of the published package. Driving a real Electron app is the
      e2e job's responsibility; it provisions the binary deterministically. The `Published npx smoke`
      workflow repeats this whenever a GitHub release is published.
+   - Plugin marketplace: `.claude-plugin/marketplace.json` and `.claude-plugin/plugin.json` on
+     `main` match the published `core` version and `claude plugin validate --strict .` passes.
    - Registry: `curl -s "https://registry.modelcontextprotocol.io/v0/servers?search=electron-stagewright"`
      lists the new `core` version.
 
@@ -177,7 +195,9 @@ history-expands a bare `!`. A never-published package cannot get a trusted publi
 so publish its first version manually (step 4 above) and then configure trust. Until a package's
 trusted publisher is in place, the workflow's publish step fails on it with a masked `npm error code
 E404` (`could not be found or you do not have permission`) on the `PUT` — configure it, then dispatch
-`release.yml` with `packages=all` and `publish=true` from the Actions tab and approve the environment.
+`release.yml` on the release branch with `packages=all` and `publish=true` from the Actions tab and
+approve the environment. Merge the release PR into `main` only after npm publish succeeds, and
+confirm `git diff --exit-code <published-sha> main` is empty before tagging `vX.Y.Z`.
 
 See also [CONTRIBUTING.md](./CONTRIBUTING.md) for the development workflow and
 [GOVERNANCE.md](./GOVERNANCE.md) for who can cut a release.
