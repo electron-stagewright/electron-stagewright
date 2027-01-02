@@ -85,6 +85,18 @@ pull request that adopted this ADR is a one-off exception; the rule itself is un
   version that `vite-plus` pins.
 - The CONTRIBUTING rule against mixing platform majors still applies to later updates.
 
+## Status Update (2027-01-02) — Vite+ 1.12.0 security floor
+
+The `vite-plus` floor in root `package.json` is raised from `^1.10.0` to `^1.12.0` to resolve five
+high-severity advisories (`GHSA-wjh6-3hx9-jchm`, `GHSA-w3fr-4c3g-xhw3`, `GHSA-9hp4-wvx6-pwcw`,
+`GHSA-h9gv-f842-2hfx`, and `GHSA-ff83-cvp9-h5h3`) along with upstream Rust binary fixes
+(`RUSTSEC-2026-0620` and `RUSTSEC-2026-0387`).
+
+- Bundled tools advance to `@voidzero-dev/vite-plus-core@8.4.5000` (`vite@8.4.5`), `rolldown@1.5.1`,
+  `oxlint@1.99.0`, `oxfmt@0.84.0`, `tsrs@7.1.0`, and `tsdown@0.23.11`.
+- `vitest` stays on `5.1.2`, keeping `@vitest/coverage-v8@^5.1.2` aligned without a coverage
+  package bump.
+
 ## Related decisions
 
 - [ADR-002](./002-runtime-and-language.md) — Runtime and language. Its tooling decisions are
