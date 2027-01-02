@@ -181,6 +181,14 @@ describe('sliceSinceWatermark', () => {
         1000,
       ).map((i) => i.id),
     ).toEqual([20, 21, 22])
+
+    // Untracked console buffer with +10ms V8 clock skew on a pre-action entry (delta === 0) must NOT trigger fallback.
+    expect(
+      sliceSinceWatermark([{ id: 30, timestamp: 1010 }], 0, 1, 1000, {
+        boundaryClockSlackMs: 50,
+        fallbackMinTimestamp: 950,
+      }),
+    ).toEqual([])
   })
 })
 
@@ -775,6 +783,54 @@ describe('opt-in post-action observation (observe)', () => {
           line: 42,
         },
       })
+      session.emitConsole({
+        type: 'error',
+        text: 'nested-blob boom',
+        timestamp: now,
+        location: {
+          url: 'blob:https://alice:hunter2@app.test/id?tok=SECRET#frag',
+        },
+      })
+      session.emitConsole({
+        type: 'error',
+        text: 'view-source boom',
+        timestamp: now,
+        location: {
+          url: 'view-source:blob:https://alice:hunter2@app.test/id?tok=SECRET',
+        },
+      })
+      session.emitConsole({
+        type: 'error',
+        text: 'whitespace-data boom',
+        timestamp: now,
+        location: {
+          url: '   data:text/plain,SECRET_PAYLOAD',
+        },
+      })
+      session.emitConsole({
+        type: 'error',
+        text: 'at-password boom',
+        timestamp: now,
+        location: {
+          url: 'http://alice:p@ss@host:badport/path?tok=SECRET#frag',
+        },
+      })
+      session.emitConsole({
+        type: 'error',
+        text: 'deep-nested boom',
+        timestamp: now,
+        location: {
+          url: 'view-source:view-source:view-source:view-source:https://alice:hunter2@app.test/x',
+        },
+      })
+      session.emitConsole({
+        type: 'error',
+        text: 'huge-malformed boom',
+        timestamp: now,
+        location: {
+          url: `http://${'a'.repeat(65_536)}:badport/path`,
+        },
+      })
     }
 
     const res = (await dispatcher.dispatch('electron_click', {
@@ -783,13 +839,43 @@ describe('opt-in post-action observation (observe)', () => {
     })) as ObservedSuccess
     const obs = res.observation
     if (obs === undefined) throw new Error('expected observation')
-    expect(obs.errors).toHaveLength(2)
+    expect(obs.errors).toHaveLength(8)
     expect(obs.errors[0]?.location?.url).toBe('data:text/javascript;base64,[omitted]')
     expect((obs.errors[0]?.location?.url ?? '').length).toBeLessThanOrEqual(300)
     expect(obs.errors[0]?.location?.line).toBe(1)
     expect(obs.errors[1]?.location?.url).toBe('https://cdn.test/bundle.js')
+    expect(obs.errors[2]?.location?.url).toBe('blob:https://app.test/id')
+    expect(obs.errors[3]?.location?.url).toBe('view-source:blob:https://app.test/id')
+    expect(obs.errors[4]?.location?.url).toBe('data:text/plain,[omitted]')
+    expect(obs.errors[5]?.location?.url).toBe('http://host:badport/path')
+    expect(obs.errors[6]?.location?.url).toBe(
+      'view-source:view-source:view-source:view-source:[omitted]',
+    )
+    expect((obs.errors[7]?.location?.url ?? '').length).toBeLessThanOrEqual(300)
     expect(JSON.stringify(obs.errors)).not.toContain('hunter2')
     expect(JSON.stringify(obs.errors)).not.toContain('SECRET')
+    expect(JSON.stringify(obs.errors)).not.toContain('p@ss')
+    expect(JSON.stringify(obs.errors)).not.toContain('ss@host')
+  })
+
+  it('does not re-emit a stale pre-action error when renderer clock is +10ms ahead of Node clock on untracked consoleLogs', async () => {
+    const { dispatcher, session, snapshots } = createHarness({
+      evaluate: async (_target, body) => (body === 'WALK' ? snap('<button>Go</button>') : true),
+    })
+    // Simulate a transport that omits clearGeneration on consoleLogs().
+    const preActionEntry = {
+      type: 'error' as const,
+      text: 'stale-pre-action-error',
+      timestamp: Date.now() + 10,
+    }
+    session.consoleLogs = async () => ({ entries: [preActionEntry], overflowed: 0 })
+    snapshots.set('sess', snap('<button>Go</button>'))
+
+    const res = (await dispatcher.dispatch('electron_click', {
+      ref: 1,
+      observe: true,
+    })) as ObservedSuccess
+    expect(res.observation?.errors).toEqual([])
   })
 
   it('retains all post-action failed requests when a concurrent clear or re-arm resets the network buffer', async () => {

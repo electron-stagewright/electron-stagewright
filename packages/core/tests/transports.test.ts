@@ -1783,7 +1783,8 @@ describe('PlaywrightSession network capture', () => {
   it('captures uncaught pageerror events into consoleLogs as type pageerror', async () => {
     const { page, session } = await launchWithPage()
     page.emitPageError(new Error('Uncaught boom'))
-    const { entries } = await session.consoleLogs()
+    const { entries, clearGeneration } = await session.consoleLogs()
+    expect(clearGeneration).toBe(0)
     expect(entries).toHaveLength(1)
     expect(entries[0]).toMatchObject({
       type: 'pageerror',

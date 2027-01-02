@@ -611,7 +611,11 @@ class InjectorSession implements TransportSession {
 
   async consoleLogs(): Promise<ConsoleLogsResult> {
     this.#requireRunning()
-    return { entries: [...this.#consoleBuffer], overflowed: this.#consoleOverflow }
+    return {
+      entries: [...this.#consoleBuffer],
+      overflowed: this.#consoleOverflow,
+      clearGeneration: 0,
+    }
   }
 
   async setDialogPolicy(policy: DialogPolicy): Promise<void> {

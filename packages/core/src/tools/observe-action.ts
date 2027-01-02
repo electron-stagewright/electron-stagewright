@@ -167,6 +167,7 @@ export function sliceSinceWatermark<T extends { readonly timestamp: number }>(
     readonly generationChanged?: boolean
     readonly generationTracked?: boolean
     readonly fallbackMinTimestamp?: number
+    readonly boundaryClockSlackMs?: number
   } = {},
 ): readonly T[] {
   const minTimestamp = opts.fallbackMinTimestamp ?? startedAt
@@ -179,7 +180,8 @@ export function sliceSinceWatermark<T extends { readonly timestamp: number }>(
   const startIdx = items.length - count
   if (opts.generationTracked !== true && startIdx > 0) {
     const boundary = items[startIdx - 1]
-    if (boundary !== undefined && boundary.timestamp > startedAt) {
+    const threshold = startedAt + (opts.boundaryClockSlackMs ?? 0)
+    if (boundary !== undefined && boundary.timestamp > threshold) {
       return items.filter((item) => item.timestamp >= minTimestamp)
     }
   }
@@ -345,30 +347,74 @@ function truncateChars(text: string, maxChars: number): string {
   return `${text.slice(0, Math.max(0, maxChars - 1))}…`
 }
 
-/**
- * Strip URL credentials, query strings, fragments, and `data:` payloads before surfacing a URL
- * inline in `observation.failed_requests` or `observation.errors[].location`, then cap length.
- */
-function sanitizeObserveUrl(raw: string, maxChars: number): string {
-  if (/^data:/i.test(raw)) {
-    const comma = raw.indexOf(',')
-    if (comma === -1) return 'data:[omitted]'
-    const header = raw.slice(0, comma).replace(/[?#].*$/, '')
-    return truncateChars(`${header},[omitted]`, maxChars)
+const MAX_URL_SANITIZE_DEPTH = 3
+const NESTED_URL_SCHEMES = new Set(['blob:', 'view-source:', 'filesystem:'])
+
+/** Linear-time authority userinfo strip for malformed/relative URLs rejected by `new URL()`. */
+function stripAuthorityUserinfoLinear(url: string): string {
+  let authorityStart = -1
+  if (url.startsWith('//')) {
+    authorityStart = 2
+  } else {
+    const schemeSep = url.indexOf('://')
+    if (schemeSep > 0) authorityStart = schemeSep + 3
+  }
+  if (authorityStart === -1) return url
+  const slash = url.indexOf('/', authorityStart)
+  const backslash = url.indexOf('\\', authorityStart)
+  let authorityEnd = url.length
+  if (slash !== -1 && slash < authorityEnd) authorityEnd = slash
+  if (backslash !== -1 && backslash < authorityEnd) authorityEnd = backslash
+  const at = url.lastIndexOf('@', authorityEnd - 1)
+  if (at < authorityStart) return url
+  return `${url.slice(0, authorityStart)}${url.slice(at + 1)}`
+}
+
+function sanitizeDataUrl(trimmed: string, maxChars: number): string {
+  const comma = trimmed.indexOf(',')
+  if (comma === -1) return 'data:[omitted]'
+  const header = trimmed.slice(0, comma).replace(/[?#].*$/, '')
+  return truncateChars(`${header},[omitted]`, maxChars)
+}
+
+function sanitizeObserveUrlInner(raw: string, maxChars: number, depth: number): string {
+  const trimmed = raw.trim()
+  if (/^data:/i.test(trimmed)) {
+    return sanitizeDataUrl(trimmed, maxChars)
   }
   try {
-    const parsed = new URL(raw)
+    const parsed = new URL(trimmed)
+    if (parsed.protocol === 'data:') {
+      return sanitizeDataUrl(parsed.toString(), maxChars)
+    }
+    if (NESTED_URL_SCHEMES.has(parsed.protocol)) {
+      const normalized = parsed.toString()
+      const innerRaw = normalized.slice(parsed.protocol.length)
+      if (depth < MAX_URL_SANITIZE_DEPTH) {
+        const inner = sanitizeObserveUrlInner(innerRaw, maxChars, depth + 1)
+        return truncateChars(`${parsed.protocol}${inner}`, maxChars)
+      }
+      return truncateChars(`${parsed.protocol}[omitted]`, maxChars)
+    }
     parsed.username = ''
     parsed.password = ''
     parsed.search = ''
     parsed.hash = ''
     return truncateChars(parsed.toString(), maxChars)
   } catch {
-    const cut = raw.search(/[?#]/)
-    const withoutQuery = cut === -1 ? raw : raw.slice(0, cut)
-    const stripped = withoutQuery.replace(/^([a-zA-Z][a-zA-Z0-9+.-]*:\/\/|\/\/)[^/@]*@/, '$1')
+    const cut = trimmed.search(/[?#]/)
+    const withoutQuery = cut === -1 ? trimmed : trimmed.slice(0, cut)
+    const stripped = stripAuthorityUserinfoLinear(withoutQuery)
     return truncateChars(stripped, maxChars)
   }
+}
+
+/**
+ * Strip URL credentials, query strings, fragments, nested-scheme credentials, and `data:`
+ * payloads before surfacing a URL inline in `observation`, then cap length.
+ */
+function sanitizeObserveUrl(raw: string, maxChars: number): string {
+  return sanitizeObserveUrlInner(raw, maxChars, 0)
 }
 
 function sanitizeObserveLocation(
@@ -453,6 +499,7 @@ async function collectDiagnostics(
         generationChanged: consoleCleared,
         generationTracked: consoleGenerationTracked,
         fallbackMinTimestamp: floorMs,
+        boundaryClockSlackMs: OBSERVE_CLOCK_SKEW_MS,
       },
     )
     const filtered = recent.filter(

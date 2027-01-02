@@ -806,7 +806,8 @@ describe('CDP console + dialog capture', () => {
       },
     })
 
-    const { entries } = await session.consoleLogs()
+    const { entries, clearGeneration } = await session.consoleLogs()
+    expect(clearGeneration).toBe(0)
     expect(entries).toHaveLength(2)
     expect(entries[0]).toMatchObject({
       type: 'error',
