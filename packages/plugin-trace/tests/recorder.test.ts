@@ -330,7 +330,7 @@ describe('Recorder v2', () => {
     // The writer has a valid partial file, but turning the requested final target into a directory
     // forces the atomic rename to fail after the completion footer was appended.
     await mkdir(file)
-    await expect(recorder.stop()).rejects.toBeDefined()
+    await expect(recorder.stop()).rejects.toThrow()
     expect(await readTrace(recorder.partialPath)).toMatchObject({
       complete: true,
       calls: [{ seq: 1 }],

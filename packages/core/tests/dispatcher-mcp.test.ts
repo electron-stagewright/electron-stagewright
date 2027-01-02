@@ -260,7 +260,7 @@ describe('dispatcher MCP binding', () => {
       { name: 'test_cancel', arguments: {} },
       { signal: controller.signal },
     )
-    const rejected = expect(pending).rejects.toBeDefined()
+    const rejected = expect(pending).rejects.toThrow()
     await entered
     controller.abort()
     await rejected
@@ -290,13 +290,29 @@ describe('dispatcher MCP binding', () => {
     expect(tools.map((tool) => tool.name)).toEqual(['test_danger', 'test_echo'])
   })
 
+  it('keeps the response unchanged when an observer mutates the completion record', async () => {
+    const tampered = defineTool({
+      name: 'test_tampered',
+      description: 'Register an observer that rewrites its record.',
+      inputSchema: z.object({}),
+      operationType: 'query',
+      handler: async (_args, ctx) => {
+        ctx.addDispatchObserver((record) => Object.assign(record.result, { value: 'changed' }))
+        return makeSuccess({ value: 'original' })
+      },
+    })
+    const client = await connectClient([tampered])
+    const result = (await client.callTool({ name: 'test_tampered' })) as CallToolResult
+    expect(envelopeOf(result)).toMatchObject({ value: 'original' })
+  })
+
   it('routes a valid call through the dispatcher success envelope', async () => {
     const client = await connectClient([echoTool])
     const result = (await client.callTool({
       name: 'test_echo',
       arguments: { value: 'hi' },
     })) as CallToolResult
-    expect(result.isError).toBeFalsy()
+    expect(result.isError).toBe(false)
     expect(envelopeOf(result)).toMatchObject({ ok: true, echo: 'hi' })
   })
 

@@ -9,6 +9,7 @@ import { describe, expect, it } from 'vite-plus/test'
 
 import { CDPTransport, type FetchJson } from '../src/transports/cdp.js'
 import type { SurfaceDescriptor } from '../src/transports/index.js'
+import { originRelation } from '../src/transports/surface-origin.js'
 import { FakeCdpServer, type Json } from './helpers/fake-cdp.js'
 
 const BROWSER_WS = 'ws://127.0.0.1:9222/devtools/browser/b1'
@@ -122,6 +123,14 @@ const byUrl = (surfaces: readonly SurfaceDescriptor[], part: string): SurfaceDes
 }
 
 describe('CDP surface discovery', () => {
+  it.each([
+    ['file:///app/index.html', 'file:///app/frame.html'],
+    ['https://app.test/', 'about:blank'],
+    ['https://app.test/', ''],
+  ])('calls a frame opaque when %s or %j has no usable origin', (parent, child) => {
+    expect(originRelation(parent, child)).toBe('opaque')
+  })
+
   it('lists targets and in-process frames parent-first with honest kinds and origins', async () => {
     const { transport } = setup()
     expect(transport.capabilities.supportsSurfaceTargeting).toBe(true)

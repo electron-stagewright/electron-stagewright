@@ -1,8 +1,8 @@
-import { mkdtemp, mkdir, writeFile } from 'node:fs/promises'
+import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 
-import { describe, expect, it, vi } from 'vite-plus/test'
+import { afterEach, describe, expect, it, vi } from 'vite-plus/test'
 
 import { SourceUnavailableError, unavailableReason } from '../src/errors.js'
 import { requestJson } from '../src/http.js'
@@ -51,8 +51,14 @@ describe('release-health time windows', () => {
 })
 
 describe('publishable workspace discovery', () => {
+  const tempDirs: string[] = []
+  afterEach(async () => {
+    await Promise.all(tempDirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })))
+  })
+
   it('derives a sorted public package list and excludes private workspaces', async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), 'stagewright-release-health-'))
+    tempDirs.push(root)
     for (const [directory, manifest] of [
       ['zeta', { name: '@electron-stagewright/zeta', version: '1.2.3' }],
       ['private', { name: '@electron-stagewright/internal', version: '0.0.0', private: true }],
@@ -73,6 +79,7 @@ describe('publishable workspace discovery', () => {
 
   it('fails closed for malformed public manifests', async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), 'stagewright-release-health-'))
+    tempDirs.push(root)
     await mkdir(path.join(root, 'packages', 'bad'), { recursive: true })
     await writeFile(
       path.join(root, 'packages', 'bad', 'package.json'),

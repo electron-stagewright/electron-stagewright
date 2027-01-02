@@ -60,12 +60,11 @@ describe('built CLI usage recovery', () => {
     expect(result.stdout.trim().length).toBeGreaterThan(0)
   })
 
+  // Detailed flag validation is covered in-process by cli-flags.test.ts; verify the built binary's
+  // exit-2 stderr-only contract without a stack trace on representative bad invocations.
   it.each([
     [['--not-a-real-option'], 'Unknown option: --not-a-real-option'],
-    [['--app-root'], '--app-root expects a value'],
-    [['unexpected'], 'Unexpected argument: unexpected'],
     [['doctor', '--help'], '--help must be used on its own'],
-    [['--demo', '--app-root', '.'], '--demo cannot be combined with --app-root'],
   ])('explains %j without starting MCP or printing a stack', (args, message) => {
     const result = runCli(args)
     expect(result.error).toBeUndefined()

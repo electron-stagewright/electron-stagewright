@@ -1,8 +1,8 @@
-import { mkdtemp, mkdir, writeFile } from 'node:fs/promises'
+import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 
-import { describe, expect, it, vi } from 'vite-plus/test'
+import { afterEach, describe, expect, it, vi } from 'vite-plus/test'
 
 import { parseCliArguments, repositoryFromManifest, runCli } from '../src/cli.js'
 import { generateReleaseHealthReport } from '../src/report.js'
@@ -10,9 +10,16 @@ import { completeDateWindow } from '../src/time.js'
 import type { GitExecutor } from '../src/governance.js'
 
 const GENERATED_AT = '2026-07-27T15:00:00.000Z'
+const tempDirs: string[] = []
+
+afterEach(async () => {
+  vi.restoreAllMocks()
+  await Promise.all(tempDirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })))
+})
 
 async function workspaceRoot(): Promise<string> {
   const root = await mkdtemp(path.join(os.tmpdir(), 'stagewright-release-health-'))
+  tempDirs.push(root)
   await mkdir(path.join(root, 'packages', 'core'), { recursive: true })
   await writeFile(
     path.join(root, 'packages', 'core', 'package.json'),
