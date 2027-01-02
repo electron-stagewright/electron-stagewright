@@ -139,6 +139,7 @@ export class FakeSession implements TransportSession {
   readonly #interactionError?: Error
   readonly #consoleEntries: ConsoleEntry[]
   #consoleOverflowed: number
+  #consoleClearGeneration = 0
   readonly #consoleCap: number
   readonly #dialogEntries: DialogEvent[]
   #dialogOverflowed: number
@@ -148,6 +149,7 @@ export class FakeSession implements TransportSession {
   #networkFilter: NetworkCaptureFilter | undefined = undefined
   readonly #networkBuffer: NetworkEvent[] = []
   #networkOverflow = 0
+  #networkClearGeneration = 0
   readonly #networkCap: number
   #inFlightNetwork: number | undefined | ((sinceMs?: number) => number | undefined) = 0
 
@@ -198,7 +200,11 @@ export class FakeSession implements TransportSession {
   }
 
   async consoleLogs(): Promise<ConsoleLogsResult> {
-    return { entries: [...this.#consoleEntries], overflowed: this.#consoleOverflowed }
+    return {
+      entries: [...this.#consoleEntries],
+      overflowed: this.#consoleOverflowed,
+      clearGeneration: this.#consoleClearGeneration,
+    }
   }
 
   /** Test seam: append one console/pageerror entry into the simulated ring buffer. */
@@ -208,6 +214,13 @@ export class FakeSession implements TransportSession {
       this.#consoleEntries.shift()
       this.#consoleOverflowed += 1
     }
+  }
+
+  /** Test seam: reset the console ring buffer and advance its clear generation. */
+  clearConsole(): void {
+    this.#consoleEntries.length = 0
+    this.#consoleOverflowed = 0
+    this.#consoleClearGeneration += 1
   }
 
   /** Configure the value (or callback) returned by `inFlightNetworkCount(sinceMs)`. */
@@ -253,16 +266,19 @@ export class FakeSession implements TransportSession {
     this.#networkFilter = filter
     this.#networkBuffer.length = 0
     this.#networkOverflow = 0
+    this.#networkClearGeneration += 1
   }
 
   async networkEvents(opts: NetworkEventsOptions = {}): Promise<NetworkEventsResult> {
     const result: NetworkEventsResult = {
       events: [...this.#networkBuffer],
       overflowed: this.#networkOverflow,
+      clearGeneration: this.#networkClearGeneration,
     }
     if (opts.clear === true) {
       this.#networkBuffer.length = 0
       this.#networkOverflow = 0
+      this.#networkClearGeneration += 1
     }
     return result
   }
@@ -272,6 +288,7 @@ export class FakeSession implements TransportSession {
     this.#networkFilter = undefined
     this.#networkBuffer.length = 0
     this.#networkOverflow = 0
+    this.#networkClearGeneration += 1
   }
 
   /**

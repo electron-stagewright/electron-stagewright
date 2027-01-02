@@ -910,6 +910,54 @@ describe('CDP console + dialog capture', () => {
     })
     expect(session.inFlightNetworkCount?.(sinceMs)).toBe(0)
 
+    // clearGeneration advances on networkEvents({ clear: true }) and stopNetworkCapture().
+    const beforeClear = await session.networkEvents({ clear: true })
+    const afterClear = await session.networkEvents()
+    expect(afterClear.clearGeneration).toBeGreaterThan(beforeClear.clearGeneration ?? -1)
+
+    // Target destroyed while body read is still pending -> inFlightNetworkCount drops to 0 IMMEDIATELY (before microtasks drain).
+    releaseBody = undefined
+    server.emit('page/T1', 'Network.requestWillBeSent', {
+      requestId: 'R-drop',
+      request: { url: 'https://app.test/api/drop', method: 'GET' },
+      timestamp: 3,
+    })
+    server.emit('page/T1', 'Network.responseReceived', {
+      requestId: 'R-drop',
+      response: { status: 500, headers: { 'content-type': 'application/json' } },
+    })
+    server.emit('page/T1', 'Network.loadingFinished', { requestId: 'R-drop', timestamp: 3.1 })
+    await vi.waitFor(() => {
+      expect(releaseBody).toBeDefined()
+    })
+    // Both R-old (in #inflight) and R-drop (in #pendingRecordings) are counted before T1 is destroyed.
+    expect(session.inFlightNetworkCount?.(sinceMs)).toBe(1)
+    expect(session.inFlightNetworkCount?.()).toBe(2)
+    server.emit('browser/b1', 'Target.targetDestroyed', { targetId: 'T1' })
+    // Synchronously right after targetDestroyed (no await/flush!) -> both #inflight and #pendingRecordings are swept.
+    expect(session.inFlightNetworkCount?.()).toBe(0)
+
+    // Reconnect after browser socket drop clears any pending body-capture recordings as well.
+    server.closeSockets('browser')
+    await session.windowsList()
+    releaseBody = undefined
+    server.emit('page/T1', 'Network.requestWillBeSent', {
+      requestId: 'R-rec',
+      request: { url: 'https://app.test/api/rec', method: 'GET' },
+      timestamp: 4,
+    })
+    server.emit('page/T1', 'Network.responseReceived', {
+      requestId: 'R-rec',
+      response: { status: 500, headers: { 'content-type': 'application/json' } },
+    })
+    server.emit('page/T1', 'Network.loadingFinished', { requestId: 'R-rec', timestamp: 4.1 })
+    await vi.waitFor(() => {
+      expect(releaseBody).toBeDefined()
+    })
+    expect(session.inFlightNetworkCount?.()).toBe(1)
+    server.closeSockets('browser')
+    expect(session.inFlightNetworkCount?.()).toBe(0)
+
     await session.stopNetworkCapture()
     expect(session.inFlightNetworkCount?.()).toBeUndefined()
   })

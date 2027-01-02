@@ -366,32 +366,37 @@ describe('electron_reload', () => {
       url: 'app://main/redirected.html',
     })
 
-    // Timed-out reload (reloaded: false): document was not replaced; observation still runs and reports previous_url when changed or diff when same doc.
+    // Timed-out reload (reloaded: false): snapshots.clear already invalidated old refs (e.g. ref: 5),
+    // so observe must emit kind: 'full', renderer_reloaded: true with the new refs instead of a misleading empty diff.
     const stuck = renderer({ oldDocumentChecks: 1_000_000 })
-    const sameAfter = {
-      ...walkAccessibilityTree(new JSDOM('<button>Old</button><p>Same</p>').window.document, {}),
-      meta: { ...before.meta, url: 'app://main/index.html', navigation_started_at_ms: 1000 },
+    const saveSnap = walkAccessibilityTree(new JSDOM('<button>Save</button>').window.document, {})
+    const baselineWithRef5 = {
+      ...saveSnap,
+      meta: { ...saveSnap.meta, url: 'app://main/index.html', navigation_started_at_ms: 1000 },
+      entries: saveSnap.entries.map((e) => (e.ref === 1 ? { ...e, ref: 5 } : e)),
+    }
+    const rewalkedWithRef1 = {
+      ...saveSnap,
+      meta: { ...saveSnap.meta, url: 'app://main/index.html', navigation_started_at_ms: 1000 },
     }
     const stuckSetup = setup(async (target, body, arg) => {
-      if (body.includes('__stagewrightWalk')) return sameAfter
+      if (body.includes('__stagewrightWalk')) return rewalkedWithRef1
       return stuck.evaluate(target, body, arg)
     })
-    stuckSetup.snapshots.set('sess', {
-      ...before,
-      meta: { ...before.meta, url: 'app://main/index.html', navigation_started_at_ms: 1000 },
-    })
+    stuckSetup.snapshots.set('sess', baselineWithRef5)
     const stuckRes = (await stuckSetup.dispatcher.dispatch('electron_reload', {
       readyTimeoutMs: 40,
       observe: true,
     })) as SuccessResponse & {
       renderer_ready: boolean
-      observation?: { kind: string; renderer_reloaded: boolean }
+      observation?: { kind: string; renderer_reloaded: boolean; snapshot_text?: string }
     }
     expect(stuckRes.ok).toBe(true)
     expect(stuckRes.renderer_ready).toBe(false)
     expect(stuckRes.observation).toMatchObject({
-      kind: 'diff',
-      renderer_reloaded: false,
+      kind: 'full',
+      renderer_reloaded: true,
     })
+    expect(stuckRes.observation?.snapshot_text).toContain('[1] button "Save"')
   })
 })

@@ -59,6 +59,8 @@ export interface ConsoleEntry {
 export interface ConsoleLogsResult {
   readonly entries: readonly ConsoleEntry[]
   readonly overflowed: number
+  /** Monotonic counter incremented whenever the console buffer is cleared or reset. */
+  readonly clearGeneration?: number
 }
 
 /** How the dialog auto-responder resolves a native JS dialog. */
@@ -243,6 +245,8 @@ export interface NetworkEventsOptions {
 export interface NetworkEventsResult {
   readonly events: readonly NetworkEvent[]
   readonly overflowed: number
+  /** Monotonic counter incremented whenever the network buffer is cleared, armed, or stopped. */
+  readonly clearGeneration?: number
 }
 
 /** The canned response a {@link NetworkStub} fulfills a matched request with. JSON-serialisable. */

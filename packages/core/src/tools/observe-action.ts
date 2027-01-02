@@ -53,8 +53,10 @@ const MAX_OBSERVE_ERRORS = 20
 const MAX_OBSERVE_ERROR_TEXT_CHARS = 400
 /** Max failed network requests included inline. */
 const MAX_OBSERVE_FAILED_REQUESTS = 20
-/** Max characters per inline failed-request URL. */
+/** Max characters per inline URL (failed request or error location). */
 const MAX_OBSERVE_URL_CHARS = 300
+/** Max characters per inline failed-request failure message. */
+const MAX_OBSERVE_FAILURE_CHARS = 200
 
 /** Compact console/pageerror entry surfaced in `observation.errors`. */
 export interface ObserveConsoleError {
@@ -110,7 +112,9 @@ export interface PostActionObservation {
 export interface ObserveWatermark {
   readonly startedAt: number
   readonly consoleTotal: number
+  readonly consoleClearGeneration?: number
   readonly networkTotal?: number
+  readonly networkClearGeneration?: number
   readonly surfaceId?: string
   readonly baselineSnapshot?: Snapshot
 }
@@ -150,22 +154,37 @@ return true;
 /**
  * Slice items appended to a capped ring buffer since `watermarkTotal`.
  * Handles ring-buffer burst rollover (clamping to `items.length`) and falls back to
- * timestamp filtering when a concurrent clear/re-arm reduces `afterTotal < watermarkTotal`.
+ * timestamp filtering when a concurrent clear/re-arm resets the buffer (`generationChanged`,
+ * `delta < 0`, or — when the transport does not report a clear generation — an item before
+ * the assumed watermark boundary already has `timestamp > startedAt`).
  */
 export function sliceSinceWatermark<T extends { readonly timestamp: number }>(
   items: readonly T[],
   overflowed: number,
   watermarkTotal: number,
   startedAt: number,
+  opts: {
+    readonly generationChanged?: boolean
+    readonly generationTracked?: boolean
+    readonly fallbackMinTimestamp?: number
+  } = {},
 ): readonly T[] {
+  const minTimestamp = opts.fallbackMinTimestamp ?? startedAt
   const afterTotal = items.length + overflowed
   const delta = afterTotal - watermarkTotal
-  if (delta < 0) {
-    return items.filter((item) => item.timestamp >= startedAt)
+  if (opts.generationChanged === true || delta < 0) {
+    return items.filter((item) => item.timestamp >= minTimestamp)
   }
-  if (delta === 0) return []
   const count = Math.min(delta, items.length)
-  return items.slice(items.length - count)
+  const startIdx = items.length - count
+  if (opts.generationTracked !== true && startIdx > 0) {
+    const boundary = items[startIdx - 1]
+    if (boundary !== undefined && boundary.timestamp > startedAt) {
+      return items.filter((item) => item.timestamp >= minTimestamp)
+    }
+  }
+  if (count === 0) return []
+  return items.slice(startIdx)
 }
 
 /**
@@ -190,18 +209,22 @@ export async function captureObserveWatermark(
   }
 
   let consoleTotal = 0
+  let consoleClearGeneration: number | undefined
   try {
     const logs = await session.consoleLogs()
     consoleTotal = logs.entries.length + logs.overflowed
+    consoleClearGeneration = logs.clearGeneration
   } catch {
     ctx.signal?.throwIfAborted()
   }
 
   let networkTotal: number | undefined
+  let networkClearGeneration: number | undefined
   if (transport.capabilities.canIntercept) {
     try {
       const net = await session.networkEvents()
       networkTotal = net.events.length + net.overflowed
+      networkClearGeneration = net.clearGeneration
     } catch {
       ctx.signal?.throwIfAborted()
     }
@@ -211,7 +234,9 @@ export async function captureObserveWatermark(
   return {
     startedAt,
     consoleTotal,
+    ...(consoleClearGeneration !== undefined ? { consoleClearGeneration } : {}),
     ...(networkTotal !== undefined ? { networkTotal } : {}),
+    ...(networkClearGeneration !== undefined ? { networkClearGeneration } : {}),
     ...(surfaceId !== undefined ? { surfaceId } : {}),
     ...(baselineSnapshot !== undefined ? { baselineSnapshot } : {}),
   }
@@ -320,6 +345,48 @@ function truncateChars(text: string, maxChars: number): string {
   return `${text.slice(0, Math.max(0, maxChars - 1))}…`
 }
 
+/**
+ * Strip URL credentials, query strings, fragments, and `data:` payloads before surfacing a URL
+ * inline in `observation.failed_requests` or `observation.errors[].location`, then cap length.
+ */
+function sanitizeObserveUrl(raw: string, maxChars: number): string {
+  if (/^data:/i.test(raw)) {
+    const comma = raw.indexOf(',')
+    if (comma === -1) return 'data:[omitted]'
+    const header = raw.slice(0, comma).replace(/[?#].*$/, '')
+    return truncateChars(`${header},[omitted]`, maxChars)
+  }
+  try {
+    const parsed = new URL(raw)
+    parsed.username = ''
+    parsed.password = ''
+    parsed.search = ''
+    parsed.hash = ''
+    return truncateChars(parsed.toString(), maxChars)
+  } catch {
+    const cut = raw.search(/[?#]/)
+    const withoutQuery = cut === -1 ? raw : raw.slice(0, cut)
+    const stripped = withoutQuery.replace(/^([a-zA-Z][a-zA-Z0-9+.-]*:\/\/|\/\/)[^/@]*@/, '$1')
+    return truncateChars(stripped, maxChars)
+  }
+}
+
+function sanitizeObserveLocation(
+  location: ConsoleEntry['location'],
+): ConsoleEntry['location'] | undefined {
+  if (location === undefined) return undefined
+  const url =
+    location.url !== undefined ? sanitizeObserveUrl(location.url, MAX_OBSERVE_URL_CHARS) : undefined
+  if (url === undefined && location.line === undefined && location.column === undefined) {
+    return undefined
+  }
+  return {
+    ...(url !== undefined ? { url } : {}),
+    ...(location.line !== undefined ? { line: location.line } : {}),
+    ...(location.column !== undefined ? { column: location.column } : {}),
+  }
+}
+
 function clipOnNewline(
   text: string,
   maxChars: number,
@@ -371,9 +438,23 @@ async function collectDiagnostics(
   let errors: ObserveConsoleError[] = []
   let errorsTruncated = 0
   try {
-    const { entries, overflowed } = await session.consoleLogs()
+    const { entries, overflowed, clearGeneration } = await session.consoleLogs()
     const floorMs = watermark.startedAt - OBSERVE_CLOCK_SKEW_MS
-    const recent = sliceSinceWatermark(entries, overflowed, watermark.consoleTotal, floorMs)
+    const consoleGenerationTracked =
+      watermark.consoleClearGeneration !== undefined && clearGeneration !== undefined
+    const consoleCleared =
+      consoleGenerationTracked && clearGeneration !== watermark.consoleClearGeneration
+    const recent = sliceSinceWatermark(
+      entries,
+      overflowed,
+      watermark.consoleTotal,
+      watermark.startedAt,
+      {
+        generationChanged: consoleCleared,
+        generationTracked: consoleGenerationTracked,
+        fallbackMinTimestamp: floorMs,
+      },
+    )
     const filtered = recent.filter(
       (entry) =>
         (entry.type === 'error' || entry.type === 'pageerror') && entry.timestamp >= floorMs,
@@ -381,12 +462,15 @@ async function collectDiagnostics(
     if (filtered.length > MAX_OBSERVE_ERRORS) {
       errorsTruncated = filtered.length - MAX_OBSERVE_ERRORS
     }
-    errors = filtered.slice(0, MAX_OBSERVE_ERRORS).map((entry) => ({
-      type: entry.type as 'error' | 'pageerror',
-      text: truncateChars(entry.text, MAX_OBSERVE_ERROR_TEXT_CHARS),
-      timestamp: entry.timestamp,
-      ...(entry.location !== undefined ? { location: entry.location } : {}),
-    }))
+    errors = filtered.slice(0, MAX_OBSERVE_ERRORS).map((entry) => {
+      const location = sanitizeObserveLocation(entry.location)
+      return {
+        type: entry.type as 'error' | 'pageerror',
+        text: truncateChars(entry.text, MAX_OBSERVE_ERROR_TEXT_CHARS),
+        timestamp: entry.timestamp,
+        ...(location !== undefined ? { location } : {}),
+      }
+    })
   } catch {
     ctx.signal?.throwIfAborted()
   }
@@ -396,12 +480,20 @@ async function collectDiagnostics(
   if (transport.capabilities.canIntercept && watermark.networkTotal !== undefined) {
     try {
       // Read-only: never clear the shared network capture buffer.
-      const { events, overflowed } = await session.networkEvents()
+      const { events, overflowed, clearGeneration } = await session.networkEvents()
+      const networkGenerationTracked =
+        watermark.networkClearGeneration !== undefined && clearGeneration !== undefined
+      const networkCleared =
+        networkGenerationTracked && clearGeneration !== watermark.networkClearGeneration
       const recent = sliceSinceWatermark(
         events,
         overflowed,
         watermark.networkTotal,
         watermark.startedAt,
+        {
+          generationChanged: networkCleared,
+          generationTracked: networkGenerationTracked,
+        },
       )
       const failed = recent.filter(
         (event) =>
@@ -410,12 +502,14 @@ async function collectDiagnostics(
       if (failed.length > MAX_OBSERVE_FAILED_REQUESTS) {
         failedRequestsTruncated = failed.length - MAX_OBSERVE_FAILED_REQUESTS
       }
-      // Strict privacy projection: never expose headers or bodies.
+      // Strict privacy projection: never expose headers, bodies, credentials, or query/fragment tokens.
       failedRequests = failed.slice(0, MAX_OBSERVE_FAILED_REQUESTS).map((event) => ({
         method: event.method,
-        url: truncateChars(event.url, MAX_OBSERVE_URL_CHARS),
+        url: sanitizeObserveUrl(event.url, MAX_OBSERVE_URL_CHARS),
         ...(event.status !== undefined ? { status: event.status } : {}),
-        ...(event.failure !== undefined ? { failure: event.failure } : {}),
+        ...(event.failure !== undefined
+          ? { failure: truncateChars(event.failure, MAX_OBSERVE_FAILURE_CHARS) }
+          : {}),
         ...(event.resourceType !== undefined ? { resource_type: event.resourceType } : {}),
       }))
     } catch {

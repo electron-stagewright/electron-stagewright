@@ -183,6 +183,7 @@ export class PlaywrightSession implements TransportSession {
   static readonly #INFLIGHT_CAP = 256
   private readonly networkBuffer: NetworkEvent[] = []
   private networkOverflow = 0
+  private networkClearGeneration = 0
   private readonly inFlightByPage = new Map<PWPage, Map<PWRequest, number>>()
   /**
    * The active capture filter, or `null` when not capturing. Network listeners attach alongside the
@@ -564,6 +565,7 @@ export class PlaywrightSession implements TransportSession {
     this.networkFilter = copyNetworkFilter(filter)
     this.networkBuffer.length = 0
     this.networkOverflow = 0
+    this.networkClearGeneration += 1
   }
 
   async networkEvents(opts: NetworkEventsOptions = {}): Promise<NetworkEventsResult> {
@@ -571,10 +573,12 @@ export class PlaywrightSession implements TransportSession {
     const result: NetworkEventsResult = {
       events: [...this.networkBuffer],
       overflowed: this.networkOverflow,
+      clearGeneration: this.networkClearGeneration,
     }
     if (opts.clear === true) {
       this.networkBuffer.length = 0
       this.networkOverflow = 0
+      this.networkClearGeneration += 1
     }
     return result
   }
@@ -584,6 +588,7 @@ export class PlaywrightSession implements TransportSession {
     this.networkFilter = null
     this.networkBuffer.length = 0
     this.networkOverflow = 0
+    this.networkClearGeneration += 1
   }
 
   /**

@@ -1832,6 +1832,14 @@ describe('PlaywrightSession network capture', () => {
     expect(session.inFlightNetworkCount?.()).toBe(1)
     page.emitClose()
     expect(session.inFlightNetworkCount?.()).toBe(0)
+
+    // clearGeneration advances when networkEvents({ clear: true }) or startNetworkCapture resets the buffer.
+    const beforeClear = await session.networkEvents({ clear: true })
+    const afterClear = await session.networkEvents()
+    expect(afterClear.clearGeneration).toBeGreaterThan(beforeClear.clearGeneration ?? -1)
+    await session.startNetworkCapture({ urls: ['/api/'] })
+    const afterRearm = await session.networkEvents()
+    expect(afterRearm.clearGeneration).toBeGreaterThan(afterClear.clearGeneration ?? -1)
   })
 
   it('drops an in-flight request whose response resolves after stop (no ghost event)', async () => {

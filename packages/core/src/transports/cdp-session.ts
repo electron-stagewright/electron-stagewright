@@ -219,9 +219,13 @@ export class CdpSession implements TransportSession {
   #networkFilter: NetworkCaptureFilter | null = null
   readonly #networkBuffer: NetworkEvent[] = []
   #networkOverflow = 0
+  #networkClearGeneration = 0
   readonly #inflight = new Map<string, InflightRequest>()
   /** Requests finishing async body reads before `#pushNetwork` (kept counted in `inFlightNetworkCount`). */
-  readonly #pendingRecordings = new Map<symbol, number>()
+  readonly #pendingRecordings = new Map<
+    symbol,
+    { readonly targetId: string; readonly startedAtMs: number }
+  >()
   /** Stub responses for requests whose `requestWillBeSent` has not arrived yet, keyed like `#inflight`. */
   readonly #fulfilledAhead = new Map<string, FulfilledResponse>()
   #networkStubs: ActiveStub[] = []
@@ -260,6 +264,8 @@ export class CdpSession implements TransportSession {
       if (this.#browser !== browser) return
       for (const conn of this.#pool.values()) conn.close()
       this.#pool.clear()
+      this.#inflight.clear()
+      this.#pendingRecordings.clear()
       for (const [id, entry] of this.#opening) {
         if (entry.browser !== browser) continue
         entry.dropped = true
@@ -293,6 +299,9 @@ export class CdpSession implements TransportSession {
     const prefix = inflightTargetPrefix(targetId)
     for (const key of this.#inflight.keys()) {
       if (key.startsWith(prefix)) this.#inflight.delete(key)
+    }
+    for (const [token, pending] of this.#pendingRecordings) {
+      if (pending.targetId === targetId) this.#pendingRecordings.delete(token)
     }
     for (const key of this.#fulfilledAhead.keys()) {
       if (key.startsWith(prefix)) this.#fulfilledAhead.delete(key)
@@ -614,7 +623,7 @@ export class CdpSession implements TransportSession {
     const inflight = this.#inflight.get(key)
     if (inflight === undefined) return
     const pendingToken = Symbol()
-    this.#pendingRecordings.set(pendingToken, inflight.startedAtMs)
+    this.#pendingRecordings.set(pendingToken, { targetId, startedAtMs: inflight.startedAtMs })
     this.#inflight.delete(key)
     try {
       const plan = bodyCapturePlan(filter)
@@ -650,7 +659,7 @@ export class CdpSession implements TransportSession {
     const inflight = this.#inflight.get(key)
     if (inflight === undefined) return
     const pendingToken = Symbol()
-    this.#pendingRecordings.set(pendingToken, inflight.startedAtMs)
+    this.#pendingRecordings.set(pendingToken, { targetId, startedAtMs: inflight.startedAtMs })
     this.#inflight.delete(key)
     try {
       const plan = bodyCapturePlan(filter)
@@ -1060,6 +1069,8 @@ export class CdpSession implements TransportSession {
     const previous = this.#knownTargets.find((target) => target.id === this.#activeTargetId)
     // Requests seen on the dropped sockets will never finish.
     this.#inflight.clear()
+    this.#pendingRecordings.clear()
+    this.#fulfilledAhead.clear()
     let targets: readonly CdpTargetInfo[]
     try {
       targets = await this.#fetchTargets()
@@ -1732,6 +1743,7 @@ export class CdpSession implements TransportSession {
     this.#networkFilter = copyNetworkFilter(filter)
     this.#networkBuffer.length = 0
     this.#networkOverflow = 0
+    this.#networkClearGeneration += 1
     this.#inflight.clear()
     this.#pendingRecordings.clear()
     this.#fulfilledAhead.clear()
@@ -1751,10 +1763,12 @@ export class CdpSession implements TransportSession {
     const result: NetworkEventsResult = {
       events: [...this.#networkBuffer],
       overflowed: this.#networkOverflow,
+      clearGeneration: this.#networkClearGeneration,
     }
     if (opts.clear === true) {
       this.#networkBuffer.length = 0
       this.#networkOverflow = 0
+      this.#networkClearGeneration += 1
     }
     return result
   }
@@ -1764,6 +1778,7 @@ export class CdpSession implements TransportSession {
     this.#networkFilter = null
     this.#networkBuffer.length = 0
     this.#networkOverflow = 0
+    this.#networkClearGeneration += 1
     this.#inflight.clear()
     this.#pendingRecordings.clear()
     this.#fulfilledAhead.clear()
@@ -1783,8 +1798,8 @@ export class CdpSession implements TransportSession {
     for (const inflight of this.#inflight.values()) {
       if (sinceMs === undefined || inflight.startedAtMs >= sinceMs) count += 1
     }
-    for (const startedAtMs of this.#pendingRecordings.values()) {
-      if (sinceMs === undefined || startedAtMs >= sinceMs) count += 1
+    for (const pending of this.#pendingRecordings.values()) {
+      if (sinceMs === undefined || pending.startedAtMs >= sinceMs) count += 1
     }
     return count
   }

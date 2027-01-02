@@ -160,7 +160,8 @@ export const reloadTool: AnyToolDefinition = defineTool({
     const observation =
       observe && watermark !== undefined
         ? await collectPostActionObservation(ctx, managed, watermark, {
-            documentReplaced: reloaded,
+            // `ctx.snapshots.clear(managed.id)` ran unconditionally above, so prior refs are gone even on timeout.
+            documentReplaced: true,
             ...(previousUrl !== undefined ? { previousUrl } : {}),
             alreadyWaitedReady: true,
           })

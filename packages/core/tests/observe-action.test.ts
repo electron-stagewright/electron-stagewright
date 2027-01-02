@@ -153,6 +153,34 @@ describe('sliceSinceWatermark', () => {
 
     // Negative delta (concurrent clear): watermarkTotal=50, afterTotal=3 -> timestamp >= startedAt.
     expect(sliceSinceWatermark(items, 0, 50, 200).map((i) => i.id)).toEqual([2, 3])
+
+    // Concurrent clear followed by >= watermarkTotal new events (delta >= 0): generationChanged forces timestamp fallback.
+    expect(
+      sliceSinceWatermark(
+        [
+          { id: 10, timestamp: 1050 },
+          { id: 11, timestamp: 1050 },
+        ],
+        0,
+        2,
+        1000,
+        { generationChanged: true, generationTracked: true },
+      ).map((i) => i.id),
+    ).toEqual([10, 11])
+
+    // Fallback even without generationChanged when an item before the assumed watermark boundary has timestamp > startedAt.
+    expect(
+      sliceSinceWatermark(
+        [
+          { id: 20, timestamp: 1050 },
+          { id: 21, timestamp: 1050 },
+          { id: 22, timestamp: 1050 },
+        ],
+        0,
+        2,
+        1000,
+      ).map((i) => i.id),
+    ).toEqual([20, 21, 22])
   })
 })
 
@@ -660,10 +688,10 @@ describe('opt-in post-action observation (observe)', () => {
         ok: true,
         timestamp: now,
       })
-      // 500 request with sensitive headers & bodies -> strictly projected (no headers/bodies), url capped at 300.
+      // 500 request with sensitive headers, bodies, userinfo, query, and fragment -> strictly projected & sanitized.
       session.emitNetwork({
         method: 'POST',
-        url: `https://app.test/api/fail?q=${'z'.repeat(350)}`,
+        url: `https://alice:hunter2@app.test/api/fail/${'z'.repeat(350)}?access_token=SECRET#id_token=SECRET`,
         resourceType: 'fetch',
         status: 500,
         ok: false,
@@ -673,11 +701,11 @@ describe('opt-in post-action observation (observe)', () => {
         responseBody: '{"token":"SECRET"}',
         timestamp: now,
       })
-      // Transport-level failure (no status) -> included.
+      // Transport-level failure with oversized failure text -> capped at 200 chars.
       session.emitNetwork({
         method: 'GET',
-        url: 'https://app.test/api/down',
-        failure: 'net::ERR_CONNECTION_REFUSED',
+        url: 'https://bob:pw@app.test/api/down?key=SECRET#frag',
+        failure: `net::ERR_CONNECTION_REFUSED:${'f'.repeat(300)}`,
         timestamp: now,
       })
     }
@@ -702,19 +730,137 @@ describe('opt-in post-action observation (observe)', () => {
     expect(firstReq.status).toBe(500)
     expect(firstReq.resource_type).toBe('fetch')
     expect(firstReq.url.length).toBeLessThanOrEqual(300)
+    expect(firstReq.url).not.toContain('alice')
+    expect(firstReq.url).not.toContain('hunter2')
+    expect(firstReq.url).not.toContain('access_token')
+    expect(firstReq.url).not.toContain('id_token')
     expect(JSON.stringify(firstReq)).not.toContain('SECRET')
     expect(Object.keys(firstReq).sort()).toEqual(['method', 'resource_type', 'status', 'url'])
-    expect(obs.failed_requests[1]).toEqual({
-      method: 'GET',
-      url: 'https://app.test/api/down',
-      failure: 'net::ERR_CONNECTION_REFUSED',
-    })
+    expect(obs.failed_requests[1]?.url).toBe('https://app.test/api/down')
+    expect(obs.failed_requests[1]?.failure?.length).toBeLessThanOrEqual(200)
+    expect(obs.failed_requests[1]?.failure).toContain('net::ERR_CONNECTION_REFUSED')
 
     // Never passed { clear: true } to networkEvents.
     for (const [optsArg] of networkSpy.mock.calls) {
       expect(optsArg?.clear).not.toBe(true)
     }
     expect((await session.networkEvents()).events).toHaveLength(3)
+  })
+
+  it('sanitizes and bounds error location.url (credentials, query/fragment, and huge data: URIs)', async () => {
+    const { dispatcher, session, snapshots } = createHarness({
+      evaluate: async (_target, body) => (body === 'WALK' ? snap('<button>Go</button>') : true),
+    })
+    snapshots.set('sess', snap('<button>Go</button>'))
+    const origClick = session.click.bind(session)
+    session.click = async (sel, opts) => {
+      await origClick(sel, opts)
+      const now = Date.now()
+      session.emitConsole({
+        type: 'pageerror',
+        text: 'data-uri boom',
+        timestamp: now,
+        location: {
+          url: `data:text/javascript;base64,${'A'.repeat(50_000)}`,
+          line: 1,
+          column: 10,
+        },
+      })
+      session.emitConsole({
+        type: 'error',
+        text: 'cred-url boom',
+        timestamp: now,
+        location: {
+          url: 'https://alice:hunter2@cdn.test/bundle.js?token=SECRET#hash',
+          line: 42,
+        },
+      })
+    }
+
+    const res = (await dispatcher.dispatch('electron_click', {
+      ref: 1,
+      observe: true,
+    })) as ObservedSuccess
+    const obs = res.observation
+    if (obs === undefined) throw new Error('expected observation')
+    expect(obs.errors).toHaveLength(2)
+    expect(obs.errors[0]?.location?.url).toBe('data:text/javascript;base64,[omitted]')
+    expect((obs.errors[0]?.location?.url ?? '').length).toBeLessThanOrEqual(300)
+    expect(obs.errors[0]?.location?.line).toBe(1)
+    expect(obs.errors[1]?.location?.url).toBe('https://cdn.test/bundle.js')
+    expect(JSON.stringify(obs.errors)).not.toContain('hunter2')
+    expect(JSON.stringify(obs.errors)).not.toContain('SECRET')
+  })
+
+  it('retains all post-action failed requests when a concurrent clear or re-arm resets the network buffer', async () => {
+    const { dispatcher, session, snapshots } = createHarness({
+      evaluate: async (_target, body) => (body === 'WALK' ? snap('<button>Go</button>') : true),
+    })
+    await session.startNetworkCapture({ urls: ['/api/'] })
+    // Seed 2 prior events so watermarkTotal = 2.
+    session.emitNetwork({
+      method: 'GET',
+      url: 'https://app.test/api/old-1',
+      status: 500,
+      ok: false,
+      timestamp: Date.now() - 100,
+    })
+    session.emitNetwork({
+      method: 'GET',
+      url: 'https://app.test/api/old-2',
+      status: 500,
+      ok: false,
+      timestamp: Date.now() - 50,
+    })
+    snapshots.set('sess', snap('<button>Go</button>'))
+
+    const origClick = session.click.bind(session)
+    session.click = async (sel, opts) => {
+      await origClick(sel, opts)
+      // Concurrent clear resets events.length + overflowed back to 0.
+      await session.networkEvents({ clear: true })
+      const now = Date.now()
+      // Emit 2 new failed requests (matching watermarkTotal = 2, so raw delta === 0!).
+      session.emitNetwork({
+        method: 'POST',
+        url: 'https://app.test/api/new-1',
+        status: 500,
+        ok: false,
+        timestamp: now,
+      })
+      session.emitNetwork({
+        method: 'POST',
+        url: 'https://app.test/api/new-2',
+        status: 503,
+        ok: false,
+        timestamp: now,
+      })
+    }
+
+    const res = (await dispatcher.dispatch('electron_click', {
+      ref: 1,
+      observe: true,
+    })) as ObservedSuccess
+    expect(res.observation?.failed_requests.map((r) => r.url)).toEqual([
+      'https://app.test/api/new-1',
+      'https://app.test/api/new-2',
+    ])
+
+    // Same protection for console buffer reset when >= watermarkTotal new errors arrive.
+    session.emitConsole({ type: 'error', text: 'old-err-1', timestamp: Date.now() - 100 })
+    session.emitConsole({ type: 'error', text: 'old-err-2', timestamp: Date.now() - 50 })
+    session.click = async (sel, opts) => {
+      await origClick(sel, opts)
+      session.clearConsole()
+      const now = Date.now()
+      session.emitConsole({ type: 'error', text: 'post-clear-1', timestamp: now })
+      session.emitConsole({ type: 'pageerror', text: 'post-clear-2', timestamp: now })
+    }
+    const res2 = (await dispatcher.dispatch('electron_click', {
+      ref: 1,
+      observe: true,
+    })) as ObservedSuccess
+    expect(res2.observation?.errors.map((e) => e.text)).toEqual(['post-clear-1', 'post-clear-2'])
   })
 
   it('skips networkEvents when canIntercept is false and degrades when supportsRendererEval is false', async () => {
