@@ -104,8 +104,24 @@ electron_console_logs { "type": ["warning", "error"], "match": "ipc", "limit": 1
 Renderer console output is captured continuously from session start — including windows the app
 opens later; each entry carries the originating window's id, so multi-window output stays
 attributable. Filters compose (ANDed): `type` (level or list of levels), `match` (a regex over the
-text), `since` (epoch ms), `limit` (most recent kept). The response's `overflowed` field counts
-entries the ring buffer dropped, so "nothing matched" and "it scrolled away" are distinguishable.
+first 20,000 characters of entry text), `since` (epoch ms), `limit` (most recent kept). The
+response's `overflowed` field counts entries the ring buffer dropped, so "nothing matched" and "it
+scrolled away" are distinguishable.
+
+To keep responses bounded on the MCP wire and inside model context, `electron_console_logs` applies
+UTF-8 byte caps without splitting multi-byte characters or surrogate pairs:
+
+- **`entry.text`** is truncated to **8 KiB** UTF-8. When shortened, the entry carries
+  `truncated: true` and `text_chars` (the original character length). Because `match` runs before
+  truncation (up to 20,000 characters), a match past 8 KiB still returns the entry with
+  `truncated: true`.
+- **`entry.location.url`** is truncated independently to **2 KiB** UTF-8. When shortened,
+  `location` carries `url_truncated: true` while preserving `line` and `column` (without setting
+  top-level `truncated` unless `text` was also shortened).
+- **Total serialized `entries`** is capped at **256 KiB** UTF-8, keeping the newest entries in
+  oldest-first order. When older entries are dropped by this budget, `count` equals
+  `entries.length` and `omitted` reports how many filtered entries were dropped. Small logs omit
+  `truncated`, `text_chars`, `url_truncated`, and `omitted`.
 
 ## Native dialogs
 

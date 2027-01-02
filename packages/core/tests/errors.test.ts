@@ -66,6 +66,14 @@ describe('ERROR_CODES registry', () => {
     expect(ERROR_CODES.EXPECTATION_FAILED.retryable).toBe(true)
   })
 
+  it('registers RESULT_TOO_LARGE as a non-retryable 413 with a side-effect-aware hint', () => {
+    expect(ERROR_CODES.RESULT_TOO_LARGE).toBeDefined()
+    expect(ERROR_CODES.RESULT_TOO_LARGE.http).toBe(413)
+    expect(ERROR_CODES.RESULT_TOO_LARGE.retryable).toBe(false)
+    expect(ERROR_CODES.RESULT_TOO_LARGE.hint).toMatch(/already ran/i)
+    expect(ERROR_CODES.RESULT_TOO_LARGE.hint).toMatch(/mutating/i)
+  })
+
   it('isErrorCode narrows correctly for registered and unregistered strings', () => {
     expect(isErrorCode('NOT_RUNNING')).toBe(true)
     expect(isErrorCode('REF_NOT_FOUND')).toBe(true)

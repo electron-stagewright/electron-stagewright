@@ -313,6 +313,11 @@ export const ERROR_CODES = {
     hint: 'The operation exceeded the dispatch timeout budget (the app may be hung); retry, or raise the operation timeout (--operation-timeout-ms).',
     defaultNextActions: ['electron_status()'],
   },
+  RESULT_TOO_LARGE: {
+    http: 413,
+    retryable: false,
+    hint: 'The tool result exceeded the MCP message size limit. The operation already ran and its side effects stand; do not repeat a mutating call. Narrow a read with filters, a smaller limit, or a smaller scope before retrying.',
+  },
 
   // Catch-all
   NOT_IMPLEMENTED: {

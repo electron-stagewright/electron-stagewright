@@ -10,6 +10,7 @@ import { ServerStatus } from '../src/server/status.js'
 import { createProgressReporter } from '../src/server/progress.js'
 import { artifactOutputFields } from '../src/tools/output-schema.js'
 import { defineTool, type DispatchRecord, type ToolContext } from '../src/tools/types.js'
+import { FakeSession, FakeTransport } from './helpers/fake-transport.js'
 
 const stores: ArtifactStore[] = []
 afterEach(() => {
@@ -19,17 +20,18 @@ afterEach(() => {
 function setup() {
   const artifacts = new ArtifactStore()
   stores.push(artifacts)
+  const sessions = new SessionManager()
   const status = new ServerStatus()
   const warn = vi.fn()
   const dispatcher = new Dispatcher({
-    sessions: new SessionManager(),
+    sessions,
     artifacts,
     status,
     logger: { ...NOOP_LOGGER, warn },
   })
   const records: DispatchRecord[] = []
   dispatcher.addObserver((record) => records.push(record))
-  return { artifacts, dispatcher, records, status, warn }
+  return { artifacts, dispatcher, records, sessions, status, warn }
 }
 
 function publish(ctx: ToolContext): string {
@@ -490,4 +492,44 @@ describe('dispatch completion owns its evidence and wire result', () => {
       error: 'Bad input.',
     })
   })
+
+  it.each(['explicit', 'omitted'] as const)(
+    'revokes artifacts, notifies observers, and attributes ServerStatus on RESULT_TOO_LARGE (%s sessionId)',
+    async (sessionMode) => {
+      const { artifacts, dispatcher, records, sessions, status } = setup()
+      const session = new FakeSession({ id: 'live-sess' })
+      sessions.register(new FakeTransport(), session)
+      let uri = ''
+      dispatcher.register(
+        defineTool({
+          name: 'test_too_large_completion',
+          description: 'Publish an artifact then return an oversized payload.',
+          inputSchema: z.object({ sessionId: z.string().optional() }),
+          operationType: 'query',
+          handler: async (args, ctx) => {
+            uri = publish(ctx)
+            const managed = ctx.sessions.resolve(args.sessionId)
+            return makeSuccess(
+              { blob: 'x'.repeat(11 * 1024 * 1024) },
+              { session_id: managed.id, startedAt: ctx.startedAt, now: ctx.now },
+            )
+          },
+        }),
+      )
+
+      const result = await dispatcher.dispatch(
+        'test_too_large_completion',
+        sessionMode === 'explicit' ? { sessionId: 'live-sess' } : {},
+      )
+      expect(result).toMatchObject({
+        ok: false,
+        code: 'RESULT_TOO_LARGE',
+        _meta: { session_id: 'live-sess' },
+      })
+      expect(artifacts.describe(uri)).toBeUndefined()
+      expect(records).toHaveLength(1)
+      expect(records[0]?.result).toEqual(result)
+      expect(status.lastError('live-sess')).toMatchObject({ code: 'RESULT_TOO_LARGE' })
+    },
+  )
 })

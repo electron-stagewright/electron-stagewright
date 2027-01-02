@@ -11,6 +11,9 @@ import {
   Client,
   InMemoryTransport,
   ProtocolErrorCode,
+  ReadBuffer,
+  STDIO_DEFAULT_MAX_BUFFER_SIZE,
+  serializeMessage,
   type CallToolResult,
   type ProgressToken,
 } from '@modelcontextprotocol/client'
@@ -18,9 +21,10 @@ import { McpServer } from '@modelcontextprotocol/server'
 import { afterEach, describe, expect, it } from 'vite-plus/test'
 import { z } from 'zod'
 
-import { makeSuccess } from '../src/errors/envelope.js'
+import { makeError, makeSuccess } from '../src/errors/envelope.js'
 import { Dispatcher } from '../src/server/dispatcher.js'
 import { SessionManager } from '../src/server/session-manager.js'
+import { MAX_TOOL_RESULT_WIRE_BYTES } from '../src/server/tool-result.js'
 import { type AnyToolDefinition, defineTool } from '../src/tools/types.js'
 
 const echoTool = defineTool({
@@ -453,5 +457,269 @@ describe('dispatcher MCP binding', () => {
       { progressToken: 0, progress: 12, total: 13, message: 'zero:2' },
       { progressToken: 0, progress: 13, total: 13, message: 'zero:3' },
     ])
+  })
+
+  describe('ToolResultCodec wire-size cap', () => {
+    const MAX_WIRE_BYTES = STDIO_DEFAULT_MAX_BUFFER_SIZE - 128 * 1024
+
+    it('derives MAX_TOOL_RESULT_WIRE_BYTES from STDIO_DEFAULT_MAX_BUFFER_SIZE minus 128 KiB', () => {
+      expect(MAX_TOOL_RESULT_WIRE_BYTES).toBe(MAX_WIRE_BYTES)
+    })
+
+    it('rejects oversized schema-less payloads (fast-reject, quote-escaped, multi-byte UTF-8) and keeps the client connected', async () => {
+      const oversizeTool = defineTool({
+        name: 'test_oversize',
+        description: 'Return an oversized payload.',
+        inputSchema: z.object({ mode: z.enum(['fast-reject', 'quotes', 'multibyte']) }),
+        operationType: 'query',
+        handler: async (args) => {
+          if (args.mode === 'fast-reject') {
+            // Raw JSON string exceeds MAX_WIRE_BYTES -> fast-reject omits details.bytes.
+            return makeSuccess({ blob: 'a'.repeat(MAX_WIRE_BYTES + 1024) })
+          }
+          if (args.mode === 'quotes') {
+            // 3.5M quotes -> ~7M chars in `text` (below fast-reject), then ~14M bytes once JSON-escaped inside content[0].text.
+            return makeSuccess({ blob: '"'.repeat(3_500_000) })
+          }
+          // 4M 3-byte CJK chars = 12M UTF-8 bytes while text.length < MAX_WIRE_BYTES.
+          return makeSuccess({ blob: '漢'.repeat(4_000_000) })
+        },
+      })
+      const client = await connectClient([oversizeTool, echoTool])
+
+      const fast = (await client.callTool({
+        name: 'test_oversize',
+        arguments: { mode: 'fast-reject' },
+      })) as CallToolResult
+      expect(fast.isError).toBe(true)
+      const fastEnv = envelopeOf(fast)
+      expect(fastEnv).toMatchObject({
+        ok: false,
+        code: 'RESULT_TOO_LARGE',
+        retryable: false,
+        http: 413,
+        details: { max_bytes: MAX_WIRE_BYTES },
+      })
+      expect(
+        Object.prototype.hasOwnProperty.call(
+          fastEnv['details'] as Record<string, unknown>,
+          'bytes',
+        ),
+      ).toBe(false)
+
+      for (const mode of ['quotes', 'multibyte'] as const) {
+        const res = (await client.callTool({
+          name: 'test_oversize',
+          arguments: { mode },
+        })) as CallToolResult
+        expect(res.isError).toBe(true)
+        const env = envelopeOf(res)
+        expect(env).toMatchObject({
+          ok: false,
+          code: 'RESULT_TOO_LARGE',
+          details: { max_bytes: MAX_WIRE_BYTES },
+        })
+        const bytes = (env['details'] as { bytes?: number }).bytes
+        expect(bytes).toBeGreaterThan(MAX_WIRE_BYTES)
+        const line = serializeMessage({ jsonrpc: '2.0', id: 1, result: res })
+        expect(() => new ReadBuffer().append(Buffer.from(line))).not.toThrow()
+      }
+
+      // Follow-up call succeeds on the same connected client.
+      const followUp = (await client.callTool({
+        name: 'test_echo',
+        arguments: { value: 'alive-after-too-large' },
+      })) as CallToolResult
+      expect(followUp.isError).toBeFalsy()
+      expect(envelopeOf(followUp)).toMatchObject({ ok: true, echo: 'alive-after-too-large' })
+    })
+
+    it('counts both content[0].text and structuredContent for outputSchema tools', async () => {
+      const typedTool = defineTool({
+        name: 'test_typed_large',
+        description: 'Typed output tool.',
+        inputSchema: z.object({}),
+        outputSchema: z.object({ blob: z.string() }),
+        operationType: 'query',
+        handler: async () => makeSuccess({ blob: 'a'.repeat(5_500_000) }),
+      })
+      const client = await connectClient([typedTool])
+      const result = (await client.callTool({
+        name: 'test_typed_large',
+        arguments: {},
+      })) as CallToolResult
+      expect(result.isError).toBe(true)
+      expect(result.structuredContent).toMatchObject({
+        ok: false,
+        code: 'RESULT_TOO_LARGE',
+        details: { max_bytes: MAX_WIRE_BYTES },
+      })
+      expect(envelopeOf(result)).toEqual(result.structuredContent)
+      const line = serializeMessage({ jsonrpc: '2.0', id: 1, result })
+      expect(() => new ReadBuffer().append(Buffer.from(line))).not.toThrow()
+    })
+
+    it('accepts payloads right at the wire cap and passes ReadBuffer with 64 KiB reserve', async () => {
+      const boundaryTool = defineTool({
+        name: 'test_boundary',
+        description: 'Return a payload near the cap.',
+        inputSchema: z.object({ size: z.number().int().positive() }),
+        operationType: 'query',
+        handler: async (args) => makeSuccess({ blob: 'a'.repeat(args.size) }),
+      })
+      const typedBoundaryTool = defineTool({
+        name: 'test_typed_boundary',
+        description: 'Return a typed payload near the cap.',
+        inputSchema: z.object({ size: z.number().int().positive() }),
+        outputSchema: z.object({ blob: z.string() }),
+        operationType: 'query',
+        handler: async (args) => makeSuccess({ blob: 'a'.repeat(args.size) }),
+      })
+      const client = await connectClient([boundaryTool, typedBoundaryTool])
+
+      // Schema-less: envelope overhead is ~100 bytes; leave 4 KiB margin so it is just under MAX_WIRE_BYTES.
+      const resPlain = (await client.callTool({
+        name: 'test_boundary',
+        arguments: { size: MAX_WIRE_BYTES - 4096 },
+      })) as CallToolResult
+      expect(resPlain.isError).toBeFalsy()
+      const plainLine = serializeMessage({
+        jsonrpc: '2.0',
+        id: Number.MAX_SAFE_INTEGER,
+        result: resPlain,
+      })
+      expect(() => new ReadBuffer().append(Buffer.from(plainLine))).not.toThrow()
+      expect(Buffer.byteLength(plainLine) + 64 * 1024).toBeLessThanOrEqual(
+        STDIO_DEFAULT_MAX_BUFFER_SIZE,
+      )
+
+      // Typed: two copies on the wire, so ~half of MAX_WIRE_BYTES minus margin fits.
+      const resTyped = (await client.callTool({
+        name: 'test_typed_boundary',
+        arguments: { size: Math.floor(MAX_WIRE_BYTES / 2) - 4096 },
+      })) as CallToolResult
+      expect(resTyped.isError).toBeFalsy()
+      const typedLine = serializeMessage({
+        jsonrpc: '2.0',
+        id: Number.MAX_SAFE_INTEGER,
+        result: resTyped,
+      })
+      expect(() => new ReadBuffer().append(Buffer.from(typedLine))).not.toThrow()
+      expect(Buffer.byteLength(typedLine) + 64 * 1024).toBeLessThanOrEqual(
+        STDIO_DEFAULT_MAX_BUFFER_SIZE,
+      )
+    })
+
+    it('runs a mutating handler once and warns about standing side effects in the hint', async () => {
+      let calls = 0
+      const mutatingTool = defineTool({
+        name: 'test_mutating_oversize',
+        description: 'Mutating tool returning oversized result.',
+        inputSchema: z.object({}),
+        operationType: 'command',
+        handler: async () => {
+          calls += 1
+          return makeSuccess({ blob: 'a'.repeat(MAX_WIRE_BYTES + 1024) })
+        },
+      })
+      const client = await connectClient([mutatingTool])
+      const result = (await client.callTool({
+        name: 'test_mutating_oversize',
+        arguments: {},
+      })) as CallToolResult
+      expect(calls).toBe(1)
+      expect(result.isError).toBe(true)
+      const env = envelopeOf(result)
+      expect(env).toMatchObject({ ok: false, code: 'RESULT_TOO_LARGE', retryable: false })
+      expect(String(env['hint'])).toMatch(/already ran/i)
+      expect(String(env['hint'])).toMatch(/mutating/i)
+    })
+
+    it('preserves known original_code on oversized errors and drops unknown codes or oversized session_ids', async () => {
+      const errorOversizeTool = defineTool({
+        name: 'test_error_oversize',
+        description: 'Return an oversized error envelope.',
+        inputSchema: z.object({ mode: z.enum(['known', 'unknown-and-huge-session']) }),
+        operationType: 'query',
+        handler: async (args) => {
+          if (args.mode === 'known') {
+            return makeError('BAD_ARGUMENT', {
+              details: { dump: 'a'.repeat(MAX_WIRE_BYTES + 1024) },
+            })
+          }
+          // Malformed error with an unregistered huge code and huge _meta.session_id.
+          return {
+            ok: false as const,
+            code: 'X'.repeat(500_000),
+            error: 'x',
+            hint: 'x',
+            retryable: false,
+            http: 500,
+            details: { dump: 'a'.repeat(MAX_WIRE_BYTES + 1024) },
+            _meta: {
+              estimated_tokens: 1,
+              elapsed_ms: 0,
+              session_id: 's'.repeat(500_000),
+            },
+          }
+        },
+      })
+      const client = await connectClient([errorOversizeTool])
+
+      const known = (await client.callTool({
+        name: 'test_error_oversize',
+        arguments: { mode: 'known' },
+      })) as CallToolResult
+      expect(envelopeOf(known)).toMatchObject({
+        ok: false,
+        code: 'RESULT_TOO_LARGE',
+        details: { max_bytes: MAX_WIRE_BYTES, original_code: 'BAD_ARGUMENT' },
+      })
+
+      const unknown = (await client.callTool({
+        name: 'test_error_oversize',
+        arguments: { mode: 'unknown-and-huge-session' },
+      })) as CallToolResult
+      const unknownEnv = envelopeOf(unknown)
+      expect(unknownEnv).toMatchObject({
+        ok: false,
+        code: 'RESULT_TOO_LARGE',
+        details: { max_bytes: MAX_WIRE_BYTES },
+      })
+      expect(
+        Object.prototype.hasOwnProperty.call(
+          unknownEnv['details'] as Record<string, unknown>,
+          'original_code',
+        ),
+      ).toBe(false)
+      expect(
+        Object.prototype.hasOwnProperty.call(
+          unknownEnv['_meta'] as Record<string, unknown>,
+          'session_id',
+        ),
+      ).toBe(false)
+      const line = serializeMessage({ jsonrpc: '2.0', id: 1, result: unknown })
+      expect(Buffer.byteLength(line)).toBeLessThan(4096)
+    })
+
+    it('returns INTERNAL_ERROR when JSON.stringify(raw) produces undefined', async () => {
+      const undefinedJsonTool = defineTool({
+        name: 'test_undefined_json',
+        description: 'Return an object whose toJSON returns undefined.',
+        inputSchema: z.object({}),
+        operationType: 'query',
+        handler: async () =>
+          Object.assign(makeSuccess({ value: 'x' }), {
+            toJSON: () => undefined,
+          }),
+      })
+      const client = await connectClient([undefinedJsonTool])
+      const result = (await client.callTool({
+        name: 'test_undefined_json',
+        arguments: {},
+      })) as CallToolResult
+      expect(result.isError).toBe(true)
+      expect(envelopeOf(result)).toMatchObject({ ok: false, code: 'INTERNAL_ERROR' })
+    })
   })
 })
