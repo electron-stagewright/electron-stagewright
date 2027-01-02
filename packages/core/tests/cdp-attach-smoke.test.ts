@@ -3,7 +3,8 @@
  * the transport-owned endpoint and also spawns the fixture with
  * `--remote-debugging-port=0` for attach coverage. Drives the REAL CDP transport
  * end to end through the dispatcher, including default-surface snapshot/find,
- * renderer eval, console/network capture, platform editing chords, detach
+ * renderer eval, console/network capture, platform editing chords, covered
+ * pointer targets, detach
  * ownership, and process reaping.
  *
  * Opt-in: runs only when `STAGEWRIGHT_E2E=1` (and the `electron` devDep binary
@@ -16,7 +17,7 @@ import { fileURLToPath } from 'node:url'
 
 import { afterAll, describe, expect, it, vi } from 'vite-plus/test'
 
-import { type SuccessResponse } from '../src/errors/envelope.js'
+import { type ErrorResponse, type SuccessResponse } from '../src/errors/envelope.js'
 import { Dispatcher } from '../src/server/dispatcher.js'
 import { NOOP_LOGGER } from '../src/server/logger.js'
 import { createServer } from '../src/server/server.js'
@@ -27,11 +28,19 @@ import { attachTool } from '../src/tools/lifecycle/attach.js'
 import { CDPTransport } from '../src/transports/cdp.js'
 import { killProcessTree } from '../src/transports/process-tree.js'
 import { type TransportSession } from '../src/transports/types.js'
-import { keyboardTypeTool, keyTool, typeTool } from '../src/tools/interaction/index.js'
+import {
+  clickTool,
+  dragTool,
+  hoverTool,
+  keyboardTypeTool,
+  keyTool,
+  typeTool,
+} from '../src/tools/interaction/index.js'
 import { EVAL_TOOLS } from '../src/tools/eval/index.js'
 import { detachTool, infoTool, launchTool, stopTool } from '../src/tools/lifecycle/index.js'
 import { findTool, snapshotTool } from '../src/tools/snapshot/index.js'
 import { waitForSelectorTool } from '../src/tools/wait/index.js'
+import { expectListClicks } from './helpers/pointer-scenarios.js'
 
 const RUN_E2E = process.env['STAGEWRIGHT_E2E'] === '1'
 const FIXTURE_MAIN = path.join(
@@ -50,7 +59,9 @@ afterAll(() => {
 /** Spawn the fixture with a random debugging port and resolve the advertised ws URL. */
 async function spawnWithCdp(): Promise<{ readonly cdpUrl: string; readonly proc: ChildProcess }> {
   const electronPath = (await import('electron')).default as unknown as string
-  const proc = spawn(electronPath, [FIXTURE_MAIN, '--remote-debugging-port=0'], {
+  // A window that others cover draws no frames, and then the browser answers no mouse input.
+  const flags = ['--remote-debugging-port=0', '--disable-backgrounding-occluded-windows']
+  const proc = spawn(electronPath, [FIXTURE_MAIN, ...flags], {
     stdio: ['ignore', 'ignore', 'pipe'],
   })
   child = proc
@@ -451,6 +462,260 @@ describe('CDP attach smoke (real Electron)', () => {
 
         await dispatcher.dispatch('electron_stop', { sessionId })
       } finally {
+        if (proc.exitCode === null) proc.kill('SIGKILL')
+      }
+    },
+    60_000,
+  )
+
+  it.skipIf(!RUN_E2E)(
+    'refuses a covered pointer target and still reaches every uncovered one',
+    async () => {
+      const { cdpUrl, proc } = await spawnWithCdp()
+      const sessions = new SessionManager()
+      const dispatcher = new Dispatcher({
+        sessions,
+        snapshots: new SnapshotStore(),
+        transports: new TransportRegistry(),
+      })
+      dispatcher.registerAll([attachTool, clickTool, hoverTool, dragTool])
+      try {
+        const attached = (await dispatcher.dispatch('electron_attach', {
+          cdpUrl,
+        })) as SuccessResponse & { readonly session_id: string }
+        expect(attached.ok).toBe(true)
+        const sessionId = attached.session_id
+        const { session } = sessions.resolve(sessionId)
+        await waitForFixturePage(session)
+
+        /** Replace the page and log the ids each click passes through, target first. */
+        const stage = (html: string, script = '') =>
+          session.evaluate(
+            'renderer',
+            `document.body.setHTMLUnsafe(arg);
+             window.__clicks = [];
+             window.onclick = (e) => {
+               const ids = e.composedPath().map((node) => node.id).filter(Boolean);
+               window.__clicks.push(ids.join(' '));
+             };
+             ${script}; return true;`,
+            html,
+          )
+        const clicks = () =>
+          session.evaluate<readonly string[]>('renderer', 'return window.__clicks.splice(0);')
+        const COVER = 'position:fixed;inset:0;background:#0003'
+        const BACKDROP = `<div id="backdrop" role="dialog" aria-label="Confirm" style="${COVER}"></div>`
+        const refused = { ok: false, code: 'POINTER_NOT_DELIVERED' }
+        const pay = { sessionId, selector: '#pay', timeoutMs: 250 }
+
+        await stage(`<button id="pay">Pay</button><p id="drop">Drop</p>${BACKDROP}`)
+        const covered = (await dispatcher.dispatch('electron_click', pay)) as ErrorResponse
+        expect(covered).toMatchObject({
+          ...refused,
+          details: { covered_by: 'div#backdrop[role=dialog]' },
+        })
+        expect(await dispatcher.dispatch('electron_hover', pay)).toMatchObject(refused)
+        expect(
+          await dispatcher.dispatch('electron_drag', { ...pay, targetSelector: '#drop' }),
+        ).toMatchObject(refused)
+        expect(await clicks()).toEqual([])
+        await session.click('#pay', { force: true })
+        expect(await clicks()).toEqual(['backdrop'])
+
+        // The budget is generous: the click ends when the cover leaves, not when time runs out.
+        let settled = false
+        const waiting = session.click('#pay', { timeoutMs: 30_000 }).finally(() => {
+          settled = true
+        })
+        await new Promise((resolve) => setTimeout(resolve, 200))
+        expect(settled).toBe(false)
+        await session.evaluate('renderer', 'document.querySelector("#backdrop").remove()')
+        await waiting
+        expect(await clicks()).toEqual(['pay'])
+
+        // The page loads the saved state while the box is covered: a press would undo it.
+        await stage(`<input id="agree" type="checkbox">${BACKDROP}`)
+        const checking = session.setChecked('#agree', true, { timeoutMs: 30_000 })
+        await new Promise((resolve) => setTimeout(resolve, 200))
+        await session.evaluate(
+          'renderer',
+          `document.querySelector('#agree').checked = true;
+           document.querySelector('#backdrop').remove()`,
+        )
+        await checking
+        expect(
+          await session.evaluate('renderer', 'return document.querySelector("#agree").checked'),
+        ).toBe(true)
+        expect(await clicks()).toEqual([])
+
+        // A link inside the label takes the click instead of the box.
+        await stage(
+          `<label style="position:relative;display:block;width:90px">
+             <input id="pay" type="checkbox" style="position:absolute;inset:0;opacity:0;z-index:-1">
+             <a id="terms" href="#terms" style="display:block">Terms</a></label>`,
+        )
+        expect(await dispatcher.dispatch('electron_click', pay)).toMatchObject({
+          ...refused,
+          details: { covered_by: 'a#terms' },
+        })
+        expect(await clicks()).toEqual([])
+
+        // The box scrolls its middle into view, so the first line is hidden above it.
+        await stage(
+          `<button id="above" style="display:block;height:70px">Above</button>
+           <div style="width:120px;height:50px;overflow:auto">
+             <a id="link" href="#l">${'word word word '.repeat(12)}</a></div>`,
+        )
+        await session.click('#link', { force: true })
+        expect(await clicks()).toEqual(['link'])
+
+        await stage(
+          `<button id="pay">Pay</button><div id="card" hidden style="${COVER}"></div>`,
+          `document.querySelector('#pay').onmousemove = () => {
+             document.querySelector('#card').hidden = false;
+           }`,
+        )
+        expect(await dispatcher.dispatch('electron_click', pay)).toMatchObject({
+          ...refused,
+          details: { covered_by: 'div#card' },
+        })
+        await stage('<button id="pay" style="position:fixed;left:-500px">Pay</button>')
+        expect(await dispatcher.dispatch('electron_click', pay)).toMatchObject({
+          ok: false,
+          code: 'ELEMENT_NOT_VISIBLE',
+        })
+        expect(await clicks()).toEqual([])
+
+        // Without a retry to hide it, the click must not leave before a smooth scroll ends.
+        await stage(
+          `<div style="height:60px;overflow:auto;scroll-behavior:smooth">
+             <div style="height:3000px"></div><button id="pay">Pay</button></div>`,
+        )
+        await session.click('#pay', { force: true })
+        expect(await clicks()).toEqual(['pay'])
+
+        // Each entry: the page, the target, and the ids its click must pass through.
+        const button = '<button id="t">Go</button>'
+        const shadow = (html: string) => `<x-a><template shadowrootmode="open">${html}</template>`
+        const slotted = '<button data-sw-ref="901"><slot></slot></button>'
+        const reachable: readonly (readonly [string, string, string, string?])[] = [
+          [`${button}<div style="${COVER};pointer-events:none"></div>`, '#t', 't'],
+          ['<button id="t"><svg id="i"><rect width="99" height="99"/></svg></button>', '#i', 'i t'],
+          ['<button id="t"><i id="i" style="pointer-events:none">x</i></button>', '#i', 't'],
+          [
+            '<div id="tab" role="tab"><i id="i" style="pointer-events:none">x</i></div>',
+            '#i',
+            'tab',
+          ],
+          [`<div id="host">${shadow(slotted)}text</x-a></div>`, '[data-sw-ref="901"]', 'host'],
+          [
+            `<div id="host">${shadow(slotted)}<b id="b">b</b></x-a></div>`,
+            '[data-sw-ref="901"]',
+            'b host',
+          ],
+          [
+            `<div id="host">${shadow(`<x-b><template shadowrootmode="open">${slotted}</template><slot></slot></x-b>`)}text</x-a></div>`,
+            '[data-sw-ref="901"]',
+            'host',
+          ],
+          [
+            `<label id="l" style="position:relative;display:block;width:90px;height:20px">
+               <input id="t" type="checkbox" style="position:absolute;opacity:0">
+               <span style="position:absolute;inset:0;background:#ccc"></span></label>`,
+            '#t',
+            'l',
+          ],
+          [
+            '<p style="width:300px;text-align:right">zz <a id="t" href="#w">left part long<br>r</a></p>',
+            '#t',
+            't',
+          ],
+          [
+            button,
+            '#t',
+            't',
+            `document.querySelector('#t').addEventListener('mouseenter', (e) =>
+               e.target.replaceWith(e.target.cloneNode(true)), { once: true })`,
+          ],
+          [
+            `<div style="position:relative;overflow:hidden;width:200px;height:80px">
+               <div id="t" style="position:absolute;width:5000px;height:4000px"></div></div>`,
+            '#t',
+            't',
+          ],
+          // The new node has no ref any more.
+          [
+            '<div id="w"><button data-sw-ref="901">Buy</button></div>',
+            '[data-sw-ref="901"]',
+            't w',
+            `document.querySelector('#w').addEventListener('mouseover', (e) => {
+               e.currentTarget.innerHTML = '<button id="t">Buy</button>';
+             }, { once: true })`,
+          ],
+          [
+            '<button id="t"><svg data-sw-ref="901" width="16" height="16"><rect width="16" height="16"/></svg></button>',
+            '[data-sw-ref="901"]',
+            't',
+            `document.querySelector('#t').addEventListener('mouseenter', (e) => {
+               e.target.innerHTML = '<b>x</b>';
+             }, { once: true })`,
+          ],
+          // A code editor: a tiny textarea under the line it edits.
+          [
+            `<div id="editor" style="position:relative;width:200px;height:100px">
+               <textarea data-sw-ref="901" style="position:absolute;left:20px;top:0;width:1px;height:18px;padding:0;border:0"></textarea>
+               <div style="position:absolute;inset:0"><p id="line" style="margin:0">first line of code</p></div></div>`,
+            '[data-sw-ref="901"]',
+            'line editor',
+          ],
+          [
+            `<div id="select" style="position:relative;width:150px;height:30px">
+               <span style="position:absolute;inset:0"><input id="t" role="combobox"></span>
+               <span id="value" style="position:relative;display:block;height:30px">Value</span></div>`,
+            '#t',
+            'value select',
+          ],
+          // A tooltip over the target that closes once the pointer leaves its trigger.
+          [
+            `<b id="trigger">?</b><div style="position:relative">${button}
+               <i id="tip" style="position:absolute;inset:0;background:#ff0"></i></div>`,
+            '#t',
+            't',
+            `document.querySelector('#trigger').onmouseleave = () =>
+               document.querySelector('#tip').remove()`,
+          ],
+        ]
+        for (const [html, selector, ids, script] of reachable) {
+          // A pointer left on the target would hover it before the click does.
+          await stage('<b id="away" style="position:fixed;right:0;bottom:0">x</b>')
+          await session.hover('#away')
+          await stage(html, script)
+          if (html.includes('trigger')) await session.hover('#trigger')
+          await clicks()
+          await expect(session.click(selector, { timeoutMs: 5_000 }), html).resolves.toBeUndefined()
+          expect((await clicks())[0], html).toBe(ids)
+        }
+
+        // The hover removes the row, so the next one moves under the pointer and matches too.
+        for (const selector of ['[data-sw-ref="901"]', '.del', 'li:first-child button']) {
+          await stage('<b id="away" style="position:fixed;right:0;bottom:0">x</b>')
+          await session.hover('#away')
+          await stage(
+            `<ul><li id="ann">Ann <button class="del" data-sw-ref="901">Delete</button></li>
+               <li id="bob">Bob <button class="del" data-sw-ref="902">Delete</button></li></ul>`,
+            `document.querySelector('#ann button').onmouseover = () =>
+               document.querySelector('#ann').remove()`,
+          )
+          expect(
+            await dispatcher.dispatch('electron_click', { sessionId, selector, timeoutMs: 1_000 }),
+            selector,
+          ).toMatchObject({ ok: false, code: 'SELECTOR_NO_MATCH' })
+          expect(await clicks(), selector).toEqual([])
+        }
+
+        await expectListClicks(session, 'the root page')
+      } finally {
+        await sessions.disposeAll().catch(() => {})
         if (proc.exitCode === null) proc.kill('SIGKILL')
       }
     },

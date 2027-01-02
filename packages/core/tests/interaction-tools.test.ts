@@ -70,7 +70,13 @@ describe('electron_click', () => {
     expect(res.ok).toBe(true)
     expect(res.target).toBe('#go')
     expect(session.interactions).toEqual<Recorded[]>([
-      { method: 'click', args: ['#go', { timeoutMs: 5000, button: 'right', clickCount: 2 }] },
+      {
+        method: 'click',
+        args: [
+          '#go',
+          { timeoutMs: 5000, signal: expect.any(AbortSignal), button: 'right', clickCount: 2 },
+        ],
+      },
     ])
   })
 
@@ -110,7 +116,10 @@ describe('electron_drag', () => {
     })) as SuccessResponse & { source: string; target: string }
     expect(res).toMatchObject({ ok: true, source: '#src', target: '#dst' })
     expect(session.interactions).toEqual<Recorded[]>([
-      { method: 'dragTo', args: ['#src', '#dst', { force: true, timeoutMs: 5000 }] },
+      {
+        method: 'dragTo',
+        args: ['#src', '#dst', { force: true, timeoutMs: 5000, signal: expect.any(AbortSignal) }],
+      },
     ])
   })
 
@@ -162,7 +171,10 @@ describe('text + keyboard tools', () => {
     const { dispatcher, session } = setup()
     await dispatcher.dispatch('electron_type', { selector: '#name', text: 'Ada' })
     expect(session.interactions).toEqual<Recorded[]>([
-      { method: 'fill', args: ['#name', 'Ada', { timeoutMs: 5000 }] },
+      {
+        method: 'fill',
+        args: ['#name', 'Ada', { timeoutMs: 5000, signal: expect.any(AbortSignal) }],
+      },
     ])
   })
 
@@ -238,9 +250,27 @@ describe('text + keyboard tools', () => {
       text: 'hello',
     })
     expect(session.interactions).toEqual<Recorded[]>([
-      { method: 'click', args: ['.monaco-editor .view-lines', { timeoutMs: 5000 }] },
+      {
+        method: 'click',
+        args: ['.monaco-editor .view-lines', { timeoutMs: 5000, signal: expect.any(AbortSignal) }],
+      },
       { method: 'typeText', args: ['hello', undefined] },
     ])
+  })
+
+  it('electron_type_into_editor does not take content loaded during the click for typed text', async () => {
+    let clicked = false
+    const { dispatcher, session } = setup({
+      evaluate: async () => (clicked ? 'saved text' : 'Loading'),
+    })
+    session.click = async () => {
+      clicked = true
+    }
+    const res = (await dispatcher.dispatch('electron_type_into_editor', {
+      selector: '.cm-content',
+      text: 'hello',
+    })) as ErrorResponse
+    expect(res.code).toBe('TYPE_NO_EFFECT')
   })
 
   it('electron_type_into_editor rejects when click-then-type leaves the editor unchanged', async () => {
@@ -328,7 +358,7 @@ describe('text + keyboard tools', () => {
     const { dispatcher, session } = setup()
     await dispatcher.dispatch('electron_type', { selector: '#n', text: '' })
     expect(session.interactions).toEqual<Recorded[]>([
-      { method: 'fill', args: ['#n', '', { timeoutMs: 5000 }] },
+      { method: 'fill', args: ['#n', '', { timeoutMs: 5000, signal: expect.any(AbortSignal) }] },
     ])
   })
 })
@@ -343,7 +373,7 @@ describe('form tools', () => {
     expect(res.selected).toEqual(['x', 'y'])
     expect(session.interactions[0]).toEqual<Recorded>({
       method: 'selectOption',
-      args: ['#s', ['x', 'y'], { timeoutMs: 5000 }],
+      args: ['#s', ['x', 'y'], { timeoutMs: 5000, signal: expect.any(AbortSignal) }],
     })
   })
 
@@ -352,8 +382,14 @@ describe('form tools', () => {
     await dispatcher.dispatch('electron_check', { selector: '#c' })
     await dispatcher.dispatch('electron_check', { selector: '#c', checked: false })
     expect(session.interactions).toEqual<Recorded[]>([
-      { method: 'setChecked', args: ['#c', true, { timeoutMs: 5000 }] },
-      { method: 'setChecked', args: ['#c', false, { timeoutMs: 5000 }] },
+      {
+        method: 'setChecked',
+        args: ['#c', true, { timeoutMs: 5000, signal: expect.any(AbortSignal) }],
+      },
+      {
+        method: 'setChecked',
+        args: ['#c', false, { timeoutMs: 5000, signal: expect.any(AbortSignal) }],
+      },
     ])
   })
 

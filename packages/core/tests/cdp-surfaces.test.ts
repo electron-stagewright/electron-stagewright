@@ -57,8 +57,10 @@ function setup() {
   const server = new FakeCdpServer()
   let targets: readonly Json[] = DEFAULT_TARGETS
   let hostTree: Json = HOST_TREE
-  // Pointer probe reads answer in order; the last state repeats.
-  let probes: unknown[] = [{ moved: true, down: true }]
+  // What the frame reports after each move, in order; the last one repeats.
+  let moves: unknown[] = [{ arrived: true }]
+  let frameCover: string | null = null
+  let pressed: unknown = { pressed: true }
   const fetchJson: FetchJson = async (url) => {
     if (url.endsWith('/json/version')) return { webSocketDebuggerUrl: BROWSER_WS }
     if (url.endsWith('/json/list')) return targets
@@ -71,12 +73,18 @@ function setup() {
   })
   server.respond('Runtime.evaluate', (params) => {
     const expr = typeof params?.['expression'] === 'string' ? params['expression'] : ''
-    if (expr.includes('scrollIntoView({ block')) {
-      return { result: { value: { status: 'ok', x: 10, y: 20, visible: true, disabled: false } } }
+    if (expr.includes("return { status: 'ok', x: point.x")) {
+      const value = { status: 'ok', x: 10, y: 20, visible: true, disabled: false }
+      return { result: { value } }
     }
-    if (expr.includes('const seen =')) {
-      return { result: { value: probes.length > 1 ? probes.shift() : probes[0] } }
+    // The page never hears this move, so only the check asked for after it answers.
+    if (expr.includes('"wait":true')) return { result: { value: null } }
+    if (expr.includes('action.check(')) {
+      const seen = moves.length > 1 ? moves.shift() : moves[0]
+      if (seen instanceof Error) throw seen
+      return { result: { value: { hit: { hit: 'target' }, ...(seen as Json) } } }
     }
+    if (expr.includes('pressed: action.pressed')) return { result: { value: pressed } }
     return { result: { value: 'ok' } }
   })
   server.respond('DOM.getFrameOwner', (params) => {
@@ -84,6 +92,10 @@ function setup() {
     if (owner === undefined) throw new Error('Frame with the given id was not found.')
     return { backendNodeId: owner.node }
   })
+  server.respond('DOM.resolveNode', (params) => ({
+    object: { objectId: `node-${String(params?.['backendNodeId'])}` },
+  }))
+  server.respond('Runtime.callFunctionOn', () => ({ result: { value: frameCover } }))
   server.respond('DOM.getBoxModel', (params) => {
     const owner = Object.values(OWNERS).find((o) => o.node === params?.['backendNodeId'])
     if (owner === undefined) throw new Error('Could not compute box model.')
@@ -109,8 +121,17 @@ function setup() {
     setHostTree: (next: Json) => {
       hostTree = next
     },
-    setProbes: (next: unknown[]) => {
-      probes = next
+    /** An `Error` makes that read fail. */
+    setMoves: (next: unknown[]) => {
+      moves = next
+    },
+    /** What the frame recorded of the press; null when the frame is gone. */
+    setPressed: (next: unknown) => {
+      pressed = next
+    },
+    /** What the window document has on top of the frame. */
+    setFrameCover: (next: string | null) => {
+      frameCover = next
     },
   }
 }
@@ -385,28 +406,47 @@ describe('CDP frame input', () => {
     })
   })
 
-  it('checks that a click lands inside an out-of-process frame', async () => {
+  it('waits for a moving frame to stop before it presses', async () => {
     const { server, transport } = setup()
+    const tops = [120, 60, 30, 30]
+    server.respond('DOM.getBoxModel', () => {
+      const y = tops.length > 1 ? tops.shift() : tops[0]
+      return { model: { content: [0, y, 300, y] } }
+    })
     const session = await transport.attach({ port: 9222 })
-    await session.activateSurface(byUrl(await session.surfacesList(), 'nested-cross').id)
+    await session.activateSurface(byUrl(await session.surfacesList(), '/cross.html').id)
 
-    await session.click('#go')
+    await session.click('#go', { timeoutMs: 30_000 })
 
-    const evals = server.sentTo('page/O2', 'Runtime.evaluate').map((f) => f.params?.['expression'])
-    expect(evals.find((e) => String(e).includes('scrollIntoView'))).toContain('"probe":true')
-    expect(evals.filter((e) => String(e).includes('const seen ='))).toHaveLength(2)
-    expect(
-      server.sentTo('page/H', 'Input.dispatchMouseEvent').map((f) => f.params?.['type']),
-    ).toEqual(['mouseMoved', 'mousePressed', 'mouseReleased'])
+    const sent = server.sentTo('page/H', 'Input.dispatchMouseEvent').map((f) => f.params?.['y'])
+    expect(sent).toEqual([50, 50, 50])
   })
 
-  it('moves again after a rendered frame until the pointer reaches the frame', async () => {
-    const { server, transport, setProbes } = setup()
-    setProbes([
-      { moved: false, down: false },
-      { moved: false, down: false },
-      { moved: true, down: true },
-    ])
+  it.each(['nested-same', 'nested-cross'])(
+    'reports a press that a %s frame did not see, unless a nested frame or a new page got it',
+    async (frame) => {
+      const { transport, context, setMoves, setPressed } = setup()
+      const session = await transport.attach({ port: 9222 })
+      const surface = byUrl(await session.surfacesList(), frame)
+      await session.activateSurface(surface.id)
+      context('H', 'S2', 7)
+
+      setPressed({})
+      await expect(session.click('#go')).rejects.toMatchObject({
+        code: 'POINTER_UNCONFIRMED',
+        details: { selector: '#go', surface_id: surface.id, outcome: 'unseen' },
+      })
+      setMoves([{ arrived: true, nested: true }])
+      await expect(session.click('#go')).resolves.toBeUndefined()
+      setMoves([{ arrived: true }])
+      setPressed(null)
+      await expect(session.click('#go')).resolves.toBeUndefined()
+    },
+  )
+
+  it('moves again until the pointer reaches the frame', async () => {
+    const { server, transport, setMoves } = setup()
+    setMoves([{ arrived: false }, { arrived: false }, { arrived: true }])
     const session = await transport.attach({ port: 9222 })
     await session.activateSurface(byUrl(await session.surfacesList(), 'nested-cross').id)
 
@@ -415,20 +455,16 @@ describe('CDP frame input', () => {
     expect(
       server.sentTo('page/H', 'Input.dispatchMouseEvent').map((f) => f.params?.['type']),
     ).toEqual(['mouseMoved', 'mouseMoved', 'mouseMoved', 'mousePressed', 'mouseReleased'])
-    const frameWaits = server
-      .sentTo('page/H', 'Runtime.evaluate')
-      .filter((f) => String(f.params?.['expression']).includes('requestAnimationFrame'))
-    expect(frameWaits).toHaveLength(2)
   })
 
   it('refuses to press when the pointer never reaches the frame', async () => {
-    const { server, transport, setProbes } = setup()
-    setProbes([{ moved: false, down: false }])
+    const { server, transport, setMoves } = setup()
+    setMoves([{ arrived: false }])
     const session = await transport.attach({ port: 9222 })
     const nested = byUrl(await session.surfacesList(), 'nested-cross')
     await session.activateSurface(nested.id)
 
-    await expect(session.click('#go')).rejects.toMatchObject({
+    await expect(session.click('#go', { timeoutMs: 0 })).rejects.toMatchObject({
       code: 'POINTER_NOT_DELIVERED',
       details: { selector: '#go', surface_id: nested.id, attempts: 10 },
     })
@@ -437,39 +473,75 @@ describe('CDP frame input', () => {
     expect(sent).not.toContain('mousePressed')
   })
 
-  it('reports a press that landed outside the frame', async () => {
-    const { transport, setProbes } = setup()
-    setProbes([{ moved: true, down: false }])
+  it('skips the delivery checks with force', async () => {
+    const { server, transport, setMoves } = setup()
+    setMoves([{ arrived: false }])
     const session = await transport.attach({ port: 9222 })
     await session.activateSurface(byUrl(await session.surfacesList(), 'nested-cross').id)
 
-    await expect(session.click('#go')).rejects.toMatchObject({ code: 'POINTER_NOT_DELIVERED' })
-  })
-
-  it('trusts a click whose frame navigated away before the probe was read', async () => {
-    const { transport, setProbes } = setup()
-    setProbes([{ moved: true, down: false }, null])
-    const session = await transport.attach({ port: 9222 })
-    await session.activateSurface(byUrl(await session.surfacesList(), 'nested-cross').id)
-
-    await expect(session.click('#go')).resolves.toBeUndefined()
-  })
-
-  it('skips the delivery probe with force and in in-process frames', async () => {
-    const { server, transport, context, setProbes } = setup()
-    setProbes([{ moved: false, down: false }])
-    const session = await transport.attach({ port: 9222 })
-    const surfaces = await session.surfacesList()
-    await session.activateSurface(byUrl(surfaces, 'nested-cross').id)
     await session.click('#go', { force: true })
-    await session.activateSurface(byUrl(surfaces, 'nested-same').id)
-    context('H', 'S2', 7)
-    await session.click('#go')
 
-    const probeReads = server.sent
-      .filter((f) => f.method === 'Runtime.evaluate')
-      .filter((f) => String(f.params?.['expression']).includes('const seen ='))
-    expect(probeReads).toHaveLength(0)
+    const sent = server.sentTo('page/H', 'Input.dispatchMouseEvent').map((f) => f.params?.['type'])
+    expect(sent).toEqual(['mouseMoved', 'mousePressed', 'mouseReleased'])
+    const evals = server.sent.map((f) => String(f.params?.['expression']))
+    expect(evals.some((e) => e.includes('pressed: action.pressed'))).toBe(false)
+    expect(evals.some((e) => e.includes('"press":true'))).toBe(false)
+  })
+
+  it('does not fail a hover that lost its frame', async () => {
+    const { transport, setMoves } = setup()
+    setMoves([new Error('Inspected target navigated or closed')])
+    const session = await transport.attach({ port: 9222 })
+    await session.activateSurface(byUrl(await session.surfacesList(), 'nested-cross').id)
+
+    await expect(session.hover('#go')).resolves.toBeUndefined()
+  })
+
+  it.each(['nested-same', 'nested-cross'])(
+    'refuses a %s target under a cover in the window document and names the cover',
+    async (frame) => {
+      const { server, transport, context, setMoves, setFrameCover } = setup()
+      setMoves([{ arrived: false }])
+      setFrameCover('div#backdrop')
+      const session = await transport.attach({ port: 9222 })
+      await session.activateSurface(byUrl(await session.surfacesList(), frame).id)
+      context('H', 'S2', 7)
+
+      const refusal = { code: 'POINTER_NOT_DELIVERED', details: { covered_by: 'div#backdrop' } }
+      await expect(session.click('#go', { timeoutMs: 0 })).rejects.toMatchObject(refusal)
+      await expect(session.hover('#go', { timeoutMs: 0 })).rejects.toMatchObject(refusal)
+      const sent = server
+        .sentTo('page/H', 'Input.dispatchMouseEvent')
+        .map((f) => f.params?.['type'])
+      expect(sent).not.toContain('mousePressed')
+    },
+  )
+
+  it('presses a target over a nested frame unless something is on top of its own frame', async () => {
+    const { server, transport, setMoves, setFrameCover } = setup()
+    setMoves([{ arrived: false, nested: true }])
+    const session = await transport.attach({ port: 9222 })
+    await session.activateSurface(byUrl(await session.surfacesList(), 'nested-cross').id)
+
+    await session.click('#go', { timeoutMs: 0 })
+    // Every document around the frame is asked, at the point in that frame's own viewport.
+    const asked = (id: string) =>
+      server.sentTo(`page/${id}`, 'Runtime.callFunctionOn').map((f) => f.params)
+    expect(asked('O')[0]).toMatchObject({
+      objectId: 'node-201',
+      arguments: [{ value: 10 }, { value: 20 }],
+    })
+    expect(asked('H')[0]).toMatchObject({
+      objectId: 'node-103',
+      arguments: [{ value: 20 }, { value: 50 }],
+    })
+
+    setFrameCover('iframe#modal')
+    await expect(session.click('#go', { timeoutMs: 0 })).rejects.toMatchObject({
+      details: { covered_by: 'iframe#modal' },
+    })
+    const sent = server.sentTo('page/H', 'Input.dispatchMouseEvent').map((f) => f.params?.['type'])
+    expect(sent.filter((type) => type === 'mousePressed')).toHaveLength(1)
   })
 
   it('focuses a frame before dispatching keys on its window', async () => {

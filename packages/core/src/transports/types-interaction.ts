@@ -18,6 +18,8 @@ export interface InteractionOptions {
   readonly force?: boolean
   /** Max wait for the element to become actionable, in ms. */
   readonly timeoutMs?: number
+  /** Cancels the wait before anything is pressed. Only the CDP transport reads it. */
+  readonly signal?: AbortSignal
 }
 
 /** Options for {@link TransportSession.press} and {@link TransportSession.typeText}. */

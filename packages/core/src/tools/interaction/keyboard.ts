@@ -321,7 +321,8 @@ export const typeIntoEditorTool: AnyToolDefinition = defineTool({
     'to select-all before typing (or clear when text is ""). Caveat: real keystrokes trigger editor',
     'auto-pairing of quotes/brackets, so type pairing-safe fragments or pass replace: true with full text.',
     'Returns: { ok, session_id, target, typed, replaced }. Errors: REF_NOT_FOUND / SELECTOR_NO_MATCH',
-    '(similar_refs), ELEMENT_NOT_VISIBLE (retryable), TYPE_NO_EFFECT, NOT_RUNNING, BAD_ARGUMENT.',
+    '(similar_refs), ELEMENT_NOT_VISIBLE (retryable), POINTER_NOT_DELIVERED (over CDP, retryable),',
+    'POINTER_UNCONFIRMED (over CDP: clicked elsewhere, nothing typed; not retryable), TYPE_NO_EFFECT, NOT_RUNNING, BAD_ARGUMENT.',
   ].join(' '),
   inputSchema: z.object({
     ref: refField,
@@ -342,9 +343,10 @@ export const typeIntoEditorTool: AnyToolDefinition = defineTool({
     runTargetedInteraction(ctx, args, async (session, selector, opts) => {
       // Click the visible content area to focus the editor's real input (the path that engages
       // an EditContext editor), then type into the active element with no selector.
-      const before = await readEditorSignature(session, selector, 0)
-      ctx.signal?.throwIfAborted()
       await session.click(selector, opts)
+      ctx.signal?.throwIfAborted()
+      // Read after the click, which may have waited while the editor loaded its content.
+      const before = await readEditorSignature(session, selector, 0)
       ctx.signal?.throwIfAborted()
       if (args.replace === true) {
         // Select all against the ACTIVE element — re-targeting the selector here

@@ -75,7 +75,8 @@ Every renderer operation resolves the selected surface to:
 
 Pointer coordinates are the element point inside the frame plus the owner content boxes summed from
 the surface up to its input root. Dispatching through the input root keeps real hit-testing, so an
-overlay that covers a frame still intercepts the click. Before a key press without a selector, a
+overlay that covers a frame still intercepts the click; the action then fails with
+`POINTER_NOT_DELIVERED` (see ADR-006). Before a key press without a selector, a
 non-root frame receives `window.focus()`, matching the Playwright transport.
 
 Snapshot, find, renderer eval, reads, waits, expectations and selector/ref interactions use this

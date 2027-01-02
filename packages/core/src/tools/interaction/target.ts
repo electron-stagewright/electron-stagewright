@@ -43,15 +43,19 @@ export const MAX_TIMEOUT_MS = 30000
  * with a bounded timeout: missing → {@link DEFAULT_TIMEOUT_MS}, oversize → clamped
  * to {@link MAX_TIMEOUT_MS}, negative → 0.
  */
-export function resolveActionOptions(args: {
-  readonly force?: boolean | undefined
-  readonly timeoutMs?: number | undefined
-}): InteractionOptions {
+export function resolveActionOptions(
+  args: {
+    readonly force?: boolean | undefined
+    readonly timeoutMs?: number | undefined
+  },
+  signal?: AbortSignal,
+): InteractionOptions {
   const requested = args.timeoutMs ?? DEFAULT_TIMEOUT_MS
   const timeoutMs = Math.min(MAX_TIMEOUT_MS, Math.max(0, requested))
   return {
     ...(args.force !== undefined ? { force: args.force } : {}),
     timeoutMs,
+    ...(signal !== undefined ? { signal } : {}),
   }
 }
 
@@ -73,7 +77,7 @@ export async function runTargetedInteraction(
   const managed = ctx.sessions.resolve(args.sessionId)
   const meta: ToolMeta = { startedAt: ctx.startedAt, now: ctx.now, session_id: managed.id }
   const selector = resolveTarget(args)
-  const opts = resolveActionOptions(args)
+  const opts = resolveActionOptions(args, ctx.signal)
   assertCapability(managed.transport, 'supportsInteraction')
 
   try {
@@ -122,7 +126,7 @@ export async function runDragInteraction(ctx: ToolContext, args: DragArgs): Prom
     const refs = [args, { ref: args.targetRef, selector: args.targetSelector }]
     const run = await withFreshRefs(ctx, managed.session, managed.id, refs, () => {
       ctx.signal?.throwIfAborted()
-      return managed.session.dragTo(source, target, resolveActionOptions(args))
+      return managed.session.dragTo(source, target, resolveActionOptions(args, ctx.signal))
     })
     if ('staleRef' in run) return staleRefError(ctx, managed.session, meta, run.staleRef)
     return makeSuccess({ session_id: managed.id, source, target }, meta)
