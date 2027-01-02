@@ -318,11 +318,11 @@ export async function createServer(opts: CreateServerOptions = {}): Promise<Stag
   const defaultMcp = createMcpInstance('legacy')
   let activeMcp: EvidenceMcpServer | undefined
   let stdioHandle: StdioServerHandle | undefined
-  let stdioTransport: StdioServerTransport | undefined
   let detachStdioListeners: (() => void) | undefined
   let closingStdioHandle = false
   let closeTransportError: unknown
 
+  let isClosing = false
   let closing: Promise<void> | undefined
   let settleClosed!: { resolve: () => void; reject: (error: unknown) => void }
   const closed = new Promise<void>((resolve, reject) => {
@@ -337,23 +337,11 @@ export async function createServer(opts: CreateServerOptions = {}): Promise<Stag
     // a plugin's registered error codes.
     const handle = stdioHandle
     stdioHandle = undefined
-    const transport = stdioTransport
-    stdioTransport = undefined
     const active = activeMcp
     detachStdioListeners?.()
     detachStdioListeners = undefined
-    // Start transport.close() synchronously before any await so a stdin-end close does not
-    // let StdioServerTransport's own listener close and swallow a teardown failure first.
-    const wireClose = transport?.close()
     let closeError: unknown
     try {
-      if (wireClose !== undefined) {
-        try {
-          await wireClose
-        } catch (err) {
-          closeError = err
-        }
-      }
       if (handle !== undefined) {
         // serveStdio swallows wire/instance close errors into options.onerror; capture them
         // during handle.close() so teardown still rejects and signals a failed shutdown.
@@ -361,7 +349,7 @@ export async function createServer(opts: CreateServerOptions = {}): Promise<Stag
         try {
           await handle.close()
         } catch (err) {
-          if (closeError === undefined) closeError = err
+          closeError = err
         } finally {
           closingStdioHandle = false
         }
@@ -369,7 +357,7 @@ export async function createServer(opts: CreateServerOptions = {}): Promise<Stag
           closeError = closeTransportError
         }
       }
-      if (active !== undefined) {
+      if (active !== undefined && active.isConnected()) {
         try {
           await active.close()
         } catch (err) {
@@ -391,7 +379,10 @@ export async function createServer(opts: CreateServerOptions = {}): Promise<Stag
   }
   const close = (): Promise<void> => {
     if (closing === undefined) {
-      closing = teardown()
+      isClosing = true
+      // Defer teardown by a microtask so `closing` is assigned before any synchronous
+      // close callback (e.g. `server.mcp.server.onclose`) can re-enter `close()`.
+      closing = Promise.resolve().then(teardown)
       closing.then(settleClosed.resolve, settleClosed.reject)
     }
     return closing
@@ -408,18 +399,20 @@ export async function createServer(opts: CreateServerOptions = {}): Promise<Stag
     closed,
     close,
     async connectStdio(options: ConnectStdioOptions = {}): Promise<void> {
-      if (closing !== undefined) {
+      if (isClosing || closing !== undefined) {
         throw new Error('Server is closed and cannot connect over stdio.')
       }
       if (stdioHandle !== undefined || defaultMcp.isConnected()) {
         throw new Error('Server is already connected.')
       }
+      closeTransportError = undefined
+      let activeStdio = true
       const stdin = options.stdin ?? process.stdin
       const stdout = options.stdout ?? process.stdout
       // A launched app keeps the event loop alive, so end-of-input or a transport that closes
       // itself (stdout EPIPE, oversize input; it then pauses stdin) must tear the server down.
       const shutdownOn = (reason: string) => (): void => {
-        if (closing !== undefined) return
+        if (!activeStdio || isClosing) return
         logger.info('Shutting down', { reason })
         close().catch((err: unknown) => {
           logger.error('Error during shutdown', {
@@ -430,16 +423,29 @@ export async function createServer(opts: CreateServerOptions = {}): Promise<Stag
       const onStdinClosed = shutdownOn('stdin closed')
       stdin.once('end', onStdinClosed)
       stdin.once('close', onStdinClosed)
-      detachStdioListeners = () => {
+      const detach = () => {
         stdin.off('end', onStdinClosed)
         stdin.off('close', onStdinClosed)
       }
+      detachStdioListeners = detach
+
       const transport = new StdioServerTransport(stdin, stdout)
-      stdioTransport = transport
-      stdioHandle = serveStdio(
+      // Route the transport's stdin-close hook through our shutdown handler so it cannot race
+      // ahead of handle.close() and swallow teardown errors (e.g. a throwing stdin.pause()).
+      transport._onstdinclose = onStdinClosed
+
+      let startPromise: Promise<void> | undefined
+      const originalStart = transport.start.bind(transport)
+      transport.start = () => {
+        startPromise = originalStart()
+        return startPromise
+      }
+
+      let startingStdio = true
+      const handle = serveStdio(
         ({ era }) => {
           const instance = createMcpInstance(era)
-          if (closing === undefined) activeMcp = instance
+          if (!isClosing) activeMcp = instance
           return instance
         },
         {
@@ -449,13 +455,14 @@ export async function createServer(opts: CreateServerOptions = {}): Promise<Stag
               if (closeTransportError === undefined) closeTransportError = error
               return
             }
-            if (closing !== undefined) return
+            if (startingStdio || isClosing) return
             logger.warn('Stdio transport error', {
               error: error instanceof Error ? error.message : String(error),
             })
           },
         },
       )
+      stdioHandle = handle
       // serveStdio overwrites wire.onclose synchronously before returning; chain after it so
       // both SDK cleanup and server teardown run on stdout EPIPE or oversize-frame closes.
       const sdkOnClose = transport.onclose
@@ -466,6 +473,22 @@ export async function createServer(opts: CreateServerOptions = {}): Promise<Stag
         } finally {
           queueMicrotask(onTransportClosed)
         }
+      }
+
+      try {
+        await startPromise
+      } catch (err) {
+        activeStdio = false
+        if (stdioHandle === handle) stdioHandle = undefined
+        if (detachStdioListeners === detach) detachStdioListeners = undefined
+        detach()
+        // Restore SDK close handler so cleanup does not trigger server.close() on startup failure.
+        if (sdkOnClose !== undefined) transport.onclose = sdkOnClose
+        else delete transport.onclose
+        await handle.close().catch(() => undefined)
+        throw err
+      } finally {
+        startingStdio = false
       }
     },
   }

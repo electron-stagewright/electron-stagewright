@@ -538,6 +538,152 @@ describe('StagewrightServer.connectStdio', () => {
     expect(server.sessions.size).toBe(0)
     expect(transport.stopCount).toBe(1)
   })
+
+  it('flushes 2026-07-28 subscriptions/listen completion frames on server.close()', async () => {
+    const server = await createServer({ logger: NOOP_LOGGER })
+    const stdin = new PassThrough()
+    const stdout = new PassThrough()
+    const frames: Array<Record<string, unknown>> = []
+    let buf = ''
+    stdout.on('data', (chunk: Buffer) => {
+      buf += chunk.toString('utf8')
+      let nl: number
+      while ((nl = buf.indexOf('\n')) !== -1) {
+        const line = buf.slice(0, nl)
+        buf = buf.slice(nl + 1)
+        if (line.trim().length > 0) frames.push(JSON.parse(line) as Record<string, unknown>)
+      }
+    })
+    await server.connectStdio({ stdin, stdout })
+
+    stdin.write(
+      `${JSON.stringify({
+        jsonrpc: '2.0',
+        id: 7,
+        method: 'subscriptions/listen',
+        params: {
+          notifications: { resourcesListChanged: true },
+          _meta: {
+            'io.modelcontextprotocol/protocolVersion': '2026-07-28',
+            'io.modelcontextprotocol/clientInfo': { name: 'sub-probe', version: '0.0.0' },
+            'io.modelcontextprotocol/clientCapabilities': {},
+          },
+        },
+      })}\n`,
+    )
+    await vi.waitFor(
+      () =>
+        expect(frames.some((f) => f['method'] === 'notifications/subscriptions/acknowledged')).toBe(
+          true,
+        ),
+      { timeout: 3000 },
+    )
+
+    await server.close()
+
+    const completion = frames.find((f) => f['id'] === 7)
+    expect(completion).toMatchObject({
+      jsonrpc: '2.0',
+      id: 7,
+      result: { resultType: 'complete' },
+    })
+  })
+
+  it('propagates one-shot async McpServer.close() rejections through server.close()', async () => {
+    const { server, transport } = await serverWithSession()
+    const { client } = await connectStdioClient(server, {
+      versionNegotiation: { mode: 'auto' },
+    })
+    expect(client.getProtocolEra()).toBe('modern')
+
+    const active = server.mcp
+    const originalClose = active.close.bind(active)
+    let failedOnce = false
+    active.close = async () => {
+      await new Promise((resolve) => setTimeout(resolve, 15))
+      if (!failedOnce) {
+        failedOnce = true
+        throw new Error('async close boom')
+      }
+      return originalClose()
+    }
+
+    await expect(server.close()).rejects.toThrow('async close boom')
+    expect(server.sessions.size).toBe(0)
+    expect(transport.stopCount).toBe(1)
+    await client.close().catch(() => undefined)
+  })
+
+  it('guards re-entrant close() and connectStdio() from server.mcp.server.onclose', async () => {
+    let teardownCalls = 0
+    const plugin: StagewrightPlugin = {
+      name: 'reentrant',
+      version: '1.0.0',
+      tools: [],
+      teardown() {
+        teardownCalls += 1
+      },
+    }
+    const transport = new FakeTransport()
+    const server = await createServer({ logger: NOOP_LOGGER, plugins: [plugin] })
+    server.sessions.register(transport, new FakeSession({ id: 'sess-reentrant' }))
+
+    const { client } = await connectStdioClient(server, {
+      versionNegotiation: { mode: 'auto' },
+    })
+
+    const leakedStdin = new PassThrough()
+    let reentrantClose: Promise<void> | undefined
+    let reentrantConnectOutcome: Promise<unknown> | undefined
+    const origOnClose = server.mcp.server.onclose
+    server.mcp.server.onclose = () => {
+      reentrantClose = server.close()
+      reentrantConnectOutcome = server
+        .connectStdio({
+          stdin: leakedStdin,
+          stdout: new PassThrough(),
+        })
+        .then(
+          () => 'resolved',
+          (err: unknown) => err,
+        )
+      origOnClose?.()
+    }
+
+    const first = server.close()
+    await first
+
+    expect(reentrantClose).toBe(first)
+    expect(await reentrantConnectOutcome).toBeInstanceOf(Error)
+    expect(((await reentrantConnectOutcome) as Error).message).toMatch(/closed/i)
+    expect(teardownCalls).toBe(1)
+    expect(transport.stopCount).toBe(1)
+    expect(leakedStdin.listenerCount('end')).toBe(0)
+    expect(leakedStdin.listenerCount('close')).toBe(0)
+    await client.close().catch(() => undefined)
+  })
+
+  it('rejects connectStdio() and cleans up listeners and handle when transport start fails', async () => {
+    const server = await createServer({ logger: NOOP_LOGGER })
+    const badStdin = new PassThrough()
+    const origOn = badStdin.on.bind(badStdin)
+    badStdin.on = ((event: string | symbol, listener: (...args: unknown[]) => void) => {
+      if (event === 'data') throw new Error('stdin start boom')
+      return origOn(event, listener)
+    }) as typeof badStdin.on
+
+    await expect(
+      server.connectStdio({ stdin: badStdin, stdout: new PassThrough() }),
+    ).rejects.toThrow('stdin start boom')
+    expect(badStdin.listenerCount('end')).toBe(0)
+    expect(badStdin.listenerCount('close')).toBe(0)
+
+    // Server remains usable after a failed connectStdio() attempt.
+    await expect(
+      server.connectStdio({ stdin: new PassThrough(), stdout: new PassThrough() }),
+    ).resolves.toBeUndefined()
+    await expect(server.close()).resolves.toBeUndefined()
+  })
 })
 
 describe('createCliShutdownController', () => {
