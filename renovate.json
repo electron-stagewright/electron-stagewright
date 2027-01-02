@@ -4,6 +4,26 @@
   "timezone": "America/Bogota",
   "schedule": ["before 5am on monday"],
   "prConcurrentLimit": 3,
+  "customManagers": [
+    {
+      "customType": "regex",
+      "description": "Track DEFAULT_PLAYWRIGHT_PIN in init.ts alongside npm Playwright updates",
+      "managerFilePatterns": ["/^packages/core/src/init\\.ts$/"],
+      "matchStrings": ["export const DEFAULT_PLAYWRIGHT_PIN = '(?<currentValue>[^'\\r\\n]+)'"],
+      "depNameTemplate": "playwright",
+      "datasourceTemplate": "npm",
+      "versioningTemplate": "npm"
+    },
+    {
+      "customType": "regex",
+      "description": "Track DEFAULT_ELECTRON_PIN in init.ts alongside npm Electron updates",
+      "managerFilePatterns": ["/^packages/core/src/init\\.ts$/"],
+      "matchStrings": ["export const DEFAULT_ELECTRON_PIN = '(?<currentValue>[^'\\r\\n]+)'"],
+      "depNameTemplate": "electron",
+      "datasourceTemplate": "npm",
+      "versioningTemplate": "npm"
+    }
+  ],
   "packageRules": [
     {
       "description": "Review every major upgrade independently",
@@ -79,6 +99,31 @@
       "groupName": "Vite+ toolchain",
       "groupSlug": "vite-plus-toolchain",
       "labels": ["dependencies", "toolchain"]
+    },
+    {
+      "description": "Group non-major Electron package updates with the init default pin",
+      "matchManagers": ["npm", "custom.regex"],
+      "matchPackageNames": ["electron"],
+      "matchUpdateTypes": ["minor", "patch", "pin", "digest"],
+      "groupName": "Electron runtime",
+      "groupSlug": "electron-non-major",
+      "labels": ["dependencies", "electron"]
+    },
+    {
+      "description": "Group non-major Playwright package updates with the init default pin",
+      "matchManagers": ["npm", "custom.regex"],
+      "matchPackageNames": ["playwright"],
+      "matchUpdateTypes": ["minor", "patch", "pin", "digest"],
+      "groupName": "Playwright driver",
+      "groupSlug": "playwright-non-major",
+      "labels": ["dependencies", "playwright"]
+    },
+    {
+      "description": "Bump Electron and Playwright package ranges so init pins stay aligned without changing peer floors",
+      "matchManagers": ["npm"],
+      "matchDepTypes": ["dependencies", "devDependencies"],
+      "matchPackageNames": ["electron", "playwright"],
+      "rangeStrategy": "bump"
     }
   ]
 }

@@ -47,10 +47,15 @@ before each push; branches created before Vite+ was adopted should merge `main` 
 ## Dependency updates
 
 Renovate opens a weekly grouped pull request for non-breaking npm maintenance; updates are never
-automergeable and still require the normal review and CI gates. Major updates are separate, require
-Dependency Dashboard approval, and must not mix platform upgrades in one pull request. Before merging a
-major Electron, Playwright, TypeScript, or framework update, run `pnpm verify`, `pnpm matrix`,
-`pnpm test:real`, and `pnpm package:smoke` against the proposed version.
+automergeable and still require the normal review and CI gates. Non-major Electron and Playwright
+updates open in their own pull requests grouped with `DEFAULT_ELECTRON_PIN` and
+`DEFAULT_PLAYWRIGHT_PIN` in `packages/core/src/init.ts`; when `check:resources` or doc-pin tests
+flag drift on those pull requests, run `pnpm --filter @electron-stagewright/core build:resources`
+to regenerate `.claude-plugin/plugin.json` and update any pinned install docs before merging. Major
+updates are separate, require Dependency Dashboard approval, and must not mix platform upgrades in
+one pull request. Before merging a major Electron, Playwright, TypeScript, or framework update, run
+`pnpm verify`, `pnpm matrix`, `pnpm test:real`, and `pnpm package:smoke` against the proposed
+version.
 
 ## Project structure
 

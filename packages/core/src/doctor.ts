@@ -127,6 +127,7 @@ export interface DoctorDeps {
   readonly readDeclaredElectronVersion?: (appRoot: string) => Promise<string | undefined>
   readonly probeElectronRuntime?: (executablePath: string) => Promise<ElectronRuntimeVersions>
   readonly inventoryNativeAddons?: (appRoot: string) => Promise<NativeAddonInventory>
+  readonly defaultElectronPin?: string
 }
 
 // Mirrors engines.node; the manifest drift test keeps them equal.
@@ -481,6 +482,32 @@ function checkServerElectronCompatibility(
   }
 }
 
+function checkServerElectronPinFreshness(
+  check: DoctorCheck,
+  server: ServerRuntimeDetails,
+  defaultElectronPin: string,
+): DoctorCheck {
+  if (check.status !== 'pass') return check
+  const actualVersion = server.electronRuntime?.electron ?? server.electron
+  if (actualVersion === undefined) return check
+  const parsedActual = parseSemver(actualVersion)
+  const parsedPin = parseSemver(defaultElectronPin)
+  if (parsedActual === undefined || parsedPin === undefined) return check
+  if (parsedActual.core[0] !== parsedPin.core[0]) return check
+  if (isVersionAtLeast(actualVersion, defaultElectronPin) !== false) return check
+  return {
+    id: check.id,
+    status: 'warn',
+    message: `Server Electron ${actualVersion} is behind the default Electron ${defaultElectronPin} pin on the Electron ${parsedPin.core[0]} line.`,
+    hint: `Update the server Electron package to electron@${defaultElectronPin} or newer on the Electron ${parsedPin.core[0]} line (for npx installs, update --package electron@${defaultElectronPin}).`,
+    details: {
+      reason: 'electron_behind_default_pin',
+      electron_version: actualVersion,
+      default_electron_pin: defaultElectronPin,
+    },
+  }
+}
+
 function displayCheck(platform: NodeJS.Platform, env: NodeJS.ProcessEnv): DoctorCheck {
   if (platform !== 'linux') {
     return {
@@ -798,10 +825,24 @@ export async function runDoctorChecks(
       ? { ...projectRuntime.check, hint: 'Grant the app root first; see the app_root check.' }
       : projectRuntime.check
   const rawElectronCheck = await packageCheck('electron', resolve, projectCopyOf)
-  const electronCheck =
-    projectRuntime.resolved === true
-      ? optionalServerElectron(rawElectronCheck)
-      : checkServerElectronCompatibility(rawElectronCheck, serverRuntime)
+  let electronCheck: DoctorCheck
+  if (projectRuntime.resolved === true) {
+    electronCheck = optionalServerElectron(rawElectronCheck)
+  } else {
+    const compatCheck = checkServerElectronCompatibility(rawElectronCheck, serverRuntime)
+    if (compatCheck.status === 'pass') {
+      // Dynamic import avoids a static doctor -> init -> tools -> lifecycle/doctor cycle.
+      const defaultElectronPin =
+        deps.defaultElectronPin ?? (await import('./init.js')).DEFAULT_ELECTRON_PIN
+      electronCheck = checkServerElectronPinFreshness(
+        compatCheck,
+        serverRuntime,
+        defaultElectronPin,
+      )
+    } else {
+      electronCheck = compatCheck
+    }
+  }
   const checks = [
     nodeCheck(deps.nodeVersion ?? process.version),
     await playwrightCheck(resolve, projectCopyOf, serverRuntime.playwright),

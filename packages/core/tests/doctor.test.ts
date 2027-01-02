@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vite-plus/test'
 
 import { applyPlaywrightVersionCheck, isVersionAtLeast, runDoctorChecks } from '../src/doctor.js'
+import { DEFAULT_ELECTRON_PIN } from '../src/init.js'
 import { NPX_PREFIX_REMEDY } from '../src/runtime/default-electron.js'
 
 const READY_DEPS = {
@@ -871,6 +872,163 @@ describe('runDoctorChecks', () => {
         reason: 'playwright_requires_electron_32',
         playwright_version: '1.66.0',
         electron_version: '31.7.7',
+      },
+    })
+  })
+
+  it('warns offline when server Electron is behind defaultElectronPin on the same major line', async () => {
+    const report = await runDoctorChecks(
+      { allowEvalMain: false, allowEvalRenderer: false },
+      {
+        ...READY_DEPS,
+        defaultElectronPin: '45.8.0',
+        serverRuntime: async () => ({
+          ...(await READY_DEPS.serverRuntime()),
+          electron: '45.6.0',
+          electronRuntime: {
+            electron: '45.6.0',
+            node: '24.18.0',
+            v8: '14.8.0-electron.0',
+            nodeModuleVersion: '146',
+          },
+        }),
+      },
+    )
+
+    expect(report.ok).toBe(true)
+    const check = report.checks.find((item) => item.id === 'electron')
+    expect(check).toMatchObject({
+      status: 'warn',
+      details: {
+        reason: 'electron_behind_default_pin',
+        electron_version: '45.6.0',
+        default_electron_pin: '45.8.0',
+      },
+    })
+    expect(check?.message).toContain('45.6.0')
+    expect(check?.message).toContain('45.8.0')
+    expect(check?.hint).toContain('electron@45.8.0')
+  })
+
+  it('warns when server Electron is a prerelease behind defaultElectronPin or only manifest version is available', async () => {
+    const prereleaseReport = await runDoctorChecks(
+      { allowEvalMain: false, allowEvalRenderer: false },
+      {
+        ...READY_DEPS,
+        defaultElectronPin: '45.8.0',
+        serverRuntime: async () => ({
+          core: '0.13.0',
+          node: 'v26.15.0',
+          playwright: '1.66.0',
+          electron: '45.8.0-beta.1',
+        }),
+      },
+    )
+
+    expect(prereleaseReport.ok).toBe(true)
+    expect(prereleaseReport.checks.find((item) => item.id === 'electron')).toMatchObject({
+      status: 'warn',
+      details: {
+        reason: 'electron_behind_default_pin',
+        electron_version: '45.8.0-beta.1',
+        default_electron_pin: '45.8.0',
+      },
+    })
+  })
+
+  it.each([
+    ['equal on same major', '45.8.0', '45.8.0'],
+    ['ahead on same major', '45.9.0', '45.8.0'],
+    ['prerelease of newer minor on same major', '45.9.0-beta.1', '45.8.0'],
+    ['different lower major line', '44.13.3', '45.8.0'],
+    ['different higher major line', '46.0.0', '45.8.0'],
+    ['prerelease default pin', '45.7.0', '45.8.0-beta.1'],
+    ['missing server electron version', undefined, '45.8.0'],
+  ] as const)(
+    'passes without pin-freshness warning for %s (%s vs %s)',
+    async (_label, serverElectron, defaultElectronPin) => {
+      const report = await runDoctorChecks(
+        { allowEvalMain: false, allowEvalRenderer: false },
+        {
+          ...READY_DEPS,
+          defaultElectronPin,
+          serverRuntime: async () => ({
+            core: '0.13.0',
+            node: 'v26.15.0',
+            playwright: '1.66.0',
+            ...(serverElectron !== undefined ? { electron: serverElectron } : {}),
+          }),
+        },
+      )
+
+      expect(report.ok).toBe(true)
+      expect(report.checks.find((item) => item.id === 'electron')?.status).toBe('pass')
+    },
+  )
+
+  it('skips the pin-freshness warning when --app-root resolves a project Electron', async () => {
+    const report = await runDoctorChecks(
+      { appRoot: '/app', allowEvalMain: false, allowEvalRenderer: false },
+      {
+        ...READY_DEPS,
+        defaultElectronPin: '45.8.0',
+        serverRuntime: async () => ({
+          ...(await READY_DEPS.serverRuntime()),
+          electron: '45.6.0',
+          electronRuntime: {
+            electron: '45.6.0',
+            node: '24.18.0',
+            v8: '14.8.0-electron.0',
+            nodeModuleVersion: '146',
+          },
+        }),
+        resolveProjectElectron: async () => ({
+          ok: true as const,
+          electron: {
+            executablePath: '/app/node_modules/electron/dist/electron',
+            packageJsonPath: '/app/node_modules/electron/package.json',
+            version: '45.6.0',
+          },
+        }),
+        readDeclaredElectronVersion: async () => '45.6.0',
+        probeElectronRuntime: async () => ({
+          electron: '45.6.0',
+          node: '24.18.0',
+          v8: '14.8.0-electron.0',
+          nodeModuleVersion: '146',
+        }),
+        inventoryNativeAddons: async () => ({ paths: [], truncated: false }),
+      },
+    )
+
+    expect(report.ok).toBe(true)
+    expect(report.checks.find((item) => item.id === 'electron')?.status).toBe('pass')
+  })
+
+  it('defaults to DEFAULT_ELECTRON_PIN when defaultElectronPin is omitted', async () => {
+    const [major] = DEFAULT_ELECTRON_PIN.split('.')
+    const behindDefault = `${major}.0.0-alpha.0`
+
+    const report = await runDoctorChecks(
+      { allowEvalMain: false, allowEvalRenderer: false },
+      {
+        ...READY_DEPS,
+        serverRuntime: async () => ({
+          core: '0.13.0',
+          node: 'v26.15.0',
+          playwright: '1.66.0',
+          electron: behindDefault,
+        }),
+      },
+    )
+
+    expect(report.ok).toBe(true)
+    expect(report.checks.find((item) => item.id === 'electron')).toMatchObject({
+      status: 'warn',
+      details: {
+        reason: 'electron_behind_default_pin',
+        electron_version: behindDefault,
+        default_electron_pin: DEFAULT_ELECTRON_PIN,
       },
     })
   })
