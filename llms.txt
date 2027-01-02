@@ -61,7 +61,8 @@ in Connect your MCP client.
 
 ## Docs
 
-- [Tool reference](https://github.com/electron-stagewright/electron-stagewright/blob/main/TOOL-REFERENCE.md): every tool with parameters, return shapes, and error codes — generated from the live manifest
+- [Tool reference](https://github.com/electron-stagewright/electron-stagewright/blob/main/TOOL-REFERENCE.md): every core tool with parameters, `--tool-profile` badges, and eval gates — generated from the live manifest
+- [Plugin tool reference](https://github.com/electron-stagewright/electron-stagewright/blob/main/docs/reference/plugin-tool-reference.md): every first-party plugin's namespaced tools, CLI flags, requirements, error codes, and `electron_plugins` introspection — generated from the live plugin manifests
 - [Getting started](https://github.com/electron-stagewright/electron-stagewright/blob/main/docs/guides/getting-started.md): contributor tutorial that clones and builds the repository to drive the bundled example (to install the published package, use Connect your MCP client)
 - [Try the packaged demo](https://github.com/electron-stagewright/electron-stagewright/blob/main/docs/guides/demo.md): pinned npx bootstrap and host entries for a local-only modal/list/multi-window Electron app that proves a host can drive Electron
 - [Connect your MCP client](https://github.com/electron-stagewright/electron-stagewright/blob/main/docs/guides/connect-your-mcp-client.md): wire the published package into Claude Code, Codex, Claude Desktop, Cursor, VS Code, opencode, or any MCP host (npx/global/local command forms), verify it connected, update or remove it, troubleshoot stdio/config failures

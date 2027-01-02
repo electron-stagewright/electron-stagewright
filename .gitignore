@@ -50,9 +50,9 @@ session-traces/
 
 # Untracked local workspace notes and private docs.
 # Exceptions: docs/adr/ (the public Architecture Decision Records),
-# docs/guides/ (the public user guides), and docs/assets/ (public site assets like
-# the social card) ARE tracked — each re-included directory is wholly public (see
-# docs/adr/013-public-documentation-layout.md).
+# docs/guides/ (the public user guides), docs/reference/ (generated public reference
+# catalogs), and docs/assets/ (public site assets like the social card) ARE tracked —
+# each re-included directory is wholly public (see docs/adr/013-public-documentation-layout.md).
 # `docs/*` (not `docs/`) keeps the directory itself unexcluded so the
 # negations below can re-include them.
 .claude/
@@ -62,5 +62,6 @@ CLAUDE.md
 docs/*
 !docs/adr/
 !docs/guides/
+!docs/reference/
 !docs/assets/
 !docs/deep-review-2026-07.md

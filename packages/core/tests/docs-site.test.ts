@@ -29,6 +29,9 @@ describe('mapDocToOutput', () => {
   it('maps the public docs to site-relative HTML paths', () => {
     expect(mapDocToOutput('README.md')).toBe('index.html')
     expect(mapDocToOutput('TOOL-REFERENCE.md')).toBe('tool-reference.html')
+    expect(mapDocToOutput('docs/reference/plugin-tool-reference.md')).toBe(
+      'reference/plugin-tool-reference.html',
+    )
     expect(mapDocToOutput('docs/guides/concepts.md')).toBe('guides/concepts.html')
     expect(mapDocToOutput('docs/guides/README.md')).toBe('guides/index.html')
     expect(mapDocToOutput('docs/adr/005-snapshot-schema-v1.md')).toBe(
@@ -181,6 +184,7 @@ describe('buildDocsSite (full build against the real docs)', () => {
       'guides/compatibility.html',
       'adr/index.html',
       'tool-reference.html',
+      'reference/plugin-tool-reference.html',
       'sitemap.xml',
       'llms.txt',
       'brand-mark.svg',
@@ -215,6 +219,7 @@ describe('buildDocsSite (full build against the real docs)', () => {
     expect(home).toContain('aria-current="page"')
     expect(home).toContain('id="what-each-response-looks-like-the-agent-ux-detail"')
     expect(home).toContain('Load, configure, and diagnose plugins')
+    expect(home).toContain('href="reference/plugin-tool-reference.html"')
     expect(home).toContain('Choose an Electron MCP server')
     expect(home).toContain('Compatibility')
     expect(home).toContain('<title>Electron Stagewright — Agentic UX testing for Electron</title>')
@@ -249,6 +254,17 @@ describe('buildDocsSite (full build against the real docs)', () => {
     expect(await readFile(path.join(outDir, 'brand-mark.svg'), 'utf8')).toContain(
       'Electron Stagewright cue frame',
     )
+
+    const pluginRef = await readFile(
+      path.join(outDir, 'reference/plugin-tool-reference.html'),
+      'utf8',
+    )
+    expect(pluginRef).toContain('id="plugin-a11y"')
+    expect(pluginRef).toContain('id="a11y_audit"')
+    expect(pluginRef).toContain('id="plugin-introspection"')
+    expect(pluginRef).toContain('id="electron_plugins"')
+    expect(pluginRef).toContain('aria-current="page"')
+    expect(pluginRef).not.toMatch(/href="(?!https?:\/\/)[^"]*\.md"/)
 
     const nested = await readFile(path.join(outDir, 'guides/concepts.html'), 'utf8')
     expect(nested).toContain('href="../favicon.svg"')

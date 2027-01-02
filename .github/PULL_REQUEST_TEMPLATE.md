@@ -21,7 +21,7 @@
 
 - [ ] `pnpm verify` passes (build + lint + typecheck + unit tests + format check)
 - [ ] `pnpm docs:site` passes (if documentation or site generator changed)
-- [ ] `pnpm docs:tools` synced `TOOL-REFERENCE.md` (if core tool schemas changed)
+- [ ] `pnpm docs:tools` synced `TOOL-REFERENCE.md` and `docs/reference/plugin-tool-reference.md` (if core or plugin tool schemas changed)
 - [ ] No internal planning shorthand in committed files, commits, or PR text (see `.github/CONTRIBUTING.md`)
 - [ ] CI is green
 

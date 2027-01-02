@@ -45,7 +45,7 @@
     "published:npx:smoke": "node scripts/published-npx-smoke.mjs",
     "release:dry-run": "node scripts/release-publish.mjs --packages all",
     "release:validate": "node scripts/release-publish.mjs --packages all --include-published",
-    "docs:tools": "tsx packages/core/src/manifest/gen-tool-reference.ts TOOL-REFERENCE.md",
+    "docs:tools": "tsx --tsconfig tsconfig.tests.json packages/core/src/manifest/gen-tool-reference.ts",
     "docs:site": "tsx packages/core/scripts/build-docs-site.ts",
     "docs:freshness": "tsx packages/core/scripts/check-comparison-freshness.ts",
     "verify": "pnpm build && pnpm lint && pnpm typecheck && pnpm test && pnpm format:check",

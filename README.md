@@ -190,9 +190,11 @@ mcp__electron-stagewright__electron_expect_text({ ref: 4, equals: "Welcome back"
 mcp__electron-stagewright__electron_stop()
 ```
 
-The full tool list — every tool, its parameters, and operation type — is in
-[TOOL-REFERENCE.md](TOOL-REFERENCE.md), generated from the live dispatcher manifest
-(`pnpm docs:tools`).
+The full core tool list — every tool, its parameters, operation type, and `--tool-profile`
+membership — is in [TOOL-REFERENCE.md](TOOL-REFERENCE.md), and the generated catalog of all
+first-party plugin tools is in
+[docs/reference/plugin-tool-reference.md](docs/reference/plugin-tool-reference.md) (both generated
+from the live dispatcher manifests via `pnpm docs:tools`).
 
 ## Documentation
 
@@ -227,6 +229,7 @@ The full tool list — every tool, its parameters, and operation type — is in
 - [Security model](docs/guides/security-model.md) — the trust model, the controls behind
   `--allow-eval`, and a deployment checklist.
 - [Guides index](docs/guides/README.md) · [TOOL-REFERENCE.md](TOOL-REFERENCE.md) ·
+  [Plugin tool reference](docs/reference/plugin-tool-reference.md) ·
   [Architecture Decision Records](docs/adr/README.md).
 
 ## Server flags

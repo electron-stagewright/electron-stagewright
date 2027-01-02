@@ -2,9 +2,9 @@
 
 > Generated from the dispatcher manifest — do not edit by hand. Run `pnpm docs:tools` to regenerate.
 
-The server exposes 54 tools across 7 operation types. Tools marked with a "Requires `--allow-eval…`" label register only when the eval policy permits that target.
+The server exposes 54 tools across 7 operation types. Tools marked with a "Requires `--allow-eval…`" label register only when the eval policy permits that target. Each tool's `Profiles` badge lists the `--tool-profile` values that expose it (`essential` is the default).
 
-For the call sequence that checks a UI change end to end, see [Verify a desktop change](docs/guides/verify-desktop-change.md).
+For the call sequence that checks a UI change end to end, see [Verify a desktop change](docs/guides/verify-desktop-change.md). For first-party opt-in plugin tools, see [Plugin tool reference](docs/reference/plugin-tool-reference.md).
 
 ## Contents
 
@@ -24,7 +24,7 @@ For the call sequence that checks a UI change end to end, see [Verify a desktop 
 
 Attach to a running Electron app exposing a loopback CDP endpoint (port + optional host, or cdpUrl; optional pid lets electron_stop escalate to SIGKILL). Returns: { ok, session_id, transport, windows, capabilities }. Errors: TRANSPORT_UNSUPPORTED, CDP_DISCONNECTED (retryable), CDP_TIMEOUT (retryable), BAD_ARGUMENT, HOST_PERMISSION_DENIED.
 
-- Operation: `command`
+- Operation: `command` · Profiles: `minimal`, `essential`, `testing`, `debug`, `full`
 
 | Parameter | Type | Required | Description |
 | --- | --- | --- | --- |
@@ -40,7 +40,7 @@ Attach to a running Electron app exposing a loopback CDP endpoint (port + option
 
 Check a checkbox/radio (checked: true, default) or uncheck a checkbox (checked: false); no-op if already in that state (radios cannot be unchecked). Options: force, timeoutMs. Returns: { ok, session_id, target, checked }. Errors: REF_NOT_FOUND / SELECTOR_NO_MATCH (similar_refs), ELEMENT_NOT_VISIBLE (retryable), ELEMENT_DISABLED, NOT_RUNNING, BAD_ARGUMENT.
 
-- Operation: `command`
+- Operation: `command` · Profiles: `essential`, `testing`, `debug`, `full`
 
 | Parameter | Type | Required | Description |
 | --- | --- | --- | --- |
@@ -57,7 +57,7 @@ Check a checkbox/radio (checked: true, default) or uncheck a checkbox (checked: 
 
 Click the element identified by ref (from a snapshot) or selector. Options: button (left|right|middle, default left), clickCount (2 = double-click), force (bypass actionability), timeoutMs. Returns: { ok, session_id, target }. Errors: REF_NOT_FOUND / SELECTOR_NO_MATCH (no such element — re-snapshot; not retryable, carries similar_refs), ELEMENT_NOT_VISIBLE (retryable), ELEMENT_DISABLED (not retryable), POINTER_NOT_DELIVERED (the click landed on another element or frame; retryable), NOT_RUNNING, BAD_ARGUMENT (ref+selector both/neither).
 
-- Operation: `command`
+- Operation: `command` · Profiles: `minimal`, `essential`, `testing`, `debug`, `full`
 
 | Parameter | Type | Required | Description |
 | --- | --- | --- | --- |
@@ -75,7 +75,7 @@ Click the element identified by ref (from a snapshot) or selector. Options: butt
 
 Disconnect from an attached or injected app without stopping it. Launch-owned sessions cannot detach — use electron_stop instead. Returns: { ok, session_id, detached: true }. Errors: TRANSPORT_UNSUPPORTED (launch-owned session; not retryable), NOT_RUNNING, BAD_ARGUMENT.
 
-- Operation: `command`
+- Operation: `command` · Profiles: `minimal`, `essential`, `testing`, `debug`, `full`
 
 | Parameter | Type | Required | Description |
 | --- | --- | --- | --- |
@@ -87,7 +87,7 @@ Disconnect from an attached or injected app without stopping it. Launch-owned se
 
 Drag the source element (ref or selector) onto the target element (targetRef or targetSelector), using the real mouse API. Options: force, timeoutMs. Returns: { ok, session_id, source, target }. Errors: SELECTOR_NO_MATCH / REF_NOT_FOUND (carries similar_refs), ELEMENT_NOT_VISIBLE (retryable), POINTER_NOT_DELIVERED (retryable), NOT_RUNNING, BAD_ARGUMENT (a side missing or both ref+selector given).
 
-- Operation: `command`
+- Operation: `command` · Profiles: `testing`, `full`
 
 | Parameter | Type | Required | Description |
 | --- | --- | --- | --- |
@@ -105,7 +105,7 @@ Drag the source element (ref or selector) onto the target element (targetRef or 
 
 Simulate dropping OS files onto the element identified by ref or selector. Web DataTransfer mode: reads each path on the host running the server, rebuilds the files in the renderer, and dispatches dragenter/dragover/drop with a real DataTransfer — engaging standard web drop handlers. Paths must be ABSOLUTE (max 10 files, 5242880 bytes each). default_prevented reports whether a drop handler engaged (called preventDefault); false usually means the target has no web drop handler. Apps that resolve dropped files to native OS paths need an app-specific IPC convention this tool does not simulate. Options: mimeType, timeoutMs. Returns: { ok, session_id, target, files, default_prevented }. Errors: ABSOLUTE_PATH_REQUIRED, FILE_NOT_FOUND, BAD_ARGUMENT (too many/large files, or ref+selector both), SELECTOR_NO_MATCH / REF_NOT_FOUND (carries similar_refs), NOT_RUNNING, HOST_PERMISSION_DENIED.
 
-- Operation: `command`
+- Operation: `command` · Profiles: `testing`, `full`
 
 | Parameter | Type | Required | Description |
 | --- | --- | --- | --- |
@@ -122,7 +122,7 @@ Simulate dropping OS files onto the element identified by ref or selector. Web D
 
 Hover the element identified by ref or selector (e.g. to reveal a tooltip or menu). Options: force, timeoutMs. Returns: { ok, session_id, target }. Errors: REF_NOT_FOUND / SELECTOR_NO_MATCH (carries similar_refs), ELEMENT_NOT_VISIBLE (retryable), POINTER_NOT_DELIVERED (retryable), NOT_RUNNING, BAD_ARGUMENT.
 
-- Operation: `command`
+- Operation: `command` · Profiles: `testing`, `full`
 
 | Parameter | Type | Required | Description |
 | --- | --- | --- | --- |
@@ -138,7 +138,7 @@ Hover the element identified by ref or selector (e.g. to reveal a tooltip or men
 
 Attach to a running Electron process that was NOT started with a debug flag, by injecting the Node inspector. Provide pid. Returns: { ok, session_id, transport, windows, capabilities }. Errors: INJECT_FAILED (handshake failed or inspector belongs to another process; retryable — try electron_attach when the app already exposes a debug endpoint), TRANSPORT_UNSUPPORTED, BAD_ARGUMENT, HOST_PERMISSION_DENIED.
 
-- Operation: `command`
+- Operation: `command` · Profiles: `debug`, `full`
 
 | Parameter | Type | Required | Description |
 | --- | --- | --- | --- |
@@ -151,7 +151,7 @@ Attach to a running Electron process that was NOT started with a debug flag, by 
 
 Press one key/chord (`key`, e.g. 'Enter', 'Control+A') or an ordered list (`keys`, e.g. ['Control+A', 'Delete']). Focuses ref/selector first when given; otherwise presses against the active element. Options: force, timeoutMs, waitForFocusMs, requireEditable (checked before first key). Returns: { ok, session_id, key?, keys?, focused }. Errors: SELECTOR_NO_MATCH / REF_NOT_FOUND (similar_refs), ELEMENT_NOT_VISIBLE (retryable), NO_FOCUSED_EDITABLE, NOT_RUNNING, BAD_ARGUMENT (key+keys both/neither or ref+selector both).
 
-- Operation: `command`
+- Operation: `command` · Profiles: `minimal`, `essential`, `testing`, `debug`, `full`
 
 | Parameter | Type | Required | Description |
 | --- | --- | --- | --- |
@@ -171,7 +171,7 @@ Press one key/chord (`key`, e.g. 'Enter', 'Control+A') or an ordered list (`keys
 
 Type real per-character keystrokes into ref/selector or the active element. For code editors (Monaco/EditContext), use electron_type_into_editor instead of hidden textareas. Options: force, timeoutMs, waitForFocusMs, requireEditable. Returns: { ok, session_id, typed, focused: { role, name, editable } | null, effect_verified? }. effect_verified: false = the page clock is held, so the text may not show yet; do not retype, advance it and read. Errors: SELECTOR_NO_MATCH / REF_NOT_FOUND (similar_refs), ELEMENT_NOT_VISIBLE (retryable), TYPE_NO_EFFECT, NO_FOCUSED_EDITABLE, NOT_RUNNING, BAD_ARGUMENT.
 
-- Operation: `command`
+- Operation: `command` · Profiles: `testing`, `full`
 
 | Parameter | Type | Required | Description |
 | --- | --- | --- | --- |
@@ -190,7 +190,7 @@ Type real per-character keystrokes into ref/selector or the active element. For 
 
 Launch an Electron app and start a session. Provide main (absolute main-process entry) or executablePath (packaged app, loopback CDP; --demo supplies a default entry). With --app-root, omitting main auto-detects the project entry and prefers the project Electron (runtime: "project" | "server"). credentialStore defaults to "testing" (mock keychain); use "system" for real safeStorage. Waits up to readyTimeoutMs (default 5000) for initial render and optional waitForUrl/waitForSelector; single-instance by default (allowMultiple: true overrides). Returns: { ok, session_id, transport, windows, renderer_ready, runtime_source, runtime_fallback?, detected_main?, detected_entry_source?, launch_mode, capabilities }. Errors: ALREADY_RUNNING, ABSOLUTE_PATH_REQUIRED, FILE_NOT_FOUND, BAD_ARGUMENT (missing entry, outside --app-root, denied launch arg/env, invalid selector, or instrumentNative without main), FUSES_BLOCK_LAUNCH, ELECTRON_RUNTIME_MISSING, SINGLE_INSTANCE_LOCK, LAUNCH_FAILED, LAUNCH_TIMEOUT (retryable), WAIT_TIMEOUT (retryable; session remains live), TRANSPORT_UNSUPPORTED, HOST_PERMISSION_DENIED.
 
-- Operation: `command`
+- Operation: `command` · Profiles: `minimal`, `essential`, `testing`, `debug`, `full`
 
 | Parameter | Type | Required | Description |
 | --- | --- | --- | --- |
@@ -214,7 +214,7 @@ Launch an Electron app and start a session. Provide main (absolute main-process 
 
 Navigate the active window (or windowId, which also selects it) without eval: action "goto" (default) with path (resolved against current origin) or same-origin/custom-protocol url, or history "back" / "forward". Blocks untrusted schemes (javascript:, data:, blob:, vbscript:) and cross-origin transitions. Waits within readyTimeoutMs (default 5000) for readiness and optional waitForSelector. Full-document navigations clear prior refs; same-document transitions keep them. Returns: { ok, session_id, navigated, renderer_ready, previous_url, url }. Errors: BAD_ARGUMENT (missing/conflicting path|url, blocked scheme/origin, rejected navigation, invalid selector), WAIT_TIMEOUT (retryable), REF_NOT_FOUND, TRANSPORT_UNSUPPORTED, NOT_RUNNING.
 
-- Operation: `command`
+- Operation: `command` · Profiles: `minimal`, `essential`, `testing`, `debug`, `full`
 
 | Parameter | Type | Required | Description |
 | --- | --- | --- | --- |
@@ -232,7 +232,7 @@ Navigate the active window (or windowId, which also selects it) without eval: ac
 
 Deliver a deep link URL (e.g. myapp://open/item) to a running Electron app. mode "event" (default) requires --allow-eval=main and supportsMainEval: validates that the scheme is registered via app.isDefaultProtocolClient (unless skipProtocolCheck: true), then emits open-url on macOS or second-instance on Windows/Linux. mode "second-instance" needs no eval flag: spawns the launched executable directly (shell: false) with the URL argument to exercise the real single-instance lock. Dangerous schemes (javascript:, file:, data:, etc.) are always rejected. Returns: { ok, session_id, url, scheme, mode, ... }. Errors: EVAL_REQUIRED (event mode without --allow-eval=main), PROTOCOL_NOT_REGISTERED (scheme not registered by the app), WAIT_TIMEOUT, TRANSPORT_UNSUPPORTED, LAUNCH_FAILED, NOT_RUNNING, BAD_ARGUMENT.
 
-- Operation: `command`
+- Operation: `command` · Profiles: `testing`, `debug`, `full`
 
 | Parameter | Type | Required | Description |
 | --- | --- | --- | --- |
@@ -248,7 +248,7 @@ Deliver a deep link URL (e.g. myapp://open/item) to a running Electron app. mode
 
 Reload the active window (or windowId, which also selects it) and wait, within readyTimeoutMs (default 5000), for the new page to render, like electron_launch; then optionally for waitForSelector to be visible, following redirects within the same budget. Use it instead of location.reload() in eval. ignoreCache does a hard reload. Refs from before the reload are gone. Returns: { ok, session_id, renderer_ready, url }. Errors: WAIT_TIMEOUT (waitForSelector not visible in time; details.navigating when a redirect was still loading; retryable), REF_NOT_FOUND (no such window), TRANSPORT_UNSUPPORTED, NOT_RUNNING, BAD_ARGUMENT (invalid selector).
 
-- Operation: `command`
+- Operation: `command` · Profiles: `minimal`, `essential`, `testing`, `debug`, `full`
 
 | Parameter | Type | Required | Description |
 | --- | --- | --- | --- |
@@ -264,7 +264,7 @@ Reload the active window (or windowId, which also selects it) and wait, within r
 
 Scroll an element (ref/selector) into view, OR dispatch a wheel delta (dx/dy); provide one mode. Options: timeoutMs. Returns: { ok, session_id, target } (into-view) or { ok, session_id, dx, dy } (wheel). Errors: SELECTOR_NO_MATCH / REF_NOT_FOUND (similar_refs), NOT_RUNNING, BAD_ARGUMENT.
 
-- Operation: `command`
+- Operation: `command` · Profiles: `minimal`, `essential`, `testing`, `debug`, `full`
 
 | Parameter | Type | Required | Description |
 | --- | --- | --- | --- |
@@ -281,7 +281,7 @@ Scroll an element (ref/selector) into view, OR dispatch a wheel delta (dx/dy); p
 
 Select option(s) by value in the <select> identified by ref or selector. Options: force, timeoutMs. Returns: { ok, session_id, target, selected } (selected = the values actually chosen). Errors: REF_NOT_FOUND / SELECTOR_NO_MATCH (carries similar_refs), ELEMENT_NOT_VISIBLE (retryable), ELEMENT_DISABLED, NOT_RUNNING, BAD_ARGUMENT.
 
-- Operation: `command`
+- Operation: `command` · Profiles: `essential`, `testing`, `debug`, `full`
 
 | Parameter | Type | Required | Description |
 | --- | --- | --- | --- |
@@ -298,7 +298,7 @@ Select option(s) by value in the <select> identified by ref or selector. Options
 
 Set the files of the <input type=file> identified by ref or selector. Paths must be ABSOLUTE and exist on the host running the server (max 20 files, 52428800 bytes each). Options: timeoutMs. Returns: { ok, session_id, target, files }. Errors: ABSOLUTE_PATH_REQUIRED (relative path; not retryable), FILE_NOT_FOUND (missing path), BAD_ARGUMENT (too many/large files, or ref+selector both), SELECTOR_NO_MATCH / REF_NOT_FOUND (carries similar_refs), NOT_RUNNING, HOST_PERMISSION_DENIED.
 
-- Operation: `command`
+- Operation: `command` · Profiles: `testing`, `full`
 
 | Parameter | Type | Required | Description |
 | --- | --- | --- | --- |
@@ -314,7 +314,7 @@ Set the files of the <input type=file> identified by ref or selector. Paths must
 
 Resize the active window (or windowId) to width x height, of the whole window or, with area "content", of its web content, without eval. Waits for the size to settle and reports what the window really got: an app minimum/maximum size or the screen can clamp it. A maximized or fullscreen window is restored first. Returns: { ok, session_id, window_id, requested, actual, clamped, clamped_by?, window, content, min_size, max_size, restored_from?, method }; clamped_by is minimum_size, maximum_size or window_system; min_size/max_size are null when unset or unknown. CDP attach resizes from the page: it cannot read the limits, and content is the page viewport in CSS pixels (scaled by page zoom). Errors: REF_NOT_FOUND (no such window), TRANSPORT_UNSUPPORTED, NOT_RUNNING, BAD_ARGUMENT.
 
-- Operation: `command`
+- Operation: `command` · Profiles: `testing`, `debug`, `full`
 
 | Parameter | Type | Required | Description |
 | --- | --- | --- | --- |
@@ -330,7 +330,7 @@ Resize the active window (or windowId) to width x height, of the whole window or
 
 Stop a session and release it. Defaults to graceful close, escalating to SIGKILL after timeoutMs (default 10s, reported as escalated: true). Pass force: true for immediate SIGKILL. Returns: { ok, session_id, stopped: true, escalated, forced }. Errors: NOT_RUNNING (no such session; not retryable), BAD_ARGUMENT (multiple sessions or force+timeoutMs).
 
-- Operation: `command`
+- Operation: `command` · Profiles: `minimal`, `essential`, `testing`, `debug`, `full`
 
 | Parameter | Type | Required | Description |
 | --- | --- | --- | --- |
@@ -344,7 +344,7 @@ Stop a session and release it. Defaults to graceful close, escalating to SIGKILL
 
 Select a live renderer surface by the opaque id returned by electron_surfaces_list. Following snapshot, find, renderer reads/eval, waits, expectations, and interactions target that surface; a ref from a different surface is rejected rather than reused. Returns: { ok, session_id, active, active_surface_id }. Errors: SURFACE_NOT_FOUND (the id was never observed in this session), SURFACE_CLOSED (it detached or closed), SURFACE_UNSUPPORTED (the live surface cannot be driven), TRANSPORT_UNSUPPORTED, NOT_RUNNING, BAD_ARGUMENT.
 
-- Operation: `command`
+- Operation: `command` · Profiles: `testing`, `debug`, `full`
 
 | Parameter | Type | Required | Description |
 | --- | --- | --- | --- |
@@ -357,7 +357,7 @@ Select a live renderer surface by the opaque id returned by electron_surfaces_li
 
 Select the active window by precedence windowId > windowTitle > windowIndex > default. Changes Stagewright's renderer target without promising native OS foreground focus. Returns: { ok, session_id, active, active_window_id }. Errors: REF_NOT_FOUND (no match; not retryable), TRANSPORT_UNSUPPORTED, NOT_RUNNING, BAD_ARGUMENT.
 
-- Operation: `command`
+- Operation: `command` · Profiles: `minimal`, `essential`, `testing`, `debug`, `full`
 
 | Parameter | Type | Required | Description |
 | --- | --- | --- | --- |
@@ -372,7 +372,7 @@ Select the active window by precedence windowId > windowTitle > windowIndex > de
 
 Set the value of an input/textarea (ref or selector; pass text: "" to clear). For code editors (Monaco/CodeMirror), use electron_type_into_editor (--tool-profile testing|full). Options: force, timeoutMs. Returns: { ok, session_id, target, effect_verified? }. effect_verified: false = the page clock is held, so the text may not show yet; do not retype, advance it and read. Errors: REF_NOT_FOUND / SELECTOR_NO_MATCH (similar_refs), ELEMENT_NOT_VISIBLE (retryable), ELEMENT_DISABLED, TYPE_NO_EFFECT, NOT_RUNNING, BAD_ARGUMENT.
 
-- Operation: `command`
+- Operation: `command` · Profiles: `minimal`, `essential`, `testing`, `debug`, `full`
 
 | Parameter | Type | Required | Description |
 | --- | --- | --- | --- |
@@ -389,7 +389,7 @@ Set the value of an input/textarea (ref or selector; pass text: "" to clear). Fo
 
 Click a code editor content area (ref/selector, e.g. ".monaco-editor .view-lines") and type real keystrokes into the focused editor (Monaco/EditContext, CodeMirror, contenteditable). Pass replace: true to select-all before typing (or clear when text is ""). Caveat: real keystrokes trigger editor auto-pairing of quotes/brackets, so type pairing-safe fragments or pass replace: true with full text. Returns: { ok, session_id, target, typed, replaced, effect_verified? }. effect_verified: false = the page clock is held, so the text may not show yet; do not retype, advance it and read. Errors: REF_NOT_FOUND / SELECTOR_NO_MATCH (similar_refs), ELEMENT_NOT_VISIBLE (retryable), TYPE_NO_EFFECT, NOT_RUNNING, BAD_ARGUMENT.
 
-- Operation: `command`
+- Operation: `command` · Profiles: `testing`, `full`
 
 | Parameter | Type | Required | Description |
 | --- | --- | --- | --- |
@@ -408,7 +408,7 @@ Click a code editor content area (ref/selector, e.g. ".monaco-editor .view-lines
 
 Arm the auto-responder for native JS dialogs (alert/confirm/prompt/beforeunload; default dismiss) and/or read observed dialogs. Pass action/perType/promptText/oneShot to arm; omit them to inspect. Read filters: type, since, limit (default 50, max 200), clear. Returns: { ok, session_id, policy, entries, count, overflowed }. Errors: NOT_RUNNING, BAD_ARGUMENT (promptText without accepting prompt, or oneShot without a policy).
 
-- Operation: `dialog`
+- Operation: `dialog` · Profiles: `minimal`, `essential`, `testing`, `debug`, `full`
 
 | Parameter | Type | Required | Description |
 | --- | --- | --- | --- |
@@ -430,7 +430,7 @@ Arm the auto-responder for native JS dialogs (alert/confirm/prompt/beforeunload;
 
 Evaluate JavaScript in the main process and return the returned/awaited value; the code receives a JSON `arg`. After a `main`-entry launch or an inject it also gets the electron module as `electronApp` (`arguments[0]`); `require`/`import()` are blocked; CDP sessions (attach, packaged launch) have no main eval. Only available when the eval policy permits the main target (start the server with --allow-eval, or --allow-eval=main); otherwise this tool is not registered. The code passes a keyword blocklist and a structural (AST) check before running, and large or non-JSON results are serialised/truncated. Returns: { ok, session_id, result, truncated?, result_serialized?, result_chars? }. Errors: EVAL_BLOCKED_KEYWORD / EVAL_BLOCKED_CONSTRUCT (blocked keyword or construct; not retryable), EVAL_SYNTAX_ERROR, EVAL_RUNTIME_ERROR, EVAL_TIMEOUT (retryable), TRANSPORT_UNSUPPORTED (transport cannot eval here), NOT_RUNNING, BAD_ARGUMENT (multiple sessions).
 
-- Operation: `eval` · Requires `--allow-eval=main`
+- Operation: `eval` · Requires `--allow-eval=main` · Profiles: `minimal`, `essential`, `testing`, `debug`, `full`
 
 | Parameter | Type | Required | Description |
 | --- | --- | --- | --- |
@@ -444,7 +444,7 @@ Evaluate JavaScript in the main process and return the returned/awaited value; t
 
 Evaluate JavaScript in the focused renderer and return the returned/awaited value; the code receives a JSON `arg`. Only available when the eval policy permits the renderer target (start the server with --allow-eval, or --allow-eval=renderer); otherwise this tool is not registered. The code passes a keyword blocklist and a structural (AST) check before running, and large or non-JSON results are serialised/truncated. Returns: { ok, session_id, result, truncated?, result_serialized?, result_chars? }. Errors: EVAL_BLOCKED_KEYWORD / EVAL_BLOCKED_CONSTRUCT (blocked keyword or construct; not retryable), EVAL_SYNTAX_ERROR, EVAL_RUNTIME_ERROR, EVAL_TIMEOUT (retryable), RENDERER_NAVIGATED (page reloaded mid-call; retryable), TRANSPORT_UNSUPPORTED (transport cannot eval here), NOT_RUNNING, BAD_ARGUMENT (multiple sessions).
 
-- Operation: `eval` · Requires `--allow-eval=renderer`
+- Operation: `eval` · Requires `--allow-eval=renderer` · Profiles: `minimal`, `essential`, `testing`, `debug`, `full`
 
 | Parameter | Type | Required | Description |
 | --- | --- | --- | --- |
@@ -460,7 +460,7 @@ Evaluate JavaScript in the focused renderer and return the returned/awaited valu
 
 Read captured renderer console entries (newest last). Filters: type, match (regex), since (epoch ms), limit (default 200, max 1000). Returns: { ok, session_id, entries: [{ type, text, timestamp, windowId?, location? }], count, overflowed }. Errors: NOT_RUNNING, BAD_ARGUMENT.
 
-- Operation: `logs`
+- Operation: `logs` · Profiles: `minimal`, `essential`, `testing`, `debug`, `full`
 
 | Parameter | Type | Required | Description |
 | --- | --- | --- | --- |
@@ -478,7 +478,7 @@ Read captured renderer console entries (newest last). Filters: type, match (rege
 
 Scan the conventional CDP debug ports (9222-9225 by default) for already-running, debuggable Electron apps on loopback only. No session required. Returns: { ok, targets, count, scanned } where each target is { targetId, port, appName, pid } and scanned reports { host, ports, elapsed_ms } so an empty result is unambiguous. Errors: BAD_ARGUMENT (non-loopback host, invalid port list, or timeout outside bounds), HOST_PERMISSION_DENIED. A failed probe is simply "no target on that port".
 
-- Operation: `query`
+- Operation: `query` · Profiles: `debug`, `full`
 
 | Parameter | Type | Required | Description |
 | --- | --- | --- | --- |
@@ -492,7 +492,7 @@ Scan the conventional CDP debug ports (9222-9225 by default) for already-running
 
 Run non-mutating preflight checks without starting an Electron session: Node version, Playwright, Electron, Linux display, configured app root and screenshot directory, eval policy, and project Electron runtime alignment. Returns: { ok, doctor_ok, checks, runtime }, where runtime includes server and, with --app-root, target Electron/Node/V8/ABI facts plus a bounded native-addon inventory. Inspect failed checks and warnings before electron_launch. Errors: none.
 
-- Operation: `query`
+- Operation: `query` · Profiles: `debug`, `full`
 
 _No parameters._
 
@@ -502,7 +502,7 @@ _No parameters._
 
 Return every element matching a CSS selector as { ref, role, name, bbox }, capped at `limit` (default 50, max 200). When more matched than returned,  `truncated` is the number dropped and `count` is the true total. Returns: { ok, session_id, matches, count, truncated }. Errors: TRANSPORT_UNSUPPORTED, NOT_RUNNING, BAD_ARGUMENT (invalid selector, limit, or multiple sessions).
 
-- Operation: `query`
+- Operation: `query` · Profiles: `testing`, `debug`, `full`
 
 | Parameter | Type | Required | Description |
 | --- | --- | --- | --- |
@@ -516,7 +516,7 @@ Return every element matching a CSS selector as { ref, role, name, bbox }, cappe
 
 Return whether the element identified by ref or selector is present in the DOM. A no-match is a normal result (exists: false), NOT an error — so an agent can poll for appearance/disappearance. Returns: { ok, session_id, exists }. Errors: TRANSPORT_UNSUPPORTED, NOT_RUNNING, BAD_ARGUMENT (invalid selector or ref+selector both/neither).
 
-- Operation: `query`
+- Operation: `query` · Profiles: `essential`, `testing`, `debug`, `full`
 
 | Parameter | Type | Required | Description |
 | --- | --- | --- | --- |
@@ -530,7 +530,7 @@ Return whether the element identified by ref or selector is present in the DOM. 
 
 Assert element match count satisfies equals/min/max, polling until timeoutMs. Target by CSS selector (+ optional visible filter) OR accessibility filters (role, name_contains, name_exact, visible, enabled, interactive). Returns: { ok, session_id, matched, actual }. Errors: EXPECTATION_FAILED (expected + actual; retryable), TRANSPORT_UNSUPPORTED, NOT_RUNNING, BAD_ARGUMENT.
 
-- Operation: `query`
+- Operation: `query` · Profiles: `essential`, `testing`, `debug`, `full`
 
 | Parameter | Type | Required | Description |
 | --- | --- | --- | --- |
@@ -553,7 +553,7 @@ Assert element match count satisfies equals/min/max, polling until timeoutMs. Ta
 
 Assert ref or selector atomically matches all given state flags (e.g. { visible: true, enabled: true }), polling until timeoutMs. Returns: { ok, session_id, matched, state }. Errors: EXPECTATION_FAILED (expected + actual; retryable), REF_NOT_FOUND (similar_refs), TRANSPORT_UNSUPPORTED, NOT_RUNNING, BAD_ARGUMENT.
 
-- Operation: `query`
+- Operation: `query` · Profiles: `essential`, `testing`, `debug`, `full`
 
 | Parameter | Type | Required | Description |
 | --- | --- | --- | --- |
@@ -569,7 +569,7 @@ Assert ref or selector atomically matches all given state flags (e.g. { visible:
 
 Assert an element text (or named `attribute`) matches a predicate, polling until timeoutMs (0 = one-shot). Provide exactly one of: equals, contains, regex, not_equals, not_contains; optional flags (i/m/s/u) for regex. Returns: { ok, session_id, matched, actual }. Errors: EXPECTATION_FAILED (expected + actual; retryable), SELECTOR_NO_MATCH (missing target on timeoutMs: 0; similar_refs), REF_NOT_FOUND (stale ref; similar_refs), TRANSPORT_UNSUPPORTED, NOT_RUNNING, BAD_ARGUMENT.
 
-- Operation: `query`
+- Operation: `query` · Profiles: `essential`, `testing`, `debug`, `full`
 
 | Parameter | Type | Required | Description |
 | --- | --- | --- | --- |
@@ -591,7 +591,7 @@ Assert an element text (or named `attribute`) matches a predicate, polling until
 
 Assert the active window's URL (location.href) satisfies contains or regex, polling until timeoutMs. Optional flags (i/m/s/u) apply to regex; g and y are rejected as stateful. Returns: { ok, session_id, matched, actual }. Errors: EXPECTATION_FAILED (expected + actual; retryable), TRANSPORT_UNSUPPORTED, NOT_RUNNING, BAD_ARGUMENT.
 
-- Operation: `query`
+- Operation: `query` · Profiles: `essential`, `testing`, `debug`, `full`
 
 | Parameter | Type | Required | Description |
 | --- | --- | --- | --- |
@@ -607,7 +607,7 @@ Assert the active window's URL (location.href) satisfies contains or regex, poll
 
 Assert a form control .value matches a predicate, polling until timeoutMs (0 = one-shot). Provide exactly one of: equals, contains, regex, not_equals, not_contains; optional flags (i/m/s/u) for regex. Returns: { ok, session_id, matched, actual }. Errors: EXPECTATION_FAILED (expected + actual; retryable), SELECTOR_NO_MATCH (missing target on timeoutMs: 0; similar_refs), REF_NOT_FOUND (stale ref; similar_refs), TRANSPORT_UNSUPPORTED, NOT_RUNNING, BAD_ARGUMENT.
 
-- Operation: `query`
+- Operation: `query` · Profiles: `essential`, `testing`, `debug`, `full`
 
 | Parameter | Type | Required | Description |
 | --- | --- | --- | --- |
@@ -628,7 +628,7 @@ Assert a form control .value matches a predicate, polling until timeoutMs (0 = o
 
 Find elements by accessibility role, name_contains/name_exact, visible, enabled, or interactive (no CSS selectors); optional limit caps results while count reports the full total. Returns: { ok, surface_id, matches: [{ ref, role, name, bbox }], count, truncated, renderer_reloaded, url_changed, previous_url?, url? } (plus diagnostic hints on zero matches). Errors: NOT_RUNNING, BAD_ARGUMENT.
 
-- Operation: `query`
+- Operation: `query` · Profiles: `minimal`, `essential`, `testing`, `debug`, `full`
 
 | Parameter | Type | Required | Description |
 | --- | --- | --- | --- |
@@ -647,7 +647,7 @@ Find elements by accessibility role, name_contains/name_exact, visible, enabled,
 
 Return the element that currently has focus as { ref, role, name }, or focused: null when nothing (or only the body) is focused. Useful after a Tab press or to confirm focus moved. Returns: { ok, session_id, focused }. Errors: TRANSPORT_UNSUPPORTED, NOT_RUNNING, BAD_ARGUMENT (multiple sessions).
 
-- Operation: `query`
+- Operation: `query` · Profiles: `testing`, `debug`, `full`
 
 | Parameter | Type | Required | Description |
 | --- | --- | --- | --- |
@@ -659,7 +659,7 @@ Return the element that currently has focus as { ref, role, name }, or focused: 
 
 Return the value of attribute `name` on the element identified by ref or selector (null when the attribute is absent — that is not an error). Returns: { ok, session_id, value }. Errors: REF_NOT_FOUND / SELECTOR_NO_MATCH (carries similar_refs), TRANSPORT_UNSUPPORTED, NOT_RUNNING, BAD_ARGUMENT.
 
-- Operation: `query`
+- Operation: `query` · Profiles: `testing`, `debug`, `full`
 
 | Parameter | Type | Required | Description |
 | --- | --- | --- | --- |
@@ -674,7 +674,7 @@ Return the value of attribute `name` on the element identified by ref or selecto
 
 Return the bounding box (CSS pixels) of the element identified by ref or selector. Returns: { ok, session_id, bbox: { x, y, w, h } }. Errors: REF_NOT_FOUND / SELECTOR_NO_MATCH (carries similar_refs), TRANSPORT_UNSUPPORTED, NOT_RUNNING, BAD_ARGUMENT.
 
-- Operation: `query`
+- Operation: `query` · Profiles: `testing`, `debug`, `full`
 
 | Parameter | Type | Required | Description |
 | --- | --- | --- | --- |
@@ -688,7 +688,7 @@ Return the bounding box (CSS pixels) of the element identified by ref or selecto
 
 Return the computed value of each requested CSS property (kebab-case, e.g. "background-color") for the element identified by ref or selector (max 50 properties). Only the requested properties are returned, never the full declaration. Returns: { ok, session_id, style: { <prop>: <value> } }. Errors: REF_NOT_FOUND / SELECTOR_NO_MATCH (carries similar_refs), TRANSPORT_UNSUPPORTED, NOT_RUNNING, BAD_ARGUMENT.
 
-- Operation: `query`
+- Operation: `query` · Profiles: `testing`, `debug`, `full`
 
 | Parameter | Type | Required | Description |
 | --- | --- | --- | --- |
@@ -703,7 +703,7 @@ Return the computed value of each requested CSS property (kebab-case, e.g. "back
 
 Return the full state envelope of the element identified by ref or selector: { visible, enabled, disabled, checked, selected, expanded, pressed, focused, readonly, required, invalid, busy } plus its role and name. One call answers "is this clickable / checked / focused". Returns: { ok, session_id, ref, role, name, state }. Errors: REF_NOT_FOUND / SELECTOR_NO_MATCH (carries similar_refs), TRANSPORT_UNSUPPORTED, NOT_RUNNING, BAD_ARGUMENT (invalid selector or ref+selector both/neither).
 
-- Operation: `query`
+- Operation: `query` · Profiles: `essential`, `testing`, `debug`, `full`
 
 | Parameter | Type | Required | Description |
 | --- | --- | --- | --- |
@@ -717,7 +717,7 @@ Return the full state envelope of the element identified by ref or selector: { v
 
 Return the text of the element identified by ref or selector: its trimmed textContent, or — when that is empty — the accessible label that electron_find matches on (aria-labelledby/aria-label, native labels, alt, title, placeholder), so a find-by-name then get_text chain works on labelled controls. Returns: { ok, session_id, text }. Errors: REF_NOT_FOUND / SELECTOR_NO_MATCH (no such element; carries similar_refs), TRANSPORT_UNSUPPORTED, NOT_RUNNING, BAD_ARGUMENT (invalid selector or ref+selector both/neither).
 
-- Operation: `query`
+- Operation: `query` · Profiles: `essential`, `testing`, `debug`, `full`
 
 | Parameter | Type | Required | Description |
 | --- | --- | --- | --- |
@@ -731,7 +731,7 @@ Return the text of the element identified by ref or selector: its trimmed textCo
 
 Return the .value of the input/textarea/select identified by ref or selector (null if the element has no value). Returns: { ok, session_id, value }. Errors: REF_NOT_FOUND / SELECTOR_NO_MATCH (carries similar_refs), TRANSPORT_UNSUPPORTED, NOT_RUNNING, BAD_ARGUMENT.
 
-- Operation: `query`
+- Operation: `query` · Profiles: `essential`, `testing`, `debug`, `full`
 
 | Parameter | Type | Required | Description |
 | --- | --- | --- | --- |
@@ -745,7 +745,7 @@ Return the .value of the input/textarea/select identified by ref or selector (nu
 
 Report runtime versions (electron/node/chrome/v8), app paths, packaged flag, macOS code-signature status, active transport, and capabilities (versions/app are null on CDP without main eval). Returns: { ok, session_id, transport, versions, app, signature, capabilities }. Errors: NOT_RUNNING (not retryable), BAD_ARGUMENT (multiple sessions live — pass sessionId).
 
-- Operation: `query`
+- Operation: `query` · Profiles: `essential`, `testing`, `debug`, `full`
 
 | Parameter | Type | Required | Description |
 | --- | --- | --- | --- |
@@ -757,7 +757,7 @@ Report runtime versions (electron/node/chrome/v8), app paths, packaged flag, mac
 
 Capture the active renderer accessibility tree with stable DOM refs (`data-sw-ref`). Use format: "text" for compact one-line entries (5-10x fewer tokens), since: "last" for deltas (with optional diffFormat and budgetTokens), interactiveOnly to drop landmarks, root to scope, and maxEntries to cap. renderer_reloaded marks a new document (refs reset); url_changed marks any URL change (refs stay valid on SPA routes). Returns: { ok, surface_id, kind: "full" | "diff", snapshot?, diff?, snapshot_text?, diff_text?, diff_format?, renderer_reloaded, url_changed, previous_url?, url?, truncated }. Errors: NOT_RUNNING, BAD_ARGUMENT, REF_NOT_FOUND / SELECTOR_NO_MATCH (root missing).
 
-- Operation: `query`
+- Operation: `query` · Profiles: `minimal`, `essential`, `testing`, `debug`, `full`
 
 | Parameter | Type | Required | Description |
 | --- | --- | --- | --- |
@@ -776,7 +776,7 @@ Capture the active renderer accessibility tree with stable DOM refs (`data-sw-re
 
 Return compact server orientation: version, started_at, uptime_ms, tool_profile, eval_policy, registered_tools_count, last_error (server-level failure breadcrumb), active_sessions, and per-session transport/readiness/surface/last_error/dialog policy. Never returns arguments, paths, logs, stack traces, dialog entries, or prompt text. Returns: { ok, server: { version, started_at, uptime_ms, tool_profile?, eval_policy?, registered_tools_count?, last_error? }, active_sessions, sessions }. Errors: none.
 
-- Operation: `query`
+- Operation: `query` · Profiles: `minimal`, `essential`, `testing`, `debug`, `full`
 
 _No parameters._
 
@@ -786,7 +786,7 @@ _No parameters._
 
 Pause for ms milliseconds (clamped to 60000). Prefer electron_wait_for_state or electron_wait_for_selector — a fixed wait is slower and more brittle than waiting on a condition. Returns: { ok, session_id, waited_ms }. Errors: NOT_RUNNING (no session), BAD_ARGUMENT (multiple sessions).
 
-- Operation: `query`
+- Operation: `query` · Profiles: `testing`, `debug`, `full`
 
 | Parameter | Type | Required | Description |
 | --- | --- | --- | --- |
@@ -799,7 +799,7 @@ Pause for ms milliseconds (clamped to 60000). Prefer electron_wait_for_state or 
 
 Wait until a named DOM event (e.g. "transitionend", "load", a custom event) fires on the element identified by ref or selector — or on document when neither is given. Returns: { ok, session_id, fired, event }. Errors: WAIT_TIMEOUT (event did not fire within timeoutMs; retryable), SELECTOR_NO_MATCH (target element not present), REF_NOT_FOUND (stale ref; carries similar_refs), TRANSPORT_UNSUPPORTED, NOT_RUNNING, BAD_ARGUMENT (invalid selector, or ref+selector both).
 
-- Operation: `query`
+- Operation: `query` · Profiles: `testing`, `debug`, `full`
 
 | Parameter | Type | Required | Description |
 | --- | --- | --- | --- |
@@ -815,7 +815,7 @@ Wait until a named DOM event (e.g. "transitionend", "load", a custom event) fire
 
 Wait until ref or selector reaches state: attached, visible (default), hidden, or detached. Use state: 'attached' for offscreen/aria-hidden editor inputs. Returns: { ok, session_id, matched, state }. Errors: WAIT_TIMEOUT (retryable), REF_NOT_FOUND (similar_refs), RENDERER_NAVIGATED, TRANSPORT_UNSUPPORTED, NOT_RUNNING, BAD_ARGUMENT.
 
-- Operation: `query`
+- Operation: `query` · Profiles: `minimal`, `essential`, `testing`, `debug`, `full`
 
 | Parameter | Type | Required | Description |
 | --- | --- | --- | --- |
@@ -831,7 +831,7 @@ Wait until ref or selector reaches state: attached, visible (default), hidden, o
 
 Wait until ref or selector atomically matches all given state flags (visible, enabled, disabled, checked, selected, expanded, pressed, focused, readonly, required, invalid, busy). Returns: { ok, session_id, matched, state }. Errors: WAIT_TIMEOUT (last_state; retryable), REF_NOT_FOUND (similar_refs), TRANSPORT_UNSUPPORTED, NOT_RUNNING, BAD_ARGUMENT.
 
-- Operation: `query`
+- Operation: `query` · Profiles: `minimal`, `essential`, `testing`, `debug`, `full`
 
 | Parameter | Type | Required | Description |
 | --- | --- | --- | --- |
@@ -849,7 +849,7 @@ Wait until ref or selector atomically matches all given state flags (visible, en
 
 Capture a window or element (ref/selector) screenshot to disk (bytes are not returned inline). Window targeting: windowId > windowTitle > windowIndex (default active), with optional fullPage or clip. Output: absolute path, absolute dir, server --screenshot-dir, or OS temp dir; supports format (png|jpeg), quality, settleMs, and waitForFrame (default true). May attach portable artifact + MCP resource_link. Returns: { ok, session_id, path, bytes, format, width?, height?, content_sha256, same_as_previous, overwrote, frame_waited }. Errors: ABSOLUTE_PATH_REQUIRED, REF_NOT_FOUND, SELECTOR_NO_MATCH, SURFACE_UNSUPPORTED, NOT_RUNNING, BAD_ARGUMENT, RENDERER_NAVIGATED, HOST_PERMISSION_DENIED.
 
-- Operation: `screenshot`
+- Operation: `screenshot` · Profiles: `minimal`, `essential`, `testing`, `debug`, `full`
 
 | Parameter | Type | Required | Description |
 | --- | --- | --- | --- |
@@ -876,7 +876,7 @@ Capture a window or element (ref/selector) screenshot to disk (bytes are not ret
 
 List the session renderer surfaces in parent-first order: BrowserWindow roots, WebContentsViews, webview guests, and iframe children. Each opaque id is stable only while its surface stays live; select it with electron_switch_surface before snapshot/find/renderer interactions. Returns: { ok, session_id, surfaces, active_surface_id, count }. Existing window tools remain compatible for window-only flows. Errors: TRANSPORT_UNSUPPORTED (surface targeting is unavailable on this transport; not retryable), NOT_RUNNING, BAD_ARGUMENT (multiple sessions).
 
-- Operation: `window_info`
+- Operation: `window_info` · Profiles: `testing`, `debug`, `full`
 
 | Parameter | Type | Required | Description |
 | --- | --- | --- | --- |
@@ -888,7 +888,7 @@ List the session renderer surfaces in parent-first order: BrowserWindow roots, W
 
 List the app windows with their id, index, title, url, and visibility. Pass sessionId to target a specific session. Returns: { ok, session_id, windows, active_window_id, count }. Errors: NOT_RUNNING (no such session; not retryable), BAD_ARGUMENT (multiple sessions — pass sessionId).
 
-- Operation: `window_info`
+- Operation: `window_info` · Profiles: `minimal`, `essential`, `testing`, `debug`, `full`
 
 | Parameter | Type | Required | Description |
 | --- | --- | --- | --- |

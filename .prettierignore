@@ -21,5 +21,6 @@ examples/**/dist/
 node_modules/
 
 # Generated docs — produced byte-for-byte by `pnpm docs:tools` and guarded by a sync test;
-# Prettier must not reformat it or it would fight the generator.
+# Prettier must not reformat them or it would fight the generator.
 TOOL-REFERENCE.md
+docs/reference/plugin-tool-reference.md

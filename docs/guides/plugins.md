@@ -209,8 +209,10 @@ electron-stagewright --plugin @electron-stagewright/plugin-storage --allow-eval=
 | `@electron-stagewright/plugin-webmcp`     | Experimental (`--plugin webmcp`). `supportsRendererEval`; fixed renderer bodies, no `--allow-eval`. Requires Electron 45+ (Chromium 156+) launched with `--enable-blink-features=WebMCP` on a secure origin (`http://127.0.0.1`, `http://localhost`, or `https://`; `file://` throws `SecurityError`). When exposed on the active surface, `electron_snapshot` includes `webmcp_available: true`. Operates on the active surface without changing selection; the active document's own tool wins over same-named child-frame tools (see `shadowed_tools`); reach a child's tool with `electron_surfaces_list` and `electron_switch_surface`. Real-Electron E2E verifies `PlaywrightElectronTransport` (CDP is not yet E2E verified). |
 
 Read the [security model](./security-model.md) before enabling eval or a plugin that reads sensitive
-app state. See [`TOOL-REFERENCE.md`](../../TOOL-REFERENCE.md) for core tool schemas, and each
-plugin package's README under `packages/plugin-*/README.md` for its namespaced tool schemas.
+app state. See [`TOOL-REFERENCE.md`](../../TOOL-REFERENCE.md) for core tool schemas and
+[`Plugin tool reference`](../reference/plugin-tool-reference.md) for the generated catalog of all
+first-party namespaced plugin tool schemas (plus each package's `packages/plugin-*/README.md` for
+package-specific configuration notes).
 
 ## Troubleshoot a missing tool
 

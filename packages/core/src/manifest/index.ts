@@ -1,10 +1,16 @@
 /**
- * Manifest tooling — project the dispatcher's tool manifest into other formats. Currently a
- * Markdown reference generator ({@link renderToolReference}); the writer that emits the committed
- * `TOOL-REFERENCE.md` lives in `gen-tool-reference.ts` (run via `pnpm docs:tools`) and is not
- * re-exported, as it is an executable entry rather than library API.
+ * Manifest tooling — project the dispatcher's tool manifest into Markdown reference catalogs
+ * ({@link renderToolReference} and {@link renderPluginToolReference}). The CLI entry that emits
+ * `TOOL-REFERENCE.md` and `docs/reference/plugin-tool-reference.md` lives in
+ * `gen-tool-reference.ts` (run via `pnpm docs:tools`) and is not re-exported as library API.
  *
  * @module
  */
 
-export { renderToolReference } from './tool-reference.js'
+export {
+  renderPluginToolReference,
+  renderToolReference,
+  type PluginToolCatalogEntry,
+  type RenderPluginToolReferenceOptions,
+  type RenderToolReferenceOptions,
+} from './tool-reference.js'

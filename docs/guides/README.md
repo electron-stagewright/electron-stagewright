@@ -44,7 +44,9 @@ is _for_:
   evaluation against the surrounding ecosystem; [Compatibility](./compatibility.md) separates
   package ranges from combinations verified in CI.
 - **Reference** — information-oriented. [`TOOL-REFERENCE.md`](../../TOOL-REFERENCE.md) lists every
-  tool (parameters, return shapes, error codes) generated from the live manifest, and the
+  core tool (parameters, `--tool-profile` membership, and eval gates) generated from the live
+  manifest, [`Plugin tool reference`](../reference/plugin-tool-reference.md) lists every
+  first-party plugin's namespaced tools and gates, and the
   [Architecture Decision Records](../adr/README.md) record why each decision was made.
 
 ## Conventions the guides assume
