@@ -82,7 +82,7 @@ Follow this top to bottom. It publishes to npm by hand and to the MCP Registry f
 
    ```bash
    git tag vX.Y.Z && git push origin vX.Y.Z
-   notes_file=$(mktemp "${TMPDIR:-/tmp}/release-notes-vX.Y.Z.XXXXXX.md")
+   notes_file=$(mktemp "${TMPDIR:-/tmp}/release-notes-vX.Y.Z.XXXXXX")
    node scripts/generate-changelog.mjs --notes-only --version X.Y.Z --out "$notes_file"
    gh release create vX.Y.Z --notes-file "$notes_file"
    rm -f "$notes_file"

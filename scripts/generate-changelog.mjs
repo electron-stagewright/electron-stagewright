@@ -34,7 +34,7 @@ const MAIN_SYNC_MERGE_RE = /^Merge (?:remote-tracking )?branch '(?:origin\/)?mai
 const BARE_MERGE_RE = /^Merge (?:remote-tracking )?branch\b|^Merge tag\b/i
 const BREAKING_FOOTER_RE = /^BREAKING[ -]CHANGE\s*:\s*(.*)$/
 const GIT_TRAILER_RE = /^[A-Za-z][A-Za-z0-9-]*\s*:/
-const AI_TRAILER_LINE_RE = /^\s*(?:Co-Authored-By\s*:|(?:🤖\s*)?Generated\s+with\b)/i
+const AI_TRAILER_LINE_RE = /^[ \t]*(?:Co-Authored-By[ \t]*:|(?:🤖[ \t]*)?Generated[ \t]+with\b)/i
 const INLINE_CO_AUTHOR_RE = /Co-Authored-By\s*:[^\n]*/gi
 const INLINE_AI_TOOL_RE =
   /(?:🤖\s*)?Generated\s+with\s+(?:Claude|GPT|OpenAI|Gemini|Copilot|Codex|Antigravity|Cursor|Windsurf|AI)\b[^\n)\].,;!?]*/gi
@@ -66,7 +66,7 @@ const POLICY_CHECK_PATTERNS = [
   { label: 'internal week reference', re: /\bweek\s+\d+\b/i },
   { label: 'internal quarter target', re: /\bby\s+Q[1-4]\b/i },
   { label: 'AI co-authorship trailer', re: /Co-Authored-By\s*:/i },
-  { label: 'AI attribution line', re: /^\s*(?:🤖\s*)?Generated\s+with\b/im },
+  { label: 'AI attribution line', re: /^[ \t]*(?:🤖[ \t]*)?Generated[ \t]+with\b/im },
   {
     label: 'AI tool attribution',
     re: /(?:🤖\s*)?Generated\s+with\s+(?:Claude|GPT|OpenAI|Gemini|Copilot|Codex|Antigravity|Cursor|Windsurf|AI)\b/i,
@@ -285,6 +285,39 @@ function stripAiTrailers(text) {
     .join('\n')
 }
 
+const EDGE_PUNCTUATION = new Set([':', ';', ',', '-', '–', '—'])
+
+function trimEdgePunctuation(value) {
+  let start = 0
+  let end = value.length
+  while (start < end && (EDGE_PUNCTUATION.has(value[start]) || /\s/.test(value[start]))) {
+    start += 1
+  }
+  while (end > start && (EDGE_PUNCTUATION.has(value[end - 1]) || /\s/.test(value[end - 1]))) {
+    end -= 1
+  }
+  return value.slice(start, end)
+}
+
+function collapseNewlines(value) {
+  const lines = value.split(/\r?\n/)
+  if (lines.length === 1) return value
+  const last = lines.length - 1
+  return lines
+    .map((line, index) => {
+      let start = 0
+      let end = line.length
+      if (index > 0) {
+        while (start < end && (line[start] === ' ' || line[start] === '\t')) start += 1
+      }
+      if (index < last) {
+        while (end > start && (line[end - 1] === ' ' || line[end - 1] === '\t')) end -= 1
+      }
+      return line.slice(start, end)
+    })
+    .join(' ')
+}
+
 /** Strip internal planning tokens and AI attribution trailers from public text. */
 export function sanitizePublicText(text) {
   let cleaned = stripAiTrailers(text)
@@ -302,9 +335,7 @@ export function sanitizePublicText(text) {
     .replace(/[ \t]{2,}/g, ' ')
     .replace(/ ([.,;:!?])/g, '$1')
     .trim()
-  cleaned = cleaned.replace(/^[:;,\-–—]+/, '').trimStart()
-  cleaned = cleaned.replace(/[:;,\-–—]+$/, '').trimEnd()
-  return cleaned
+  return trimEdgePunctuation(cleaned)
 }
 
 function escapePlainSegment(segment) {
@@ -324,7 +355,7 @@ function escapePlainSegment(segment) {
 
 /** Escape HTML/Markdown outside balanced code spans and backtick bare `@scope/pkg` tokens. */
 export function escapeMarkdownTitle(title) {
-  const normalized = title.replace(/[ \t]*\r?\n[ \t]*/g, ' ')
+  const normalized = collapseNewlines(title)
   // Pre-index all backtick runs in O(n) so matching opening/closing runs stays linear time.
   const runsByLength = new Map()
   const runEnds = new Map()
@@ -750,7 +781,7 @@ function splitChangelogDocument(content) {
 
   const bodyText = lines.slice(0, linkStart).join('\n').trimEnd()
   const sectionStarts = []
-  const headingRe = /^## \[([^\]]+)\](?:\s+-\s+(\d{4}-\d{2}-\d{2}))?\s*$/gm
+  const headingRe = /^## \[([^\]]+)\](?:[ \t]+-[ \t]+(\d{4}-\d{2}-\d{2}))?[ \t]*$/gm
   let match
   while ((match = headingRe.exec(bodyText)) !== null) {
     sectionStarts.push({

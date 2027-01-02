@@ -197,13 +197,19 @@ describe('sanitizePublicText, escapeMarkdownTitle, and assertPublicPolicyClean',
     expect(balancedHtml).toContain('<code>code with ` inside</code>')
   })
 
-  it('handles 64K whitespace and bracket inputs in linear time without backtracking', () => {
+  it('handles 64K whitespace, newline, and bracket inputs in linear time without backtracking', () => {
     const spaces = ' '.repeat(65_536)
+    const tabs = '\t'.repeat(65_536)
+    const newlines = '\n'.repeat(65_536)
     const start = performance.now()
     expect(sanitizePublicText(spaces)).toBe('')
     expect(sanitizePublicText(`(${spaces}`)).toBe('(')
     expect(sanitizePublicText(`[${spaces}`)).toBe('[')
     expect(escapeMarkdownTitle(`${spaces}\n${spaces}`)).toBe(' ')
+    expect(escapeMarkdownTitle(spaces)).toBe(spaces)
+    expect(escapeMarkdownTitle(`${tabs}a`)).toBe(`${tabs}a`)
+    expect(escapeMarkdownTitle(`${spaces}a\nb`)).toBe(`${spaces}a b`)
+    expect(() => assertPublicPolicyClean(newlines)).not.toThrow()
     expect(
       parseCommitRecord({ hash: 'abc1234', subject: `feat: ${spaces}x`, body: '' })?.description,
     ).toBe('x')
@@ -836,7 +842,8 @@ describe('repository release config and root CHANGELOG.md', () => {
     expect(changelog).not.toMatch(/Co-Authored-By/i)
 
     const releasing = await readFile(path.join(REPO_ROOT, '.github', 'RELEASING.md'), 'utf8')
-    expect(releasing).toContain('mktemp')
+    expect(releasing).toContain('mktemp "${TMPDIR:-/tmp}/release-notes-vX.Y.Z.XXXXXX"')
+    expect(releasing).not.toContain('XXXXXX.md')
     expect(releasing).not.toContain('/tmp/release-notes-vX.Y.Z.md')
   })
 })
