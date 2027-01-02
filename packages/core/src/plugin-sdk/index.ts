@@ -23,6 +23,7 @@ export {
 export type { PluginSessionEndingEvent } from '../plugins/types.js'
 export { requireTransportCapability, type TransportCapabilityCheck } from './capability.js'
 export { sessionIdField } from './schemas.js'
+export { stripMenuMnemonic } from '../transports/key-accelerator.js'
 export { artifactOutputFields } from '../tools/output-schema.js'
 export type {
   ArtifactDescriptor,

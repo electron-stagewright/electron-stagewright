@@ -126,6 +126,7 @@ import type {
   FileDialogState,
   InteractionOptions,
   IpcChannel,
+  KeyPressOptions,
   MenuInvokeResult,
   NativeMenu,
   NativeNotification,
@@ -2091,7 +2092,14 @@ export class CdpSession implements TransportSession {
     if (result.status !== 'ok') throw statusToError(result.status, selector)
   }
 
-  async press(key: string, opts: PressOptions = {}): Promise<void> {
+  async press(key: string, opts: KeyPressOptions = {}): Promise<void> {
+    if (opts.target === 'window') {
+      throw new StagewrightError(
+        'TRANSPORT_UNSUPPORTED',
+        'Window-targeted key shortcuts require the Playwright launch transport.',
+        { transport: TRANSPORT_ID, capability: 'canAccessNativeUI' },
+      )
+    }
     await this.#ensureConnected()
     const renderer = await this.#activeRenderer()
     if (opts.selector !== undefined) await this.#focus(renderer, opts.selector)

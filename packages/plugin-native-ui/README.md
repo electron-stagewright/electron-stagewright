@@ -77,7 +77,10 @@ Invoking a menu item (`native_menu` with `action: "invoke"`) **modifies** app be
 handler, the native-UI analog of `electron_click` firing a DOM handler. The agent supplies a path (data),
 not code, so it is still **not** `--allow-eval` gated; it is bounded by the `canAccessNativeUI` capability
 and the operator's choice to load the plugin. A disabled item is refused, and a built-in role item cannot
-be invoked (press its accelerator).
+be invoked directly — press its accelerator with `electron_key` (`target: "window"`) instead (on macOS,
+matched menu shortcuts dispatch directly via Electron's menu/responder/lifecycle APIs and bypass
+`before-input-event` interception; on Linux and Windows, `target: "window"` focuses the target window and
+`webContents` before dispatching `sendInputEvent`).
 
 Notification capture **observes** the notifications the app shows by patching `Notification.prototype.show`
 in the main process and recording only the data fields (title/body/subtitle/silent/urgency — never

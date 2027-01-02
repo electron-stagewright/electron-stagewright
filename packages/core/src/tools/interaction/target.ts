@@ -18,6 +18,7 @@
 import { makeSuccess } from '../../errors/envelope.js'
 import {
   assertCapability,
+  type ITransport,
   type InteractionOptions,
   type TransportSession,
 } from '../../transports/index.js'
@@ -150,7 +151,11 @@ export async function runInteraction(
     readonly ref?: number | undefined
     readonly selector?: string | undefined
   },
-  perform: (session: TransportSession, meta: ToolMeta) => Promise<Record<string, unknown>>,
+  perform: (
+    session: TransportSession,
+    meta: ToolMeta,
+    transport: ITransport,
+  ) => Promise<Record<string, unknown>>,
 ): Promise<ToolResult> {
   const managed = ctx.sessions.resolve(args.sessionId)
   const meta: ToolMeta = { startedAt: ctx.startedAt, now: ctx.now, session_id: managed.id }
@@ -160,7 +165,7 @@ export async function runInteraction(
   try {
     const run = await withFreshRefs(ctx, managed.session, managed.id, [args], () => {
       ctx.signal?.throwIfAborted()
-      return perform(managed.session, meta)
+      return perform(managed.session, meta, managed.transport)
     })
     if ('staleRef' in run) return staleRefError(ctx, managed.session, meta, run.staleRef)
     return makeSuccess({ session_id: managed.id, ...run.value }, meta)

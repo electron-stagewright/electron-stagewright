@@ -159,6 +159,192 @@ describe('native-ui plugin', () => {
     ).toMatchObject({ ok: true, found: false })
   })
 
+  it('prefers visible items over hidden duplicates, falls back to hidden paths, strips mnemonics, and matches roles case-insensitively', async () => {
+    const session = new FakeSession()
+    session.applicationMenu = {
+      items: [
+        {
+          label: '&File',
+          type: 'submenu',
+          enabled: true,
+          visible: true,
+          submenu: [
+            {
+              label: 'Preferences',
+              id: 'hidden-pref',
+              type: 'normal',
+              enabled: true,
+              visible: false,
+            },
+            {
+              label: 'Preferences',
+              id: 'visible-pref',
+              type: 'normal',
+              enabled: true,
+              visible: true,
+            },
+            {
+              label: 'Hidden Only',
+              id: 'hidden-only',
+              type: 'normal',
+              enabled: true,
+              visible: false,
+            },
+            {
+              label: 'Copy && Paste',
+              type: 'normal',
+              enabled: true,
+              visible: true,
+            },
+            {
+              label: 'Zoom In',
+              role: 'zoomin',
+              type: 'normal',
+              enabled: true,
+              visible: true,
+            },
+            {
+              label: '&Save',
+              type: 'normal',
+              enabled: true,
+              visible: true,
+            },
+          ],
+        },
+        {
+          label: '&File',
+          type: 'submenu',
+          enabled: true,
+          visible: false,
+          submenu: [
+            {
+              label: 'Secret',
+              id: 'hidden-subtree-secret',
+              type: 'normal',
+              enabled: true,
+              visible: false,
+            },
+          ],
+        },
+      ],
+    }
+    const server = await open(session)
+    const sessionId = await launch(server)
+
+    // Visible duplicate wins over earlier hidden duplicate.
+    expect(
+      await server.dispatcher.dispatch('native_menu', {
+        sessionId,
+        action: 'item',
+        path: ['File', 'Preferences'],
+      }),
+    ).toMatchObject({ ok: true, found: true, item: { id: 'visible-pref', visible: true } })
+
+    // Hidden-only leaf remains inspectable via action="item".
+    expect(
+      await server.dispatcher.dispatch('native_menu', {
+        sessionId,
+        action: 'item',
+        path: ['File', 'Hidden Only'],
+      }),
+    ).toMatchObject({ ok: true, found: true, item: { id: 'hidden-only', visible: false } })
+
+    // Hidden leaf inside a hidden submenu alongside a visible sibling submenu still resolves.
+    expect(
+      await server.dispatcher.dispatch('native_menu', {
+        sessionId,
+        action: 'item',
+        path: ['File', 'Secret'],
+      }),
+    ).toMatchObject({
+      ok: true,
+      found: true,
+      item: { id: 'hidden-subtree-secret', visible: false },
+    })
+
+    // Mnemonic & stripping and && unescaping work cleanly.
+    expect(
+      await server.dispatcher.dispatch('native_menu', {
+        sessionId,
+        action: 'item',
+        path: ['File', 'Save'],
+      }),
+    ).toMatchObject({ ok: true, found: true, item: { label: '&Save' } })
+    expect(
+      await server.dispatcher.dispatch('native_menu', {
+        sessionId,
+        action: 'item',
+        path: ['File', 'Copy & Paste'],
+      }),
+    ).toMatchObject({ ok: true, found: true, item: { label: 'Copy && Paste' } })
+
+    // Case-insensitive role match ('zoomIn' -> 'zoomin').
+    expect(
+      await server.dispatcher.dispatch('native_menu', {
+        sessionId,
+        action: 'item',
+        path: ['File', 'zoomIn'],
+      }),
+    ).toMatchObject({ ok: true, found: true, item: { role: 'zoomin' } })
+  })
+
+  it('bounds backtracking on adversarial deep duplicate-sibling menus and cyclic submenus', async () => {
+    const session = new FakeSession()
+    // Build a 16-level 3-way branching DAG (3^16 = 43,046,721 paths from 16 nodes) where every
+    // node is "Dup" and the target leaf "Missing" does not exist. Without a visit budget this hangs.
+    let node: NativeMenu['items'][number] = {
+      label: 'Dup',
+      type: 'normal',
+      enabled: true,
+      visible: true,
+    }
+    for (let depth = 0; depth < 15; depth += 1) {
+      node = {
+        label: 'Dup',
+        type: 'submenu',
+        enabled: true,
+        visible: true,
+        submenu: [node, node, node],
+      }
+    }
+    session.applicationMenu = { items: [node] }
+    const server = await open(session)
+    const sessionId = await launch(server)
+
+    const start = Date.now()
+    const res = await server.dispatcher.dispatch('native_menu', {
+      sessionId,
+      action: 'item',
+      path: [...Array.from({ length: 15 }, () => 'Dup'), 'Missing'],
+    })
+    expect(res).toMatchObject({ ok: true, found: false })
+    expect(Date.now() - start).toBeLessThan(200)
+
+    // Cyclic submenu terminates without RangeError
+    const cyclic: {
+      label: string
+      type: 'submenu'
+      enabled: boolean
+      visible: boolean
+      submenu: unknown[]
+    } = {
+      label: 'Loop',
+      type: 'submenu',
+      enabled: true,
+      visible: true,
+      submenu: [],
+    }
+    cyclic.submenu.push(cyclic)
+    session.applicationMenu = { items: [cyclic] } as unknown as NativeMenu
+    await expect(
+      server.dispatcher.dispatch('native_menu', {
+        sessionId,
+        action: 'item',
+        path: ['Loop', 'Loop', 'Missing'],
+      }),
+    ).resolves.toMatchObject({ ok: true, found: false })
+  })
+
   it('rejects missing, empty, or mismatched menu arguments with BAD_ARGUMENT', async () => {
     const session = new FakeSession()
     session.applicationMenu = SAMPLE_MENU

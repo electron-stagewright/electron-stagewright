@@ -2715,6 +2715,946 @@ describe('PlaywrightSession native UI', () => {
       code: 'NOT_RUNNING',
     })
   })
+
+  it('serializes userAccelerator and getDefaultRoleAccelerator regardless of registerAccelerator', async () => {
+    const { session } = await launchWithMenu({
+      Menu: {
+        getApplicationMenu: () => ({
+          items: [
+            {
+              label: 'View',
+              type: 'submenu',
+              enabled: true,
+              visible: true,
+              submenu: {
+                items: [
+                  {
+                    label: 'Zoom In',
+                    role: 'zoomin',
+                    type: 'normal',
+                    enabled: true,
+                    visible: true,
+                    getDefaultRoleAccelerator: () => 'CommandOrControl+Plus',
+                  },
+                  {
+                    label: 'Copy',
+                    role: 'copy',
+                    type: 'normal',
+                    enabled: true,
+                    visible: true,
+                    userAccelerator: 'CmdOrCtrl+C',
+                    registerAccelerator: false,
+                  },
+                ],
+              },
+            },
+          ],
+        }),
+      },
+    })
+    const menu = await session.getApplicationMenu()
+    expect(menu?.items[0]?.submenu?.[0]?.accelerator).toBe('CommandOrControl+Plus')
+    expect(menu?.items[0]?.submenu?.[1]?.accelerator).toBe('CmdOrCtrl+C')
+  })
+
+  it('invokeApplicationMenu skips hidden items, strips mnemonics, and matches roles case-insensitively', async () => {
+    const fired: string[] = []
+    const menu = {
+      items: [
+        {
+          label: '&File',
+          type: 'submenu',
+          visible: false,
+          enabled: true,
+          submenu: {
+            items: [
+              {
+                label: '&Save',
+                visible: true,
+                enabled: true,
+                click: () => fired.push('hidden-parent'),
+              },
+            ],
+          },
+        },
+        {
+          label: '&File',
+          type: 'submenu',
+          visible: true,
+          enabled: true,
+          submenu: {
+            items: [
+              {
+                label: 'Preferences',
+                visible: false,
+                enabled: true,
+                click: () => fired.push('hidden-pref'),
+              },
+              {
+                label: 'Preferences',
+                visible: true,
+                enabled: true,
+                click: () => fired.push('visible-pref'),
+              },
+              {
+                label: 'Hidden Only',
+                visible: false,
+                enabled: true,
+                click: () => fired.push('hidden-only'),
+              },
+              { label: '&Save', visible: true, enabled: true, click: () => fired.push('save') },
+              {
+                label: 'Copy && Paste',
+                visible: true,
+                enabled: true,
+                click: () => fired.push('copy-paste'),
+              },
+              { label: 'Zoom In', role: 'zoomin', visible: true, enabled: true },
+            ],
+          },
+        },
+      ],
+    }
+    const { session } = await launchWithMenu({ Menu: { getApplicationMenu: () => menu } })
+
+    expect(await session.invokeApplicationMenuItem(['File', 'Preferences'])).toEqual({
+      invoked: true,
+      label: 'Preferences',
+    })
+    expect(await session.invokeApplicationMenuItem(['File', 'Hidden Only'])).toEqual({
+      invoked: false,
+      reason: 'not_found',
+    })
+    expect(await session.invokeApplicationMenuItem(['File', 'Save'])).toEqual({
+      invoked: true,
+      label: '&Save',
+    })
+    expect(await session.invokeApplicationMenuItem(['File', 'Copy & Paste'])).toEqual({
+      invoked: true,
+      label: 'Copy && Paste',
+    })
+    expect(await session.invokeApplicationMenuItem(['File', 'zoomIn'])).toEqual({
+      invoked: false,
+      reason: 'role',
+    })
+    expect(fired).toEqual(['visible-pref', 'save', 'copy-paste'])
+  })
+
+  describe('PlaywrightSession.press target="window"', () => {
+    function createPageWithTargetId(title: string, targetId?: string) {
+      const page = createFakePage(title)
+      const baseContext = page.context()
+      return {
+        ...page,
+        context() {
+          return {
+            ...baseContext,
+            ...(targetId !== undefined
+              ? {
+                  newCDPSession: async () => ({
+                    send: async (method: string) =>
+                      method === 'Target.getTargetInfo' ? { targetInfo: { targetId } } : {},
+                    detach: async () => undefined,
+                  }),
+                }
+              : {}),
+          }
+        },
+      }
+    }
+
+    async function launchWindowKeySession(
+      electronModule: unknown,
+      platform: NodeJS.Platform,
+      targetId?: string,
+    ) {
+      const page = createPageWithTargetId('Main', targetId)
+      const app = createFakeElectronApp(
+        [page as unknown as ReturnType<typeof createFakePage>],
+        electronModule,
+      )
+      const transport = new PlaywrightElectronTransport({
+        loadElectron: async () => ({ launch: async () => app }),
+        platform,
+      })
+      const session = await transport.launch({ appPath: '/abs/main.js' })
+      return { session, page }
+    }
+
+    it('on darwin dispatches custom click, non-native role, responder role (even with registerAccelerator:false), hidden acceleratorWorksWhenHidden, lifecycle roles, and falls back when unmatched', async () => {
+      const calls: string[] = []
+      const sentInputs: unknown[] = []
+      const targetWc = {
+        selectAll: () => calls.push('wc.selectAll'),
+        copy: () => calls.push('wc.copy'),
+        sendInputEvent: (ev: unknown) => sentInputs.push(ev),
+      }
+      const win = {
+        webContents: targetWc,
+        close: () => calls.push('win.close'),
+        minimize: () => calls.push('win.minimize'),
+        isFullScreen: () => false,
+        setFullScreen: (v: boolean) => calls.push(`win.setFullScreen(${v})`),
+      }
+      const appMod = {
+        quit: () => calls.push('app.quit'),
+        hide: () => calls.push('app.hide'),
+      }
+      const customClickItem = {
+        label: '&Save',
+        accelerator: 'CmdOrCtrl+S',
+        enabled: true,
+        visible: true,
+        click: (ev: unknown, w: unknown, wc: unknown) => {
+          calls.push(
+            `click:Save:${(ev as { triggeredByAccelerator?: boolean }).triggeredByAccelerator}:${w === win}:${wc === targetWc}`,
+          )
+        },
+      }
+      const zoomInItem = {
+        label: 'Zoom In',
+        role: 'zoomin',
+        enabled: true,
+        visible: true,
+        getDefaultRoleAccelerator: () => 'CommandOrControl+Plus',
+        click: () => calls.push('click:zoomin'),
+      }
+      const copyItem = {
+        label: 'Copy',
+        role: 'copy',
+        accelerator: 'CmdOrCtrl+C',
+        registerAccelerator: false,
+        enabled: true,
+        visible: true,
+      }
+      const hiddenShortcutItem = {
+        label: 'Hidden Action',
+        accelerator: 'CmdOrCtrl+H',
+        enabled: true,
+        visible: false,
+        acceleratorWorksWhenHidden: true,
+        click: () => calls.push('click:hidden'),
+      }
+      const quitItem = {
+        label: 'Quit',
+        role: 'quit',
+        accelerator: 'CmdOrCtrl+Q',
+        enabled: true,
+        visible: true,
+      }
+      const hideOthersItem = {
+        label: 'Hide Others',
+        role: 'hideothers',
+        accelerator: 'CmdOrCtrl+Alt+H',
+        enabled: true,
+        visible: true,
+        click: () => calls.push('should-not-run'),
+      }
+      const electronModule = {
+        app: appMod,
+        BrowserWindow: {
+          fromWebContents: () => win,
+          getFocusedWindow: () => win,
+          getAllWindows: () => [win],
+        },
+        webContents: {
+          fromDevToolsTargetId: (id: string) => (id === 'T1' ? targetWc : undefined),
+        },
+        Menu: {
+          getApplicationMenu: () => ({
+            items: [
+              {
+                label: '&File',
+                type: 'submenu',
+                enabled: true,
+                visible: true,
+                submenu: {
+                  items: [
+                    customClickItem,
+                    zoomInItem,
+                    copyItem,
+                    hiddenShortcutItem,
+                    quitItem,
+                    hideOthersItem,
+                  ],
+                },
+              },
+            ],
+          }),
+        },
+      }
+      const { session } = await launchWindowKeySession(electronModule, 'darwin', 'T1')
+
+      // Custom click
+      expect(await session.press('CmdOrCtrl+S', { target: 'window' })).toEqual({
+        menuItem: { label: 'Save', accelerator: 'CmdOrCtrl+S' },
+      })
+      // Non-native macOS role via Plus/= equivalence on darwin
+      expect(await session.press('Meta+=', { target: 'window' })).toEqual({
+        menuItem: { label: 'Zoom In', role: 'zoomin', accelerator: 'CommandOrControl+Plus' },
+      })
+      // Responder role with registerAccelerator:false
+      expect(await session.press('CmdOrCtrl+C', { target: 'window' })).toEqual({
+        menuItem: { label: 'Copy', role: 'copy', accelerator: 'CmdOrCtrl+C' },
+      })
+      // Hidden item with acceleratorWorksWhenHidden:true
+      expect(await session.press('CmdOrCtrl+H', { target: 'window' })).toEqual({
+        menuItem: { label: 'Hidden Action', accelerator: 'CmdOrCtrl+H' },
+      })
+      // Lifecycle role quit scheduled via setImmediate
+      expect(await session.press('CmdOrCtrl+Q', { target: 'window' })).toEqual({
+        menuItem: { label: 'Quit', role: 'quit', accelerator: 'CmdOrCtrl+Q' },
+      })
+      expect(calls).not.toContain('app.quit')
+      await new Promise((r) => setImmediate(r))
+      expect(calls).toContain('app.quit')
+      // Uninstrumented AppKit-only role fails loudly
+      await expect(session.press('CmdOrCtrl+Alt+H', { target: 'window' })).rejects.toMatchObject({
+        code: 'TRANSPORT_UNSUPPORTED',
+      })
+      // Unmatched key falls back to sendInputEvent
+      expect(await session.press('Escape', { target: 'window' })).toEqual({
+        menuItem: null,
+      })
+
+      expect(calls).toEqual([
+        'click:Save:true:true:true',
+        'click:zoomin',
+        'wc.copy',
+        'click:hidden',
+        'app.quit',
+      ])
+      expect(sentInputs).toEqual([
+        { type: 'keyDown', keyCode: 'Escape', modifiers: [] },
+        { type: 'keyUp', keyCode: 'Escape', modifiers: [] },
+      ])
+    })
+
+    it('on darwin routes responder role to <webview> guest targetWc while resolving BrowserWindow from hostWc', async () => {
+      const calls: string[] = []
+      const hostWc = { selectAll: () => calls.push('host.selectAll') }
+      const guestWc = {
+        hostWebContents: hostWc,
+        selectAll: () => calls.push('guest.selectAll'),
+      }
+      const win = { webContents: hostWc }
+      const electronModule = {
+        BrowserWindow: {
+          fromWebContents: (wc: unknown) => (wc === hostWc ? win : null),
+          getFocusedWindow: () => win,
+          getAllWindows: () => [win],
+        },
+        webContents: {
+          fromDevToolsTargetId: (id: string) => (id === 'GUEST-1' ? guestWc : undefined),
+        },
+        Menu: {
+          getApplicationMenu: () => ({
+            items: [
+              {
+                label: 'Edit',
+                type: 'submenu',
+                enabled: true,
+                visible: true,
+                submenu: {
+                  items: [
+                    {
+                      label: 'Select All',
+                      role: 'selectall',
+                      accelerator: 'CmdOrCtrl+A',
+                      enabled: true,
+                      visible: true,
+                    },
+                  ],
+                },
+              },
+            ],
+          }),
+        },
+      }
+      const { session } = await launchWindowKeySession(electronModule, 'darwin', 'GUEST-1')
+      await expect(session.press('CmdOrCtrl+A', { target: 'window' })).resolves.toEqual({
+        menuItem: { label: 'Select All', role: 'selectall', accelerator: 'CmdOrCtrl+A' },
+      })
+      expect(calls).toEqual(['guest.selectAll'])
+    })
+
+    it('fails with REF_NOT_FOUND when targetId is stale instead of falling back to another window', async () => {
+      const otherWc = { sendInputEvent: () => undefined }
+      const otherWin = { webContents: otherWc }
+      const electronModule = {
+        BrowserWindow: {
+          fromWebContents: () => otherWin,
+          getFocusedWindow: () => otherWin,
+          getAllWindows: () => [otherWin],
+        },
+        webContents: {
+          fromDevToolsTargetId: () => undefined,
+        },
+        Menu: { getApplicationMenu: () => null },
+      }
+      const { session } = await launchWindowKeySession(electronModule, 'darwin', 'STALE-TARGET')
+      await expect(session.press('CmdOrCtrl+S', { target: 'window' })).rejects.toMatchObject({
+        code: 'REF_NOT_FOUND',
+      })
+    })
+
+    it('on linux focuses win+targetWc, sends lowercase keyCode for unshifted letter, allows bare-Xvfb single-window fallback, and fails with WAIT_TIMEOUT when another window or DevTools holds focus', async () => {
+      const sent: unknown[] = []
+      let focusedWin: unknown = null
+      let focusedWc: unknown = null
+      const targetWc = {
+        focus: () => {
+          focusedWc = targetWc
+        },
+        sendInputEvent: (ev: unknown) => sent.push(ev),
+      }
+      const win = {
+        webContents: targetWc,
+        focus: () => {
+          focusedWin = win
+        },
+      }
+      const electronModule = {
+        BrowserWindow: {
+          fromWebContents: () => win,
+          getFocusedWindow: () => focusedWin,
+          getAllWindows: () => [win],
+        },
+        webContents: {
+          fromDevToolsTargetId: () => targetWc,
+          getFocusedWebContents: () => focusedWc,
+        },
+        Menu: {
+          getApplicationMenu: () => ({
+            items: [
+              {
+                label: '&File',
+                type: 'submenu',
+                enabled: true,
+                visible: true,
+                submenu: {
+                  items: [
+                    {
+                      label: '&Save',
+                      accelerator: 'CmdOrCtrl+S',
+                      enabled: true,
+                      visible: true,
+                    },
+                  ],
+                },
+              },
+            ],
+          }),
+        },
+      }
+      const { session } = await launchWindowKeySession(electronModule, 'linux', 'T1')
+      expect(await session.press('CmdOrCtrl+S', { target: 'window' })).toEqual({
+        menuItem: { label: 'Save', accelerator: 'CmdOrCtrl+S' },
+      })
+      expect(sent).toEqual([
+        { type: 'keyDown', keyCode: 's', modifiers: ['control'] },
+        { type: 'keyUp', keyCode: 's', modifiers: ['control'] },
+      ])
+
+      // Docked DevTools holding focus -> WAIT_TIMEOUT
+      const devtoolsWc = {}
+      const contestedElectron = {
+        ...electronModule,
+        BrowserWindow: {
+          fromWebContents: () => win,
+          getFocusedWindow: () => win,
+          getAllWindows: () => [win],
+        },
+        webContents: {
+          fromDevToolsTargetId: () => targetWc,
+          getFocusedWebContents: () => devtoolsWc,
+        },
+      }
+      const { session: contested } = await launchWindowKeySession(contestedElectron, 'linux', 'T1')
+      await expect(
+        contested.press('CmdOrCtrl+S', { target: 'window', timeoutMs: 40 }),
+      ).rejects.toMatchObject({ code: 'WAIT_TIMEOUT' })
+
+      // Two windows where focus stays on other window -> WAIT_TIMEOUT
+      const otherWin = {}
+      const multiWinElectron = {
+        ...electronModule,
+        BrowserWindow: {
+          fromWebContents: () => win,
+          getFocusedWindow: () => otherWin,
+          getAllWindows: () => [win, otherWin],
+        },
+        webContents: {
+          fromDevToolsTargetId: () => targetWc,
+          getFocusedWebContents: () => null,
+        },
+      }
+      const { session: multiWin } = await launchWindowKeySession(multiWinElectron, 'linux', 'T1')
+      await expect(
+        multiWin.press('CmdOrCtrl+S', { target: 'window', timeoutMs: 40 }),
+      ).rejects.toMatchObject({ code: 'WAIT_TIMEOUT' })
+
+      // Single-window bare Xvfb (no focused window or webContents) -> proceeds to sendInputEvent
+      const xvfbSent: unknown[] = []
+      const xvfbWc = { focus: () => undefined, sendInputEvent: (ev: unknown) => xvfbSent.push(ev) }
+      const xvfbWin = { webContents: xvfbWc, focus: () => undefined }
+      const xvfbElectron = {
+        ...electronModule,
+        BrowserWindow: {
+          fromWebContents: () => xvfbWin,
+          getFocusedWindow: () => null,
+          getAllWindows: () => [xvfbWin],
+        },
+        webContents: {
+          fromDevToolsTargetId: () => xvfbWc,
+          getFocusedWebContents: () => null,
+        },
+      }
+      const { session: xvfb } = await launchWindowKeySession(xvfbElectron, 'linux', 'T1')
+      expect(await xvfb.press('CmdOrCtrl+S', { target: 'window', timeoutMs: 40 })).toEqual({
+        menuItem: { label: 'Save', accelerator: 'CmdOrCtrl+S' },
+      })
+      expect(xvfbSent).toHaveLength(2)
+    })
+
+    it('on darwin exercises minimize/togglefullscreen/hide/close lifecycle roles, WeakMap click-registry override for other roles, and matchesMenuAccelerator parity', async () => {
+      const { matchesMenuAccelerator } = await import('../src/transports/key-accelerator.js')
+      const { MENU_CLICK_REGISTRY_GLOBAL } =
+        await import('../src/transports/native-instrumentation.js')
+      const calls: string[] = []
+      const targetWc = { sendInputEvent: () => undefined }
+      let fullScreen = false
+      const win = {
+        webContents: targetWc,
+        close: () => calls.push('win.close'),
+        minimize: () => calls.push('win.minimize'),
+        isFullScreen: () => fullScreen,
+        setFullScreen: (flag: boolean) => {
+          fullScreen = flag
+          calls.push(`win.setFullScreen(${flag})`)
+        },
+      }
+      const customHideOthers = {
+        label: 'Hide Others',
+        role: 'hideothers',
+        accelerator: 'CmdOrCtrl+Alt+H',
+        enabled: true,
+        visible: true,
+        click: () => calls.push('custom:hideothers'),
+      }
+      const defaultAboutClick = () => calls.push('default-about-should-not-run')
+      const defaultAbout = {
+        label: 'About',
+        role: 'about',
+        accelerator: 'CmdOrCtrl+Alt+A',
+        enabled: true,
+        visible: true,
+        click: defaultAboutClick,
+      }
+      const registry = new WeakMap<object, unknown>()
+      registry.set(customHideOthers, true)
+      registry.set(defaultAbout, defaultAboutClick)
+      const g = globalThis as Record<string, unknown>
+      const prevRegistry = g[MENU_CLICK_REGISTRY_GLOBAL]
+      g[MENU_CLICK_REGISTRY_GLOBAL] = registry
+
+      const electronModule = {
+        app: { hide: () => calls.push('app.hide') },
+        BrowserWindow: {
+          fromWebContents: () => win,
+          getFocusedWindow: () => win,
+          getAllWindows: () => [win],
+        },
+        webContents: { fromDevToolsTargetId: () => targetWc },
+        Menu: {
+          getApplicationMenu: () => ({
+            items: [
+              {
+                label: 'Window',
+                type: 'submenu',
+                enabled: true,
+                visible: true,
+                submenu: {
+                  items: [
+                    {
+                      label: 'Minimize',
+                      role: 'minimize',
+                      accelerator: 'CmdOrCtrl+M',
+                      enabled: true,
+                      visible: true,
+                    },
+                    {
+                      label: 'Full Screen',
+                      role: 'togglefullscreen',
+                      accelerator: 'Ctrl+Cmd+F',
+                      enabled: true,
+                      visible: true,
+                    },
+                    {
+                      label: 'Hide',
+                      role: 'hide',
+                      accelerator: 'Cmd+H',
+                      enabled: true,
+                      visible: true,
+                    },
+                    {
+                      label: 'Close',
+                      role: 'close',
+                      accelerator: 'CmdOrCtrl+W',
+                      enabled: true,
+                      visible: true,
+                    },
+                    customHideOthers,
+                    defaultAbout,
+                  ],
+                },
+              },
+            ],
+          }),
+        },
+      }
+      try {
+        const { session } = await launchWindowKeySession(electronModule, 'darwin', 'T1')
+        await session.press('CmdOrCtrl+M', { target: 'window' })
+        await session.press('Control+Meta+F', { target: 'window' })
+        await session.press('Meta+H', { target: 'window' })
+        await session.press('CmdOrCtrl+W', { target: 'window' })
+        expect(calls).not.toContain('win.close')
+        await new Promise((r) => setImmediate(r))
+        await session.press('CmdOrCtrl+Alt+H', { target: 'window' })
+        await expect(session.press('CmdOrCtrl+Alt+A', { target: 'window' })).rejects.toMatchObject({
+          code: 'TRANSPORT_UNSUPPORTED',
+        })
+
+        expect(calls).toEqual([
+          'win.minimize',
+          'win.setFullScreen(true)',
+          'app.hide',
+          'win.close',
+          'custom:hideothers',
+        ])
+
+        // Parity check between sendWindowKey's inline matcher and matchesMenuAccelerator across platforms
+        const cases: ReadonlyArray<readonly [NodeJS.Platform, string, string]> = [
+          ['darwin', 'ControlOrMeta+S', 'CmdOrCtrl+S'],
+          ['darwin', 'Meta+=', 'CommandOrControl+Plus'],
+          ['darwin', 'ControlOrMeta++', 'CommandOrControl+Plus'],
+          ['darwin', 'CmdOrCtrl+Shift+S', 'CmdOrCtrl+S'],
+          ['linux', 'Control+=', 'CommandOrControl+Plus'],
+          ['linux', 'ControlOrMeta++', 'CommandOrControl+Plus'],
+          ['linux', 'ArrowLeft', 'Left'],
+          ['win32', 'Control+Equal', 'Ctrl+='],
+        ]
+        for (const [plat, pressed, accel] of cases) {
+          const expected = matchesMenuAccelerator(pressed, accel, plat)
+          const wc = { focus: () => undefined, sendInputEvent: () => undefined }
+          const w = { webContents: wc, focus: () => undefined }
+          const mod = {
+            BrowserWindow: {
+              fromWebContents: () => w,
+              getFocusedWindow: () => w,
+              getAllWindows: () => [w],
+            },
+            webContents: { fromDevToolsTargetId: () => wc, getFocusedWebContents: () => wc },
+            Menu: {
+              getApplicationMenu: () => ({
+                items: [
+                  {
+                    label: 'Test',
+                    accelerator: accel,
+                    enabled: true,
+                    visible: true,
+                    click: () => undefined,
+                  },
+                ],
+              }),
+            },
+          }
+          const { session: s } = await launchWindowKeySession(mod, plat, 'T1')
+          const outcome = await s.press(pressed, { target: 'window' })
+          expect(Boolean(outcome && 'menuItem' in outcome && outcome.menuItem !== null)).toBe(
+            expected,
+          )
+        }
+      } finally {
+        if (prevRegistry !== undefined) g[MENU_CLICK_REGISTRY_GLOBAL] = prevRegistry
+        else delete g[MENU_CLICK_REGISTRY_GLOBAL]
+      }
+    })
+
+    it('guards isDestroyed across close/keyDown/focus-poll, sanitizes click errors, bounds cycles, and gates platform menu flags', async () => {
+      // 1. Closing on keyDown skips keyUp instead of crashing on destroyed webContents.
+      let destroyed = false
+      const events: string[] = []
+      const closingWc = {
+        isDestroyed: () => destroyed,
+        focus: () => undefined,
+        sendInputEvent: (ev: { type: string }) => {
+          events.push(ev.type)
+          if (ev.type === 'keyDown') destroyed = true
+          else if (destroyed) throw new Error('Object has been destroyed')
+        },
+      }
+      const closingWin = {
+        webContents: closingWc,
+        isDestroyed: () => destroyed,
+        focus: () => undefined,
+      }
+      const { session: linuxClosing } = await launchWindowKeySession(
+        {
+          BrowserWindow: {
+            fromWebContents: () => closingWin,
+            getFocusedWindow: () => closingWin,
+            getAllWindows: () => [closingWin],
+          },
+          webContents: {
+            fromDevToolsTargetId: () => closingWc,
+            getFocusedWebContents: () => closingWc,
+          },
+          Menu: { getApplicationMenu: () => null },
+        },
+        'linux',
+        'T1',
+      )
+      await expect(linuxClosing.press('Control+W', { target: 'window' })).resolves.toEqual({
+        menuItem: null,
+      })
+      expect(events).toEqual(['keyDown'])
+
+      // 2. macOS deferred close checks isDestroyed() before calling win.close() (no uncaught throw).
+      let macWinDestroyed = false
+      const macWin = {
+        isDestroyed: () => macWinDestroyed,
+        close: () => {
+          if (macWinDestroyed) throw new Error('Object has been destroyed')
+        },
+      }
+      const macWc = { isDestroyed: () => false, sendInputEvent: () => undefined }
+      const { session: macClose } = await launchWindowKeySession(
+        {
+          BrowserWindow: {
+            fromWebContents: () => macWin,
+            getFocusedWindow: () => macWin,
+            getAllWindows: () => [macWin],
+          },
+          webContents: { fromDevToolsTargetId: () => macWc },
+          Menu: {
+            getApplicationMenu: () => ({
+              items: [
+                {
+                  label: 'Close',
+                  role: 'close',
+                  accelerator: 'CmdOrCtrl+W',
+                  enabled: true,
+                  visible: true,
+                },
+              ],
+            }),
+          },
+        },
+        'darwin',
+        'T1',
+      )
+      await macClose.press('CmdOrCtrl+W', { target: 'window' })
+      macWinDestroyed = true
+      await new Promise((r) => setImmediate(r))
+
+      // 3. Destroyed targetWc returns REF_NOT_FOUND before dispatching.
+      const deadWc = { isDestroyed: () => true, sendInputEvent: () => undefined }
+      const { session: deadSession } = await launchWindowKeySession(
+        {
+          BrowserWindow: { fromWebContents: () => null, getAllWindows: () => [] },
+          webContents: { fromDevToolsTargetId: () => deadWc },
+          Menu: { getApplicationMenu: () => null },
+        },
+        'darwin',
+        'T1',
+      )
+      await expect(deadSession.press('CmdOrCtrl+S', { target: 'window' })).rejects.toMatchObject({
+        code: 'REF_NOT_FOUND',
+      })
+
+      // 4. Platform-gated acceleratorWorksWhenHidden (macOS-only) and registerAccelerator (Linux/Win-only).
+      const platformMenu = {
+        items: [
+          {
+            label: 'Hidden Mac Only',
+            accelerator: 'CmdOrCtrl+H',
+            enabled: true,
+            visible: false,
+            acceleratorWorksWhenHidden: true,
+            click: () => undefined,
+          },
+          {
+            label: 'Copy No Reg',
+            role: 'copy',
+            accelerator: 'CmdOrCtrl+C',
+            registerAccelerator: false,
+            enabled: true,
+            visible: true,
+          },
+          {
+            label: 'Custom No Reg',
+            accelerator: 'CmdOrCtrl+K',
+            registerAccelerator: false,
+            enabled: true,
+            visible: true,
+            click: () => undefined,
+          },
+        ],
+      }
+      const liveWc = {
+        isDestroyed: () => false,
+        focus: () => undefined,
+        copy: () => undefined,
+        sendInputEvent: () => undefined,
+      }
+      const liveWin = {
+        webContents: liveWc,
+        isDestroyed: () => false,
+        focus: () => undefined,
+      }
+      const makePlatMod = () => ({
+        BrowserWindow: {
+          fromWebContents: () => liveWin,
+          getFocusedWindow: () => liveWin,
+          getAllWindows: () => [liveWin],
+        },
+        webContents: {
+          fromDevToolsTargetId: () => liveWc,
+          getFocusedWebContents: () => liveWc,
+        },
+        Menu: { getApplicationMenu: () => platformMenu },
+      })
+      const { session: linuxPlat } = await launchWindowKeySession(makePlatMod(), 'linux', 'T1')
+      // Linux ignores acceleratorWorksWhenHidden and honors registerAccelerator:false even on copy.
+      expect(await linuxPlat.press('CmdOrCtrl+H', { target: 'window' })).toEqual({ menuItem: null })
+      expect(await linuxPlat.press('CmdOrCtrl+C', { target: 'window' })).toEqual({ menuItem: null })
+      expect(await linuxPlat.press('CmdOrCtrl+K', { target: 'window' })).toEqual({ menuItem: null })
+      // macOS honors acceleratorWorksWhenHidden and ignores registerAccelerator:false.
+      const { session: macPlat } = await launchWindowKeySession(makePlatMod(), 'darwin', 'T1')
+      expect(await macPlat.press('CmdOrCtrl+H', { target: 'window' })).toMatchObject({
+        menuItem: { label: 'Hidden Mac Only' },
+      })
+      expect(await macPlat.press('CmdOrCtrl+K', { target: 'window' })).toMatchObject({
+        menuItem: { label: 'Custom No Reg' },
+      })
+
+      // 5. Cyclic submenu + cyclic hostWebContents terminate cleanly, and throwing click is sanitized.
+      const cyclicMenu: {
+        label: string
+        type: string
+        enabled: boolean
+        visible: boolean
+        submenu: { items: unknown[] }
+      } = {
+        label: 'Loop',
+        type: 'submenu',
+        enabled: true,
+        visible: true,
+        submenu: { items: [] },
+      }
+      cyclicMenu.submenu.items.push(cyclicMenu)
+      const cyclicWc: {
+        hostWebContents?: unknown
+        isDestroyed: () => boolean
+        sendInputEvent: () => void
+      } = {
+        isDestroyed: () => false,
+        sendInputEvent: () => undefined,
+      }
+      cyclicWc.hostWebContents = cyclicWc
+      const { session: cyclicSession } = await launchWindowKeySession(
+        {
+          BrowserWindow: { fromWebContents: () => null, getAllWindows: () => [] },
+          webContents: { fromDevToolsTargetId: () => cyclicWc },
+          Menu: {
+            getApplicationMenu: () => ({
+              items: [
+                cyclicMenu,
+                {
+                  label: 'Explode',
+                  accelerator: 'CmdOrCtrl+E',
+                  enabled: true,
+                  visible: true,
+                  click: () => {
+                    throw new Error('handler kaboom')
+                  },
+                },
+                {
+                  label: 'Proto',
+                  accelerator: 'CmdOrCtrl+constructor',
+                  enabled: true,
+                  visible: true,
+                  click: () => undefined,
+                },
+              ],
+            }),
+          },
+        },
+        'darwin',
+        'T1',
+      )
+      await expect(cyclicSession.press('Escape', { target: 'window' })).resolves.toEqual({
+        menuItem: null,
+      })
+      await expect(cyclicSession.press('CmdOrCtrl+E', { target: 'window' })).rejects.toThrow(
+        'menu item handler threw: handler kaboom',
+      )
+    })
+
+    it('invokeApplicationMenu backtracks across duplicate visible submenus and leaf-before-submenu paths with bounded traversal', async () => {
+      const fired: string[] = []
+      const cyclic: {
+        label: string
+        visible: boolean
+        enabled: boolean
+        submenu: { items: unknown[] }
+      } = {
+        label: 'Loop',
+        visible: true,
+        enabled: true,
+        submenu: { items: [] },
+      }
+      cyclic.submenu.items.push(cyclic)
+      const menu = {
+        items: [
+          { label: 'File', visible: true, enabled: true, click: () => fired.push('leaf-file') },
+          {
+            label: 'File',
+            visible: true,
+            enabled: true,
+            submenu: {
+              items: [
+                { label: 'Open', visible: true, enabled: true, click: () => fired.push('open') },
+              ],
+            },
+          },
+          {
+            label: '&File',
+            visible: true,
+            enabled: true,
+            submenu: {
+              items: [
+                { label: '&Save', visible: true, enabled: true, click: () => fired.push('save') },
+              ],
+            },
+          },
+          cyclic,
+        ],
+      }
+      const { session } = await launchWithMenu({ Menu: { getApplicationMenu: () => menu } })
+      expect(await session.invokeApplicationMenuItem(['File', 'Save'])).toEqual({
+        invoked: true,
+        label: '&Save',
+      })
+      expect(await session.invokeApplicationMenuItem(['Loop', 'Loop', 'Missing'])).toEqual({
+        invoked: false,
+        reason: 'not_found',
+      })
+      expect(fired).toEqual(['save'])
+    })
+  })
 })
 
 describe('PlaywrightSession notification capture', () => {

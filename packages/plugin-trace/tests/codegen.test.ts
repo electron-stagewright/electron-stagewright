@@ -1686,6 +1686,7 @@ describe('Playwright codegen argument accounting, env safety, and window/visibil
           requireEditable: true,
         },
         { ref: 3, keys: ['Tab', 'Enter'] },
+        { key: 'CmdOrCtrl+S', target: 'window' },
       ],
       electron_check: [
         { selector: '#c', checked: false, force: true, timeoutMs: 1000 },
@@ -1807,6 +1808,16 @@ describe('Playwright codegen argument accounting, env safety, and window/visibil
         expect(probed.code).toContain('option "probeOption" was not translated')
       }
     }
+
+    // Explicit electron_key target handling: page translates cleanly; window skips instead of
+    // silently emitting page.keyboard.press (which cannot trigger native Electron menu shortcuts).
+    const pageKey = renderCase('electron_key', { key: 'Enter', target: 'page' })
+    expect(pageKey.commentedSteps).toBe(0)
+    expect(pageKey.partialSteps).toBe(0)
+    expect(pageKey.code).toContain('keyboard.press("Enter")')
+    const windowKey = renderCase('electron_key', { key: 'CmdOrCtrl+S', target: 'window' })
+    expect(windowKey.commentedSteps).toBe(1)
+    expect(windowKey.code).not.toContain('keyboard.press("CmdOrCtrl+S")')
   })
 
   it('exports relative detected_main from raw traces and promoted specs for empty electron_launch({})', () => {

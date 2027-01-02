@@ -326,6 +326,14 @@ describe('CDP keyboard interaction', () => {
       { type: 'keyUp', key: 'i' },
     ])
   })
+
+  it('rejects target="window" with TRANSPORT_UNSUPPORTED', async () => {
+    const { transport } = setup()
+    const session = await transport.attach({ port: 9222 })
+    await expect(session.press('CmdOrCtrl+S', { target: 'window' })).rejects.toMatchObject({
+      code: 'TRANSPORT_UNSUPPORTED',
+    })
+  })
 })
 
 describe('CDP value-setting interaction', () => {

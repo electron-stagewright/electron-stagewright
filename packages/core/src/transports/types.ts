@@ -55,6 +55,8 @@ import type {
   ClockTime,
   CookieFilter,
   InteractionOptions,
+  KeyPressOptions,
+  KeyPressOutcome,
   MenuInvokeResult,
   NativeMenu,
   NativeNotification,
@@ -335,8 +337,8 @@ export interface TransportSession {
   /** Hover the element matched by `selector`. */
   hover(selector: string, opts?: InteractionOptions): Promise<void>
 
-  /** Press a key (e.g. `'Enter'`, `'Control+A'`); focuses `opts.selector` first when given. */
-  press(key: string, opts?: PressOptions): Promise<void>
+  /** Press a key (e.g. `'Enter'`, `'Control+A'`); focuses `opts.selector` first when given, or targets the native window when `opts.target === 'window'`. */
+  press(key: string, opts?: KeyPressOptions): Promise<void | KeyPressOutcome>
 
   /**
    * Type `text` as real per-character keystrokes (fires keydown/keypress/input/keyup

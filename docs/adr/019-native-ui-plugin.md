@@ -132,8 +132,11 @@ simulating a keyboard accelerator. The decision holds the seam's shape:
   handled internally by Electron, so the plugin refuses them instead of pretending it invoked an
   app-owned handler. Rather than fake success, the result reports `{ invoked: false, reason }` with a
   precise reason — `not_found`, `disabled` (a greyed-out item is refused, never force-fired), `role`
-  (press the accelerator instead), `submenu` (descend, don't invoke), `separator`, or `no_handler`. On
-  success the resolved `label`/`role` are echoed so the agent confirms which item fired.
+  (press the accelerator via `electron_key` with `target: "window"` instead; note that on macOS
+  matched menu shortcuts dispatch directly through Electron's menu/responder/lifecycle APIs and bypass
+  `webContents` `before-input-event` interception), `submenu` (descend, don't invoke), `separator`, or
+  `no_handler`. On success the resolved `label`/`role` are echoed so the agent confirms which item
+  fired.
 
 Menu invocation flips the native-UI surface from read-only to read+act. Tray read/invoke and startup
 notification capture follow in later Status Updates below.

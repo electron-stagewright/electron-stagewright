@@ -149,7 +149,7 @@ Attach to a running Electron process that was NOT started with a debug flag, by 
 
 **Press a key, chord, or sequence**
 
-Press one key/chord (`key`, e.g. 'Enter', 'Control+A') or an ordered list (`keys`, e.g. ['Control+A', 'Delete']). Focuses ref/selector first when given; otherwise presses against the active element. Options: force, timeoutMs, waitForFocusMs, requireEditable (checked before first key). Returns: { ok, session_id, key?, keys?, focused }. Errors: SELECTOR_NO_MATCH / REF_NOT_FOUND (similar_refs), ELEMENT_NOT_VISIBLE (retryable), NO_FOCUSED_EDITABLE, NOT_RUNNING, BAD_ARGUMENT (key+keys both/neither or ref+selector both).
+Press one key/chord (`key`, e.g. 'Enter', 'Control+A') or an ordered list (`keys`, e.g. ['Control+A', 'Delete']). Use target: 'window' for native menu shortcuts (accepts CmdOrCtrl); otherwise targets ref/selector or the active page element. Options: target, force, timeoutMs, waitForFocusMs, requireEditable. Returns: { ok, session_id, key?, keys?, focused?, target?, menu_item?, menu_items?, note? }. Errors: SELECTOR_NO_MATCH / REF_NOT_FOUND, ELEMENT_NOT_VISIBLE, NO_FOCUSED_EDITABLE, TRANSPORT_UNSUPPORTED, WAIT_TIMEOUT, NOT_RUNNING, BAD_ARGUMENT.
 
 - Operation: `command`
 
@@ -159,6 +159,7 @@ Press one key/chord (`key`, e.g. 'Enter', 'Control+A') or an ordered list (`keys
 | `selector` | string | no | CSS selector. Provide ref OR selector, not both. |
 | `key` | string | no | Single key or chord, e.g. 'Enter' or 'Control+A'. Mutually exclusive with keys. |
 | `keys` | string[] | no | Ordered keys/chords to press. Mutually exclusive with key. |
+| `target` | string | no | Dispatch target: 'page' (default, renderer) or 'window' (native menu shortcuts; accepts CmdOrCtrl). |
 | `force` | boolean | no | Bypass actionability checks (visibility/enabled/stable). Default false. |
 | `timeoutMs` | integer | no | Actionability budget in ms (default 5000, clamped to 30000). |
 | `waitForFocusMs` | integer | no | No target: wait up to this many ms for an editable element to take focus. |
