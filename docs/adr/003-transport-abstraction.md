@@ -693,3 +693,23 @@ means `false`, so a consumer never trusts a pin to a transport written before th
 would ignore it. The injector reports `false`, declares `supportsSurfaceTargeting: false` and has
 no renderer evaluation, so a pinned renderer call still fails with `TRANSPORT_UNSUPPORTED`. Every transport rejects the option on
 main-process evaluation with `BAD_ARGUMENT`. The first consumer is the WebMCP plugin (ADR-035).
+
+## Status Update — 2026-12-24: test profile for launches with a test key
+
+A default launch opened the app's own profile with a test key. Chromium drops cookies it cannot
+decrypt, so with the `EnableCookieEncryption` fuse on one automated launch destroyed the user's saved
+logins. The `testing` default stays, since the real Keychain prompt still blocks startup. Instead, a
+launch that ends up with a test key and has no caller `--user-data-dir` now also gets
+`--user-data-dir=<app data>/stagewright/<id>`, one persistent folder per app path.
+
+- The decision reads the switches as Chromium does on POSIX, so a caller-supplied test key counts
+  under `system` too, and a caller folder counts only when Chromium honours it.
+- The transport creates the folder before spawning and fails with `LAUNCH_FAILED` when it cannot,
+  because Electron would silently fall back to the app's own profile. It never deletes the folder.
+- `TransportSession.launchSwitches` carries the folder, so a second instance opens the same profile.
+- `electron_launch` reports `user_data` and `user_data_path`. Over Playwright it asks the main process,
+  and warns when an app that sets its own path in code left the folder it was given. When it cannot
+  ask, as over CDP, it reports `unverified` instead of claiming the profile.
+
+A temporary profile per launch was rejected: it loses data between launches and needs recursive
+deletion. Defaulting to `system` was rejected: it brings the blocking prompt back.

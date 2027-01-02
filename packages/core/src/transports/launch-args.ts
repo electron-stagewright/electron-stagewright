@@ -86,22 +86,63 @@ const DENIED_LONG_FLAGS: ReadonlySet<string> = new Set([
   'host-rules',
 ])
 
+/** One argument that is, or could be read as, a switch. */
+export interface LaunchSwitch {
+  readonly arg: string
+  /** Name as Chromium reads it, or `undefined` when only the looser policy reading finds a switch. */
+  readonly exact: string | undefined
+  /** Lower-cased, `_` as `-` and any Unicode whitespace trimmed: what a policy check compares. */
+  readonly name: string
+  /** Value Chromium uses, `''` when there is none. */
+  readonly value: string
+}
+
+/** Captures the text between `space` characters; unlike `/[…]+$/`, linear on long inner runs. */
+const between = (space: string): RegExp => new RegExp(`^[${space}]*((?:.*[^${space}])?).*$`, 's')
+
+/** Edge whitespace Chromium trims from an argument: ASCII on POSIX, Unicode on Windows. */
+const POSIX_EDGES = between('\\t-\\r ')
+const WINDOWS_EDGES = between(
+  '\\t-\\r \\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000',
+)
+const ANY_EDGES = between('\\s\\x85\\u180e')
+
 /**
- * Extract the normalized switch name (trimmed, lower-cased, `_` -> `-`) when `arg` has a
- * Chromium switch prefix (`--` or `-` everywhere, plus `/` on Windows).
+ * The only reader of launch switches, so that checks and their consumers cannot disagree. Only an
+ * argument every platform reads as `--` ends the switches; when in doubt, scanning goes on.
  */
-function longFlagName(arg: string, platform: NodeJS.Platform): string | undefined {
-  const trimmed = arg.trim()
-  let stripped: string | undefined
-  if (trimmed.startsWith('--') && trimmed.length > 2) stripped = trimmed.slice(2)
-  else if (trimmed.startsWith('-') && trimmed.length > 2) stripped = trimmed.slice(1)
-  else if (platform === 'win32' && trimmed.startsWith('/') && trimmed.length > 2) {
-    stripped = trimmed.slice(1)
+export function readLaunchSwitches(
+  args: readonly string[],
+  platform: NodeJS.Platform = process.platform,
+): LaunchSwitch[] {
+  const windows = platform === 'win32'
+  const prefix = windows ? /^(?:--?|\/)/ : /^--?/
+  const switches: LaunchSwitch[] = []
+  for (const arg of args) {
+    if (arg.replace(POSIX_EDGES, '$1') === '--') break
+    const trimmed = arg.replace(windows ? WINDOWS_EDGES : POSIX_EDGES, '$1')
+    const eq = trimmed.indexOf('=')
+    const key = eq === -1 ? trimmed : trimmed.slice(0, eq)
+    const looseKey = key.replace(ANY_EDGES, '$1')
+    if (!prefix.test(looseKey)) continue
+    const exact = prefix.test(key) ? key.replace(prefix, '') : undefined
+    switches.push({
+      arg,
+      exact: windows ? exact?.toLowerCase() : exact,
+      name: looseKey.replace(prefix, '').toLowerCase().replace(/_/g, '-'),
+      value: eq === -1 ? '' : trimmed.slice(eq + 1),
+    })
   }
-  if (stripped === undefined) return undefined
-  const eq = stripped.indexOf('=')
-  const raw = eq === -1 ? stripped : stripped.slice(0, eq)
-  return raw.length > 1 ? raw.toLowerCase().replace(/_/g, '-') : undefined
+  return switches
+}
+
+/** Value Chromium uses for `name`: the last one wins. `''` when the switch has no value. */
+export function lastSwitchValue(
+  args: readonly string[],
+  name: string,
+  platform: NodeJS.Platform = process.platform,
+): string | undefined {
+  return readLaunchSwitches(args, platform).findLast((item) => item.exact === name)?.value
 }
 
 /**
@@ -112,16 +153,9 @@ export function findDeniedLaunchArgs(
   args: readonly string[],
   platform: NodeJS.Platform = process.platform,
 ): string[] {
-  const denied: string[] = []
-  for (const arg of args) {
-    const trimmed = arg.trim()
-    if (trimmed === '--') break
-    const name = longFlagName(trimmed, platform)
-    if (name !== undefined && DENIED_LONG_FLAGS.has(name)) {
-      denied.push(arg)
-    }
-  }
-  return denied
+  return readLaunchSwitches(args, platform)
+    .filter((item) => DENIED_LONG_FLAGS.has(item.name))
+    .map((item) => item.arg)
 }
 
 /**
@@ -132,14 +166,7 @@ export function extractUserDataDirArgs(
   args: readonly string[],
   platform: NodeJS.Platform = process.platform,
 ): string[] {
-  const values: string[] = []
-  for (const arg of args) {
-    const trimmed = arg.trim()
-    if (trimmed === '--') break
-    const name = longFlagName(trimmed, platform)
-    if (name !== 'user-data-dir') continue
-    const eq = trimmed.indexOf('=')
-    values.push(eq === -1 ? '' : trimmed.slice(eq + 1).trim())
-  }
-  return values
+  return readLaunchSwitches(args, platform)
+    .filter((item) => item.name === 'user-data-dir')
+    .map((item) => item.value)
 }

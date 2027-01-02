@@ -67,6 +67,12 @@ as `staging` or `debug`. An entry whose name looks like a secret is written only
 Everything outside `env`, such as launch `args` or typed text, is written as recorded: declare it as
 a sensitive parameter to keep it out of the file.
 
+On macOS and Linux an exported launch that uses a test credential key opens a test profile inside the
+Playwright test output folder. Do not upload that folder if the test signs in with a real account. Its
+path is long, so an app that opens Unix sockets in `userData` may need a shorter `--user-data-dir` in
+the launch `args`. A folder named there is used instead; the test creates it first and fails when it
+cannot.
+
 Export summaries partition every step into `translated_steps`, `partial_steps` (runnable Playwright
 statements paired with one or more `// TODO:` annotations for untranslatable options, snapshot
 `ref` locators, missing launch entries, or runtime env placeholders), and `commented_steps`

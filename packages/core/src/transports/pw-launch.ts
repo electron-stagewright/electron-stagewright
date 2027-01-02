@@ -17,7 +17,7 @@ import {
   inspectExecutableElectronVersion,
   readResolvedPlaywrightVersion,
 } from '../runtime/playwright-electron-compat.js'
-import { credentialStoreArgs } from './credential-store.js'
+import { credentialStoreSetup, type EnsureProfileDir } from './credential-store.js'
 import type { PWElectron, PWModule } from './playwright-electron-api.js'
 import type { KillProcessTree } from './process-tree.js'
 import { TRANSPORT_ID } from './pw-helpers.js'
@@ -35,6 +35,8 @@ export interface PlaywrightElectronTransportOptions {
   readonly platform?: NodeJS.Platform
   /** Kills the app's process tree on a forced or escalated stop. Test seam. */
   readonly killProcessTree?: KillProcessTree
+  /** Creates the profile folder before spawning. A no-op under an injected `loadElectron`. */
+  readonly ensureProfileDir?: EnsureProfileDir
 }
 
 export interface PlaywrightLaunchOptions {
@@ -168,27 +170,30 @@ export function mergeEnv(
 export function playwrightLaunchSwitches(
   opts: LaunchOptions,
   platform: NodeJS.Platform = process.platform,
+  storeArgs: readonly string[] = credentialStoreSetup(opts, platform).args,
 ): readonly string[] {
-  return [
-    ...(platform === 'linux' ? ['--no-sandbox'] : []),
-    ...credentialStoreArgs(opts.args ?? [], opts.credentialStore ?? 'testing', platform),
-  ]
+  return [...(platform === 'linux' ? ['--no-sandbox'] : []), ...storeArgs]
 }
 
-export function buildPlaywrightLaunchOptions(
-  opts: LaunchOptions,
-  platform: NodeJS.Platform = process.platform,
-): PlaywrightLaunchOptions {
+export function assertLaunchTarget(opts: LaunchOptions): void {
   if (opts.appPath === undefined && opts.executablePath === undefined) {
     throw new StagewrightError('BAD_ARGUMENT', 'launch requires appPath or executablePath.', {
       transport: TRANSPORT_ID,
     })
   }
+}
 
-  const callerArgs = opts.args ?? []
+/** Pass `storeArgs` when `opts.appPath` is a shim, so the test profile stays the real app's. */
+export function buildPlaywrightLaunchOptions(
+  opts: LaunchOptions,
+  platform: NodeJS.Platform = process.platform,
+  storeArgs?: readonly string[],
+): PlaywrightLaunchOptions {
+  assertLaunchTarget(opts)
+
   const switches = [
-    ...credentialStoreArgs(callerArgs, opts.credentialStore ?? 'testing', platform),
-    ...callerArgs,
+    ...(storeArgs ?? credentialStoreSetup(opts, platform).args),
+    ...(opts.args ?? []),
   ]
   const args = opts.appPath !== undefined ? [opts.appPath, ...switches] : switches
   const env = mergeEnv(opts.env)
