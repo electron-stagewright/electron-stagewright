@@ -22,46 +22,40 @@
 /** Hard cap on the length of an agent-supplied regular-expression source string. */
 export const MAX_USER_REGEX_LENGTH = 1000
 
-/** End of the repetition (`*`, `+`, or `{n,m}`) at `index`, or `index` when there is none. */
-function repetitionEnd(source: string, index: number): number {
-  if (source[index] === '*' || source[index] === '+') return index + 1
-  const count = /\{\d+(?:,\d*)?\}/y
-  count.lastIndex = index
-  return count.test(source) ? count.lastIndex : index
-}
+const CLASS = String.raw`\[(?:\\.|[^\]\\])*\]`
+const TOKEN = String.raw`(?:\\.|${CLASS}|[^()[\]\\|?*+{}])`
+/** Repeated groups, skipping escapes and classes: of fixed length (1) or all optional (2). */
+const REPEATED_GROUPS = new RegExp(
+  String.raw`\\.|${CLASS}|(\((?:\?:)?(?:${TOKEN}(?:\{\d+\})?)*\)(?=[*+{]))|(\((?:\?:)?(?:${TOKEN}\?{1,2}){2,}\)[*+])`,
+  'gs',
+)
 
 /**
- * Whether `source` repeats a group whose body holds a quantifier of varying length (`*`, `+`, `?`,
- * or `{n,m}`; a fixed `{n}` is not one) — the canonical catastrophic-backtracking shape. Walks the
- * pattern once, honouring `\` escapes and `[...]` character classes, and counts a quantifier
- * wherever it appears, so a misread escape can only refuse more. The mark carries into the enclosing
- * group, so `((a+))+` is caught too.
+ * Whether `source` nests a quantifier inside a quantified group — the canonical
+ * catastrophic-backtracking shape. Walks the pattern once, honouring `\` escapes and `[...]`
+ * character classes. A quantifier character counts wherever it appears, so a construct this does
+ * not understand is refused. The mark carries into the enclosing group, so `((a+))+` is caught too.
  */
 function hasNestedQuantifier(source: string): boolean {
-  const varies = [false]
+  const isQuantifier = (ch: string | undefined): boolean => ch === '*' || ch === '+' || ch === '{'
+  const bodies = [false]
   let i = 0
   while (i < source.length) {
     const ch = source[i]
-    if (ch === '\\') {
-      i += 2
-    } else if (ch === '[') {
+    if (ch === '[') {
       i += 1
       while (i < source.length && source[i] !== ']') i += source[i] === '\\' ? 2 : 1
-      i += 1 // past ']'
     } else if (ch === '(') {
-      varies.push(false)
-      i += source[i + 1] === '?' ? 2 : 1 // the `?` of `(?:`, `(?=` or `(?<name>` is not a quantifier
-    } else if (ch === ')') {
-      const body = varies.length > 1 && varies.pop() === true
-      i += 1
-      if (body && repetitionEnd(source, i) > i) return true
-      if (body) varies[varies.length - 1] = true
-    } else {
-      const end = repetitionEnd(source, i)
-      const fixed = ch === '{' && !source.slice(i, end).includes(',')
-      if (ch === '?' || (end > i && !fixed)) varies[varies.length - 1] = true
-      i = Math.max(end, i + 1)
+      bodies.push(false)
+    } else if (ch === ')' && bodies.length > 1) {
+      if (bodies.pop() === true) {
+        if (isQuantifier(source[i + 1])) return true
+        bodies[bodies.length - 1] = true
+      }
+    } else if (isQuantifier(ch)) {
+      bodies[bodies.length - 1] = true
     }
+    i += ch === '\\' ? 2 : 1
   }
   return false
 }
@@ -75,8 +69,14 @@ export function describeRegexSafety(source: string): string | null {
   if (source.length > MAX_USER_REGEX_LENGTH) {
     return `pattern is too long (${source.length} > ${MAX_USER_REGEX_LENGTH} characters)`
   }
-  if (hasNestedQuantifier(source)) {
-    return 'pattern nests a quantifier inside a repeated group (e.g. "(a+)+" or "(a?a?)+"), which can backtrack catastrophically; rewrite it without nested quantifiers'
+  let repeatsOptional = false
+  // A group of fixed length, such as `(?:,\d{3})`, cannot be split two ways: treat it as one token.
+  const reduced = source.replace(REPEATED_GROUPS, (text, fixed?: string, optional?: string) => {
+    repeatsOptional ||= optional !== undefined
+    return fixed === undefined ? text : 'x'
+  })
+  if (repeatsOptional || hasNestedQuantifier(reduced)) {
+    return 'pattern repeats a group whose content also repeats or is all optional (e.g. "(a+)+" or "(a?a?)+"), which can backtrack catastrophically; rewrite it without nested quantifiers'
   }
   return null
 }

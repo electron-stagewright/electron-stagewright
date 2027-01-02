@@ -127,15 +127,6 @@ export class SnapshotStore {
     bySurface.set(surfaceId, snapshot)
   }
 
-  /** Forget the snapshots of every surface of `sessionId` that is not in `liveSurfaceIds`. */
-  retainSurfaces(sessionId: string, liveSurfaceIds: ReadonlySet<string>): void {
-    const bySurface = this.#last.get(sessionId)
-    if (bySurface === undefined) return
-    for (const surfaceId of bySurface.keys()) {
-      if (!liveSurfaceIds.has(surfaceId)) bySurface.delete(surfaceId)
-    }
-  }
-
   /** Forget the stored snapshot for `sessionId` (e.g. on session teardown). */
   clear(sessionId: string): void {
     this.#last.delete(sessionId)

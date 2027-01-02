@@ -1,9 +1,11 @@
 /** Unit tests for the root-confined baseline reader. */
 
+import { execFileSync } from 'node:child_process'
 import type * as FsPromises from 'node:fs/promises'
-import { mkdtemp, realpath, rm, symlink, truncate, writeFile } from 'node:fs/promises'
+import { mkdtemp, realpath, rename, rm, symlink, truncate, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
+import { setTimeout as sleep } from 'node:timers/promises'
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test'
 
@@ -54,6 +56,27 @@ describe('readConfinedFile', () => {
       }
     },
   )
+
+  it('refuses another regular file swapped in after the containment check', async () => {
+    hooks.afterRealpath = async () => {
+      await writeFile(path.join(root, 'b.png'), 'swapped')
+      await rename(path.join(root, 'b.png'), path.join(root, 'a.png'))
+    }
+    await expect(readConfinedFile(root, 'a.png')).rejects.toThrow(VisualPathError)
+  })
+
+  it.skipIf(process.platform === 'win32')('does not block on a FIFO swapped in', async () => {
+    const target = path.join(root, 'a.png')
+    hooks.afterRealpath = async () => {
+      await rm(target)
+      execFileSync('mkfifo', [target])
+    }
+    const read = readConfinedFile(root, 'a.png').catch((error: unknown) => error)
+    const first = await Promise.race([read, sleep(1_000, 'blocked')])
+    // Release a reader that did block, so the worker can exit.
+    if (first === 'blocked') await writeFile(target, '')
+    expect(first).toBeInstanceOf(VisualPathError)
+  })
 
   it('refuses an oversized file before loading it', async () => {
     await truncate(path.join(root, 'a.png'), MAX_PNG_BYTES + 1)

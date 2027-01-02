@@ -175,7 +175,7 @@ export const INDEXEDDB_BODY = `
         if (v instanceof Map) {
           return { __type: 'Map', entries: Array.from(v, (pair) => pair.map(each)) };
         }
-        const out = {};
+        const out = Object.create(null); // keeps a field named __proto__
         for (const k of Object.keys(v)) {
           charge(k.length);
           out[k] = walk(v[k], seen, depth + 1);
@@ -252,8 +252,17 @@ export const INDEXEDDB_BODY = `
       }
       case 'keys': {
         const all = await reqP(source.getAllKeys(toRange(req.range), LIMIT + 1));
-        const truncated = all.length > LIMIT;
-        const keys = all.slice(0, LIMIT).map(norm);
+        let truncated = all.length > LIMIT;
+        const keys = [];
+        for (const key of all.slice(0, LIMIT)) {
+          try {
+            keys.push(norm(key));
+          } catch (err) {
+            if (left >= 0 || keys.length === 0) throw err;
+            truncated = true;
+            break;
+          }
+        }
         payload = { keys: keys, count: keys.length, truncated: truncated };
         break;
       }

@@ -25,7 +25,7 @@ const SESSION_TOKEN_PREFIX = '$stagewright.session.'
 const REDACTED = '[redacted]'
 const MAX_REPORT_VALUE_CHARS = 1000
 const MAX_REGEX_SOURCE_CHARS = 512
-const MAX_PATTERN_VALUE_CHARS = 10_000
+const MAX_PATTERN_VALUE_CHARS = 1_000
 const DEFAULT_PROMOTION_REDACTIONS = [
   'args.password',
   'args.token',

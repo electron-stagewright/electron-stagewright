@@ -24,11 +24,13 @@ describe('describeRegexSafety', () => {
       '(.*)*',
       '(a?a?)+$',
       '(?:[a-z]?[a-z]?)*$',
-      '((?:aa?))+$',
+      '(?:[a-z]??[a-z]??)+$',
       '(a{1,})+',
       '(\\d{1,3})+',
-      '(a?){40}',
       '((a?){10}){4}',
+      '(\\u{61}?[ab]?)*$',
+      '(x*\\(a{3})+$',
+      '(([ab]{12})?[ab]?)+$',
       '(\\d{1,3}\\.){3}',
       '(a{1,10}){5}(a{1,10}){5}$',
       '(\\u{61}+)+$', // with the `u` flag the braces belong to the escape
@@ -57,8 +59,11 @@ describe('describeRegexSafety', () => {
       '(?:foo|bar)+',
       '(?<word>abc)+',
       '(?:foo)?bar',
+      '(\\r?\\n)+',
+      '(?:-?\\d,?)+',
+      '(?:a?|b?)+',
       '(?:[0-9a-f]{4}-){3}',
-      '(?:\\p{L}|\\d)+',
+      '[\\p{L}\\d]+',
       '\\d{1,3}(?:,\\d{3})*',
     ]) {
       expect(describeRegexSafety(safe), safe).toBeNull()

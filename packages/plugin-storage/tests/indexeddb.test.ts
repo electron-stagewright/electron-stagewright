@@ -317,6 +317,16 @@ describe('INDEXEDDB_BODY', () => {
     })
   })
 
+  it('keeps a stored field named __proto__', async () => {
+    const factory = await seedAppDb()
+    await putBlobs(factory, [['proto', JSON.parse('{"__proto__":"own"}')]])
+    const res = await run(
+      { op: 'get', database: 'appdb', store: 'blobs', key: 'proto' },
+      makeWindow(factory),
+    )
+    expect(JSON.stringify(res)).toContain('{"__proto__":"own"}')
+  })
+
   it('bounds how much page data one read returns', async () => {
     const factory = await seedAppDb()
     const big = 'x'.repeat(5 * 1024 * 1024)
@@ -324,7 +334,15 @@ describe('INDEXEDDB_BODY', () => {
       ['big1', big],
       ['big2', big],
       ['huge', big + big],
+      [`k1${big}`, 1],
+      [`k2${big}`, 1],
     ])
+    const keys = (await run(
+      { op: 'keys', database: 'appdb', store: 'blobs' },
+      makeWindow(factory),
+    )) as unknown as { keys: string[]; count: number; truncated: boolean }
+    expect(keys).toMatchObject({ ok: true, count: 5, truncated: true })
+    expect(keys.keys.map((key) => key.slice(0, 4))).toEqual(['big1', 'big2', 'huge', 'k1', 'k1xx'])
     const all = (await run(
       { op: 'get', database: 'appdb', store: 'blobs' },
       makeWindow(factory),

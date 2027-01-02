@@ -142,7 +142,7 @@ describe('promoteTrace', () => {
         parameters: { text: { definition: { type: 'string', pattern }, value } },
       })
     expect(() => promote('^(a+)+$', 'aaa')).toThrow(/unsafe pattern/)
-    expect(() => promote('^a*$', 'a'.repeat(10_001))).toThrow(/at most 10000 characters/)
+    expect(() => promote('^a*$', 'a'.repeat(1_001))).toThrow(/at most 1000 characters/)
   })
 
   it('does not add a field for a redaction rule that names an absent one', () => {
