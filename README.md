@@ -227,7 +227,7 @@ The full tool list — every tool, its parameters, and operation type — is in
 - [Security model](docs/guides/security-model.md) — the trust model, the controls behind
   `--allow-eval`, and a deployment checklist.
 - [Guides index](docs/guides/README.md) · [TOOL-REFERENCE.md](TOOL-REFERENCE.md) ·
-  [Architecture Decision Records](docs/adr/README.md).
+  [CHANGELOG.md](CHANGELOG.md) · [Architecture Decision Records](docs/adr/README.md).
 
 ## Server flags
 
@@ -346,7 +346,7 @@ The server is a **privileged local tool, not a sandbox**: it drives a real app a
 
 ## Contributing
 
-This project is in its earliest days. Issues and discussions welcome — read the [documentation site](https://electron-stagewright.github.io/electron-stagewright/), check [Troubleshooting](docs/guides/connect-your-mcp-client.md#troubleshooting), see [CONTRIBUTING.md](.github/CONTRIBUTING.md) for the workflow, [CODE_OF_CONDUCT.md](.github/CODE_OF_CONDUCT.md) for community expectations, and [GOVERNANCE.md](.github/GOVERNANCE.md) for how the project is run and the path to becoming a co-maintainer.
+This project is in its earliest days. Issues and discussions welcome — read the [documentation site](https://electron-stagewright.github.io/electron-stagewright/), check [Troubleshooting](docs/guides/connect-your-mcp-client.md#troubleshooting), browse [CHANGELOG.md](CHANGELOG.md) for release history, see [CONTRIBUTING.md](.github/CONTRIBUTING.md) for the workflow, [CODE_OF_CONDUCT.md](.github/CODE_OF_CONDUCT.md) for community expectations, and [GOVERNANCE.md](.github/GOVERNANCE.md) for how the project is run and the path to becoming a co-maintainer.
 
 ### Selecting test projects
 

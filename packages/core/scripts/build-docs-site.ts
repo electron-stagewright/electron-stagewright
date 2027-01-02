@@ -51,6 +51,7 @@ export function mapDocToOutput(sourceRel: string): string | null {
   const normalized = sourceRel.replace(/\\/g, '/')
   if (normalized === 'README.md') return 'index.html'
   if (normalized === 'TOOL-REFERENCE.md') return 'tool-reference.html'
+  if (normalized === 'CHANGELOG.md') return 'changelog.html'
   for (const [dir, prefix] of [
     ['docs/guides/', 'guides/'],
     ['docs/adr/', 'adr/'],
@@ -956,6 +957,7 @@ function renderTemplate(
 <span>Electron Stagewright · Independent open-source tooling</span>
 <nav aria-label="Footer links">
 <a href="https://github.com/electron-stagewright/electron-stagewright/blob/main/LICENSE">MIT license</a>
+<a href="${prefix}changelog.html">Changelog</a>
 <a href="${prefix}security.html">Security</a>
 <a href="${prefix}governance.html">Governance</a>
 <a href="${prefix}llms.txt">llms.txt</a>
@@ -1162,6 +1164,7 @@ export async function buildDocsSite(
   const sources = [
     'README.md',
     'TOOL-REFERENCE.md',
+    'CHANGELOG.md',
     ...(await listMarkdown(repoRoot, 'docs/guides')),
     ...(await listMarkdown(repoRoot, 'docs/adr')),
     ...(await listMarkdown(repoRoot, '.github')),
@@ -1180,7 +1183,9 @@ export async function buildDocsSite(
   }
 
   const adrPages = pages.filter((p) => p.outputRel.startsWith('adr/'))
-  const projectPages = pages.filter((p) => p.sourceRel.startsWith('.github/'))
+  const projectPages = pages.filter(
+    (p) => p.sourceRel === 'CHANGELOG.md' || p.sourceRel.startsWith('.github/'),
+  )
   // Render every page to memory first. Only touch the output directory once the whole link graph is
   // known to be intact, so a broken build throws WITHOUT leaving a partial or stale-broken site.
   const repoFileCanLink = (rel: string): boolean => canLinkAsGitHubBlob(repoRoot, rel)

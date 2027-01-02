@@ -11,10 +11,13 @@ next capabilities and documentation.
 
 - Architectural direction is maintained by the maintainers and discussed publicly in GitHub Issues and Discussions before structural changes land.
 - All discussion happens in GitHub Issues and Discussions (no private channels until the project grows).
-- Conventional Commits format for commit messages.
+- Conventional Commits format for commit messages and pull request titles — these drive
+  [CHANGELOG.md](../CHANGELOG.md) and release notes (use `!:` such as `feat(core)!:` or a
+  `BREAKING CHANGE:` footer for breaking changes; PR labels also feed `.github/release.yml` when
+  using GitHub's release-notes generator).
 - Pull requests require: passing CI (`pnpm verify`), conventional commits, a reasonably-scoped diff.
 - How the project is governed — roles, decision-making, and the path to becoming a co-maintainer — is documented in [GOVERNANCE.md](./GOVERNANCE.md).
-- How maintainers publish a release is documented in [RELEASING.md](./RELEASING.md).
+- How maintainers publish a release and update [CHANGELOG.md](../CHANGELOG.md) is documented in [RELEASING.md](./RELEASING.md).
 
 ## Your first contribution
 
