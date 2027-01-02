@@ -595,13 +595,32 @@ function packageVersion(name: string): string {
   return (JSON.parse(readFileSync(manifest, 'utf8')) as { version: string }).version
 }
 
-const CORE_VERSION = packageVersion('core')
+/** Exact devDependency version from packages/core, so generated snippets stay in sync with pins. */
+function exactCoreDevVersion(name: 'playwright' | 'electron'): string {
+  const manifest = path.join(DEFAULT_REPO_ROOT, 'packages', 'core', 'package.json')
+  const devDependencies = (
+    JSON.parse(readFileSync(manifest, 'utf8')) as {
+      readonly devDependencies?: Readonly<Record<string, string>>
+    }
+  ).devDependencies
+  const range = devDependencies?.[name]
+  if (range === undefined || !/^\^?\d+\.\d+\.\d+$/.test(range)) {
+    throw new Error(
+      `Expected ${name} in packages/core/package.json devDependencies to be ^X.Y.Z or X.Y.Z`,
+    )
+  }
+  return range.replace(/^\^/, '')
+}
 
-const INSTALL_CMD = `pnpm add -D -E @electron-stagewright/core@${CORE_VERSION} playwright@1.66.0`
+const CORE_VERSION = packageVersion('core')
+const PLAYWRIGHT_VERSION = exactCoreDevVersion('playwright')
+const ELECTRON_VERSION = exactCoreDevVersion('electron')
+
+const INSTALL_CMD = `pnpm add -D -E @electron-stagewright/core@${CORE_VERSION} playwright@${PLAYWRIGHT_VERSION}`
 
 const QUICKSTART_LINES = [
   `pnpm add -D -E @electron-stagewright/core@${CORE_VERSION} \\`,
-  '  playwright@1.66.0',
+  `  playwright@${PLAYWRIGHT_VERSION}`,
   '',
   'pnpm exec electron-stagewright init \\',
   '  --client claude-code \\',
@@ -694,8 +713,8 @@ function renderHomePage(): string {
     'npx -y --prefix ~/ \\',
     `  --package @electron-stagewright/core@${CORE_VERSION} \\`,
     `  --package @electron-stagewright/plugin-trace@${packageVersion('plugin-trace')} \\`,
-    '  --package playwright@1.66.0 \\',
-    '  --package electron@45.7.0 \\',
+    `  --package playwright@${PLAYWRIGHT_VERSION} \\`,
+    `  --package electron@${ELECTRON_VERSION} \\`,
     '  electron-stagewright --plugin trace \\',
     '  --app-root ./desktop-app',
     '',

@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url'
 
 import { beforeAll, describe, expect, it } from 'vite-plus/test'
 
-import { DEFAULT_PLAYWRIGHT_PIN } from '../src/init.js'
+import { DEFAULT_ELECTRON_PIN, DEFAULT_PLAYWRIGHT_PIN } from '../src/init.js'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..')
 const FIELD_PREFIX = 'Source-resolved Electron:'
@@ -52,6 +52,15 @@ function assertPinnedPlaywrightMatchesLock(lock: string, pin: string): void {
   if (playwright !== pin) {
     throw new Error(
       `DEFAULT_PLAYWRIGHT_PIN (${pin}) differs from pnpm-lock.yaml packages/core playwright (${playwright}).`,
+    )
+  }
+}
+
+function assertPinnedElectronMatchesLock(lock: string, pin: string): void {
+  const { electron } = sourceTuple(lock)
+  if (electron !== pin) {
+    throw new Error(
+      `DEFAULT_ELECTRON_PIN (${pin}) differs from pnpm-lock.yaml packages/core electron (${electron}).`,
     )
   }
 }
@@ -145,6 +154,11 @@ describe('source resolution is distinct from compatibility qualification', () =>
     expect(() => assertPinnedPlaywrightMatchesLock(lock, '1.63.0')).toThrow(
       'DEFAULT_PLAYWRIGHT_PIN',
     )
+  })
+
+  it('keeps DEFAULT_ELECTRON_PIN aligned with the frozen lockfile version', () => {
+    expect(() => assertPinnedElectronMatchesLock(lock, DEFAULT_ELECTRON_PIN)).not.toThrow()
+    expect(() => assertPinnedElectronMatchesLock(lock, '44.0.0')).toThrow('DEFAULT_ELECTRON_PIN')
   })
 
   it('refuses an absent importer instead of looking at unrelated package snapshots', () => {

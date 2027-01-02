@@ -52,4 +52,170 @@ describe('trusted npm publishing release guard', () => {
     expect(release.isSupportedNpmVersion('11.5.1')).toBe(true)
     expect(release.isSupportedNpmVersion('11.5.0')).toBe(false)
   })
+
+  it('hardens OIDC publishing env, verbose provenance args, and post-publish verification', async () => {
+    const workflow = (await readFile(WORKFLOW, 'utf8')).replaceAll('\r\n', '\n')
+    const activeWorkflow = workflow.replace(/^\s*#.*$/gm, '')
+
+    expect(activeWorkflow).not.toMatch(/^\s*registry-url\s*:/m)
+    expect(activeWorkflow).not.toMatch(/^\s*NODE_AUTH_TOKEN\s*:/m)
+    expect(activeWorkflow).toContain(
+      'scripts/release-publish.mjs --packages "$RELEASE_PACKAGES" --check-oidc-env',
+    )
+
+    const release = await import(SCRIPT)
+
+    expect(release.parseReleaseArguments([]).checkOidcEnv).toBe(false)
+    expect(release.parseReleaseArguments(['--check-oidc-env']).checkOidcEnv).toBe(true)
+
+    const validOidcEnv = {
+      GITHUB_ACTIONS: 'true',
+      ACTIONS_ID_TOKEN_REQUEST_URL: 'https://token.actions.githubusercontent.com/x',
+      ACTIONS_ID_TOKEN_REQUEST_TOKEN: 'oidc-jwt',
+    }
+    expect(() => release.assertCleanOidcPublishEnv(validOidcEnv)).not.toThrow()
+    expect(() =>
+      release.assertCleanOidcPublishEnv({ ...validOidcEnv, NPM_CONFIG_PROVENANCE: 'true' }),
+    ).not.toThrow()
+    expect(() => release.assertCleanOidcPublishEnv({})).toThrow(/GITHUB_ACTIONS|OIDC/i)
+    expect(() =>
+      release.assertCleanOidcPublishEnv({ GITHUB_ACTIONS: 'true', NPM_ID_TOKEN: 'tok' }),
+    ).toThrow(/ACTIONS_ID_TOKEN_REQUEST_/)
+
+    for (const [key, value] of [
+      ['NODE_AUTH_TOKEN', 'XXXXX-XXXXX-XXXXX-XXXXX'],
+      ['NPM_TOKEN', 'npm_secret'],
+      ['NPM_CONFIG_USERCONFIG', '/tmp/.npmrc'],
+      ['npm_config_userconfig', '/tmp/.npmrc'],
+      ['npm_config___registry_npmjs_org___authtoken', 'placeholder'],
+      ['NPM_CONFIG___REGISTRY_NPMJS_ORG___AUTHTOKEN', 'placeholder'],
+      ['NPM_CONFIG_PROVENANCE', 'false'],
+      ['npm_config_provenance', 'FALSE'],
+    ] as const) {
+      expect(
+        () => release.assertCleanOidcPublishEnv({ ...validOidcEnv, [key]: value }),
+        `expected ${key}=${value} to be rejected`,
+      ).toThrow(new RegExp(key, 'i'))
+    }
+
+    expect(
+      release.buildPublishArgs('/tmp/a.tgz', { dryRun: true, includePublished: false }),
+    ).toEqual(['publish', '/tmp/a.tgz', '--access', 'public', '--dry-run'])
+    expect(
+      release.buildPublishArgs('/tmp/a.tgz', { dryRun: true, includePublished: true }),
+    ).toEqual(['publish', '/tmp/a.tgz', '--access', 'public', '--dry-run', '--force'])
+    expect(
+      release.buildPublishArgs('/tmp/a.tgz', {
+        dryRun: true,
+        includePublished: false,
+        verbose: true,
+      }),
+    ).toEqual(['publish', '/tmp/a.tgz', '--access', 'public', '--dry-run', '--loglevel', 'verbose'])
+    expect(
+      release.buildPublishArgs('/tmp/a.tgz', { dryRun: false, includePublished: false }),
+    ).toEqual([
+      'publish',
+      '/tmp/a.tgz',
+      '--access',
+      'public',
+      '--provenance',
+      '--loglevel',
+      'verbose',
+    ])
+
+    expect(
+      release.extractProvenancePredicateType({
+        dist: {
+          attestations: {
+            provenance: { predicateType: 'https://slsa.dev/provenance/v1' },
+          },
+        },
+      }),
+    ).toBe('https://slsa.dev/provenance/v1')
+    expect(release.extractProvenancePredicateType(undefined)).toBeUndefined()
+    expect(release.extractProvenancePredicateType({ dist: {} })).toBeUndefined()
+    expect(
+      release.extractProvenancePredicateType({
+        dist: { attestations: { provenance: { predicateType: '' } } },
+      }),
+    ).toBeUndefined()
+
+    const pkg = { name: '@electron-stagewright/core', version: '0.13.1' }
+    const delays: number[] = []
+    const sleep = async (ms: number): Promise<void> => {
+      delays.push(ms)
+    }
+
+    let attempt = 0
+    const resolved = await release.waitForPublishedMetadata(
+      async () => {
+        attempt += 1
+        if (attempt === 1) return undefined
+        if (attempt === 2) return { dist: { integrity: 'sha512-abc' } }
+        return {
+          dist: {
+            integrity: 'sha512-abc',
+            attestations: {
+              provenance: { predicateType: 'https://slsa.dev/provenance/v1' },
+            },
+          },
+        }
+      },
+      pkg,
+      { attempts: 3, delayMs: 100, sleep },
+    )
+    expect(resolved).toEqual({
+      integrity: 'sha512-abc',
+      provenance: 'https://slsa.dev/provenance/v1',
+    })
+    expect(delays).toEqual([100, 200])
+
+    let transientAttempt = 0
+    const recovered = await release.waitForPublishedMetadata(
+      async () => {
+        transientAttempt += 1
+        if (transientAttempt === 1) throw new Error('503 Service Unavailable')
+        return {
+          dist: {
+            integrity: 'sha512-xyz',
+            attestations: {
+              provenance: { predicateType: 'https://slsa.dev/provenance/v1' },
+            },
+          },
+        }
+      },
+      pkg,
+      { attempts: 3, delayMs: 0, sleep },
+    )
+    expect(recovered).toEqual({
+      integrity: 'sha512-xyz',
+      provenance: 'https://slsa.dev/provenance/v1',
+    })
+
+    await expect(
+      release.waitForPublishedMetadata(async () => undefined, pkg, {
+        attempts: 2,
+        delayMs: 0,
+        sleep,
+      }),
+    ).rejects.toThrow(/integrity/i)
+
+    await expect(
+      release.waitForPublishedMetadata(async () => ({ dist: { integrity: 'sha512-only' } }), pkg, {
+        attempts: 2,
+        delayMs: 0,
+        sleep,
+      }),
+    ).rejects.toThrow(/provenance/i)
+
+    await expect(
+      release.waitForPublishedMetadata(
+        async () => {
+          throw new Error('503 Service Unavailable')
+        },
+        pkg,
+        { attempts: 2, delayMs: 0, sleep },
+      ),
+    ).rejects.toThrow(/503 Service Unavailable/)
+  })
 })
