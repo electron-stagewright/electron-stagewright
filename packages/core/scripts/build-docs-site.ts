@@ -14,13 +14,13 @@
  */
 
 import { execFileSync } from 'node:child_process'
-import { existsSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { copyFile, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import hljs from 'highlight.js'
-import { Marked, type RendererObject, type Tokens } from 'marked'
+import { lexer, Marked, type RendererObject, type Token, type Tokens } from 'marked'
 import { markedHighlight } from 'marked-highlight'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
@@ -32,6 +32,7 @@ const SITE_DESCRIPTION =
   'Agentic UX testing for real Electron apps: launch or attach, inspect the accessibility tree, assert behavior, and capture bounded evidence through MCP.'
 /** Social-card image (1200x630) served at the site root; the Open Graph / Twitter card image. */
 const SOCIAL_CARD_URL = `${SITE_BASE_URL}social-card.png`
+const SOCIAL_CARD_ALT = 'Electron Stagewright: Cue the app. Prove the experience.'
 /** GitHub blob base for links to tracked repo files that are not rendered into the site. */
 const GITHUB_BLOB_BASE = 'https://github.com/electron-stagewright/electron-stagewright/blob/main/'
 
@@ -83,6 +84,29 @@ export function extractTitle(markdown: string, sourceRel: string): string {
   return path.basename(sourceRel).replace(/\.[^.]+$/, '')
 }
 
+/** Visible text of inline markdown tokens, without link targets or emphasis markers. */
+function plainText(tokens: readonly Token[]): string {
+  return tokens
+    .map((token) =>
+      'tokens' in token && token.tokens
+        ? plainText(token.tokens)
+        : 'text' in token
+          ? token.text
+          : '',
+    )
+    .join('')
+}
+
+/** The first prose paragraph as a search-snippet-sized `<meta name="description">`. */
+export function extractDescription(markdown: string): string {
+  const lead = lexer(markdown).find(
+    (token) => token.type === 'paragraph' && !token.raw.startsWith('Status:'),
+  )
+  const text = lead ? plainText([lead]).replace(/\s+/g, ' ').trim() : ''
+  if (text.length < 30) return SITE_DESCRIPTION
+  return text.length <= 160 ? text : `${text.slice(0, 159).replace(/\s+\S*$/, '')}…`
+}
+
 function escapeHtml(text: string): string {
   return text
     .replace(/&/g, '&amp;')
@@ -110,7 +134,11 @@ function createMarkdownRenderer(): Marked {
       const count = headingCounts.get(base) ?? 0
       headingCounts.set(base, count + 1)
       const id = count === 0 ? base : `${base}-${count}`
-      return `<h${token.depth} id="${escapeHtml(id)}">${this.parser.parseInline(token.tokens)}</h${token.depth}>\n`
+      const anchor =
+        token.depth === 2 || token.depth === 3
+          ? `<a class="heading-anchor" href="#${escapeHtml(id)}" aria-label="Link to ${escapeHtml(plainText(token.tokens))}">#</a>`
+          : ''
+      return `<h${token.depth} id="${escapeHtml(id)}">${this.parser.parseInline(token.tokens)}${anchor}</h${token.depth}>\n`
     },
   }
 
@@ -262,12 +290,6 @@ function renderNav(
         heading: 'Project',
         items: projectPages.map((p) => ({ target: p.outputRel, label: p.title })),
       },
-      {
-        heading: 'Decision records',
-        items: adrPages
-          .filter((p) => p.outputRel !== 'adr/index.html')
-          .map((p) => ({ target: p.outputRel, label: p.title })),
-      },
     ]
   const sections = groups
     .map(({ heading, items }) => {
@@ -275,7 +297,10 @@ function renderNav(
       return `${head}<ul>${items.map((i) => link(i.target, i.label)).join('')}</ul>`
     })
     .join('\n')
-  return sections
+  const records = adrPages.filter((p) => p.outputRel !== 'adr/index.html')
+  const open = currentOutputRel.startsWith('adr/') ? ' open' : ''
+  return `${sections}
+<details${open}><summary>Decision records (${records.length})</summary><ul>${records.map((p) => link(p.outputRel, p.title)).join('')}</ul></details>`
 }
 
 /** Self-contained styling: the Cue Frame identity, responsive docs layout, and tuned hljs palette. */
@@ -331,6 +356,8 @@ a{color:var(--accent);text-decoration:none}
 .sidebar{width:280px;flex:0 0 280px;padding:30px 20px 64px;max-height:calc(100vh - 68px);position:sticky;top:68px;overflow:auto;overscroll-behavior:contain;border-right:1px solid var(--line);scrollbar-width:thin;scrollbar-color:var(--line-2) transparent}
 .sidebar::-webkit-scrollbar{width:9px}.sidebar::-webkit-scrollbar-thumb{background:var(--line-2);border-radius:9px;border:3px solid var(--bg)}
 .sidebar h3{font-family:var(--font-mono);font-size:10px;font-weight:600;text-transform:uppercase;letter-spacing:.15em;color:var(--faint);margin:24px 8px 8px}
+.sidebar summary{font-family:var(--font-mono);font-size:10px;font-weight:600;text-transform:uppercase;letter-spacing:.15em;color:var(--faint);margin:16px 0 0;padding:8px;border-radius:7px;cursor:pointer}
+.sidebar summary:hover{background:var(--surface-2);color:var(--fg)}
 .sidebar ul{list-style:none;margin:0;padding:0}.sidebar li{margin:2px 0}
 .sidebar a{display:block;font-size:13.5px;line-height:1.4;color:var(--muted);padding:6px 10px;border-radius:7px;border:1px solid transparent;transition:background .16s,color .16s,border-color .16s}
 .sidebar a:hover{background:var(--surface-2);color:var(--fg)}
@@ -344,6 +371,8 @@ a{color:var(--accent);text-decoration:none}
 .content h2{font-family:var(--font-display);font-size:1.48rem;line-height:1.22;letter-spacing:-.025em;font-weight:640;margin:2.6em 0 .75em;padding-top:1.45em;border-top:1px solid var(--line);text-wrap:balance}
 .content h3{font-family:var(--font-display);font-size:1.17rem;line-height:1.3;letter-spacing:-.012em;font-weight:650;margin:2em 0 .55em}
 .content h1,.content h2,.content h3{scroll-margin-top:80px}
+.content .heading-anchor{margin-left:.4em;font-family:var(--font-mono);font-size:.82em;font-weight:500;text-decoration:none;opacity:0;transition:opacity .15s}
+.content :is(h2,h3):hover .heading-anchor,.heading-anchor:focus-visible{opacity:1}
 .content p,.content li{max-width:72ch;text-wrap:pretty}
 .content a{text-decoration:underline;text-decoration-color:color-mix(in srgb,var(--accent) 42%,transparent);text-underline-offset:2px;text-decoration-thickness:1px;transition:text-decoration-color .15s}
 .content a:hover{text-decoration-color:var(--accent)}
@@ -387,6 +416,9 @@ a{color:var(--accent);text-decoration:none}
 .copy-btn{display:inline-flex;align-items:center;justify-content:center;min-height:44px;min-width:64px;padding:0 13px;border-radius:8px;border:1px solid var(--line-2);background:var(--surface);color:var(--fg);font-family:var(--font-mono);font-size:11.5px;font-weight:600;cursor:pointer;flex:0 0 auto;transition:border-color .16s,background .16s,color .16s}
 .copy-btn:hover{border-color:var(--accent);color:var(--accent-strong);background:var(--bg-elev)}
 .copy-btn[data-copied="true"]{border-color:var(--signal);color:var(--signal);background:color-mix(in srgb,var(--signal) 12%,var(--bg-elev))}
+.code-block{position:relative;margin:1.45em 0}
+.code-block pre{margin:0;padding-right:82px}
+.code-block .copy-btn{position:absolute;top:10px;right:10px;min-height:32px;min-width:54px;padding:0 10px;font-size:11px}
 .sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
 .session-card{position:relative;border:1px solid var(--line-2);border-radius:18px 4px 18px 4px;background:color-mix(in srgb,var(--bg-elev) 90%,transparent);box-shadow:var(--shadow-lift);overflow:hidden;transform:rotate(.5deg);transition:transform .28s cubic-bezier(.2,.7,.2,1),border-color .22s}
 .session-card:hover{transform:rotate(0deg);border-color:color-mix(in srgb,var(--accent) 45%,var(--line-2))}
@@ -504,6 +536,7 @@ a{color:var(--accent);text-decoration:none}
 .sidebar{width:100%;flex-basis:auto;height:auto;position:static;border-right:0;border-bottom:1px solid var(--line)}
 .js .sidebar{position:fixed;top:60px;left:0;bottom:0;max-height:none;width:min(86vw,340px);transform:translateX(-100%);transition:transform .24s ease,visibility 0s linear .24s;z-index:19;background:var(--surface);border:0;border-right:1px solid var(--line);box-shadow:var(--shadow);overflow:auto;padding:20px 14px 44px;visibility:hidden}
 .js .sidebar a{display:flex;align-items:center;min-height:44px}
+.js .sidebar summary{padding-block:14px}
 .nav-open .sidebar{transform:none;visibility:visible;transition:transform .24s ease,visibility 0s linear 0s}
 .js .nav-scrim{display:block;position:fixed;inset:60px 0 0 0;z-index:18;background:rgba(0,0,0,.52);opacity:0;pointer-events:none;transition:opacity .2s}
 .nav-open .nav-scrim{opacity:1;pointer-events:auto}
@@ -556,12 +589,19 @@ function renderBrandMark(className = 'brand-mark'): string {
 </svg>`
 }
 
-const INSTALL_CMD =
-  'pnpm add -D -E @electron-stagewright/core@0.13.0 playwright@1.66.0 electron@45.7.0'
+/** The workspace version of a first-party package, so the homepage never pins a stale release. */
+function packageVersion(name: string): string {
+  const manifest = path.join(DEFAULT_REPO_ROOT, 'packages', name, 'package.json')
+  return (JSON.parse(readFileSync(manifest, 'utf8')) as { version: string }).version
+}
+
+const CORE_VERSION = packageVersion('core')
+
+const INSTALL_CMD = `pnpm add -D -E @electron-stagewright/core@${CORE_VERSION} playwright@1.66.0`
 
 const QUICKSTART_LINES = [
-  'pnpm add -D -E @electron-stagewright/core@0.13.0 \\',
-  '  playwright@1.66.0 electron@45.7.0',
+  `pnpm add -D -E @electron-stagewright/core@${CORE_VERSION} \\`,
+  '  playwright@1.66.0',
   '',
   'pnpm exec electron-stagewright init \\',
   '  --client claude-code \\',
@@ -652,8 +692,8 @@ function renderHomePage(): string {
 
   const policySnippet = [
     'npx -y --prefix ~/ \\',
-    '  --package @electron-stagewright/core@0.13.0 \\',
-    '  --package @electron-stagewright/plugin-trace@0.6.2 \\',
+    `  --package @electron-stagewright/core@${CORE_VERSION} \\`,
+    `  --package @electron-stagewright/plugin-trace@${packageVersion('plugin-trace')} \\`,
     '  --package playwright@1.66.0 \\',
     '  --package electron@45.7.0 \\',
     '  electron-stagewright --plugin trace \\',
@@ -664,7 +704,7 @@ function renderHomePage(): string {
   ]
 
   return `<section class="home-hero" aria-labelledby="hero-title">
-<div class="hero-kicker"><span>Agentic UX testing for Electron</span><span class="status-dot" aria-hidden="true"></span><span>v0.13.0</span></div>
+<div class="hero-kicker"><span>Agentic UX testing for Electron</span><span class="status-dot" aria-hidden="true"></span><span>v${CORE_VERSION}</span></div>
 <div class="hero-grid">
 <div class="hero-copy">
 <h1 id="hero-title">Cue the app.<span>Prove the experience.</span></h1>
@@ -724,7 +764,7 @@ ${panelsHtml}
 <div class="transport-snippet__bar"><strong>Playwright</strong><span>Electron &gt;= 32.0.0</span></div>
 <pre><code class="hljs language-typescript">${highlightCode(['electron_launch({', '  main: "/abs/app/dist/main.js",', '  cwd: "/workspace/app",', '  readyTimeoutMs: 5000', '})', '', '// transport: "playwright-electron"'], 'typescript')}</code></pre>
 </div>
-<a class="inline-link" href="guides/launch-or-attach.html">Launch guide →</a>
+<a class="inline-link" href="guides/launch-or-attach.html#launch-stagewright-owns-the-process">Launch guide →</a>
 </article>
 <article class="transport-card">
 <span class="transport-tag">Chromium CDP</span>
@@ -734,7 +774,7 @@ ${panelsHtml}
 <div class="transport-snippet__bar"><strong>CDP attach</strong><span>port 9222</span></div>
 <pre><code class="hljs language-typescript">${highlightCode(['electron_discover_running()', 'electron_attach({', '  port: 9222,', '  pid: 48210', '})', '', '// transport: "cdp"', '// --tool-profile debug for discover'], 'typescript')}</code></pre>
 </div>
-<a class="inline-link" href="guides/launch-or-attach.html">Attach guide →</a>
+<a class="inline-link" href="guides/launch-or-attach.html#attach-the-app-is-running-with-a-debug-endpoint">Attach guide →</a>
 </article>
 <article class="transport-card">
 <span class="transport-tag">Node inspect</span>
@@ -744,7 +784,7 @@ ${panelsHtml}
 <div class="transport-snippet__bar"><strong>Injector</strong><span>PID handshake</span></div>
 <pre><code class="hljs language-typescript">${highlightCode(['electron_inject({', '  pid: 48210', '})', '', '// transport: "injector"', '// --tool-profile debug', '// --allow-eval=main for eval'], 'typescript')}</code></pre>
 </div>
-<a class="inline-link" href="guides/launch-or-attach.html">Inject guide →</a>
+<a class="inline-link" href="guides/launch-or-attach.html#inject-the-app-is-running-with-no-debug-flag">Inject guide →</a>
 </article>
 </div>
 </section>
@@ -772,7 +812,7 @@ ${panelsHtml}
 <span class="loop-step__num">Step 03</span>
 <h3>Capture replayable proof</h3>
 <p>Record traces and console diagnostics, then promote verified runs to Playwright specs.</p>
-<pre><code class="hljs language-typescript">${highlightCode(['trace_stop({})', '// => artifacts/trace.jsonl', '// => trace_promote({ format: "playwright" })'], 'typescript')}</code></pre>
+<pre><code class="hljs language-typescript">${highlightCode(['trace_stop({})', '// => path: "artifacts/trace.jsonl"', 'trace_promote({', '  path,', '  format: "playwright"', '})'], 'typescript')}</code></pre>
 </div>
 </div>
 </div>
@@ -781,7 +821,7 @@ ${panelsHtml}
 <section class="home-band" id="capabilities" aria-labelledby="capabilities-heading">
 <p class="band-eyebrow">04 · Security, CLI &amp; plugins</p>
 <h2 id="capabilities-heading">Explicit eval gates, opt-in plugins, and CI replay</h2>
-<p class="band-lead">Five runtime dependencies, zero native addons, workspace path isolation, and ten opt-in plugins for traces, a11y, IPC, network, visual baselines, and production checks.</p>
+<p class="band-lead">Five runtime dependencies, zero native addons, workspace path isolation, and eleven opt-in plugins for traces, a11y, IPC, network, visual baselines, WebMCP, and production checks.</p>
 <div class="split-grid">
 <div class="feat-list">
 <a class="feat-row" href="guides/assert-ui-state.html">
@@ -797,14 +837,14 @@ ${panelsHtml}
 <span class="feat-row__tag">Policy →</span>
 </a>
 <a class="feat-row" href="guides/plugins.html">
-<span class="feat-row__copy"><span class="feat-row__title">Load, configure, and diagnose plugins</span><span class="feat-row__desc">Enable trace, a11y, visual, network, storage, native UI, budget, IPC, clock, or production.</span></span>
+<span class="feat-row__copy"><span class="feat-row__title">Load, configure, and diagnose plugins</span><span class="feat-row__desc">Enable trace, a11y, visual, network, storage, native UI, budget, IPC, clock, WebMCP, or production.</span></span>
 <span class="feat-row__tag">Plugins →</span>
 </a>
 </div>
 <div class="cue-frame" style="margin-top:0">
 <div class="cue-head"><strong>stagewright-policy.sh</strong><span>5 runtime deps</span></div>
 <pre class="cue-code"><code class="hljs language-bash">${highlightCode(policySnippet, 'bash')}</code></pre>
-<div class="cue-foot"><span>--allow-eval disabled by default</span><span>10 opt-in plugins</span></div>
+<div class="cue-foot"><span>--allow-eval disabled by default</span><span>11 opt-in plugins</span></div>
 </div>
 </div>
 </section>
@@ -841,11 +881,12 @@ ${panelsHtml}
 </div>
 </div>
 </section>
-<div class="sr-only" id="copy-status" aria-live="polite"></div>`
+`
 }
 
 function renderTemplate(
   title: string,
+  description: string,
   bodyHtml: string,
   navHtml: string,
   outputRel: string,
@@ -854,9 +895,12 @@ function renderTemplate(
   const home = `${prefix}index.html`
   const guidesIndex = `${prefix}guides/index.html`
   const toolRef = `${prefix}tool-reference.html`
-  const canonical = `${SITE_BASE_URL}${outputRel === 'index.html' ? '' : outputRel}`
-  const pageTitle = `${escapeHtml(title)} — Electron Stagewright docs`
+  const canonical = pageUrl(outputRel)
   const isHome = outputRel === 'index.html'
+  const pageTitle = isHome
+    ? 'Electron Stagewright — Agentic UX testing for Electron'
+    : `${escapeHtml(title)} — Electron Stagewright docs`
+  const pageDescription = escapeHtml(isHome ? SITE_DESCRIPTION : description)
   const renderedBody = isHome ? renderHomePage() : bodyHtml
   return `<!doctype html>
 <html lang="en">
@@ -866,21 +910,23 @@ function renderTemplate(
 <meta name="color-scheme" content="light dark">
 <meta name="theme-color" media="(prefers-color-scheme: light)" content="#f8f5ed">
 <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#12110e">
-<meta name="description" content="${SITE_DESCRIPTION}">
+<meta name="description" content="${pageDescription}">
 <link rel="canonical" href="${canonical}">
 <link rel="icon" href="${prefix}favicon.svg" type="image/svg+xml">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Electron Stagewright">
 <meta property="og:title" content="${pageTitle}">
-<meta property="og:description" content="${SITE_DESCRIPTION}">
+<meta property="og:description" content="${pageDescription}">
 <meta property="og:url" content="${canonical}">
 <meta property="og:image" content="${SOCIAL_CARD_URL}">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="${SOCIAL_CARD_ALT}">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:title" content="${pageTitle}">
-<meta name="twitter:description" content="${SITE_DESCRIPTION}">
+<meta name="twitter:description" content="${pageDescription}">
 <meta name="twitter:image" content="${SOCIAL_CARD_URL}">
+<meta name="twitter:image:alt" content="${SOCIAL_CARD_ALT}">
 <title>${pageTitle}</title>
 <style>${CSS}</style>
 <script>document.documentElement.classList.add('js')</script>
@@ -901,7 +947,8 @@ function renderTemplate(
 </header>
 <div class="layout">
 <nav class="sidebar" id="sidebar" aria-label="Documentation">${navHtml}</nav>
-<main class="content" id="content" tabindex="-1">${renderedBody}</main>
+<main class="content" id="content" tabindex="-1">${renderedBody}
+<div class="sr-only" id="copy-status" aria-live="polite"></div></main>
 </div>
 <div class="nav-scrim" aria-hidden="true"></div>
 <footer class="site-footer">
@@ -912,6 +959,7 @@ function renderTemplate(
 <a href="${prefix}security.html">Security</a>
 <a href="${prefix}governance.html">Governance</a>
 <a href="${prefix}llms.txt">llms.txt</a>
+<a href="https://www.npmjs.com/package/@electron-stagewright/core">npm</a>
 <a href="https://github.com/electron-stagewright/electron-stagewright">GitHub</a>
 </nav>
 </div>
@@ -961,8 +1009,12 @@ function renderTemplate(
         return
       }
       if (e.key === 'Tab' && sidebar) {
-        var links = sidebar.querySelectorAll('a')
-        var last = links.length ? links[links.length - 1] : h
+        // Links inside the collapsed group have no box, so they cannot be the last stop.
+        var stops = Array.prototype.filter.call(
+          sidebar.querySelectorAll('a, summary'),
+          function (el) { return el.checkVisibility() }
+        )
+        var last = stops.length ? stops[stops.length - 1] : h
         if (e.shiftKey && document.activeElement === h) {
           e.preventDefault()
           last.focus()
@@ -1011,6 +1063,29 @@ function renderTemplate(
       }
     })
   })
+  document.querySelectorAll('.content > pre, .content :is(li, blockquote) > pre').forEach(function (pre) {
+    var wrap = document.createElement('div')
+    wrap.className = 'code-block'
+    var btn = document.createElement('button')
+    btn.type = 'button'
+    btn.className = 'copy-btn'
+    btn.textContent = 'Copy'
+    btn.setAttribute('aria-label', 'Copy code block')
+    btn.setAttribute('data-copy', pre.textContent.replace(/\\n$/, ''))
+    pre.replaceWith(wrap)
+    wrap.append(pre, btn)
+  })
+  // Not every browser makes a scrolling block focusable, so add a tab stop only while one scrolls.
+  var scrollers = new ResizeObserver(function (entries) {
+    entries.forEach(function (entry) {
+      var el = entry.target
+      if (el.scrollWidth > el.clientWidth) el.setAttribute('tabindex', '0')
+      else el.removeAttribute('tabindex')
+    })
+  })
+  document.querySelectorAll('.content pre, .content table').forEach(function (el) {
+    scrollers.observe(el)
+  })
   var status = document.getElementById('copy-status')
   document.querySelectorAll('[data-copy]').forEach(function (btn) {
     var timer = 0
@@ -1023,7 +1098,7 @@ function renderTemplate(
         if (status) {
           status.textContent = ''
           setTimeout(function () {
-            status.textContent = 'Command copied to clipboard.'
+            status.textContent = 'Copied to clipboard.'
           }, 16)
         }
         timer = setTimeout(function () {
@@ -1125,6 +1200,7 @@ export async function buildDocsSite(
     allBroken.push(...broken)
     const document = renderTemplate(
       page.title,
+      extractDescription(markdown),
       html,
       renderNav(page.outputRel, adrPages, projectPages),
       page.outputRel,
@@ -1160,9 +1236,14 @@ export async function buildDocsSite(
   return { pageCount: pages.length, brokenLinks: allBroken }
 }
 
+/** The canonical public URL of a page; the homepage is the bare site root. */
+function pageUrl(outputRel: string): string {
+  return `${SITE_BASE_URL}${outputRel === 'index.html' ? '' : outputRel}`
+}
+
 /** A minimal `sitemap.xml` listing every rendered page against {@link SITE_BASE_URL}. */
 function renderSitemap(pages: readonly DocPage[]): string {
-  const urls = pages.map((p) => `  <url><loc>${SITE_BASE_URL}${p.outputRel}</loc></url>`).join('\n')
+  const urls = pages.map((p) => `  <url><loc>${pageUrl(p.outputRel)}</loc></url>`).join('\n')
   return `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${urls}\n</urlset>\n`
 }
 

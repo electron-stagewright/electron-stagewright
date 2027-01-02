@@ -1,0 +1,72 @@
+name: Bug report
+description: Report a defect in Electron Stagewright or one of its first-party plugins
+title: '[bug] '
+labels:
+  - bug
+body:
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Clear, concise description of the bug and what you expected instead.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Steps to reproduce
+      description: Minimal tool calls, CLI command, or fixture steps to reproduce the issue.
+      placeholder: |
+        1. Launch or attach with ...
+        2. Call ...
+        3. Observe ...
+    validations:
+      required: true
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating system
+      options:
+        - macOS (Apple Silicon)
+        - macOS (Intel)
+        - Linux (X11 / Xvfb)
+        - Linux (Wayland)
+        - Windows
+    validations:
+      required: true
+  - type: dropdown
+    id: host
+    attributes:
+      label: MCP host / invocation mode
+      options:
+        - Claude Code
+        - Cursor
+        - Codex CLI
+        - VS Code
+        - Claude Desktop
+        - Stagewright CLI driver (call / exec)
+        - Other MCP client
+    validations:
+      required: true
+  - type: dropdown
+    id: transport
+    attributes:
+      label: Transport mode
+      options:
+        - Playwright launch (_electron)
+        - CDP attach / packaged launch
+        - Node Inspector inject
+        - N/A (CLI / static validation)
+    validations:
+      required: true
+  - type: textarea
+    id: doctor
+    attributes:
+      label: Output of `electron-stagewright doctor --json --app-root "$PWD"`
+      description: Run it from your app directory, with `pnpm exec` or your `npx` package list unless it is installed globally. Redact private paths and tokens.
+      render: json
+  - type: textarea
+    id: context
+    attributes:
+      label: Additional context
+      description: Error envelopes, trace excerpts, target Electron version, or plugin names.

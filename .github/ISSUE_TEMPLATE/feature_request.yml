@@ -1,0 +1,35 @@
+name: Feature request
+description: Propose a new tool, plugin capability, or workflow improvement
+title: '[feature] '
+labels:
+  - enhancement
+body:
+  - type: textarea
+    id: use-case
+    attributes:
+      label: Use case
+      description: What Electron app flow are you testing and what blocks your agent today?
+    validations:
+      required: true
+  - type: dropdown
+    id: scope
+    attributes:
+      label: Scope
+      options:
+        - Core tool (@electron-stagewright/core)
+        - First-party plugin (@electron-stagewright/plugin-*)
+        - CLI driver / CI integration
+        - Example fixture / documentation
+        - Other
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: Optional tool shape, flags, or error/output contract you have in mind.
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Workarounds or alternatives considered
+      description: Have you tried existing tools (e.g. eval, CDP attach, plugins)?

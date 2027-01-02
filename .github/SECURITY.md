@@ -41,7 +41,7 @@ The full threat model — assets, trust boundaries, threats and their mitigation
 In one line: the server is **a privileged local tool, not a sandbox**. It runs with your OS privileges and, under `--allow-eval`, executes arbitrary JavaScript in the app under test, so only a trusted agent host should invoke it — over the default local stdio transport. Key concerns:
 
 - `electron_eval_main` / `electron_eval_renderer` allow arbitrary JS in the app. They are default-deny (unregistered without `--allow-eval`) with a keyword blocklist and a result cap; the blocklist is defence-in-depth, not a complete control.
-- The `production` plugin reads signed `.app` bundles and updater feeds. It may return bounded local evidence such as a signing authority in the tool result, but it does not upload that data anywhere.
+- The `production` plugin reads packaged macOS `.app`, Windows `.exe`/`.msi`, and Linux `.AppImage` artifacts and updater feeds. It may return bounded local evidence such as a signing authority or fuse state in the tool result, but it does not upload that data anywhere.
 - The `trace` plugin writes session artifacts to disk, and the `ipc` plugin returns captured channel payloads to the agent; configure `redact` for structured argument/payload fields, and treat screenshots, console output, and tool results as sensitive.
 
 See the threat model for the full analysis and a deployment checklist.

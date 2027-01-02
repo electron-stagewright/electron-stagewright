@@ -66,7 +66,7 @@ server with the host's MCP configuration; the shape is the same everywhere:
 Useful server flags (append to `args`): `--screenshot-dir <dir>` for a stable screenshot location,
 `--allow-eval` to register the JavaScript-evaluation tools (off by default; grant the narrowest
 target with `--allow-eval=renderer` or `--allow-eval=main`), `--plugin <name>` to load a plugin. The
-full list is in the [tool reference](../../TOOL-REFERENCE.md).
+full list is in [Connect your MCP client](./connect-your-mcp-client.md#server-flags).
 
 The built checkout also provides `node packages/core/dist/cli.js doctor --json` for a standalone
 preflight of Node, Playwright, Electron, display, paths, and eval policy. Do not append it to an MCP

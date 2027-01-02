@@ -5,7 +5,7 @@
  * The generator lives under `scripts/` (never published); this test typechecks it via the import.
  */
 
-import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -15,6 +15,7 @@ import { afterAll, describe, expect, it } from 'vite-plus/test'
 import {
   buildDocsSite,
   canLinkAsGitHubBlob,
+  extractDescription,
   extractTitle,
   githubHeadingSlug,
   mapDocToOutput,
@@ -55,6 +56,23 @@ describe('extractTitle', () => {
     expect(extractTitle('no heading here', 'docs/guides/getting-started.md')).toBe(
       'getting-started',
     )
+  })
+})
+
+describe('extractDescription', () => {
+  it('uses the first prose paragraph as plain text, skipping quotes and status lines', () => {
+    const markdown =
+      '# Title\n\n> Generated file.\n\nStatus: Accepted (first version; later updates)\n\n' +
+      'Use a [plugin](./plugins.md) when `core` needs\n**more** than the built-in tools.\n\nLater text.'
+    expect(extractDescription(markdown)).toBe(
+      'Use a plugin when core needs more than the built-in tools.',
+    )
+  })
+
+  it('cuts a long paragraph at a word boundary within 160 characters', () => {
+    const description = extractDescription(`# Title\n\n${'evidence '.repeat(40)}`)
+    expect(description.length).toBeLessThanOrEqual(160)
+    expect(description).toMatch(/evidence…$/)
   })
 })
 
@@ -199,6 +217,25 @@ describe('buildDocsSite (full build against the real docs)', () => {
     expect(home).toContain('Load, configure, and diagnose plugins')
     expect(home).toContain('Choose an Electron MCP server')
     expect(home).toContain('Compatibility')
+    expect(home).toContain('<title>Electron Stagewright — Agentic UX testing for Electron</title>')
+    expect(home).toContain('<details><summary>Decision records')
+    // A project-local install must not replace the Electron version the app already pins.
+    expect(home).not.toMatch(/pnpm add[^"<]*electron@\d/)
+    const plugins = (await readdir(path.join(REPO_ROOT, 'packages'))).filter((name) =>
+      name.startsWith('plugin-'),
+    )
+    expect(home).toContain(`${plugins.length} opt-in plugins`)
+    // The homepage body is hand-written HTML, so the markdown link check never sees its hrefs.
+    const homeBody = home.slice(home.indexOf('<main'), home.indexOf('</main>'))
+    for (const [, target = '', fragment] of homeBody.matchAll(
+      /href="(?!https?:)([^"#]*)(?:#([^"]+))?"/g,
+    )) {
+      const page = await readFile(path.join(outDir, target || 'index.html'), 'utf8')
+      if (fragment !== undefined) expect(page, target).toContain(`id="${fragment}"`)
+    }
+    expect(await readFile(path.join(outDir, 'sitemap.xml'), 'utf8')).toContain(
+      '<loc>https://electron-stagewright.github.io/electron-stagewright/</loc>',
+    )
     // No unresolved RELATIVE `.md` href survives (GitHub-blob `.md` URLs start with https and are ok).
     expect(home).not.toMatch(/href="(?!https?:\/\/)[^"]*\.md"/)
 
@@ -216,6 +253,8 @@ describe('buildDocsSite (full build against the real docs)', () => {
     const nested = await readFile(path.join(outDir, 'guides/concepts.html'), 'utf8')
     expect(nested).toContain('href="../favicon.svg"')
     expect(nested).not.toContain('class="home-hero"')
+    expect(nested).toContain('class="heading-anchor"')
+    expect(await readFile(path.join(outDir, 'adr/index.html'), 'utf8')).toContain('<details open>')
     // Styled surfaces use background tints and full borders rather than leading accent bars.
     const styleMatch = nested.match(/<style>([\s\S]*?)<\/style>/)
     expect(styleMatch?.[1]).toBeTruthy()
