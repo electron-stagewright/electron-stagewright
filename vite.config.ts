@@ -68,7 +68,14 @@ export default defineConfig({
   },
   lint: {
     plugins: ['typescript'],
-    ignorePatterns: ['**/dist/**', '**/node_modules/**', '**/*.tsbuildinfo', 'coverage/**'],
+    ignorePatterns: [
+      '**/dist/**',
+      '**/node_modules/**',
+      '**/*.tsbuildinfo',
+      'coverage/**',
+      '**/.vite/**',
+      'examples/*/out/**',
+    ],
     options: {
       typeAware: true,
     },
@@ -94,7 +101,13 @@ export default defineConfig({
     ],
   },
   fmt: {
-    ignorePatterns: ['**/dist/**', '**/node_modules/**', 'coverage/**'],
+    ignorePatterns: [
+      '**/dist/**',
+      '**/node_modules/**',
+      'coverage/**',
+      '**/.vite/**',
+      'examples/*/out/**',
+    ],
     associations: [{ files: ['llms.txt'], language: 'markdown' }],
     ...fmtOptions,
   },

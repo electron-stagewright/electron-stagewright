@@ -1,0 +1,21 @@
+{
+  "name": "@electron-stagewright/example-electron-forge-vite",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "main": ".vite/build/main.js",
+  "description": "Electron Forge (Vite) layout starter fixture with scripted MCP and CLI verification for Electron Stagewright.",
+  "license": "MIT",
+  "scripts": {
+    "build": "node build.mjs",
+    "scenario": "tsx scenario.ts",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "dependencies": {
+    "@electron-stagewright/core": "workspace:*",
+    "@modelcontextprotocol/client": "^2.6.0"
+  },
+  "devDependencies": {
+    "tsx": "^4.23.0"
+  }
+}

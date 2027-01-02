@@ -1,0 +1,21 @@
+{
+  "name": "@electron-stagewright/example-electron-vite",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "main": "./out/main/index.js",
+  "description": "electron-vite layout starter fixture covering build-then-launch and dev-server-attach sessions for Electron Stagewright.",
+  "license": "MIT",
+  "scripts": {
+    "build": "node build.mjs",
+    "scenario": "tsx scenario.ts",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "dependencies": {
+    "@electron-stagewright/core": "workspace:*",
+    "@modelcontextprotocol/client": "^2.6.0"
+  },
+  "devDependencies": {
+    "tsx": "^4.23.0"
+  }
+}
