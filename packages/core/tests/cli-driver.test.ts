@@ -161,6 +161,21 @@ describe('cli-driver argument parsing', () => {
       CliUsageError,
     )
   })
+
+  it('parses --chromium-sandbox in call and exec, omits when unset, rejects duplicates, and documents it in help', () => {
+    const callDefault = parseCallArgs(['electron_status'])
+    expect('chromiumSandbox' in callDefault).toBe(false)
+    expect(parseCallArgs(['electron_status', '--chromium-sandbox']).chromiumSandbox).toBe(true)
+    expect(parseExecArgs(['-', '--chromium-sandbox']).chromiumSandbox).toBe(true)
+    expect(() =>
+      parseCallArgs(['electron_status', '--chromium-sandbox', '--chromium-sandbox']),
+    ).toThrow('--chromium-sandbox may be specified only once')
+    expect(() => parseExecArgs(['-', '--chromium-sandbox', '--chromium-sandbox'])).toThrow(
+      '--chromium-sandbox may be specified only once',
+    )
+    expect(formatCallHelp()).toContain('--chromium-sandbox')
+    expect(formatExecHelp()).toContain('--chromium-sandbox')
+  })
 })
 
 describe('runCallCommand', () => {

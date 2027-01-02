@@ -473,6 +473,10 @@ Append flags to `args` (after the package/CLI). The common ones:
   `@electron-stagewright/demo@0.2.0` beside core, Playwright, and Electron in an `npx` setup, or
   install it globally with them. It cannot be combined with `--app-root`. See
   [Try the demo](./demo.md) for the exact host configuration.
+- `--chromium-sandbox` keeps the Chromium sandbox enabled on Linux Playwright launches instead of
+  passing `--no-sandbox` (default off for restricted CI containers; requires Playwright `>= 1.59.0`
+  and a Linux host with working sandbox support, without inherited `ELECTRON_DISABLE_SANDBOX`). See
+  [Linux Chromium sandbox](./security-model.md#linux-chromium-sandbox).
 - `electron-stagewright doctor --json` runs a standalone preflight for Node, Playwright, Electron,
   display setup, configured paths, eval policy, target runtime facts, and the exact server
   configuration. Pass the same `--plugin`, `--plugin-config`, profile, timeout, demo, eval, and path

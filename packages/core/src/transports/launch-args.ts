@@ -14,6 +14,7 @@ export const DENIED_ENV_KEYS: ReadonlySet<string> = new Set([
   'ELECTRON_RUN_AS_NODE',
   'ELECTRON_NO_ASAR',
   'ELECTRON_LOG_FILE',
+  'ELECTRON_DISABLE_SANDBOX',
   'SSLKEYLOGFILE',
 ])
 
@@ -34,8 +35,10 @@ const ALLOWED_NODE_ENV_KEYS: ReadonlySet<string> = new Set(['NODE_ENV'])
 
 /** Whether an agent-supplied env key reprograms the loader/runtime and must be refused. */
 export function isDeniedEnvKey(key: string): boolean {
-  const upper = key.toUpperCase()
-  if (ALLOWED_NODE_ENV_KEYS.has(upper)) return false
+  const eq = key.indexOf('=')
+  const upper = (eq === -1 ? key : key.slice(0, eq)).toUpperCase()
+  if (upper === '') return true
+  if (eq === -1 && ALLOWED_NODE_ENV_KEYS.has(upper)) return false
   if (DENIED_ENV_KEYS.has(upper)) return true
   return DENIED_ENV_PREFIXES.some((prefix) => upper.startsWith(prefix))
 }
@@ -114,8 +117,8 @@ export function findDeniedLaunchArgs(
 ): string[] {
   const denied: string[] = []
   for (const arg of args) {
+    if (arg === '--') break
     const trimmed = arg.trim()
-    if (trimmed === '--') break
     const name = longFlagName(trimmed, platform)
     if (name !== undefined && DENIED_LONG_FLAGS.has(name)) {
       denied.push(arg)
@@ -134,8 +137,8 @@ export function extractUserDataDirArgs(
 ): string[] {
   const values: string[] = []
   for (const arg of args) {
+    if (arg === '--') break
     const trimmed = arg.trim()
-    if (trimmed === '--') break
     const name = longFlagName(trimmed, platform)
     if (name !== 'user-data-dir') continue
     const eq = trimmed.indexOf('=')

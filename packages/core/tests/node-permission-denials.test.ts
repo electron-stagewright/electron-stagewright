@@ -18,6 +18,7 @@ import { runInit } from '../src/init.js'
 import { inspectDefaultElectron } from '../src/runtime/default-electron.js'
 import { detectAppEntry } from '../src/runtime/detect-app-entry.js'
 import { hostPermissionDenied } from '../src/runtime/node-permission.js'
+import { readResolvedPlaywrightVersion } from '../src/runtime/playwright-electron-compat.js'
 import { inventoryNativeAddons } from '../src/runtime/project-electron.js'
 import { Dispatcher } from '../src/server/dispatcher.js'
 import { SessionManager } from '../src/server/session-manager.js'
@@ -131,6 +132,14 @@ describe('launching under the permission model', () => {
     })
     const error: unknown = await transport.launch({ appPath: '/app/main.js' }).catch((err) => err)
     expect(diagnoseLaunchError(error).code).toBe('HOST_PERMISSION_DENIED')
+  })
+
+  it('rethrows permission denials when reading the resolved Playwright version', async () => {
+    await expect(
+      readResolvedPlaywrightVersion({
+        resolve: () => path.join(DENIED, 'playwright', 'package.json'),
+      }),
+    ).rejects.toEqual(isDenial)
   })
 
   it.each([
@@ -348,6 +357,26 @@ describe('electron_doctor', () => {
     expect(checks.find(({ id }) => id === 'project_runtime')?.hint).toContain(
       '--allow-child-process',
     )
+  })
+
+  it('returns a DoctorReport when the Playwright version probe hits a permission denial', async () => {
+    const report = await runDoctorChecks(
+      { allowEvalMain: false, allowEvalRenderer: false },
+      {
+        nodeVersion: 'v26.15.0',
+        platform: 'darwin',
+        env: {},
+        readPlaywrightVersion: async () => Promise.reject(readDenial),
+        resolvePackage: async (name) => {
+          if (name === 'playwright') throw readDenial
+        },
+      },
+    )
+    expect(report.ok).toBe(false)
+    expect(report.runtime.server.playwright).toBeUndefined()
+    const check = report.checks.find((entry) => entry.id === 'playwright')
+    expect(check).toMatchObject({ status: 'fail', message: expect.stringContaining(DENIED) })
+    expect(check?.hint).not.toMatch(/install/i)
   })
 
   it('asks for a grant, not an install, when a package may not be read', async () => {

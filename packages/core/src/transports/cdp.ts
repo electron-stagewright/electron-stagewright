@@ -178,7 +178,7 @@ export class CDPTransport implements ITransport {
         { transport: TRANSPORT_ID, managed_switch: managedSwitch },
       )
     }
-    const deniedArgs = findDeniedLaunchArgs(callerArgs)
+    const deniedArgs = findDeniedLaunchArgs(callerArgs, this.#deps.platform)
     if (deniedArgs.length > 0) {
       throw new StagewrightError(
         'BAD_ARGUMENT',

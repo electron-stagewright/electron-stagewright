@@ -37,6 +37,11 @@ export interface LaunchOptions {
    * Runs no agent code; the operator opts into the main-entry wrapping.
    */
   readonly instrumentNative?: boolean
+  /**
+   * Keep the Chromium sandbox enabled on Linux Playwright launches (default `false`/unset, where
+   * Playwright prepends `--no-sandbox` for restricted containers). Requires Playwright `>= 1.59`.
+   */
+  readonly chromiumSandbox?: boolean
 }
 
 /** Options accepted by `ITransport.attach`. At least one identifier MUST be provided. */

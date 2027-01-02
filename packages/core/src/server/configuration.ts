@@ -9,6 +9,8 @@
  * @module
  */
 
+import process from 'node:process'
+
 import { resolveDemoMain } from '../demo.js'
 import { lookupErrorCodeDefinition, StagewrightError } from '../errors/index.js'
 import { importPlugin, type StagewrightPlugin } from '../plugins/index.js'
@@ -28,6 +30,7 @@ export class CliUsageError extends Error {
 /** CLI-controlled values that determine the server object graph. */
 export interface ServerConfigurationInput {
   readonly demo: boolean
+  readonly chromiumSandbox?: boolean
   readonly allowEval: EvalPolicy
   readonly toolProfile: ToolProfile
   readonly screenshotDir?: string
@@ -56,6 +59,8 @@ export type ServerConfigurationInspection =
         readonly plugins: readonly string[]
         readonly operation_timeout_ms: number | 'default'
         readonly orphaned_plugin_configs?: readonly string[]
+        readonly chromium_sandbox?: boolean
+        readonly chromium_sandbox_overridden_by_env?: 'ELECTRON_DISABLE_SANDBOX'
       }
     }
   | {
@@ -71,6 +76,7 @@ export interface ServerConfigurationDeps {
   readonly resolveDemoMain?: () => Promise<string>
   readonly importPlugin?: (spec: string) => Promise<StagewrightPlugin>
   readonly createServer?: (opts: CreateServerOptions) => Promise<StagewrightServer>
+  readonly env?: Readonly<Record<string, string | undefined>>
 }
 
 /** Keep a malformed plugin-supplied StagewrightError detail from breaking doctor JSON output. */
@@ -114,6 +120,7 @@ export async function createConfiguredServer(
     allowEval: input.allowEval,
     toolProfile: input.toolProfile,
     logger,
+    ...(input.chromiumSandbox === true ? { chromiumSandbox: true } : {}),
     ...(input.screenshotDir !== undefined ? { screenshotDir: input.screenshotDir } : {}),
     ...(input.appRoot !== undefined ? { appRoot: input.appRoot } : {}),
     ...(launchDefaultMain !== undefined ? { launchDefaultMain } : {}),
@@ -123,6 +130,13 @@ export async function createConfiguredServer(
     ...(plugins.length > 0 ? { plugins } : {}),
     ...(Object.keys(input.pluginConfigs).length > 0 ? { pluginConfigs: input.pluginConfigs } : {}),
   })
+
+  const env = deps.env ?? process.env
+  if (input.chromiumSandbox === true && env['ELECTRON_DISABLE_SANDBOX'] !== undefined) {
+    logger.warn(
+      'ELECTRON_DISABLE_SANDBOX is set in the host environment and overrides --chromium-sandbox; unset ELECTRON_DISABLE_SANDBOX to enforce the Linux Chromium sandbox.',
+    )
+  }
 
   return {
     server,
@@ -147,6 +161,9 @@ export async function inspectServerConfiguration(
     const orphanedPluginConfigs = Object.keys(input.pluginConfigs).filter(
       (name) => !loadedNames.has(name),
     )
+    const env = deps.env ?? process.env
+    const inheritedDisableSandbox =
+      input.chromiumSandbox === true && env['ELECTRON_DISABLE_SANDBOX'] !== undefined
     const details = {
       demo: configured.demo,
       tool_profile: input.toolProfile,
@@ -155,13 +172,28 @@ export async function inspectServerConfiguration(
       ...(orphanedPluginConfigs.length > 0
         ? { orphaned_plugin_configs: orphanedPluginConfigs }
         : {}),
+      ...(input.chromiumSandbox === true ? { chromium_sandbox: true } : {}),
+      ...(inheritedDisableSandbox
+        ? { chromium_sandbox_overridden_by_env: 'ELECTRON_DISABLE_SANDBOX' as const }
+        : {}),
+    }
+    const warnings: string[] = []
+    if (orphanedPluginConfigs.length > 0) {
+      warnings.push(
+        `config for unloaded plugin(s) will be ignored: ${orphanedPluginConfigs.join(', ')}`,
+      )
+    }
+    if (inheritedDisableSandbox) {
+      warnings.push(
+        'ELECTRON_DISABLE_SANDBOX is set in the host environment and overrides --chromium-sandbox; unset ELECTRON_DISABLE_SANDBOX to enforce the Linux Chromium sandbox',
+      )
     }
     return {
       ok: true,
-      status: orphanedPluginConfigs.length > 0 ? 'warn' : 'pass',
+      status: warnings.length > 0 ? 'warn' : 'pass',
       message:
-        orphanedPluginConfigs.length > 0
-          ? `Server configuration is valid, but config for unloaded plugin(s) will be ignored: ${orphanedPluginConfigs.join(', ')}.`
+        warnings.length > 0
+          ? `Server configuration is valid, but ${warnings.join('; ')}.`
           : `Server configuration is valid (${configured.pluginNames.length} plugin(s), ${input.toolProfile} tool profile).`,
       details,
     }

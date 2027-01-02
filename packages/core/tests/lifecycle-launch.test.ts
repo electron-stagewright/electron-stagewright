@@ -15,6 +15,8 @@ import { StagewrightError } from '../src/errors/registry.js'
 import type { ProjectElectronResolution } from '../src/runtime/project-electron.js'
 import type { ElectronLaunchFuseInspection } from '../src/runtime/electron-fuses.js'
 import { DEFAULT_OPERATION_TIMEOUT_MS, Dispatcher } from '../src/server/dispatcher.js'
+import { NOOP_LOGGER } from '../src/server/logger.js'
+import { createServer } from '../src/server/server.js'
 import { SessionManager } from '../src/server/session-manager.js'
 import { TransportRegistry } from '../src/server/transport-registry.js'
 import { diagnoseLaunchError } from '../src/tools/lifecycle/diagnose.js'
@@ -638,19 +640,121 @@ describe('electron_launch', () => {
     expect(transport.launchCount).toBe(0)
   })
 
-  it.each(['ELECTRON_NO_ASAR', 'NODE_PATH', 'SSLKEYLOGFILE', 'GTK_MODULES'])(
-    'refuses runtime-altering env var %s',
-    async (key) => {
-      const { dispatcher, transport } = setup()
-      const res = (await dispatcher.dispatch('electron_launch', {
-        main: '/abs/main.js',
-        env: { [key]: '1' },
-      })) as ErrorResponse
-      expect(res.code).toBe('BAD_ARGUMENT')
-      expect(res.details).toMatchObject({ denied_env_keys: [key] })
-      expect(transport.launchCount).toBe(0)
-    },
-  )
+  it.each([
+    'ELECTRON_NO_ASAR',
+    'ELECTRON_DISABLE_SANDBOX',
+    'NODE_PATH',
+    'SSLKEYLOGFILE',
+    'GTK_MODULES',
+  ])('refuses runtime-altering env var %s', async (key) => {
+    const { dispatcher, transport } = setup()
+    const res = (await dispatcher.dispatch('electron_launch', {
+      main: '/abs/main.js',
+      env: { [key]: '1' },
+    })) as ErrorResponse
+    expect(res.code).toBe('BAD_ARGUMENT')
+    expect(res.details).toMatchObject({ denied_env_keys: [key] })
+    expect(transport.launchCount).toBe(0)
+  })
+
+  it('forwards operator-configured chromiumSandbox from createServer through dispatcher to transport.launch', async () => {
+    const transport = new CapturingTransport({
+      session: new FakeSession({ id: 'sandboxed', windows: [WIN] }),
+    })
+    const server = await createServer({
+      chromiumSandbox: true,
+      transports: new TransportRegistry({ transports: [transport] }),
+      tools: [makeLaunchTool({ fileExists: () => true })],
+      logger: NOOP_LOGGER,
+    })
+    try {
+      const res = await server.dispatcher.dispatch('electron_launch', { main: '/abs/main.js' })
+      expect(res).toMatchObject({ ok: true })
+      expect(transport.lastLaunchOptions?.chromiumSandbox).toBe(true)
+    } finally {
+      await server.close()
+    }
+
+    const defaultTransport = new CapturingTransport({
+      session: new FakeSession({ id: 'default', windows: [WIN] }),
+    })
+    const defaultSetup = setup({ transport: defaultTransport })
+    const defaultRes = await defaultSetup.dispatcher.dispatch('electron_launch', {
+      main: '/abs/main.js',
+    })
+    expect(defaultRes).toMatchObject({ ok: true })
+    expect('chromiumSandbox' in (defaultTransport.lastLaunchOptions ?? {})).toBe(false)
+  })
+
+  it('records launch.transportArgs without --no-sandbox when chromiumSandbox is enabled', async () => {
+    const withStore = new SessionManager()
+    const transportWithStore = new CapturingTransport({
+      session: new FakeSession({
+        id: 'with-store',
+        windows: [WIN],
+        launchSwitches: ['--password-store=basic'],
+      }),
+    })
+    const dispWithStore = new Dispatcher({
+      sessions: withStore,
+      transports: new TransportRegistry({ transports: [transportWithStore] }),
+      chromiumSandbox: true,
+    })
+    dispWithStore.register(makeLaunchTool({ fileExists: () => true }))
+    const res1 = (await dispWithStore.dispatch('electron_launch', {
+      main: '/abs/main.js',
+    })) as SuccessResponse<{ session_id: string }>
+    expect(res1.ok).toBe(true)
+    expect(withStore.resolve(res1.session_id).launch?.transportArgs).toEqual([
+      '--password-store=basic',
+    ])
+
+    const systemStore = new SessionManager()
+    const transportSystem = new CapturingTransport({
+      session: new FakeSession({ id: 'sys-store', windows: [WIN], launchSwitches: [] }),
+    })
+    const dispSystem = new Dispatcher({
+      sessions: systemStore,
+      transports: new TransportRegistry({ transports: [transportSystem] }),
+      chromiumSandbox: true,
+    })
+    dispSystem.register(makeLaunchTool({ fileExists: () => true }))
+    const res2 = (await dispSystem.dispatch('electron_launch', {
+      main: '/abs/main.js',
+      credentialStore: 'system',
+    })) as SuccessResponse<{ session_id: string }>
+    expect(res2.ok).toBe(true)
+    expect(systemStore.resolve(res2.session_id).launch?.transportArgs).toBeUndefined()
+  })
+
+  it('applies injected platform override to Windows slash-prefixed denied args and /user-data-dir confinement', async () => {
+    const root = path.resolve('sw-win-approot')
+    const sessions = new SessionManager()
+    const transport = new FakeTransport({
+      session: new FakeSession({ id: 'win', windows: [WIN] }),
+    })
+    const dispatcher = new Dispatcher({
+      sessions,
+      transports: new TransportRegistry({ transports: [transport] }),
+      appRoot: root,
+    })
+    dispatcher.register(makeLaunchTool({ fileExists: () => true, platform: 'win32' }))
+
+    const denied = (await dispatcher.dispatch('electron_launch', {
+      main: path.join(root, 'main.js'),
+      args: ['/no-sandbox'],
+    })) as ErrorResponse
+    expect(denied.code).toBe('BAD_ARGUMENT')
+    expect(denied.details).toMatchObject({ denied_args: ['/no-sandbox'] })
+
+    const escapedProfile = (await dispatcher.dispatch('electron_launch', {
+      main: path.join(root, 'main.js'),
+      args: [`/user-data-dir=${path.join(root, '..', 'outside')}`],
+    })) as ErrorResponse
+    expect(escapedProfile.code).toBe('BAD_ARGUMENT')
+    expect(escapedProfile.error).toContain('--user-data-dir')
+    expect(transport.launchCount).toBe(0)
+  })
 
   it('confines --user-data-dir to --app-root when set, while allowing it without --app-root', async () => {
     const root = path.resolve('sw-approot-userdata')

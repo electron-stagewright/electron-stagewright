@@ -764,6 +764,173 @@ describe('PlaywrightElectronTransport', () => {
     }
   })
 
+  it('forwards chromiumSandbox: true and omits the key when false or unset', () => {
+    const enabled = buildPlaywrightLaunchOptions(
+      { appPath: '/abs/main.js', chromiumSandbox: true },
+      'linux',
+    )
+    expect(enabled.chromiumSandbox).toBe(true)
+
+    const omitted = buildPlaywrightLaunchOptions({ appPath: '/abs/main.js' }, 'linux')
+    expect('chromiumSandbox' in omitted).toBe(false)
+
+    const disabled = buildPlaywrightLaunchOptions(
+      { appPath: '/abs/main.js', chromiumSandbox: false },
+      'linux',
+    )
+    expect('chromiumSandbox' in disabled).toBe(false)
+  })
+
+  it('omits --no-sandbox from Linux launchSwitches and forwards chromiumSandbox to Playwright when enabled', async () => {
+    const received: Array<Record<string, unknown>> = []
+    const transport = new PlaywrightElectronTransport({
+      platform: 'linux',
+      loadElectron: async () => ({
+        launch: async (opts) => {
+          received.push({ ...opts })
+          return createFakeElectronApp([createFakePage('Main')])
+        },
+      }),
+    })
+
+    const sandboxed = await transport.launch({ appPath: '/abs/main.js', chromiumSandbox: true })
+    expect(sandboxed.launchSwitches).toEqual(['--password-store=basic'])
+    expect(received[0]?.['chromiumSandbox']).toBe(true)
+    await sandboxed.dispose()
+
+    const defaultSession = await transport.launch({ appPath: '/abs/main.js' })
+    expect(defaultSession.launchSwitches).toEqual(['--no-sandbox', '--password-store=basic'])
+    expect('chromiumSandbox' in (received[1] ?? {})).toBe(false)
+    await defaultSession.dispose()
+
+    const explicitOff = await transport.launch({
+      appPath: '/abs/main.js',
+      chromiumSandbox: false,
+    })
+    expect(explicitOff.launchSwitches).toEqual(['--no-sandbox', '--password-store=basic'])
+    expect('chromiumSandbox' in (received[2] ?? {})).toBe(false)
+    await explicitOff.dispose()
+  })
+
+  it.each([
+    { raw: '1.58.2', expectedVersion: '1.58.2' },
+    { raw: 'v1.58.2', expectedVersion: '1.58.2' },
+    { raw: '1.59.0-alpha.1', expectedVersion: '1.59.0-alpha.1' },
+    { raw: 'v1.59.0-rc.1', expectedVersion: '1.59.0-rc.1' },
+    { raw: 'not-a-version', expectedVersion: 'not-a-version' },
+    { raw: '1.58.2.0', expectedVersion: '1.58.2.0' },
+    { raw: '1.58.x', expectedVersion: '1.58.x' },
+    { raw: '', expectedVersion: null },
+    { raw: 'v', expectedVersion: null },
+    { raw: undefined, expectedVersion: null },
+  ])(
+    'fails closed with TRANSPORT_UNSUPPORTED when chromiumSandbox is requested on Playwright $raw',
+    async ({ raw, expectedVersion }) => {
+      const launched: unknown[] = []
+      const electron = await loadPlaywrightElectron({
+        importPlaywright: async () => ({
+          _electron: {
+            launch: async (opts) => {
+              launched.push(opts)
+              return createFakeElectronApp([])
+            },
+          },
+        }),
+        inspectElectron: async () => ({ ok: true, executablePath: '/abs/Electron' }),
+        readPlaywrightVersion: async () => raw,
+      })
+
+      await expect(
+        electron.launch({ args: ['/abs/main.js'], chromiumSandbox: true }),
+      ).rejects.toMatchObject({
+        code: 'TRANSPORT_UNSUPPORTED',
+        details: {
+          reason: 'playwright_chromium_sandbox_unsupported',
+          playwright_version: expectedVersion,
+          min_playwright_version: '1.59.0',
+        },
+      })
+      expect(launched).toEqual([])
+    },
+  )
+
+  it.each(['1.59.0', 'v1.59.0', '1.66.0'])(
+    'allows chromiumSandbox on Playwright version %s',
+    async (pwVersion) => {
+      const app = createFakeElectronApp([])
+      const electron = await loadPlaywrightElectron({
+        importPlaywright: async () => ({
+          _electron: { launch: async () => app },
+        }),
+        inspectElectron: async () => ({ ok: true, executablePath: '/abs/Electron' }),
+        readPlaywrightVersion: async () => pwVersion,
+      })
+
+      await expect(
+        electron.launch({ args: ['/abs/main.js'], chromiumSandbox: true }),
+      ).resolves.toBe(app)
+    },
+  )
+
+  it('rejects ELECTRON_DISABLE_SANDBOX in agent-supplied env before loading Playwright', async () => {
+    let loaded = false
+    const transport = new PlaywrightElectronTransport({
+      loadElectron: async () => {
+        loaded = true
+        return { launch: async () => createFakeElectronApp([]) }
+      },
+    })
+
+    await expect(
+      transport.launch({
+        appPath: '/abs/main.js',
+        env: { ELECTRON_DISABLE_SANDBOX: '1' },
+      }),
+    ).rejects.toMatchObject({
+      code: 'BAD_ARGUMENT',
+      details: { denied_env_keys: ['ELECTRON_DISABLE_SANDBOX'] },
+    })
+    expect(loaded).toBe(false)
+  })
+
+  it('applies platform override when checking Windows slash-prefixed denied launch args', async () => {
+    let winLoaded = false
+    const winTransport = new PlaywrightElectronTransport({
+      platform: 'win32',
+      loadElectron: async () => {
+        winLoaded = true
+        return { launch: async () => createFakeElectronApp([createFakePage('Main')]) }
+      },
+    })
+
+    for (const arg of ['/no-sandbox', '/disable-web-security']) {
+      await expect(
+        winTransport.launch({ appPath: 'C:\\App\\main.js', args: [arg] }),
+      ).rejects.toMatchObject({
+        code: 'BAD_ARGUMENT',
+        details: { denied_args: [arg] },
+      })
+    }
+    expect(winLoaded).toBe(false)
+
+    const receivedArgs: Array<readonly string[]> = []
+    const linuxTransport = new PlaywrightElectronTransport({
+      platform: 'linux',
+      loadElectron: async () => ({
+        launch: async (opts) => {
+          receivedArgs.push([...(opts.args ?? [])])
+          return createFakeElectronApp([createFakePage('Main')])
+        },
+      }),
+    })
+    const session = await linuxTransport.launch({
+      appPath: '/abs/main.js',
+      args: ['/no-sandbox'],
+    })
+    expect(receivedArgs[0]).toContain('/no-sandbox')
+    await session.dispose()
+  })
+
   it('merges caller env over process.env instead of replacing the environment', () => {
     const oldValue = process.env['STAGEWRIGHT_TEST_KEEP']
     process.env['STAGEWRIGHT_TEST_KEEP'] = 'from-process'

@@ -143,7 +143,17 @@ describe('parseCliArgs — value-bearing flags fail closed on a missing value', 
   it('documents the profile and demo flags in standalone help', () => {
     expect(formatCliHelp()).toContain('--tool-profile <profile>')
     expect(formatCliHelp()).toContain('--demo')
+    expect(formatCliHelp()).toContain('--chromium-sandbox')
     expect(formatCliHelp()).toContain('production validate --app <path>')
+  })
+
+  it('parses --chromium-sandbox in serve and doctor modes and rejects duplicates', () => {
+    expect(parseCliArgs([]).chromiumSandbox).toBe(false)
+    expect(parseCliArgs(['--chromium-sandbox']).chromiumSandbox).toBe(true)
+    expect(parseCliArgs(['doctor', '--chromium-sandbox']).chromiumSandbox).toBe(true)
+    expect(() => parseCliArgs(['--chromium-sandbox', '--chromium-sandbox'])).toThrow(
+      '--chromium-sandbox may be specified only once',
+    )
   })
 })
 

@@ -116,14 +116,19 @@ describe('launch-args and env security policy', () => {
     ])
     // On POSIX, leading `/` is an absolute path positional, not a switch prefix.
     expect(findDeniedLaunchArgs(['/disable-web-security'], 'linux')).toEqual([])
-    // Scanning stops at `--` because Chromium treats subsequent arguments as positional.
+    // Scanning stops at exact `--` because Chromium treats subsequent arguments as positional.
     expect(findDeniedLaunchArgs(['--safe', '--', '--no-sandbox', '--inspect=9229'])).toEqual([])
+    // Whitespace-padded `' -- '` is positional in Chromium, not an end-of-options terminator.
+    expect(findDeniedLaunchArgs([' -- ', '--no-sandbox'], 'linux')).toEqual(['--no-sandbox'])
   })
 
   it('extracts --user-data-dir values cleanly and flags missing values', () => {
     expect(extractUserDataDirArgs([' --user-data-dir=/tmp/p '])).toEqual(['/tmp/p'])
     expect(extractUserDataDirArgs(['--user-data-dir', '/tmp/p'])).toEqual([''])
     expect(extractUserDataDirArgs(['--', '--user-data-dir=/outside'])).toEqual([])
+    expect(extractUserDataDirArgs([' -- ', '--user-data-dir=/outside'], 'linux')).toEqual([
+      '/outside',
+    ])
   })
 
   it('blocks dangerous env keys/prefixes while permitting NODE_ENV', () => {
@@ -134,6 +139,11 @@ describe('launch-args and env security policy', () => {
         node_options: '--inspect',
         NODE_EXTRA_CA_CERTS: '/tmp/ca.pem',
         ELECTRON_NO_ASAR: '1',
+        ELECTRON_DISABLE_SANDBOX: '1',
+        'ELECTRON_DISABLE_SANDBOX=1': 'foo',
+        'ELECTRON_DISABLE_SANDBOX=': 'foo',
+        'NODE_ENV=evil': '1',
+        '=bad': '1',
         SSLKEYLOGFILE: '/tmp/keys.log',
         GTK_MODULES: 'evil',
         LD_PRELOAD: '/tmp/evil.so',
@@ -142,6 +152,11 @@ describe('launch-args and env security policy', () => {
       'node_options',
       'NODE_EXTRA_CA_CERTS',
       'ELECTRON_NO_ASAR',
+      'ELECTRON_DISABLE_SANDBOX',
+      'ELECTRON_DISABLE_SANDBOX=1',
+      'ELECTRON_DISABLE_SANDBOX=',
+      'NODE_ENV=evil',
+      '=bad',
       'SSLKEYLOGFILE',
       'GTK_MODULES',
       'LD_PRELOAD',

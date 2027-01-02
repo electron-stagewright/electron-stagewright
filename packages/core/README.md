@@ -77,6 +77,8 @@ Useful CLI subcommands and flags:
   path.
 - `--app-root <path>` confines launch/file/screenshot paths, enables `electron_launch({})` entry
   auto-detection, and defaults to the project's Electron binary (`runtime: "server"` opts out).
+- `--chromium-sandbox` keeps the Chromium sandbox enabled on Linux Playwright launches (requires
+  Playwright `>= 1.59.0` and Linux host sandbox support).
 - `doctor --json` runs a machine-readable preflight for Node, Playwright, Electron, display setup,
   configured paths, eval policy, target runtime alignment, and the exact serve configuration. Run it
   as `electron-stagewright doctor --json`, never as an MCP server argument.

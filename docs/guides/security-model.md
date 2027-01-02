@@ -207,6 +207,29 @@ Failed attach/inject initialization releases connections without quitting the ex
 launch initialization still stops the process Stagewright owns. Explicit stop and force-kill
 operations retain their documented behavior.
 
+### Linux Chromium sandbox
+
+By default, Playwright's `_electron.launch()` prepends `--no-sandbox` on Linux so development
+launches work in restricted CI containers without unprivileged user namespaces. Operators on Linux
+hosts that support sandboxing can pass `--chromium-sandbox` (or set `chromiumSandbox: true` on
+`LaunchOptions`) to keep the Chromium sandbox enabled on both primary launches and
+`electron_open_url({ mode: "second-instance" })` replays.
+
+- **Playwright version requirement:** `--chromium-sandbox` requires Playwright `>= 1.59.0`. Older
+  Playwright releases ignore the option and still inject `--no-sandbox`, so Stagewright fails
+  closed with `TRANSPORT_UNSUPPORTED` rather than silently downgrading.
+- **Host prerequisites:** the Linux host must run as a non-root user with working unprivileged user
+  namespaces or a properly configured SUID `chrome-sandbox` helper. Launching as root or on a host
+  without sandbox support aborts Electron (`Running as root without --no-sandbox is not
+  supported`); fix the host sandbox configuration or omit `--chromium-sandbox`.
+- **Agent bypasses remain denied:** agent-supplied `--no-sandbox` switches and
+  `ELECTRON_DISABLE_SANDBOX` in `electron_launch` `env` are always refused. If the server's own
+  inherited host environment sets `ELECTRON_DISABLE_SANDBOX` (even empty or `"0"`), Electron
+  disables the sandbox regardless of `--chromium-sandbox`; `doctor` and server startup warn so you
+  can unset `ELECTRON_DISABLE_SANDBOX`.
+- **Packaged CDP launches:** `electron_launch({ executablePath })` without `main` never adds
+  `--no-sandbox` on any platform.
+
 ## Running under Node's permission model
 
 You can start the server with `node --permission` to limit what its own process can reach. This is
