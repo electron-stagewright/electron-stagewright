@@ -62,8 +62,8 @@ body:
   - type: textarea
     id: doctor
     attributes:
-      label: Output of `electron-stagewright doctor --json`
-      description: Redact any private paths or tokens before pasting.
+      label: Output of `electron-stagewright doctor --json --app-root "$PWD"`
+      description: Run it from your app directory, with `pnpm exec` or your `npx` package list unless it is installed globally. Redact private paths and tokens.
       render: json
   - type: textarea
     id: context
