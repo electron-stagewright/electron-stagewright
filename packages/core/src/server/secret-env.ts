@@ -1,16 +1,10 @@
 /**
- * Operator-allowlisted secret environment-variable resolution and error/result scrubbing.
+ * Operator-allowlisted secret env-var resolution (`--allow-secret-env`) and pre-truncation
+ * error/result scrubbing for typing tools.
  *
- * `textFromEnv` is strictly default-deny: an agent cannot read any host environment variable
- * unless the operator explicitly opted in via `--allow-secret-env` (or `allowSecretEnv`).
- * Patterns accept only exact env var names or namespaced prefix wildcards with at least two
- * prefix characters before `_*` (e.g. `E2E_*`, `QA_*`, `STAGEWRIGHT_SECRET_*`).
- *
- * Scrubbing runs before transport-error truncation (`shorten()`) so multiline secrets or secrets
- * straddling the 200-char boundary never leak a partial prefix. Deliberate trade-off: 1–3 char
- * secrets embedded inside single-quoted transport messages are not substring-scrubbed to avoid
- * corrupting unrelated error prose (exact leaf equality and JSON-quoted occurrences are scrubbed
- * for all non-empty lengths).
+ * Deliberate trade-off: 1–3 char secrets embedded in single-quoted transport errors are not
+ * substring-scrubbed to avoid corrupting unrelated error prose (exact leaves and JSON-quoted
+ * occurrences are scrubbed for all non-empty lengths).
  *
  * @module
  */
