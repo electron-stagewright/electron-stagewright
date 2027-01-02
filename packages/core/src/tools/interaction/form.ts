@@ -19,7 +19,14 @@ import { StagewrightError } from '../../errors/registry.js'
 import { rethrowNodePermissionDenied } from '../../runtime/node-permission.js'
 import { assertPathsWithinAppRoot } from '../app-root.js'
 import { type AnyToolDefinition, defineTool } from '../types.js'
-import { refField, selectorField, sessionIdField, forceField, timeoutField } from './schema.js'
+import {
+  refField,
+  selectorField,
+  sessionIdField,
+  forceField,
+  timeoutField,
+  observeField,
+} from './schema.js'
 import { runTargetedInteraction } from './target.js'
 
 /** Max files a single `set_files` call accepts. */
@@ -77,8 +84,8 @@ export const selectOptionTool: AnyToolDefinition = defineTool({
   name: 'electron_select_option',
   title: 'Select option(s) in a dropdown',
   description: [
-    'Select option(s) by value in the <select> identified by ref or selector. Options: force, timeoutMs.',
-    'Returns: { ok, session_id, target, selected } (selected = the values actually chosen).',
+    'Select option(s) by value in the <select> identified by ref or selector. Options: force, timeoutMs, observe.',
+    'Returns: { ok, session_id, target, selected, observation? } (selected = the values actually chosen).',
     'Errors: REF_NOT_FOUND / SELECTOR_NO_MATCH (carries similar_refs), ELEMENT_NOT_VISIBLE (retryable),',
     'ELEMENT_DISABLED, NOT_RUNNING, BAD_ARGUMENT.',
   ].join(' '),
@@ -88,6 +95,7 @@ export const selectOptionTool: AnyToolDefinition = defineTool({
     values: z.array(z.string()).min(1).describe('Option values to select.'),
     force: forceField,
     timeoutMs: timeoutField,
+    observe: observeField,
     sessionId: sessionIdField,
   }),
   operationType: 'command',
@@ -104,8 +112,8 @@ export const checkTool: AnyToolDefinition = defineTool({
   title: 'Check or uncheck a checkbox',
   description: [
     'Check a checkbox/radio (checked: true, default) or uncheck a checkbox (checked: false);',
-    'no-op if already in that state (radios cannot be unchecked). Options: force, timeoutMs.',
-    'Returns: { ok, session_id, target, checked }.',
+    'no-op if already in that state (radios cannot be unchecked). Options: force, timeoutMs, observe.',
+    'Returns: { ok, session_id, target, checked, observation? }.',
     'Errors: REF_NOT_FOUND / SELECTOR_NO_MATCH (similar_refs), ELEMENT_NOT_VISIBLE (retryable),',
     'ELEMENT_DISABLED, NOT_RUNNING, BAD_ARGUMENT.',
   ].join(' '),
@@ -118,6 +126,7 @@ export const checkTool: AnyToolDefinition = defineTool({
       .describe('Target state: true to check (default), false to uncheck a checkbox.'),
     force: forceField,
     timeoutMs: timeoutField,
+    observe: observeField,
     sessionId: sessionIdField,
   }),
   operationType: 'command',

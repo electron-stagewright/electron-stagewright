@@ -38,7 +38,7 @@ Attach to a running Electron app exposing a loopback CDP endpoint (port + option
 
 **Check or uncheck a checkbox**
 
-Check a checkbox/radio (checked: true, default) or uncheck a checkbox (checked: false); no-op if already in that state (radios cannot be unchecked). Options: force, timeoutMs. Returns: { ok, session_id, target, checked }. Errors: REF_NOT_FOUND / SELECTOR_NO_MATCH (similar_refs), ELEMENT_NOT_VISIBLE (retryable), ELEMENT_DISABLED, NOT_RUNNING, BAD_ARGUMENT.
+Check a checkbox/radio (checked: true, default) or uncheck a checkbox (checked: false); no-op if already in that state (radios cannot be unchecked). Options: force, timeoutMs, observe. Returns: { ok, session_id, target, checked, observation? }. Errors: REF_NOT_FOUND / SELECTOR_NO_MATCH (similar_refs), ELEMENT_NOT_VISIBLE (retryable), ELEMENT_DISABLED, NOT_RUNNING, BAD_ARGUMENT.
 
 - Operation: `command`
 
@@ -49,13 +49,14 @@ Check a checkbox/radio (checked: true, default) or uncheck a checkbox (checked: 
 | `checked` | boolean | no | Target state: true to check (default), false to uncheck a checkbox. |
 | `force` | boolean | no | Bypass actionability checks (visibility/enabled/stable). Default false. |
 | `timeoutMs` | integer | no | Actionability budget in ms (default 5000, clamped to 30000). |
+| `observe` | boolean | no | Attach post-action snapshot delta, new errors, and failed requests. |
 | `sessionId` | string | no | Target session id. Omit when a single session is running. |
 
 ### `electron_click`
 
 **Click an element**
 
-Click the element identified by ref (from a snapshot) or selector. Options: button (left|right|middle, default left), clickCount (2 = double-click), force (bypass actionability), timeoutMs. Returns: { ok, session_id, target }. Errors: REF_NOT_FOUND / SELECTOR_NO_MATCH (no such element — re-snapshot; not retryable, carries similar_refs), ELEMENT_NOT_VISIBLE (retryable), ELEMENT_DISABLED (not retryable), POINTER_NOT_DELIVERED (the click landed on another element or frame; retryable), NOT_RUNNING, BAD_ARGUMENT (ref+selector both/neither).
+Click the element identified by ref (from a snapshot) or selector. Options: button (left|right|middle, default left), clickCount (2 = double-click), force (bypass actionability), timeoutMs, observe. Returns: { ok, session_id, target, observation? }. Errors: REF_NOT_FOUND / SELECTOR_NO_MATCH (no such element — re-snapshot; not retryable, carries similar_refs), ELEMENT_NOT_VISIBLE (retryable), ELEMENT_DISABLED (not retryable), POINTER_NOT_DELIVERED (the click landed on another element or frame; retryable), NOT_RUNNING, BAD_ARGUMENT (ref+selector both/neither).
 
 - Operation: `command`
 
@@ -67,6 +68,7 @@ Click the element identified by ref (from a snapshot) or selector. Options: butt
 | `clickCount` | integer | no | Number of clicks (2 for a double-click). Default 1. |
 | `force` | boolean | no | Bypass actionability checks (visibility/enabled/stable). Default false. |
 | `timeoutMs` | integer | no | Actionability budget in ms (default 5000, clamped to 30000). |
+| `observe` | boolean | no | Attach post-action snapshot delta, new errors, and failed requests. |
 | `sessionId` | string | no | Target session id. Omit when a single session is running. |
 
 ### `electron_detach`
@@ -149,7 +151,7 @@ Attach to a running Electron process that was NOT started with a debug flag, by 
 
 **Press a key, chord, or sequence**
 
-Press one key/chord (`key`, e.g. 'Enter', 'Control+A') or an ordered list (`keys`, e.g. ['Control+A', 'Delete']). Focuses ref/selector first when given; otherwise presses against the active element. Options: force, timeoutMs, waitForFocusMs, requireEditable (checked before first key). Returns: { ok, session_id, key?, keys?, focused }. Errors: SELECTOR_NO_MATCH / REF_NOT_FOUND (similar_refs), ELEMENT_NOT_VISIBLE (retryable), NO_FOCUSED_EDITABLE, NOT_RUNNING, BAD_ARGUMENT (key+keys both/neither or ref+selector both).
+Press one key/chord (`key`, e.g. 'Enter', 'Control+A') or an ordered list (`keys`, e.g. ['Control+A', 'Delete']). Focuses ref/selector first when given; otherwise presses against the active element. Options: force, timeoutMs, waitForFocusMs, requireEditable (checked before first key), observe. Returns: { ok, session_id, key?, keys?, focused, observation? }. Errors: SELECTOR_NO_MATCH / REF_NOT_FOUND (similar_refs), ELEMENT_NOT_VISIBLE (retryable), NO_FOCUSED_EDITABLE, NOT_RUNNING, BAD_ARGUMENT (key+keys both/neither or ref+selector both).
 
 - Operation: `command`
 
@@ -163,13 +165,14 @@ Press one key/chord (`key`, e.g. 'Enter', 'Control+A') or an ordered list (`keys
 | `timeoutMs` | integer | no | Actionability budget in ms (default 5000, clamped to 30000). |
 | `waitForFocusMs` | integer | no | No target: wait up to this many ms for an editable element to take focus. |
 | `requireEditable` | boolean | no | Fail with NO_FOCUSED_EDITABLE unless keys go to an editable element. |
+| `observe` | boolean | no | Attach post-action snapshot delta, new errors, and failed requests. |
 | `sessionId` | string | no | Target session id. Omit when a single session is running. |
 
 ### `electron_keyboard_type`
 
 **Type text as real keystrokes**
 
-Type real per-character keystrokes into ref/selector or the active element. For code editors (Monaco/EditContext), use electron_type_into_editor instead of hidden textareas. Options: force, timeoutMs, waitForFocusMs, requireEditable. Returns: { ok, session_id, typed, focused: { role, name, editable } | null, effect_verified? }. effect_verified: false = the page clock is held, so the text may not show yet; do not retype, advance it and read. Errors: SELECTOR_NO_MATCH / REF_NOT_FOUND (similar_refs), ELEMENT_NOT_VISIBLE (retryable), TYPE_NO_EFFECT, NO_FOCUSED_EDITABLE, NOT_RUNNING, BAD_ARGUMENT.
+Type real per-character keystrokes into ref/selector or the active element. For code editors (Monaco/EditContext), use electron_type_into_editor instead of hidden textareas. Options: force, timeoutMs, waitForFocusMs, requireEditable, observe. Returns: { ok, session_id, typed, focused: { role, name, editable } | null, effect_verified?, observation? }. effect_verified: false = the page clock is held, so the text may not show yet; do not retype, advance it and read. Errors: SELECTOR_NO_MATCH / REF_NOT_FOUND (similar_refs), ELEMENT_NOT_VISIBLE (retryable), TYPE_NO_EFFECT, NO_FOCUSED_EDITABLE, NOT_RUNNING, BAD_ARGUMENT.
 
 - Operation: `command`
 
@@ -182,6 +185,7 @@ Type real per-character keystrokes into ref/selector or the active element. For 
 | `timeoutMs` | integer | no | Actionability budget in ms (default 5000, clamped to 30000). |
 | `waitForFocusMs` | integer | no | No target: wait up to this many ms for an editable element to take focus. |
 | `requireEditable` | boolean | no | Fail with NO_FOCUSED_EDITABLE unless keys go to an editable element. |
+| `observe` | boolean | no | Attach post-action snapshot delta, new errors, and failed requests. |
 | `sessionId` | string | no | Target session id. Omit when a single session is running. |
 
 ### `electron_launch`
@@ -212,7 +216,7 @@ Launch an Electron app and start a session. Provide main (absolute main-process 
 
 **Navigate a window**
 
-Navigate the active window (or windowId, which also selects it) without eval: action "goto" (default) with path (resolved against current origin) or same-origin/custom-protocol url, or history "back" / "forward". Blocks untrusted schemes (javascript:, data:, blob:, vbscript:) and cross-origin transitions. Waits within readyTimeoutMs (default 5000) for readiness and optional waitForSelector. Full-document navigations clear prior refs; same-document transitions keep them. Returns: { ok, session_id, navigated, renderer_ready, previous_url, url }. Errors: BAD_ARGUMENT (missing/conflicting path|url, blocked scheme/origin, rejected navigation, invalid selector), WAIT_TIMEOUT (retryable), REF_NOT_FOUND, TRANSPORT_UNSUPPORTED, NOT_RUNNING.
+Navigate the active window (or windowId, which also selects it) without eval: action "goto" (default) with path (resolved against current origin) or same-origin/custom-protocol url, or history "back" / "forward". Blocks untrusted schemes (javascript:, data:, blob:, vbscript:) and cross-origin transitions. Waits within readyTimeoutMs (default 5000) for readiness and optional waitForSelector. Full-document navigations clear prior refs; same-document transitions keep them. Returns: { ok, session_id, navigated, renderer_ready, previous_url, url, observation? }. Errors: BAD_ARGUMENT (missing/conflicting path|url, blocked scheme/origin, rejected navigation, invalid selector), WAIT_TIMEOUT (retryable), REF_NOT_FOUND, TRANSPORT_UNSUPPORTED, NOT_RUNNING.
 
 - Operation: `command`
 
@@ -224,6 +228,7 @@ Navigate the active window (or windowId, which also selects it) without eval: ac
 | `waitForSelector` | string | no | Once the page is ready, wait for this selector to be visible. |
 | `readyTimeoutMs` | integer | no | Budget in ms for navigation, readiness, and waitForSelector. Default 5000. |
 | `windowId` | string | no | Window to navigate and select. Default: active. |
+| `observe` | boolean | no | Attach post-action snapshot delta, new errors, and failed requests. |
 | `sessionId` | string | no | Target session id. Omit when a single session is running. |
 
 ### `electron_open_url`
@@ -246,7 +251,7 @@ Deliver a deep link URL (e.g. myapp://open/item) to a running Electron app. mode
 
 **Reload a window**
 
-Reload the active window (or windowId, which also selects it) and wait, within readyTimeoutMs (default 5000), for the new page to render, like electron_launch; then optionally for waitForSelector to be visible, following redirects within the same budget. Use it instead of location.reload() in eval. ignoreCache does a hard reload. Refs from before the reload are gone. Returns: { ok, session_id, renderer_ready, url }. Errors: WAIT_TIMEOUT (waitForSelector not visible in time; details.navigating when a redirect was still loading; retryable), REF_NOT_FOUND (no such window), TRANSPORT_UNSUPPORTED, NOT_RUNNING, BAD_ARGUMENT (invalid selector).
+Reload the active window (or windowId, which also selects it) and wait, within readyTimeoutMs (default 5000), for the new page to render, like electron_launch; then optionally for waitForSelector to be visible, following redirects within the same budget. Use it instead of location.reload() in eval. ignoreCache does a hard reload. Refs from before the reload are gone. Returns: { ok, session_id, renderer_ready, url, observation? }. Errors: WAIT_TIMEOUT (waitForSelector not visible in time; details.navigating when a redirect was still loading; retryable), REF_NOT_FOUND (no such window), TRANSPORT_UNSUPPORTED, NOT_RUNNING, BAD_ARGUMENT (invalid selector).
 
 - Operation: `command`
 
@@ -256,6 +261,7 @@ Reload the active window (or windowId, which also selects it) and wait, within r
 | `waitForSelector` | string | no | Once the page is ready, wait for this selector to be visible. |
 | `readyTimeoutMs` | integer | no | Budget in ms for the new page and waitForSelector. Default 5000. |
 | `windowId` | string | no | Window to reload and select. Default: active. |
+| `observe` | boolean | no | Attach post-action snapshot delta, new errors, and failed requests. |
 | `sessionId` | string | no | Target session id. Omit when a single session is running. |
 
 ### `electron_scroll`
@@ -279,7 +285,7 @@ Scroll an element (ref/selector) into view, OR dispatch a wheel delta (dx/dy); p
 
 **Select option(s) in a dropdown**
 
-Select option(s) by value in the <select> identified by ref or selector. Options: force, timeoutMs. Returns: { ok, session_id, target, selected } (selected = the values actually chosen). Errors: REF_NOT_FOUND / SELECTOR_NO_MATCH (carries similar_refs), ELEMENT_NOT_VISIBLE (retryable), ELEMENT_DISABLED, NOT_RUNNING, BAD_ARGUMENT.
+Select option(s) by value in the <select> identified by ref or selector. Options: force, timeoutMs, observe. Returns: { ok, session_id, target, selected, observation? } (selected = the values actually chosen). Errors: REF_NOT_FOUND / SELECTOR_NO_MATCH (carries similar_refs), ELEMENT_NOT_VISIBLE (retryable), ELEMENT_DISABLED, NOT_RUNNING, BAD_ARGUMENT.
 
 - Operation: `command`
 
@@ -290,6 +296,7 @@ Select option(s) by value in the <select> identified by ref or selector. Options
 | `values` | string[] | yes | Option values to select. |
 | `force` | boolean | no | Bypass actionability checks (visibility/enabled/stable). Default false. |
 | `timeoutMs` | integer | no | Actionability budget in ms (default 5000, clamped to 30000). |
+| `observe` | boolean | no | Attach post-action snapshot delta, new errors, and failed requests. |
 | `sessionId` | string | no | Target session id. Omit when a single session is running. |
 
 ### `electron_set_files`
@@ -370,7 +377,7 @@ Select the active window by precedence windowId > windowTitle > windowIndex > de
 
 **Type text into an input**
 
-Set the value of an input/textarea (ref or selector; pass text: "" to clear). For code editors (Monaco/CodeMirror), use electron_type_into_editor (--tool-profile testing|full). Options: force, timeoutMs. Returns: { ok, session_id, target, effect_verified? }. effect_verified: false = the page clock is held, so the text may not show yet; do not retype, advance it and read. Errors: REF_NOT_FOUND / SELECTOR_NO_MATCH (similar_refs), ELEMENT_NOT_VISIBLE (retryable), ELEMENT_DISABLED, TYPE_NO_EFFECT, NOT_RUNNING, BAD_ARGUMENT.
+Set the value of an input/textarea (ref or selector; pass text: "" to clear). For code editors (Monaco/CodeMirror), use electron_type_into_editor (--tool-profile testing|full). Options: force, timeoutMs, observe. Returns: { ok, session_id, target, effect_verified?, observation? }. effect_verified: false = the page clock is held, so the text may not show yet; do not retype, advance it and read. Errors: REF_NOT_FOUND / SELECTOR_NO_MATCH (similar_refs), ELEMENT_NOT_VISIBLE (retryable), ELEMENT_DISABLED, TYPE_NO_EFFECT, NOT_RUNNING, BAD_ARGUMENT.
 
 - Operation: `command`
 
@@ -381,13 +388,14 @@ Set the value of an input/textarea (ref or selector; pass text: "" to clear). Fo
 | `text` | string | yes | Text to set as the element value; pass "" to clear. |
 | `force` | boolean | no | Bypass actionability checks (visibility/enabled/stable). Default false. |
 | `timeoutMs` | integer | no | Actionability budget in ms (default 5000, clamped to 30000). |
+| `observe` | boolean | no | Attach post-action snapshot delta, new errors, and failed requests. |
 | `sessionId` | string | no | Target session id. Omit when a single session is running. |
 
 ### `electron_type_into_editor`
 
 **Type into a code editor**
 
-Click a code editor content area (ref/selector, e.g. ".monaco-editor .view-lines") and type real keystrokes into the focused editor (Monaco/EditContext, CodeMirror, contenteditable). Pass replace: true to select-all before typing (or clear when text is ""). Caveat: real keystrokes trigger editor auto-pairing of quotes/brackets, so type pairing-safe fragments or pass replace: true with full text. Returns: { ok, session_id, target, typed, replaced, effect_verified? }. effect_verified: false = the page clock is held, so the text may not show yet; do not retype, advance it and read. Errors: REF_NOT_FOUND / SELECTOR_NO_MATCH (similar_refs), ELEMENT_NOT_VISIBLE (retryable), TYPE_NO_EFFECT, NOT_RUNNING, BAD_ARGUMENT.
+Click a code editor content area (ref/selector, e.g. ".monaco-editor .view-lines") and type real keystrokes into the focused editor (Monaco/EditContext, CodeMirror, contenteditable). Pass replace: true to select-all before typing (or clear when text is ""). Caveat: real keystrokes trigger editor auto-pairing of quotes/brackets, so type pairing-safe fragments or pass replace: true with full text. Returns: { ok, session_id, target, typed, replaced, effect_verified?, observation? }. effect_verified: false = the page clock is held, so the text may not show yet; do not retype, advance it and read. Errors: REF_NOT_FOUND / SELECTOR_NO_MATCH (similar_refs), ELEMENT_NOT_VISIBLE (retryable), TYPE_NO_EFFECT, NOT_RUNNING, BAD_ARGUMENT.
 
 - Operation: `command`
 
@@ -398,6 +406,7 @@ Click a code editor content area (ref/selector, e.g. ".monaco-editor .view-lines
 | `text` | string | yes | The text to type into the focused editor. |
 | `replace` | boolean | no | Select all before typing, replacing the editor contents instead of appending. |
 | `timeoutMs` | integer | no | Actionability budget in ms (default 5000, clamped to 30000). |
+| `observe` | boolean | no | Attach post-action snapshot delta, new errors, and failed requests. |
 | `sessionId` | string | no | Target session id. Omit when a single session is running. |
 
 ## Dialog tools
@@ -464,7 +473,7 @@ Read captured renderer console entries (newest last). Filters: type, match (rege
 
 | Parameter | Type | Required | Description |
 | --- | --- | --- | --- |
-| `type` | union | no | Console level(s) to include, e.g. "error" or ["warning", "error"]. |
+| `type` | union | no | Level(s) to include, e.g. "error", "pageerror", or ["warning", "error"]. |
 | `match` | string | no | Regular expression the entry text must match. |
 | `since` | integer | no | Only entries with timestamp >= this (epoch ms). |
 | `limit` | integer | no | Max entries to return (default 200, max 1000); keeps the most recent. |

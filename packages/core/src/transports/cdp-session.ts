@@ -88,10 +88,12 @@ import {
   destroyedTargetId,
   fetchHeaderEntries,
   findFrame,
+  formatExceptionThrown,
   frameUrl,
   inflightKey,
   inflightTargetPrefix,
   isWindowTarget,
+  normalizeCdpTimestamp,
   notImplemented,
   pointerNotDelivered,
   surfaceError,
@@ -105,6 +107,7 @@ import {
   type CdpTargetInfo,
   type ConsoleApiCalledParams,
   type DialogOpeningParams,
+  type ExceptionThrownParams,
   type FulfilledResponse,
   type PointerTarget,
   type ProcessControl,
@@ -217,6 +220,8 @@ export class CdpSession implements TransportSession {
   readonly #networkBuffer: NetworkEvent[] = []
   #networkOverflow = 0
   readonly #inflight = new Map<string, InflightRequest>()
+  /** Requests finishing async body reads before `#pushNetwork` (kept counted in `inFlightNetworkCount`). */
+  readonly #pendingRecordings = new Map<symbol, number>()
   /** Stub responses for requests whose `requestWillBeSent` has not arrived yet, keyed like `#inflight`. */
   readonly #fulfilledAhead = new Map<string, FulfilledResponse>()
   #networkStubs: ActiveStub[] = []
@@ -467,6 +472,9 @@ export class CdpSession implements TransportSession {
     conn.on('Runtime.consoleAPICalled', (params) => {
       this.#pushConsole((params ?? {}) as ConsoleApiCalledParams, targetId)
     })
+    conn.on('Runtime.exceptionThrown', (params) => {
+      this.#pushException((params ?? {}) as ExceptionThrownParams, targetId)
+    })
     conn.on('Page.javascriptDialogOpening', (params) => {
       void this.#handleDialog(conn, (params ?? {}) as DialogOpeningParams, targetId).catch(() => {})
     })
@@ -605,27 +613,33 @@ export class CdpSession implements TransportSession {
     const key = inflightKey(targetId, params.requestId)
     const inflight = this.#inflight.get(key)
     if (inflight === undefined) return
+    const pendingToken = Symbol()
+    this.#pendingRecordings.set(pendingToken, inflight.startedAtMs)
     this.#inflight.delete(key)
-    const plan = bodyCapturePlan(filter)
-    const requestBody =
-      plan !== null
-        ? await this.#captureRequestBody(conn, params.requestId, inflight, plan)
-        : undefined
-    const responseBody =
-      plan !== null
-        ? await this.#captureResponseBody(conn, params.requestId, inflight, plan)
-        : undefined
-    // The body reads are awaits — re-check the armed filter before pushing so a capture stopped or
-    // re-armed mid-read cannot land a ghost in the cleared buffer (the Playwright ghost-guard lesson).
-    if (this.#networkFilter !== filter) return
-    this.#pushNetwork(
-      buildFinishedEvent(
-        inflight,
-        params,
-        { request: requestBody, response: responseBody },
-        Date.now(),
-      ),
-    )
+    try {
+      const plan = bodyCapturePlan(filter)
+      const requestBody =
+        plan !== null
+          ? await this.#captureRequestBody(conn, params.requestId, inflight, plan)
+          : undefined
+      const responseBody =
+        plan !== null
+          ? await this.#captureResponseBody(conn, params.requestId, inflight, plan)
+          : undefined
+      // The body reads are awaits — re-check the armed filter before pushing so a capture stopped or
+      // re-armed mid-read cannot land a ghost in the cleared buffer (the Playwright ghost-guard lesson).
+      if (this.#networkFilter !== filter) return
+      this.#pushNetwork(
+        buildFinishedEvent(
+          inflight,
+          params,
+          { request: requestBody, response: responseBody },
+          Date.now(),
+        ),
+      )
+    } finally {
+      this.#pendingRecordings.delete(pendingToken)
+    }
   }
 
   async #onNetworkFailed(conn: CdpConnection, targetId: string, raw: unknown): Promise<void> {
@@ -635,15 +649,21 @@ export class CdpSession implements TransportSession {
     const key = inflightKey(targetId, params.requestId)
     const inflight = this.#inflight.get(key)
     if (inflight === undefined) return
+    const pendingToken = Symbol()
+    this.#pendingRecordings.set(pendingToken, inflight.startedAtMs)
     this.#inflight.delete(key)
-    const plan = bodyCapturePlan(filter)
-    // A failed request still carries a request body (the POST payload), so capture it on this path too.
-    const requestBody =
-      plan !== null
-        ? await this.#captureRequestBody(conn, params.requestId, inflight, plan)
-        : undefined
-    if (this.#networkFilter !== filter) return
-    this.#pushNetwork(buildFailedEvent(inflight, params, requestBody, Date.now()))
+    try {
+      const plan = bodyCapturePlan(filter)
+      // A failed request still carries a request body (the POST payload), so capture it on this path too.
+      const requestBody =
+        plan !== null
+          ? await this.#captureRequestBody(conn, params.requestId, inflight, plan)
+          : undefined
+      if (this.#networkFilter !== filter) return
+      this.#pushNetwork(buildFailedEvent(inflight, params, requestBody, Date.now()))
+    } finally {
+      this.#pendingRecordings.delete(pendingToken)
+    }
   }
 
   /** Read + cap the request body, gated by the request content-type; returns undefined when absent. */
@@ -829,21 +849,36 @@ export class CdpSession implements TransportSession {
     this.#networkStubs = this.#networkStubs.filter((entry) => entry.remaining > 0)
   }
 
+  #appendConsoleEntry(entry: ConsoleEntry): void {
+    this.#consoleBuffer.push(entry)
+    if (this.#consoleBuffer.length > CONSOLE_CAP) {
+      this.#consoleBuffer.shift()
+      this.#consoleOverflow += 1
+    }
+  }
+
   #pushConsole(params: ConsoleApiCalledParams, windowId: string): void {
     const text = (params.args ?? [])
       .map(remoteObjectToText)
       .filter((t) => t !== '')
       .join(' ')
-    this.#consoleBuffer.push({
+    this.#appendConsoleEntry({
       type: params.type ?? 'log',
       text,
-      timestamp: Date.now(),
+      timestamp: normalizeCdpTimestamp(params.timestamp),
       windowId,
     })
-    if (this.#consoleBuffer.length > CONSOLE_CAP) {
-      this.#consoleBuffer.shift()
-      this.#consoleOverflow += 1
-    }
+  }
+
+  #pushException(params: ExceptionThrownParams, windowId: string): void {
+    const formatted = formatExceptionThrown(params)
+    this.#appendConsoleEntry({
+      type: 'pageerror',
+      text: formatted.text,
+      timestamp: formatted.timestamp,
+      windowId,
+      ...(formatted.location !== undefined ? { location: formatted.location } : {}),
+    })
   }
 
   async #handleDialog(
@@ -1698,6 +1733,7 @@ export class CdpSession implements TransportSession {
     this.#networkBuffer.length = 0
     this.#networkOverflow = 0
     this.#inflight.clear()
+    this.#pendingRecordings.clear()
     this.#fulfilledAhead.clear()
     // Enable the Network domain on every pooled page connection (direct send, not the enable cache, so
     // a later re-arm after a disable re-enables). A future window is enabled in #attachCapture.
@@ -1729,6 +1765,7 @@ export class CdpSession implements TransportSession {
     this.#networkBuffer.length = 0
     this.#networkOverflow = 0
     this.#inflight.clear()
+    this.#pendingRecordings.clear()
     this.#fulfilledAhead.clear()
     for (const conn of this.#pool.values()) {
       try {
@@ -1737,6 +1774,19 @@ export class CdpSession implements TransportSession {
         // Disabling an already-gone target is benign.
       }
     }
+  }
+
+  inFlightNetworkCount(sinceMs?: number): number | undefined {
+    this.#requireNotDisposed()
+    if (this.#networkFilter === null) return undefined
+    let count = 0
+    for (const inflight of this.#inflight.values()) {
+      if (sinceMs === undefined || inflight.startedAtMs >= sinceMs) count += 1
+    }
+    for (const startedAtMs of this.#pendingRecordings.values()) {
+      if (sinceMs === undefined || startedAtMs >= sinceMs) count += 1
+    }
+    return count
   }
 
   async stubNetwork(stub: NetworkStub): Promise<void> {
@@ -2366,6 +2416,8 @@ export class CdpSession implements TransportSession {
       entry.conn?.close()
     }
     this.#opening.clear()
+    this.#inflight.clear()
+    this.#pendingRecordings.clear()
     this.#browser.close()
   }
 

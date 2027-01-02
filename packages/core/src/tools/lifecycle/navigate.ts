@@ -19,7 +19,8 @@ import {
   isRemoteFileUrl,
   isRendererNavigation,
 } from '../../transports/navigation.js'
-import { sessionIdField } from '../schema.js'
+import { captureObserveWatermark, collectPostActionObservation } from '../observe-action.js'
+import { observeField, sessionIdField } from '../schema.js'
 import { type AnyToolDefinition, defineTool } from '../types.js'
 import { buildWaitForSelectorBody } from '../wait/body.js'
 import { pollAcrossNavigation } from '../wait/poll.js'
@@ -271,7 +272,7 @@ const DESCRIPTION = [
   'history "back" / "forward". Blocks untrusted schemes (javascript:, data:, blob:, vbscript:) and',
   'cross-origin transitions. Waits within readyTimeoutMs (default 5000) for readiness and optional',
   'waitForSelector. Full-document navigations clear prior refs; same-document transitions keep them.',
-  'Returns: { ok, session_id, navigated, renderer_ready, previous_url, url }.',
+  'Returns: { ok, session_id, navigated, renderer_ready, previous_url, url, observation? }.',
   'Errors: BAD_ARGUMENT (missing/conflicting path|url, blocked scheme/origin, rejected navigation,',
   'invalid selector), WAIT_TIMEOUT (retryable), REF_NOT_FOUND, TRANSPORT_UNSUPPORTED, NOT_RUNNING.',
 ].join(' ')
@@ -315,6 +316,7 @@ export const navigateTool: AnyToolDefinition = defineTool({
       .min(1)
       .optional()
       .describe('Window to navigate and select. Default: active.'),
+    observe: observeField,
     sessionId: sessionIdField,
   }),
   operationType: 'command',
@@ -414,6 +416,10 @@ export const navigateTool: AnyToolDefinition = defineTool({
       request = { action }
     }
 
+    const observe = args.observe === true
+    const watermark = observe
+      ? await captureObserveWatermark(ctx, session, managed.transport, managed.id)
+      : undefined
     ctx.signal?.throwIfAborted()
     const nav = await session.navigate({ kind: 'id', id: windowId }, request)
     if (!nav.navigated) {
@@ -432,6 +438,14 @@ export const navigateTool: AnyToolDefinition = defineTool({
       }
       await session.evaluate('renderer', CLEAR_MARK_BODY, { mark }).catch(() => undefined)
       const rendererReady = await awaitRendererReady(session, remaining(), ctx.signal)
+      const observation =
+        observe && watermark !== undefined
+          ? await collectPostActionObservation(ctx, managed, watermark, {
+              documentReplaced: false,
+              previousUrl,
+              alreadyWaitedReady: true,
+            })
+          : undefined
       return makeSuccess(
         {
           session_id: managed.id,
@@ -439,6 +453,7 @@ export const navigateTool: AnyToolDefinition = defineTool({
           renderer_ready: rendererReady,
           previous_url: previousUrl,
           url: previousUrl,
+          ...(observation !== undefined ? { observation } : {}),
         },
         meta,
       )
@@ -533,6 +548,14 @@ export const navigateTool: AnyToolDefinition = defineTool({
       const after = await session.windowsList().catch(() => [])
       return after.find((window) => window.id === windowId)?.url ?? ''
     })
+    const observation =
+      observe && watermark !== undefined
+        ? await collectPostActionObservation(ctx, managed, watermark, {
+            documentReplaced: documentReplaced || !settled,
+            previousUrl,
+            alreadyWaitedReady: true,
+          })
+        : undefined
     return makeSuccess(
       {
         session_id: managed.id,
@@ -540,6 +563,7 @@ export const navigateTool: AnyToolDefinition = defineTool({
         renderer_ready: rendererReady,
         previous_url: previousUrl,
         url: typeof url === 'string' ? url : '',
+        ...(observation !== undefined ? { observation } : {}),
       },
       meta,
     )

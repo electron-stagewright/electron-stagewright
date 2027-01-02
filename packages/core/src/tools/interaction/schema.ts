@@ -14,7 +14,7 @@ import { z } from 'zod'
 // `tools/schema.ts` so the read family shares them without importing from the
 // interaction family. Re-exported here so existing interaction-tool imports
 // (`./schema.js`) keep resolving.
-export { sessionIdField, refField, selectorField } from '../schema.js'
+export { sessionIdField, refField, selectorField, observeField } from '../schema.js'
 
 /** Bypass actionability checks (for overlays / transient states). */
 export const forceField = z

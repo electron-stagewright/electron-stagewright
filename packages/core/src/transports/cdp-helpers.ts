@@ -13,6 +13,7 @@ import { StagewrightError } from '../errors/registry.js'
 import type { CdpConnection, WebSocketFactory } from './cdp-connection.js'
 import { applyResponse, type CdpResponse, type InflightRequest } from './cdp-network.js'
 import type {
+  ConsoleEntry,
   NetworkStub,
   NetworkStubResponse,
   StorageCookie,
@@ -468,6 +469,67 @@ export function surfaceError(
 export interface ConsoleApiCalledParams {
   readonly type?: string
   readonly args?: readonly { readonly value?: unknown; readonly description?: string }[]
+  /** V8 event timestamp (epoch ms). */
+  readonly timestamp?: number
+}
+
+/** Shape of `Runtime.exceptionThrown` event params (the slice we read). */
+export interface ExceptionThrownParams {
+  /** V8 event timestamp (epoch ms). */
+  readonly timestamp?: number
+  readonly exceptionDetails?: {
+    readonly text?: string
+    readonly url?: string
+    readonly lineNumber?: number
+    readonly columnNumber?: number
+    readonly exception?: { readonly value?: unknown; readonly description?: string }
+  }
+}
+
+/** Preserve valid V8 epoch-ms timestamps so historical replays are not stamped as fresh. */
+export function normalizeCdpTimestamp(timestamp?: number): number {
+  return typeof timestamp === 'number' && Number.isFinite(timestamp) && timestamp > 0
+    ? Math.floor(timestamp)
+    : Date.now()
+}
+
+/** Extract message text, location, and timestamp from a `Runtime.exceptionThrown` event. */
+export function formatExceptionThrown(params: ExceptionThrownParams): {
+  readonly text: string
+  readonly timestamp: number
+  readonly location?: ConsoleEntry['location']
+} {
+  const details = params.exceptionDetails
+  const description = details?.exception?.description
+  const value = details?.exception?.value
+  const valueText =
+    typeof value === 'string'
+      ? value
+      : typeof value === 'number' || typeof value === 'boolean' || typeof value === 'bigint'
+        ? String(value)
+        : undefined
+  const text =
+    typeof description === 'string' && description !== ''
+      ? description
+      : valueText !== undefined && valueText !== ''
+        ? valueText
+        : typeof details?.text === 'string' && details.text !== ''
+          ? details.text
+          : 'Uncaught exception'
+  const hasLocation = details?.url !== undefined || details?.lineNumber !== undefined
+  return {
+    text,
+    timestamp: normalizeCdpTimestamp(params.timestamp),
+    ...(hasLocation
+      ? {
+          location: {
+            ...(details?.url !== undefined ? { url: details.url } : {}),
+            ...(details?.lineNumber !== undefined ? { line: details.lineNumber } : {}),
+            ...(details?.columnNumber !== undefined ? { column: details.columnNumber } : {}),
+          },
+        }
+      : {}),
+  }
 }
 
 /** Shape of `Page.javascriptDialogOpening` event params (the slice we read). */

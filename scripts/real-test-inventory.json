@@ -29,7 +29,7 @@
   },
   {
     "path": "packages/core/tests/interaction-smoke.test.ts",
-    "tests": 2
+    "tests": 3
   },
   {
     "path": "packages/core/tests/keyboard-focus-smoke.test.ts",

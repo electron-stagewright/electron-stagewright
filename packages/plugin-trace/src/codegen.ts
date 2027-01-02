@@ -637,6 +637,7 @@ interface LocatorAction {
   /** Tool-specific arguments already rendered into `callArgs` or `opts`. */
   readonly handled?: readonly string[]
   readonly supportsForce?: boolean
+  readonly supportsObserve?: boolean
 }
 
 /** Translate a tool that maps to one `locator.<method>(...callArgs, options)` call. */
@@ -651,6 +652,9 @@ function translateLocatorAction(
   const loc = resolveLocator(session.page, args, ctx)
   if (loc === undefined) return skipped('has an invalid target locator')
   const handled = new Set<string>(['sessionId', 'selector', 'ref', ...(action.handled ?? [])])
+  if (action.supportsObserve === true && typeof args['observe'] === 'boolean') {
+    handled.add('observe')
+  }
   const shared = takeActionOptions(args, ctx, handled, action.supportsForce ?? true)
   if (shared === undefined) return skipped('has an invalid timeoutMs')
   session.pageUsed = true
@@ -997,6 +1001,7 @@ function translateTool(
         method: 'click',
         opts,
         handled: ['button', 'clickCount'],
+        supportsObserve: true,
       })
     }
 
@@ -1036,6 +1041,7 @@ function translateTool(
         method: 'fill',
         callArgs: [textExpr],
         handled: ['text'],
+        supportsObserve: true,
       })
     }
 
@@ -1052,6 +1058,7 @@ function translateTool(
         return skipped('has an invalid target locator')
       }
       const handled = new Set<string>(['sessionId', 'selector', 'ref', 'text'])
+      if (typeof args['observe'] === 'boolean') handled.add('observe')
       const lines: string[] = []
       if (loc !== undefined) {
         const opts = takeActionOptions(args, ctx, handled, !isEditor)
@@ -1082,6 +1089,7 @@ function translateTool(
       const loc = resolveLocator(session.page, args, ctx)
       if (hasTargetArg && loc === undefined) return skipped('has an invalid target locator')
       const handled = new Set<string>(['sessionId', 'selector', 'ref', 'key', 'keys'])
+      if (typeof args['observe'] === 'boolean') handled.add('observe')
       const lines: string[] = []
       if (loc !== undefined) {
         const opts = takeActionOptions(args, ctx, handled, false)
@@ -1112,6 +1120,7 @@ function translateTool(
         method: 'setChecked',
         callArgs: [String(args['checked'] ?? true)],
         handled: ['checked'],
+        supportsObserve: true,
       })
     }
 
@@ -1124,6 +1133,7 @@ function translateTool(
         method: 'selectOption',
         callArgs: [valuesExpr],
         handled: ['values'],
+        supportsObserve: true,
       })
     }
 
@@ -1187,6 +1197,7 @@ function translateTool(
       const session = resolveLaunchedSession(args, ctx)
       if (session === undefined) return skipped('has no active launched session')
       const handled = new Set<string>(['sessionId'])
+      if (typeof args['observe'] === 'boolean') handled.add('observe')
       if (args['ignoreCache'] === false) handled.add('ignoreCache')
       const waits = renderReadyWaits(session, args, ctx, handled)
       if (waits.kind === 'skipped') return waits

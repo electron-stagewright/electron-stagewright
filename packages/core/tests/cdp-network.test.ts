@@ -145,6 +145,7 @@ describe('cdp-network pure helpers', () => {
       status: 200,
       responseHeaders: { 'content-type': 'application/json' },
       startTime: 1,
+      startedAtMs: 0,
     }
     const event = buildFinishedEvent(
       inflight,
@@ -171,6 +172,7 @@ describe('cdp-network pure helpers', () => {
       method: 'GET',
       url: 'https://app.test/api/x',
       requestHasPostData: false,
+      startedAtMs: 0,
     }
     mergeExtraInfoHeaders(inflight, {
       requestId: 'R1',
@@ -196,6 +198,7 @@ describe('cdp-network pure helpers', () => {
       method: 'GET',
       url: 'https://app.test/api/old',
       requestHasPostData: false,
+      startedAtMs: 0,
     }
     const event = buildRedirectEvent(inflight, { status: 301, headers: { location: '/new' } }, 9)
     expect(event).toMatchObject({ status: 301, ok: false, responseHeaders: { location: '/new' } })

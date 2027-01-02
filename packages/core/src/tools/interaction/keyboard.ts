@@ -23,7 +23,14 @@ import { isPageClockHeld } from '../../transports/page-clock.js'
 import { loadInjectedWalker, runProbe } from '../snapshot/inject.js'
 import { type AnyToolDefinition, type ToolContext, defineTool } from '../types.js'
 import { sleep } from '../wait/sleep.js'
-import { refField, selectorField, sessionIdField, forceField, timeoutField } from './schema.js'
+import {
+  refField,
+  selectorField,
+  sessionIdField,
+  forceField,
+  timeoutField,
+  observeField,
+} from './schema.js'
 import {
   resolveActionOptions,
   resolveOptionalTarget,
@@ -253,7 +260,7 @@ export const typeTool: AnyToolDefinition = defineTool({
   description: [
     'Set the value of an input/textarea (ref or selector; pass text: "" to clear).',
     'For code editors (Monaco/CodeMirror), use electron_type_into_editor (--tool-profile testing|full).',
-    'Options: force, timeoutMs. Returns: { ok, session_id, target, effect_verified? }.',
+    'Options: force, timeoutMs, observe. Returns: { ok, session_id, target, effect_verified?, observation? }.',
     UNVERIFIED_NOTE,
     'Errors: REF_NOT_FOUND / SELECTOR_NO_MATCH (similar_refs), ELEMENT_NOT_VISIBLE (retryable),',
     'ELEMENT_DISABLED, TYPE_NO_EFFECT, NOT_RUNNING, BAD_ARGUMENT.',
@@ -267,6 +274,7 @@ export const typeTool: AnyToolDefinition = defineTool({
       .describe('Text to set as the element value; pass "" to clear.'),
     force: forceField,
     timeoutMs: timeoutField,
+    observe: observeField,
     sessionId: sessionIdField,
   }),
   operationType: 'command',
@@ -286,8 +294,8 @@ export function makeKeyboardTypeTool(deps: KeyboardToolDeps = {}): AnyToolDefini
     description: [
       'Type real per-character keystrokes into ref/selector or the active element. For code editors',
       '(Monaco/EditContext), use electron_type_into_editor instead of hidden textareas.',
-      'Options: force, timeoutMs, waitForFocusMs, requireEditable.',
-      'Returns: { ok, session_id, typed, focused: { role, name, editable } | null, effect_verified? }.',
+      'Options: force, timeoutMs, waitForFocusMs, requireEditable, observe.',
+      'Returns: { ok, session_id, typed, focused: { role, name, editable } | null, effect_verified?, observation? }.',
       UNVERIFIED_NOTE,
       'Errors: SELECTOR_NO_MATCH / REF_NOT_FOUND (similar_refs), ELEMENT_NOT_VISIBLE (retryable),',
       'TYPE_NO_EFFECT, NO_FOCUSED_EDITABLE, NOT_RUNNING, BAD_ARGUMENT.',
@@ -302,6 +310,7 @@ export function makeKeyboardTypeTool(deps: KeyboardToolDeps = {}): AnyToolDefini
       force: forceField,
       timeoutMs: timeoutField,
       ...focusOptionFields,
+      observe: observeField,
       sessionId: sessionIdField,
     }),
     operationType: 'command',
@@ -336,7 +345,7 @@ export const typeIntoEditorTool: AnyToolDefinition = defineTool({
     'keystrokes into the focused editor (Monaco/EditContext, CodeMirror, contenteditable). Pass replace: true',
     'to select-all before typing (or clear when text is ""). Caveat: real keystrokes trigger editor',
     'auto-pairing of quotes/brackets, so type pairing-safe fragments or pass replace: true with full text.',
-    'Returns: { ok, session_id, target, typed, replaced, effect_verified? }.',
+    'Returns: { ok, session_id, target, typed, replaced, effect_verified?, observation? }.',
     UNVERIFIED_NOTE,
     'Errors: REF_NOT_FOUND / SELECTOR_NO_MATCH (similar_refs), ELEMENT_NOT_VISIBLE (retryable), TYPE_NO_EFFECT, NOT_RUNNING, BAD_ARGUMENT.',
   ].join(' '),
@@ -352,6 +361,7 @@ export const typeIntoEditorTool: AnyToolDefinition = defineTool({
       .optional()
       .describe('Select all before typing, replacing the editor contents instead of appending.'),
     timeoutMs: timeoutField,
+    observe: observeField,
     sessionId: sessionIdField,
   }),
   operationType: 'command',
@@ -398,8 +408,8 @@ export function makeKeyTool(deps: KeyboardToolDeps = {}): AnyToolDefinition {
     description: [
       "Press one key/chord (`key`, e.g. 'Enter', 'Control+A') or an ordered list (`keys`, e.g.",
       "['Control+A', 'Delete']). Focuses ref/selector first when given; otherwise presses against the",
-      'active element. Options: force, timeoutMs, waitForFocusMs, requireEditable (checked before first key).',
-      'Returns: { ok, session_id, key?, keys?, focused }.',
+      'active element. Options: force, timeoutMs, waitForFocusMs, requireEditable (checked before first key), observe.',
+      'Returns: { ok, session_id, key?, keys?, focused, observation? }.',
       'Errors: SELECTOR_NO_MATCH / REF_NOT_FOUND (similar_refs), ELEMENT_NOT_VISIBLE (retryable),',
       'NO_FOCUSED_EDITABLE, NOT_RUNNING, BAD_ARGUMENT (key+keys both/neither or ref+selector both).',
     ].join(' '),
@@ -422,6 +432,7 @@ export function makeKeyTool(deps: KeyboardToolDeps = {}): AnyToolDefinition {
       force: forceField,
       timeoutMs: timeoutField,
       ...focusOptionFields,
+      observe: observeField,
       sessionId: sessionIdField,
     }),
     operationType: 'command',

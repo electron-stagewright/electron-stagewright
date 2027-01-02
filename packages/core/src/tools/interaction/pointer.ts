@@ -10,7 +10,14 @@ import { z } from 'zod'
 
 import type { ClickOptions } from '../../transports/index.js'
 import { type AnyToolDefinition, defineTool } from '../types.js'
-import { refField, selectorField, sessionIdField, forceField, timeoutField } from './schema.js'
+import {
+  refField,
+  selectorField,
+  sessionIdField,
+  forceField,
+  timeoutField,
+  observeField,
+} from './schema.js'
 import { runDragInteraction, runTargetedInteraction } from './target.js'
 
 /** `electron_click` — click an element, with optional button + multi-click. */
@@ -20,7 +27,7 @@ export const clickTool: AnyToolDefinition = defineTool({
   description: [
     'Click the element identified by ref (from a snapshot) or selector.',
     'Options: button (left|right|middle, default left), clickCount (2 = double-click),',
-    'force (bypass actionability), timeoutMs. Returns: { ok, session_id, target }.',
+    'force (bypass actionability), timeoutMs, observe. Returns: { ok, session_id, target, observation? }.',
     'Errors: REF_NOT_FOUND / SELECTOR_NO_MATCH (no such element — re-snapshot; not retryable, carries similar_refs),',
     'ELEMENT_NOT_VISIBLE (retryable), ELEMENT_DISABLED (not retryable), POINTER_NOT_DELIVERED (the click landed',
     'on another element or frame; retryable), NOT_RUNNING, BAD_ARGUMENT (ref+selector both/neither).',
@@ -37,6 +44,7 @@ export const clickTool: AnyToolDefinition = defineTool({
       .describe('Number of clicks (2 for a double-click). Default 1.'),
     force: forceField,
     timeoutMs: timeoutField,
+    observe: observeField,
     sessionId: sessionIdField,
   }),
   operationType: 'command',

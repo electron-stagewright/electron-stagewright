@@ -785,6 +785,135 @@ describe('CDP console + dialog capture', () => {
     ).toEqual([{ type: 'log', text: 'hello 42 DOMObject', windowId: 'T1' }])
   })
 
+  it('captures Runtime.exceptionThrown as pageerror with location and preserves V8 timestamps', async () => {
+    const { server, transport } = setup()
+    const session = await transport.attach({ port: 9222 })
+    const historicalTs = Date.now() - 10_000
+
+    server.emit('page/T1', 'Runtime.consoleAPICalled', {
+      type: 'error',
+      args: [{ value: 'replayed console error' }],
+      timestamp: historicalTs,
+    })
+    server.emit('page/T1', 'Runtime.exceptionThrown', {
+      timestamp: historicalTs + 50,
+      exceptionDetails: {
+        text: 'Uncaught',
+        url: 'app://index.js',
+        lineNumber: 12,
+        columnNumber: 4,
+        exception: { description: 'ReferenceError: missing is not defined' },
+      },
+    })
+
+    const { entries } = await session.consoleLogs()
+    expect(entries).toHaveLength(2)
+    expect(entries[0]).toMatchObject({
+      type: 'error',
+      text: 'replayed console error',
+      timestamp: historicalTs,
+      windowId: 'T1',
+    })
+    expect(entries[1]).toMatchObject({
+      type: 'pageerror',
+      text: 'ReferenceError: missing is not defined',
+      timestamp: historicalTs + 50,
+      windowId: 'T1',
+      location: { url: 'app://index.js', line: 12, column: 4 },
+    })
+  })
+
+  it('reports inFlightNetworkCount as undefined when unarmed and counts active + pending body-capture requests when armed', async () => {
+    const server = new FakeCdpServer()
+    let releaseBody: (() => void) | undefined
+    const fetchJson: FetchJson = async (url) => {
+      if (url.endsWith('/json/version')) return { webSocketDebuggerUrl: BROWSER_WS }
+      if (url.endsWith('/json/list')) {
+        return [
+          {
+            id: 'T1',
+            type: 'page',
+            title: 'Main',
+            url: 'app://index.html',
+            webSocketDebuggerUrl: PAGE_T1_WS,
+          },
+        ]
+      }
+      throw new Error(`unexpected discovery url ${url}`)
+    }
+    const transport = new CDPTransport({
+      wsFactory: (url) => {
+        const socket = server.factory(url) as FakeSocket
+        return {
+          close: () => socket.close(),
+          addEventListener: (type, listener) => socket.addEventListener(type, listener),
+          send: (raw: string) => {
+            const frame = JSON.parse(raw) as { id: number; method: string }
+            if (frame.method === 'Network.getResponseBody') {
+              releaseBody = () =>
+                socket.fire('message', {
+                  data: JSON.stringify({
+                    id: frame.id,
+                    result: { body: '{"err":true}', base64Encoded: false },
+                  }),
+                })
+              return
+            }
+            socket.send(raw)
+          },
+        }
+      },
+      fetchJson,
+      killProcess: () => undefined,
+      defaultMethodTimeoutMs: 500,
+    })
+    const session = await transport.attach({ port: 9222 })
+    expect(session.inFlightNetworkCount?.()).toBeUndefined()
+
+    await session.startNetworkCapture({ urls: ['/api/'], captureBodies: true })
+    expect(session.inFlightNetworkCount?.()).toBe(0)
+
+    // Pre-existing request before sinceMs
+    server.emit('page/T1', 'Network.requestWillBeSent', {
+      requestId: 'R-old',
+      request: { url: 'https://app.test/api/stream', method: 'GET' },
+      timestamp: 1,
+    })
+    const sinceMs = Date.now() + 5
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    expect(session.inFlightNetworkCount?.()).toBe(1)
+    expect(session.inFlightNetworkCount?.(sinceMs)).toBe(0)
+
+    // Triggered request with async getResponseBody
+    server.emit('page/T1', 'Network.requestWillBeSent', {
+      requestId: 'R-new',
+      request: { url: 'https://app.test/api/fail', method: 'POST' },
+      timestamp: 2,
+    })
+    server.emit('page/T1', 'Network.responseReceived', {
+      requestId: 'R-new',
+      response: { status: 500, headers: { 'content-type': 'application/json' } },
+    })
+    expect(session.inFlightNetworkCount?.(sinceMs)).toBe(1)
+
+    // loadingFinished removes from #inflight but body read is still pending -> count must remain 1!
+    server.emit('page/T1', 'Network.loadingFinished', { requestId: 'R-new', timestamp: 2.1 })
+    await vi.waitFor(() => {
+      expect(releaseBody).toBeDefined()
+    })
+    expect(session.inFlightNetworkCount?.(sinceMs)).toBe(1)
+    expect((await session.networkEvents()).events).toHaveLength(0)
+
+    releaseBody?.()
+    await vi.waitFor(async () => {
+      expect((await session.networkEvents()).events).toHaveLength(1)
+    })
+    expect(session.inFlightNetworkCount?.(sinceMs)).toBe(0)
+
+    await session.stopNetworkCapture()
+    expect(session.inFlightNetworkCount?.()).toBeUndefined()
+  })
+
   it('keeps buffered diagnostics readable after the browser disconnects', async () => {
     const { server, transport } = setup()
     const session = await transport.attach({ port: 9222 })

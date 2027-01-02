@@ -29,3 +29,9 @@ export const selectorField = z
   .min(1)
   .optional()
   .describe('CSS selector. Provide ref OR selector, not both.')
+
+/** Opt-in post-action observation: compact snapshot delta, new errors, and failed requests. */
+export const observeField = z
+  .boolean()
+  .optional()
+  .describe('Attach post-action snapshot delta, new errors, and failed requests.')

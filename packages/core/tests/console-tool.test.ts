@@ -63,6 +63,29 @@ describe('electron_console_logs', () => {
     expect(res.entries.map((e) => e.type)).toEqual(['warning', 'error'])
   })
 
+  it('distinguishes pageerror from error with exact type matching', async () => {
+    const { dispatcher } = setup({
+      entries: [
+        ...ENTRIES,
+        { type: 'pageerror', text: 'Uncaught ReferenceError: x', timestamp: 5000 },
+      ],
+    })
+    const onlyError = (await dispatcher.dispatch('electron_console_logs', {
+      type: 'error',
+    })) as LogsResponse
+    expect(onlyError.entries.map((e) => e.type)).toEqual(['error'])
+
+    const onlyPageError = (await dispatcher.dispatch('electron_console_logs', {
+      type: 'pageerror',
+    })) as LogsResponse
+    expect(onlyPageError.entries.map((e) => e.text)).toEqual(['Uncaught ReferenceError: x'])
+
+    const both = (await dispatcher.dispatch('electron_console_logs', {
+      type: ['error', 'pageerror'],
+    })) as LogsResponse
+    expect(both.entries.map((e) => e.type)).toEqual(['error', 'pageerror'])
+  })
+
   it('filters by a text regex', async () => {
     const { dispatcher } = setup()
     const res = (await dispatcher.dispatch('electron_console_logs', {

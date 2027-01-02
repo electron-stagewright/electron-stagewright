@@ -22,6 +22,11 @@ import {
   type TransportSession,
 } from '../../transports/index.js'
 import {
+  captureObserveWatermark,
+  collectPostActionObservation,
+  type ObserveWatermark,
+} from '../observe-action.js'
+import {
   type TargetArgs,
   type ToolMeta,
   handleTargetFailure,
@@ -55,6 +60,11 @@ export function resolveActionOptions(args: {
   }
 }
 
+/** Arguments for single-target interaction tools, including opt-in post-action observation. */
+export interface InteractionTargetArgs extends TargetArgs {
+  readonly observe?: boolean | undefined
+}
+
 /**
  * Run a single-target interaction: resolve the session and the `ref`/`selector`,
  * refuse a transport that cannot interact, guard ref freshness, perform the
@@ -63,7 +73,7 @@ export function resolveActionOptions(args: {
  */
 export async function runTargetedInteraction(
   ctx: ToolContext,
-  args: TargetArgs,
+  args: InteractionTargetArgs,
   perform: (
     session: TransportSession,
     selector: string,
@@ -76,13 +86,34 @@ export async function runTargetedInteraction(
   const opts = resolveActionOptions(args)
   assertCapability(managed.transport, 'supportsInteraction')
 
+  const observe = args.observe === true
+  let watermark: ObserveWatermark | undefined
   try {
-    const run = await withFreshRefs(ctx, managed.session, managed.id, [args], () => {
+    const run = await withFreshRefs(ctx, managed.session, managed.id, [args], async () => {
       ctx.signal?.throwIfAborted()
+      if (observe) {
+        watermark = await captureObserveWatermark(
+          ctx,
+          managed.session,
+          managed.transport,
+          managed.id,
+        )
+      }
       return perform(managed.session, selector, opts)
     })
     if ('staleRef' in run) return staleRefError(ctx, managed.session, meta, run.staleRef)
-    return makeSuccess({ session_id: managed.id, ...run.value }, meta)
+    const observation =
+      observe && watermark !== undefined
+        ? await collectPostActionObservation(ctx, managed, watermark)
+        : undefined
+    return makeSuccess(
+      {
+        session_id: managed.id,
+        ...run.value,
+        ...(observation !== undefined ? { observation } : {}),
+      },
+      meta,
+    )
   } catch (err) {
     // The dispatcher already answered a cancelled request; skip the diagnosis round-trips.
     if (ctx.signal?.aborted === true) throw err
@@ -149,6 +180,7 @@ export async function runInteraction(
     readonly sessionId?: string | undefined
     readonly ref?: number | undefined
     readonly selector?: string | undefined
+    readonly observe?: boolean | undefined
   },
   perform: (session: TransportSession, meta: ToolMeta) => Promise<Record<string, unknown>>,
 ): Promise<ToolResult> {
@@ -157,13 +189,34 @@ export async function runInteraction(
   resolveOptionalTarget(args)
   assertCapability(managed.transport, 'supportsInteraction')
 
+  const observe = args.observe === true
+  let watermark: ObserveWatermark | undefined
   try {
-    const run = await withFreshRefs(ctx, managed.session, managed.id, [args], () => {
+    const run = await withFreshRefs(ctx, managed.session, managed.id, [args], async () => {
       ctx.signal?.throwIfAborted()
+      if (observe) {
+        watermark = await captureObserveWatermark(
+          ctx,
+          managed.session,
+          managed.transport,
+          managed.id,
+        )
+      }
       return perform(managed.session, meta)
     })
     if ('staleRef' in run) return staleRefError(ctx, managed.session, meta, run.staleRef)
-    return makeSuccess({ session_id: managed.id, ...run.value }, meta)
+    const observation =
+      observe && watermark !== undefined
+        ? await collectPostActionObservation(ctx, managed, watermark)
+        : undefined
+    return makeSuccess(
+      {
+        session_id: managed.id,
+        ...run.value,
+        ...(observation !== undefined ? { observation } : {}),
+      },
+      meta,
+    )
   } catch (err) {
     if (ctx.signal?.aborted === true) throw err
     return handleTargetFailure(err, { ctx, session: managed.session, meta })

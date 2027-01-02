@@ -92,6 +92,8 @@ export interface InflightRequest {
   readonly requestHasPostData: boolean
   /** Monotonic seconds when the request started, for the duration calc. */
   readonly startTime?: number
+  /** Wall-clock epoch ms when the request was observed, for post-action quietness checks. */
+  readonly startedAtMs: number
   status?: number
   responseHeaders?: Record<string, string>
   responseContentType?: string
@@ -113,6 +115,7 @@ export function startInflight(
   windowId: string,
   params: CdpRequestWillBeSent,
   filter: NetworkCaptureFilter,
+  now: number = Date.now(),
 ): InflightRequest | null {
   const method = params.request.method
   const url = params.request.url
@@ -128,6 +131,7 @@ export function startInflight(
     requestHasPostData:
       params.request.hasPostData === true || params.request.postData !== undefined,
     ...(params.timestamp !== undefined ? { startTime: params.timestamp } : {}),
+    startedAtMs: now,
   }
 }
 

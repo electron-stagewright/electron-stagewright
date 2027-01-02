@@ -31,7 +31,7 @@ export interface ConsoleStream {
  * buffer read by `TransportSession.consoleLogs`. All fields are JSON-serialisable.
  */
 export interface ConsoleEntry {
-  /** Console level reported by the renderer (`'log'`, `'info'`, `'warning'`, `'error'`, `'debug'`, …). */
+  /** Console level reported by the renderer (`'log'`, `'info'`, `'warning'`, `'error'`, `'debug'`, `'pageerror'`, …). */
   readonly type: string
   /** The message text. */
   readonly text: string

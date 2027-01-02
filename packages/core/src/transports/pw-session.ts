@@ -179,8 +179,11 @@ export class PlaywrightSession implements TransportSession {
 
   /** Max network events retained; older ones are dropped and counted in `networkOverflow`. */
   static readonly #NETWORK_CAP = 1000
+  /** Per-page cap on tracked in-flight requests so abandoned streams cannot grow unbounded. */
+  static readonly #INFLIGHT_CAP = 256
   private readonly networkBuffer: NetworkEvent[] = []
   private networkOverflow = 0
+  private readonly inFlightByPage = new Map<PWPage, Map<PWRequest, number>>()
   /**
    * The active capture filter, or `null` when not capturing. Network listeners attach alongside the
    * console/dialog ones (so current and future windows are covered with no extra bookkeeping) but
@@ -260,11 +263,20 @@ export class PlaywrightSession implements TransportSession {
       // Network listeners attach unconditionally but are inert until capture is armed (they early-out
       // on a null filter). `requestfinished` reads the response (async); `requestfailed` is sync.
       page.on('requestfinished', (request) => {
-        void this.recordRequestFinished(request, windowId).catch(() => {})
+        void this.onRequestFinished(page, request, windowId).catch(() => {})
       })
-      page.on('requestfailed', (request) => this.recordRequestFailed(request, windowId))
+      page.on('requestfailed', (request) => this.onRequestFailed(page, request, windowId))
     } catch {
       // A page that refuses listeners (already closed) is skipped, not fatal.
+    }
+    try {
+      page.on('pageerror', (error) => this.pushPageError(error, windowId))
+      page.on('request', (request) => this.trackInFlightRequest(page, request))
+      page.on('close', () => {
+        this.inFlightByPage.delete(page)
+      })
+    } catch {
+      // Partial test mocks or closing pages may not support additional listeners.
     }
     // A window opened while stubbing is active needs the interceptor too (best-effort, async).
     if (this.networkStubs.length > 0) void this.attachStubRouteTo(page).catch(() => {})
@@ -338,10 +350,19 @@ export class PlaywrightSession implements TransportSession {
     }
   }
 
+  /** Append a captured console entry, dropping the oldest when the buffer is full. */
+  private appendConsoleEntry(entry: ConsoleEntry): void {
+    this.consoleBuffer.push(entry)
+    if (this.consoleBuffer.length > PlaywrightSession.#CONSOLE_CAP) {
+      this.consoleBuffer.shift()
+      this.consoleOverflow += 1
+    }
+  }
+
   /** Append a captured console message, dropping the oldest when the buffer is full. */
   private pushConsole(message: PWConsoleMessage, windowId: string): void {
     const loc = message.location()
-    const entry: ConsoleEntry = {
+    this.appendConsoleEntry({
       type: message.type(),
       text: message.text(),
       timestamp: Date.now(),
@@ -355,12 +376,79 @@ export class PlaywrightSession implements TransportSession {
             },
           }
         : {}),
+    })
+  }
+
+  /** Append an uncaught page error into the shared console ring buffer as `type: 'pageerror'`. */
+  private pushPageError(error: unknown, windowId: string): void {
+    const text =
+      error instanceof Error
+        ? error.message || String(error)
+        : typeof error === 'string'
+          ? error
+          : String(error)
+    this.appendConsoleEntry({
+      type: 'pageerror',
+      text,
+      timestamp: Date.now(),
+      windowId,
+    })
+  }
+
+  private trackInFlightRequest(page: PWPage, request: PWRequest): void {
+    let byRequest = this.inFlightByPage.get(page)
+    if (byRequest === undefined) {
+      byRequest = new Map()
+      this.inFlightByPage.set(page, byRequest)
     }
-    this.consoleBuffer.push(entry)
-    if (this.consoleBuffer.length > PlaywrightSession.#CONSOLE_CAP) {
-      this.consoleBuffer.shift()
-      this.consoleOverflow += 1
+    byRequest.set(request, Date.now())
+    while (byRequest.size > PlaywrightSession.#INFLIGHT_CAP) {
+      const oldest = byRequest.keys().next().value
+      if (oldest === undefined) break
+      byRequest.delete(oldest)
     }
+  }
+
+  private deleteInFlightRequest(page: PWPage, request: PWRequest): void {
+    const byRequest = this.inFlightByPage.get(page)
+    if (byRequest === undefined) return
+    byRequest.delete(request)
+    if (byRequest.size === 0) this.inFlightByPage.delete(page)
+  }
+
+  private async onRequestFinished(
+    page: PWPage,
+    request: PWRequest,
+    windowId: string,
+  ): Promise<void> {
+    try {
+      await this.recordRequestFinished(request, windowId)
+    } finally {
+      this.deleteInFlightRequest(page, request)
+    }
+  }
+
+  private onRequestFailed(page: PWPage, request: PWRequest, windowId: string): void {
+    try {
+      this.recordRequestFailed(request, windowId)
+    } finally {
+      this.deleteInFlightRequest(page, request)
+    }
+  }
+
+  inFlightNetworkCount(sinceMs?: number): number {
+    this.requireNotDisposed()
+    let count = 0
+    for (const [page, requests] of this.inFlightByPage) {
+      if (page.isClosed?.() === true) {
+        this.inFlightByPage.delete(page)
+        continue
+      }
+      for (const startedAt of requests.values()) {
+        if (sinceMs === undefined || startedAt >= sinceMs) count += 1
+      }
+    }
+    return count
   }
 
   async consoleLogs(): Promise<ConsoleLogsResult> {
@@ -1766,6 +1854,7 @@ export class PlaywrightSession implements TransportSession {
   async stopGracefully(opts: StopOptions): Promise<StopResult> {
     if (this.disposed) return { escalated: false }
     this.disposed = true
+    this.inFlightByPage.clear()
     const app = this.app
     this.app = null
     try {
