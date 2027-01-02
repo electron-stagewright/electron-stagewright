@@ -36,13 +36,17 @@ jobs:
         with:
           ref: ${{ github.sha }}
 
-      - uses: pnpm/action-setup@v6
       - uses: actions/setup-node@v6
         with:
           node-version-file: .nvmrc
           check-latest: true
           registry-url: https://registry.npmjs.org
           package-manager-cache: false
+
+      - name: Check pinned packageManager for npm advisories
+        run: node scripts/check-package-manager-advisories.mjs
+
+      - uses: pnpm/action-setup@v6
 
       - name: Install the npm CLI required for trusted publishing
         run: |

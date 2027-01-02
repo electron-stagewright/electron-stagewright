@@ -1,0 +1,39 @@
+name: Package manager advisories
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - package.json
+      - scripts/check-package-manager-advisories.mjs
+      - .github/workflows/package-manager-advisories.yml
+  pull_request:
+    paths:
+      - package.json
+      - scripts/check-package-manager-advisories.mjs
+      - .github/workflows/package-manager-advisories.yml
+  schedule:
+    - cron: '0 9 * * 1'
+  workflow_dispatch:
+
+concurrency:
+  group: package-manager-advisories-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  check-advisories:
+    name: Check pinned packageManager advisories
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version-file: .nvmrc
+          check-latest: true
+          package-manager-cache: false
+      - name: Check pinned packageManager for npm advisories
+        run: node scripts/check-package-manager-advisories.mjs

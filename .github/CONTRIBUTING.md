@@ -44,11 +44,17 @@ before each push; branches created before Vite+ was adopted should merge `main` 
 
 ## Dependency updates
 
-Renovate opens a weekly grouped pull request for non-breaking npm maintenance; updates are never
-automergeable and still require the normal review and CI gates. Major updates are separate, require
-Dependency Dashboard approval, and must not mix platform upgrades in one pull request. Before merging a
-major Electron, Playwright, TypeScript, or framework update, run `pnpm verify`, `pnpm matrix`,
-`pnpm test:real`, and `pnpm package:smoke` against the proposed version.
+`renovate.json` is configured for weekly grouped pull requests covering non-breaking npm maintenance
+once the Renovate GitHub App is installed; updates are never automergeable and still require the
+normal review and CI gates. Major updates are separate, require Dependency Dashboard approval, and
+must not mix platform upgrades in one pull request. Before merging a major Electron, Playwright,
+TypeScript, or framework update, run `pnpm verify`, `pnpm matrix`, `pnpm test:real`, and
+`pnpm package:smoke` against the proposed version.
+
+To check the pinned `packageManager` and `engines.pnpm` floor against npm advisories (which
+lockfile-only audits do not cover), run `pnpm audit:package-manager` (backed by
+`scripts/check-package-manager-advisories.mjs`). `.github/workflows/package-manager-advisories.yml`
+runs this check weekly and on manifest changes.
 
 ## Project structure
 
