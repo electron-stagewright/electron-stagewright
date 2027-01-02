@@ -2109,7 +2109,7 @@ export class CdpSession implements TransportSession {
   async typeText(text: string, opts: PressOptions = {}): Promise<void | TypeOutcome> {
     await this.#ensureConnected()
     const renderer = await this.#activeRenderer()
-    if (opts.verify === true) {
+    if (opts.verify === true && text.length > 0) {
       const token = createEchoToken()
       return runEchoVerifiedType({
         text,

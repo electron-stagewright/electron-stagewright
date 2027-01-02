@@ -34,6 +34,9 @@ export const ECHO_MISMATCH_POLL_HARD_CAP_MS = 1000
 /** Max code points retained in `expected_tail` / `observed_tail` error diagnostics. */
 export const MAX_ECHO_TAIL_CHARS = 80
 
+/** Maximum tracked auto-paired closer characters (bounds matching to strict O(N)). */
+export const MAX_PENDING_CLOSERS = 64
+
 /** How the target's readable text was sourced in the renderer. */
 export type EchoValueSource = 'value' | 'editContext' | 'textContent'
 
@@ -91,6 +94,10 @@ if (activeEl !== null) {
     if (!inner) break;
     activeEl = inner;
   }
+  // Fail closed when focus lives deeper than MAX_SHADOW_DEPTH instead of reading the outer host.
+  if (activeEl.shadowRoot && activeEl.shadowRoot.activeElement) {
+    activeEl = null;
+  }
 }
 
 const hasSelector = typeof arg.selector === 'string' && arg.selector.length > 0;
@@ -130,7 +137,17 @@ const inputType =
   singleLine && typeof el.type === 'string' ? el.type.toLowerCase() : '';
 
 // Masked / sensitive input guard — never read or return values from secret fields.
-const isPassword = singleLine && inputType === 'password';
+const attrType = typeof el.getAttribute === 'function' ? el.getAttribute('type') : null;
+const propType = typeof el.type === 'string' ? el.type : '';
+const hasShadowPassword = Boolean(
+  el.shadowRoot &&
+    typeof el.shadowRoot.querySelector === 'function' &&
+    el.shadowRoot.querySelector('input[type="password" i], [type="password" i]'),
+);
+const isPassword =
+  (typeof attrType === 'string' && attrType.trim().toLowerCase() === 'password') ||
+  propType.trim().toLowerCase() === 'password' ||
+  hasShadowPassword;
 const acAttr = typeof el.getAttribute === 'function' ? el.getAttribute('autocomplete') : null;
 const acTokens = typeof acAttr === 'string' ? acAttr.trim().toLowerCase().split(/\\s+/) : [];
 let sensitiveAc = false;
@@ -140,8 +157,7 @@ for (let i = 0; i < acTokens.length; i++) {
     t === 'current-password' ||
     t === 'new-password' ||
     t === 'one-time-code' ||
-    t === 'cc-number' ||
-    t === 'cc-csc'
+    t.startsWith('cc-')
   ) {
     sensitiveAc = true;
     break;
@@ -382,6 +398,22 @@ function isOvertypeCloseChar(value: string): boolean {
   return value.length > 0 && /^[)\]}"'`]+$/.test(value)
 }
 
+function isAutoPairClosers(value: string): boolean {
+  return value.length > 0 && value.length <= MAX_PENDING_CLOSERS && /^[)\]}"'`>]+$/.test(value)
+}
+
+function capPendingClosers(value: string): string {
+  return value.length <= MAX_PENDING_CLOSERS ? value : value.slice(0, MAX_PENDING_CLOSERS)
+}
+
+function isHighSurrogate(code: number): boolean {
+  return code >= 0xd800 && code <= 0xdbff
+}
+
+function isLowSurrogate(code: number): boolean {
+  return code >= 0xdc00 && code <= 0xdfff
+}
+
 function chunkCodePoints(text: string, size: number): string[] {
   const cps = Array.from(text)
   const out: string[] = []
@@ -418,15 +450,16 @@ export function matchEchoChunk(
     if (prev !== null) prev = prev.replace(/\s+/g, '')
     pending = pending.replace(/\s+/g, '')
   }
+  pending = capPendingClosers(pending)
 
-  // Late-mounted target whose initial read was null: verify presence, never compute a retry tail.
+  // Late-mounted target whose initial read was null: verify presence, never leak unknown baseline.
   if (prev === null) {
     const matched = exp.length === 0 || curr.includes(exp)
     return {
       matched,
       matchedPrefixLength: matched ? exp.length : 0,
       retryTail: null,
-      inserted: curr,
+      inserted: '',
       deletedCount: 0,
       nextPendingClosers: matched ? pending : '',
     }
@@ -444,14 +477,17 @@ export function matchEchoChunk(
         nextPendingClosers: '',
       }
     }
-    if (opts.allowAutoPair && exp.length > 0 && curr.startsWith(exp)) {
-      return {
-        matched: true,
-        matchedPrefixLength: exp.length,
-        retryTail: null,
-        inserted: curr,
-        deletedCount: 0,
-        nextPendingClosers: curr.slice(exp.length),
+    if (curr !== prev && opts.allowAutoPair && exp.length > 0 && curr.startsWith(exp)) {
+      const suffix = curr.slice(exp.length)
+      if (isAutoPairClosers(suffix)) {
+        return {
+          matched: true,
+          matchedPrefixLength: exp.length,
+          retryTail: null,
+          inserted: curr,
+          deletedCount: 0,
+          nextPendingClosers: capPendingClosers(suffix),
+        }
       }
     }
   }
@@ -488,10 +524,18 @@ export function matchEchoChunk(
     }
   }
 
-  // Linear-time common prefix / suffix diff.
+  // Linear-time common prefix / suffix diff (preserving UTF-16 surrogate pairs).
   const minLen = Math.min(prev.length, curr.length)
   let p = 0
   while (p < minLen && prev.charCodeAt(p) === curr.charCodeAt(p)) p++
+  if (
+    p > 0 &&
+    isHighSurrogate(prev.charCodeAt(p - 1)) &&
+    ((p < prev.length && isLowSurrogate(prev.charCodeAt(p))) ||
+      (p < curr.length && isLowSurrogate(curr.charCodeAt(p))))
+  ) {
+    p -= 1
+  }
   let s = 0
   const maxS = minLen - p
   while (
@@ -499,6 +543,14 @@ export function matchEchoChunk(
     prev.charCodeAt(prev.length - 1 - s) === curr.charCodeAt(curr.length - 1 - s)
   ) {
     s++
+  }
+  if (
+    s > 0 &&
+    isLowSurrogate(prev.charCodeAt(prev.length - s)) &&
+    ((prev.length - s > 0 && isHighSurrogate(prev.charCodeAt(prev.length - s - 1))) ||
+      (curr.length - s > 0 && isHighSurrogate(curr.charCodeAt(curr.length - s - 1))))
+  ) {
+    s -= 1
   }
   const inserted = curr.slice(p, curr.length - s)
   const deletedCount = prev.length - (p + s)
@@ -517,16 +569,26 @@ export function matchEchoChunk(
       const maxPos = Math.min(p, curr.length - exp.length)
       const idx = curr.indexOf(exp, minPos)
       if (idx !== -1 && idx <= maxPos) {
-        return {
-          matched: true,
-          matchedPrefixLength: exp.length,
-          retryTail: null,
-          inserted,
-          deletedCount,
-          nextPendingClosers:
-            opts.allowAutoPair && extraCount > 0
-              ? curr.slice(idx + exp.length, idx + exp.length + extraCount)
-              : '',
+        if (extraCount === 0) {
+          return {
+            matched: true,
+            matchedPrefixLength: exp.length,
+            retryTail: null,
+            inserted,
+            deletedCount,
+            nextPendingClosers: '',
+          }
+        }
+        const extra = curr.slice(idx + exp.length, idx + exp.length + extraCount)
+        if (opts.allowAutoPair && isAutoPairClosers(extra)) {
+          return {
+            matched: true,
+            matchedPrefixLength: exp.length,
+            retryTail: null,
+            inserted,
+            deletedCount,
+            nextPendingClosers: capPendingClosers(extra),
+          }
         }
       }
     }
@@ -551,13 +613,16 @@ export function matchEchoChunk(
       }
     }
     if (opts.allowAutoPair && inserted.startsWith(exp)) {
-      return {
-        matched: true,
-        matchedPrefixLength: exp.length,
-        retryTail: null,
-        inserted,
-        deletedCount,
-        nextPendingClosers: inserted.slice(exp.length),
+      const suffix = inserted.slice(exp.length)
+      if (isAutoPairClosers(suffix)) {
+        return {
+          matched: true,
+          matchedPrefixLength: exp.length,
+          retryTail: null,
+          inserted,
+          deletedCount,
+          nextPendingClosers: capPendingClosers(suffix),
+        }
       }
     }
   }
@@ -578,13 +643,16 @@ export function matchEchoChunk(
         }
       }
       if (opts.allowAutoPair && exp.length > 0 && inserted.startsWith(exp)) {
-        return {
-          matched: true,
-          matchedPrefixLength: exp.length,
-          retryTail: null,
-          inserted,
-          deletedCount: 0,
-          nextPendingClosers: inserted.slice(exp.length) + remPending,
+        const suffix = inserted.slice(exp.length)
+        if (isAutoPairClosers(suffix)) {
+          return {
+            matched: true,
+            matchedPrefixLength: exp.length,
+            retryTail: null,
+            inserted,
+            deletedCount: 0,
+            nextPendingClosers: capPendingClosers(suffix + remPending),
+          }
         }
       }
     }
@@ -610,20 +678,43 @@ export function matchEchoChunk(
   ) {
     sMax++
   }
+  if (
+    sMax > 0 &&
+    isLowSurrogate(prev.charCodeAt(prev.length - sMax)) &&
+    ((prev.length - sMax > 0 && isHighSurrogate(prev.charCodeAt(prev.length - sMax - 1))) ||
+      (curr.length - sMax > 0 && isHighSurrogate(curr.charCodeAt(curr.length - sMax - 1))))
+  ) {
+    sMax -= 1
+  }
   const minK = Math.max(0, prev.length - sMax)
   const maxK = p
   const delta = curr.length - prev.length
 
-  // Pending-closer overtype consumption (leading or trailing closers).
+  // Pending-closer overtype consumption (bounded to MAX_PENDING_CLOSERS and length-filtered).
   if (pending.length > 0) {
-    const prefixBefore = prev.slice(0, p)
-    for (let cLen = Math.min(pending.length, exp.length); cLen >= 1; cLen--) {
+    const maxC = Math.min(pending.length, exp.length)
+    for (let cLen = maxC; cLen >= 1; cLen--) {
+      const restLen = exp.length - cLen
+      const canLeadExact = inserted.length === restLen
+      const canLeadAuto =
+        opts.allowAutoPair &&
+        restLen > 0 &&
+        inserted.length > restLen &&
+        inserted.length - restLen <= MAX_PENDING_CLOSERS
+      const canTrail = delta === restLen
+      if (!canLeadExact && !canLeadAuto && !canTrail) continue
+
       const consumed = pending.slice(0, cLen)
       const remPending = pending.slice(cLen)
       // Leading overtype: chunk starts by stepping over `consumed` right before the insert point.
-      if (exp.startsWith(consumed) && prefixBefore.endsWith(consumed)) {
+      if (
+        (canLeadExact || canLeadAuto) &&
+        p >= cLen &&
+        exp.startsWith(consumed) &&
+        prev.startsWith(consumed, p - cLen)
+      ) {
         const restExp = exp.slice(cLen)
-        if (inserted === restExp) {
+        if (canLeadExact && inserted === restExp) {
           return {
             matched: true,
             matchedPrefixLength: exp.length,
@@ -633,20 +724,23 @@ export function matchEchoChunk(
             nextPendingClosers: remPending,
           }
         }
-        if (opts.allowAutoPair && restExp.length > 0 && inserted.startsWith(restExp)) {
-          return {
-            matched: true,
-            matchedPrefixLength: exp.length,
-            retryTail: null,
-            inserted,
-            deletedCount: 0,
-            nextPendingClosers: inserted.slice(restExp.length) + remPending,
+        if (canLeadAuto && inserted.startsWith(restExp)) {
+          const suffix = inserted.slice(restLen)
+          if (isAutoPairClosers(suffix)) {
+            return {
+              matched: true,
+              matchedPrefixLength: exp.length,
+              retryTail: null,
+              inserted,
+              deletedCount: 0,
+              nextPendingClosers: capPendingClosers(suffix + remPending),
+            }
           }
         }
       }
       // Trailing overtype: chunk inserts prefix then steps over `consumed` in `afterInsert`.
-      if (exp.endsWith(consumed) && afterInsert.startsWith(consumed)) {
-        const leadExp = exp.slice(0, exp.length - cLen)
+      if (canTrail && exp.endsWith(consumed) && afterInsert.startsWith(consumed)) {
+        const leadExp = exp.slice(0, restLen)
         if (inserted === leadExp) {
           return {
             matched: true,
@@ -657,7 +751,7 @@ export function matchEchoChunk(
             nextPendingClosers: remPending,
           }
         }
-        if (delta === leadExp.length && leadExp.length > 0) {
+        if (leadExp.length > 0) {
           const idx = curr.indexOf(leadExp, minK)
           if (idx !== -1 && idx <= maxK) {
             return {
@@ -699,28 +793,34 @@ export function matchEchoChunk(
     }
   }
 
-  // Auto-pair match (disabled on retries).
+  // Auto-pair match (disabled on retries; only genuine closer characters allowed).
   if (opts.allowAutoPair && exp.length > 0) {
     if (inserted.startsWith(exp)) {
-      return {
-        matched: true,
-        matchedPrefixLength: exp.length,
-        retryTail: null,
-        inserted,
-        deletedCount: 0,
-        nextPendingClosers: inserted.slice(exp.length) + pending,
-      }
-    }
-    if (delta > exp.length) {
-      const idx = curr.indexOf(exp, minK)
-      if (idx !== -1 && idx <= maxK) {
+      const suffix = inserted.slice(exp.length)
+      if (isAutoPairClosers(suffix)) {
         return {
           matched: true,
           matchedPrefixLength: exp.length,
           retryTail: null,
           inserted,
           deletedCount: 0,
-          nextPendingClosers: curr.slice(idx + exp.length, idx + delta) + pending,
+          nextPendingClosers: capPendingClosers(suffix + pending),
+        }
+      }
+    }
+    if (delta > exp.length) {
+      const idx = curr.indexOf(exp, minK)
+      if (idx !== -1 && idx <= maxK) {
+        const suffix = curr.slice(idx + exp.length, idx + delta)
+        if (isAutoPairClosers(suffix)) {
+          return {
+            matched: true,
+            matchedPrefixLength: exp.length,
+            retryTail: null,
+            inserted,
+            deletedCount: 0,
+            nextPendingClosers: capPendingClosers(suffix + pending),
+          }
         }
       }
     }
@@ -955,7 +1055,9 @@ export async function runEchoVerifiedType(
         return await finishFallback(i)
       }
 
-      if (await opts.isClockHeld()) {
+      const clockHeld = await opts.isClockHeld()
+      signal?.throwIfAborted()
+      if (clockHeld) {
         return await finishFallback(i)
       }
 

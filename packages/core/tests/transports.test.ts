@@ -3784,4 +3784,24 @@ describe('PlaywrightSession.typeText echo verification (verify: true)', () => {
       session.typeText('super-secret', { selector: '#pw', verify: true }),
     ).resolves.toEqual({ effectVerified: false })
   })
+
+  it('still targets the selector when text is empty under verify: true', async () => {
+    const page = createFakePage('Main')
+    const origType = page.type
+    page.type = async (selector: string, text: string, opts?: unknown) => {
+      if (selector === '#missing') {
+        throw new Error('waiting for selector "#missing" failed: timeout 200ms exceeded')
+      }
+      return origType(selector, text, opts)
+    }
+    const app = createFakeElectronApp([page])
+    const transport = new PlaywrightElectronTransport({
+      loadElectron: async () => ({ launch: async () => app }),
+    })
+    const session = await transport.launch({ appPath: '/abs/main.js' })
+
+    await expect(
+      session.typeText('', { selector: '#missing', verify: true, timeoutMs: 200 }),
+    ).rejects.toThrow('#missing')
+  })
 })

@@ -1379,7 +1379,7 @@ export class PlaywrightSession implements TransportSession {
 
   async typeText(text: string, opts: PressOptions = {}): Promise<void | TypeOutcome> {
     const { target, rootPage } = await this.activeRenderer('interaction')
-    if (opts.verify === true) {
+    if (opts.verify === true && text.length > 0) {
       if (opts.selector === undefined && target !== rootPage) {
         await target.evaluate(() => window.focus())
       }

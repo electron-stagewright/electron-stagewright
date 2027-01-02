@@ -187,13 +187,69 @@ describe('matchEchoChunk', () => {
     })
   })
 
-  it('stays linear-time on 64K strings', () => {
+  it('stays linear-time on 64K strings even with adversarial pendingClosers', () => {
     const big = 'a'.repeat(65_536)
     const start = performance.now()
     const res = matchEchoChunk(big, `${big}hello world`, 'hello world', BASE_OPTS)
     const elapsed = performance.now() - start
     expect(res.matched).toBe(true)
     expect(elapsed).toBeLessThan(100)
+
+    const startAdv = performance.now()
+    const adv = matchEchoChunk(big, `${big}b`, `${big}c`, {
+      ...BASE_OPTS,
+      pendingClosers: big,
+    })
+    const elapsedAdv = performance.now() - startAdv
+    expect(adv.matched).toBe(false)
+    expect(elapsedAdv).toBeLessThan(100)
+  })
+
+  it('rejects unchanged buffers on allowIdempotentReplace when suffix is not a valid match', () => {
+    const unchanged = matchEchoChunk('hello world EXTRA', 'hello world EXTRA', 'hello', {
+      ...BASE_OPTS,
+      allowIdempotentReplace: true,
+      allowAutoPair: true,
+    })
+    expect(unchanged.matched).toBe(false)
+    expect(unchanged.nextPendingClosers).toBe('')
+
+    // Valid auto-pair on replace still matches when buffer actually changed and suffix is closers
+    const autoPaired = matchEchoChunk('old', 'foo("a")', 'foo("a', {
+      ...BASE_OPTS,
+      allowIdempotentReplace: true,
+      allowAutoPair: true,
+    })
+    expect(autoPaired).toMatchObject({ matched: true, nextPendingClosers: '")' })
+  })
+
+  it('preserves UTF-16 surrogate pairs on shared high surrogates and avoids selection-collapse closer corruption', () => {
+    // Shared high surrogate 0xD83D between 😀 (U+1F600) and 😁 (U+1F601):
+    // must NOT split into lone surrogates; must detect clean tail 'x' for retry.
+    const emoji = matchEchoChunk('😀', '😁😀', '😁x', BASE_OPTS)
+    expect(emoji).toMatchObject({
+      matched: false,
+      matchedPrefixLength: 2,
+      retryTail: 'x',
+      inserted: '😁',
+      deletedCount: 0,
+    })
+
+    // Selection collapse: prev="aaaaa", selectedLength=5, curr="aaaaaa", exp="a"
+    // must NOT record "aaaaa" as nextPendingClosers.
+    const collapsed = matchEchoChunk('aaaaa', 'aaaaaa', 'a', {
+      ...BASE_OPTS,
+      selectedLength: 5,
+      allowAutoPair: true,
+    })
+    expect(collapsed).toMatchObject({ matched: true, nextPendingClosers: '' })
+
+    // A subsequent dropped "a" chunk must therefore fail rather than falsely match.
+    const dropped = matchEchoChunk('aaaaaa', 'aaaaaa', 'a', {
+      ...BASE_OPTS,
+      pendingClosers: collapsed.nextPendingClosers,
+    })
+    expect(dropped.matched).toBe(false)
   })
 })
 
@@ -513,7 +569,7 @@ describe('runEchoVerifiedType', () => {
     }
   })
 
-  it('honors AbortSignal cancellation between chunks and polls', async () => {
+  it('honors AbortSignal cancellation between chunks, polls, and after isClockHeld', async () => {
     const controller = new AbortController()
     const emitted: string[] = []
     await expect(
@@ -530,6 +586,55 @@ describe('runEchoVerifiedType', () => {
       }),
     ).rejects.toThrow('cancelled')
     expect(emitted).toHaveLength(1)
+
+    // Aborting during isClockHeld() on the final chunk must reject instead of returning effectVerified: false.
+    const clockAbort = new AbortController()
+    await expect(
+      runEchoVerifiedType({
+        text: 'hello',
+        settleMs: 0,
+        pollMs: 10,
+        pollTimeoutMs: 20,
+        pollHardCapMs: 50,
+        signal: clockAbort.signal,
+        readTarget: async () => readable(''),
+        emitChunk: async () => {},
+        isClockHeld: async () => {
+          clockAbort.abort(new Error('aborted during clock probe'))
+          return true
+        },
+      }),
+    ).rejects.toThrow('aborted during clock probe')
+  })
+
+  it('never leaks pre-existing field content in observed_tail when late-mounted prev is null', async () => {
+    let firstRead = true
+    try {
+      await runEchoVerifiedType({
+        text: 'hello',
+        selector: '#late',
+        settleMs: 0,
+        pollMs: 10,
+        pollTimeoutMs: 20,
+        pollHardCapMs: 50,
+        readTarget: async () => {
+          if (firstRead) {
+            firstRead = false
+            return null
+          }
+          return readable('PREEXISTING_SECRET_KEY_99999')
+        },
+        emitChunk: async () => {},
+        isClockHeld: async () => false,
+      })
+      expect.unreachable('expected TEXT_DROPPED')
+    } catch (err) {
+      expect(err).toBeInstanceOf(StagewrightError)
+      const swErr = err as StagewrightError
+      expect(swErr.code).toBe('TEXT_DROPPED')
+      expect(JSON.stringify(swErr.details)).not.toContain('PREEXISTING_SECRET')
+      expect(swErr.details?.['observed_tail']).toBe('')
+    }
   })
 })
 
@@ -541,6 +646,8 @@ describe('ECHO_READ_TARGET_BODY (real JSDOM)', () => {
         <input id="pw" type="password" value="top-secret" />
         <input id="otp" type="text" autocomplete="section-login one-time-code" value="123456" />
         <input id="cc" type="text" autocomplete="cc-number" value="4111" />
+        <input id="cc-exp" type="text" autocomplete="section-pay cc-exp" value="12/29" />
+        <sl-input id="custom-pw" type="password"></sl-input>
         <input id="css-masked" type="text" value="masked-val" style="-webkit-text-security: disc" />
         <textarea id="ta">line1\nline2</textarea>
         <div id="ce" contenteditable="true">rich</div>
@@ -600,8 +707,10 @@ describe('ECHO_READ_TARGET_BODY (real JSDOM)', () => {
       })
       expect(afterCleanup?.sameTarget).toBe(false)
 
-      // Masked / sensitive fields NEVER return their values
-      for (const sel of ['#pw', '#otp', '#cc', '#css-masked']) {
+      // Masked / sensitive fields NEVER return their values (including custom elements and cc-* tokens)
+      const customPw = doc.querySelector('#custom-pw') as HTMLElement & { value?: string }
+      customPw.value = 'SuperSecret123!'
+      for (const sel of ['#pw', '#otp', '#cc', '#cc-exp', '#custom-pw', '#css-masked']) {
         const res = await runEchoBodyInJsdom(dom, {
           mode: 'echo',
           selector: sel,
@@ -609,16 +718,37 @@ describe('ECHO_READ_TARGET_BODY (real JSDOM)', () => {
           token: `mask-${sel}`,
           pinInitial: true,
         })
-        expect(res, sel).toEqual({
+        expect(res, sel).toMatchObject({
           readable: false,
           masked: true,
           sameTarget: true,
-          singleLine: true,
           source: null,
           value: null,
           selectedLength: null,
         })
       }
+
+      // Shadow focus exceeding MAX_SHADOW_DEPTH fails closed (returns null instead of outer host)
+      let hostParent: Document | ShadowRoot | HTMLElement = doc.body
+      for (let d = 0; d < 12; d++) {
+        const h = doc.createElement('div') as HTMLElement & { value?: string }
+        h.value = `host-${d}`
+        hostParent.appendChild(h)
+        const sr = h.attachShadow({ mode: 'open' })
+        hostParent = sr
+      }
+      const deepInput = doc.createElement('input')
+      deepInput.value = 'too-deep-secret'
+      hostParent.appendChild(deepInput)
+      deepInput.focus()
+      const deepRes = await runEchoBodyInJsdom(dom, {
+        mode: 'echo',
+        selector: null,
+        settleMs: 0,
+        token: 'deep-shadow',
+        pinInitial: true,
+      })
+      expect(deepRes).toBeNull()
 
       // Textarea
       const ta = await runEchoBodyInJsdom(dom, {

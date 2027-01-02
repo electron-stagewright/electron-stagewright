@@ -601,4 +601,13 @@ describe('CDP echo-verified typing (verify: true)', () => {
       effectVerified: false,
     })
   })
+
+  it('fails SELECTOR_NO_MATCH for empty text on a missing selector under verify: true', async () => {
+    const { transport } = setup({ status: 'no-match' })
+    const session = await transport.attach({ port: 9222 })
+
+    await expect(
+      session.typeText('', { selector: '#missing', verify: true }),
+    ).rejects.toMatchObject({ code: 'SELECTOR_NO_MATCH' })
+  })
 })
