@@ -87,6 +87,14 @@ export const ERROR_CODES = {
     retryable: false,
     hint: 'The URL scheme is not registered by the running app (app.isDefaultProtocolClient returned false). Register it with app.setAsDefaultProtocolClient, or pass skipProtocolCheck: true in unsigned dev builds or headless Linux/CI environments.',
   },
+  NAVIGATION_PREVENTED: {
+    http: 409,
+    retryable: false,
+    hint: 'A beforeunload handler blocked the navigation or reload. Save changes in the app, or arm electron_dialog_handler({ perType: { beforeunload: "accept" }, oneShot: true }) and retry.',
+    defaultNextActions: [
+      'electron_dialog_handler({ perType: { beforeunload: "accept" }, oneShot: true })',
+    ],
+  },
 
   // Arguments
   BAD_ARGUMENT: {

@@ -135,6 +135,8 @@ function createFakePage(
     evalResult?: unknown
     inertSelectors?: readonly string[]
     goneSelectors?: readonly string[]
+    url?: string
+    targetId?: string
   } = {},
 ) {
   let screenshotCalls = 0
@@ -233,10 +235,23 @@ function createFakePage(
           cookies: [...cookieStore],
           origins: storageStateData.origins,
         }),
+        ...(opts.targetId !== undefined
+          ? {
+              newCDPSession: async () => ({
+                send: async <T = unknown>(method: string): Promise<T> => {
+                  if (method === 'Target.getTargetInfo') {
+                    return { targetInfo: { targetId: opts.targetId } } as T
+                  }
+                  return {} as T
+                },
+                detach: async (): Promise<void> => {},
+              }),
+            }
+          : {}),
       }
     },
     interactions,
-    url: () => `app:///${title}`,
+    url: () => opts.url ?? `app:///${title}`,
     title: async () => title,
     evaluate: async <T = unknown>(
       fn: (payload: { readonly body: string; readonly arg?: unknown }) => unknown,
@@ -351,6 +366,8 @@ function createFakePage(
       message?: string
       defaultValue?: string
       throwOnRead?: boolean
+      rejectWith?: Error | string
+      onRespond?: () => void
     }) {
       const record: { accepted: boolean; dismissed: boolean; promptText: string | undefined } = {
         accepted: false,
@@ -367,10 +384,18 @@ function createFakePage(
         message: () => spec.message ?? '',
         defaultValue: () => spec.defaultValue ?? '',
         accept: async (promptText?: string) => {
+          spec.onRespond?.()
+          if (spec.rejectWith !== undefined) {
+            throw typeof spec.rejectWith === 'string' ? new Error(spec.rejectWith) : spec.rejectWith
+          }
           record.accepted = true
           record.promptText = promptText
         },
         dismiss: async () => {
+          spec.onRespond?.()
+          if (spec.rejectWith !== undefined) {
+            throw typeof spec.rejectWith === 'string' ? new Error(spec.rejectWith) : spec.rejectWith
+          }
           record.dismissed = true
         },
       }
@@ -484,7 +509,16 @@ function createFakePage(
 function createFakeElectronApp(
   initialPages: ReturnType<typeof createFakePage>[],
   electronModule: unknown = { value: 3 },
-  appOpts: { readonly hangClose?: boolean } = {},
+  appOpts: {
+    readonly hangClose?: boolean
+    readonly evaluateImpl?: (
+      fn: (
+        electronApp: unknown,
+        payload: { readonly body: string; readonly arg?: unknown },
+      ) => unknown,
+      arg?: { readonly body: string; readonly arg?: unknown },
+    ) => Promise<unknown>
+  } = {},
 ) {
   let pages = initialPages
   let closeCalls = 0
@@ -530,6 +564,9 @@ function createFakeElectronApp(
       ) => unknown,
       arg?: { readonly body: string; readonly arg?: unknown },
     ): Promise<T> => {
+      if (appOpts.evaluateImpl !== undefined) {
+        return (await appOpts.evaluateImpl(fn, arg)) as T
+      }
       // Mirror real Playwright: electronApp.evaluate(fn) runs the fn with the electron module as the
       // first arg whether or not a payload is given (the native-UI serializer takes no payload arg).
       return fn(electronModule, arg as { readonly body: string; readonly arg?: unknown }) as T
@@ -3345,6 +3382,376 @@ describe('PlaywrightSession dialog handling', () => {
     expect(broken.accepted).toBe(false)
     const { entries } = await session.dialogEvents()
     expect(entries.map((e) => e.type)).toEqual(['alert'])
+  })
+
+  it('supports top-level await in evaluate("main", ...)', async () => {
+    const { session } = await launchWithPage()
+    await expect(
+      session.evaluate<number>('main', 'return await Promise.resolve(42)'),
+    ).resolves.toBe(42)
+  })
+
+  it('records action "failed", requestedAction, and error (omitting promptText) when dialog response rejects', async () => {
+    const { page, session } = await launchWithPage()
+    await session.setDialogPolicy({ action: 'accept', promptText: 'SECRET' })
+    page.emitDialog({
+      type: 'prompt',
+      message: 'key?',
+      defaultValue: 'init',
+      rejectWith: 'Protocol error: No dialog is showing',
+    })
+    await flush()
+
+    const { entries } = await session.dialogEvents()
+    expect(entries).toHaveLength(1)
+    expect(entries[0]).toMatchObject({
+      type: 'prompt',
+      message: 'key?',
+      action: 'failed',
+      requestedAction: 'accept',
+      error: expect.stringContaining('No dialog is showing'),
+      defaultValue: 'init',
+    })
+    expect(entries[0]?.promptText).toBeUndefined()
+  })
+})
+
+describe('PlaywrightSession beforeunload main-process hook', () => {
+  interface FakeWebContents {
+    id: number
+    url: string
+    listeners: Array<(ev: { defaultPrevented: boolean; preventDefault(): void }) => void>
+    on(event: string, fn: (ev: { defaultPrevented: boolean; preventDefault(): void }) => void): void
+    getURL(): string
+    fireWillPreventUnload(): { defaultPrevented: boolean; preventDefault(): void }
+  }
+
+  function createFakeElectronMain() {
+    const wcList: FakeWebContents[] = []
+    const byTargetId = new Map<string, FakeWebContents>()
+    const createdHandlers: Array<(_ev: unknown, wc: FakeWebContents) => void> = []
+
+    const addWebContents = (id: number, url: string, targetId?: string): FakeWebContents => {
+      const listeners: Array<(ev: { defaultPrevented: boolean; preventDefault(): void }) => void> =
+        []
+      const wc: FakeWebContents = {
+        id,
+        url,
+        listeners,
+        on(event, fn) {
+          if (event === 'will-prevent-unload') listeners.push(fn)
+        },
+        getURL: () => wc.url,
+        fireWillPreventUnload() {
+          const ev = {
+            defaultPrevented: false,
+            preventDefault() {
+              this.defaultPrevented = true
+            },
+          }
+          for (const fn of [...listeners]) fn(ev)
+          return ev
+        },
+      }
+      wcList.push(wc)
+      if (targetId !== undefined) byTargetId.set(targetId, wc)
+      return wc
+    }
+
+    const electron = {
+      app: {
+        on(event: string, fn: (_ev: unknown, wc: FakeWebContents) => void) {
+          if (event === 'web-contents-created') createdHandlers.push(fn)
+        },
+      },
+      webContents: {
+        getAllWebContents: () => [...wcList],
+        fromDevToolsTargetId: (targetId: string) => byTargetId.get(targetId),
+      },
+    }
+
+    return {
+      electron,
+      addWebContents,
+      emitCreated(id: number, url: string, targetId?: string) {
+        const wc = addWebContents(id, url, targetId)
+        for (const fn of createdHandlers) fn({}, wc)
+        return wc
+      },
+    }
+  }
+
+  function resetMainBeforeUnloadHost(): void {
+    delete (globalThis as Record<string, unknown>)['__stagewright_beforeUnload']
+  }
+
+  it('syncs accept/dismiss to will-prevent-unload, records true outcome on Playwright dialog failure, and observes late app listeners', async () => {
+    resetMainBeforeUnloadHost()
+    const main = createFakeElectronMain()
+    const wc = main.addWebContents(10, 'app:///editor', 'T-10')
+    const page = createFakePage('Editor', { url: 'app:///editor', targetId: 'T-10' })
+    const app = createFakeElectronApp([page], main.electron)
+    const transport = new PlaywrightElectronTransport({
+      loadElectron: async () => ({ launch: async () => app }),
+    })
+    const session = await transport.launch({ appPath: '/abs/main.js' })
+    await new Promise((r) => setTimeout(r, 15))
+
+    // Default policy dismisses: will-prevent-unload does NOT preventDefault; Playwright dialog throws.
+    const ev1 = wc.fireWillPreventUnload()
+    expect(ev1.defaultPrevented).toBe(false)
+    page.emitDialog({
+      type: 'beforeunload',
+      message: '',
+      rejectWith: 'Protocol error (Page.handleJavaScriptDialog): No dialog is showing',
+    })
+    const r1 = await session.dialogEvents({ clear: true })
+    expect(r1.entries).toHaveLength(1)
+    expect(r1.entries[0]).toMatchObject({ type: 'beforeunload', action: 'dismiss' })
+    expect((r1.entries[0] as { error?: string }).error).toBeUndefined()
+
+    // Armed accept: will-prevent-unload calls preventDefault(); Playwright dialog still throws No dialog is showing,
+    // yet the recorded event honestly reports action: 'accept' with no error.
+    await session.setDialogPolicy({ action: 'dismiss', perType: { beforeunload: 'accept' } })
+    const ev2 = wc.fireWillPreventUnload()
+    expect(ev2.defaultPrevented).toBe(true)
+    page.emitDialog({
+      type: 'beforeunload',
+      message: '',
+      rejectWith: 'Protocol error (Page.handleJavaScriptDialog): No dialog is showing',
+    })
+    const r2 = await session.dialogEvents({ clear: true })
+    expect(r2.entries[0]).toMatchObject({ type: 'beforeunload', action: 'accept' })
+    expect((r2.entries[0] as { error?: string }).error).toBeUndefined()
+
+    // Late app listener attached AFTER ours allows unload under default dismiss policy:
+    // queueMicrotask observes ev.defaultPrevented === true and records action: 'accept', requestedAction: 'dismiss'.
+    await session.setDialogPolicy({ action: 'dismiss' })
+    wc.on('will-prevent-unload', (ev) => ev.preventDefault())
+    const ev3 = wc.fireWillPreventUnload()
+    expect(ev3.defaultPrevented).toBe(true)
+    await Promise.resolve()
+    page.emitDialog({
+      type: 'beforeunload',
+      message: '',
+      rejectWith: 'Protocol error (Page.handleJavaScriptDialog): No dialog is showing',
+    })
+    const r3 = await session.dialogEvents({ clear: true })
+    expect(r3.entries[0]).toMatchObject({
+      type: 'beforeunload',
+      action: 'accept',
+      requestedAction: 'dismiss',
+    })
+    resetMainBeforeUnloadHost()
+  })
+
+  it('bounds setDialogPolicy when app.evaluate never settles and honors generation guard on one-shot + reload', async () => {
+    resetMainBeforeUnloadHost()
+    const main = createFakeElectronMain()
+    const wc = main.addWebContents(11, 'app:///doc', 'T-11')
+    const page = createFakePage('Doc', { url: 'app:///doc', targetId: 'T-11' })
+    let hangEval = false
+    const app = createFakeElectronApp([page], main.electron, {
+      evaluateImpl: async (fn, arg) => {
+        if (hangEval) return new Promise(() => {})
+        return fn(main.electron, arg as { readonly body: string; readonly arg?: unknown })
+      },
+    })
+    const transport = new PlaywrightElectronTransport({
+      loadElectron: async () => ({ launch: async () => app }),
+    })
+    const session = await transport.launch({ appPath: '/abs/main.js' })
+    await new Promise((r) => setTimeout(r, 15))
+
+    // Arm one-shot accept; main consumes it synchronously on first will-prevent-unload.
+    await session.setDialogPolicy({
+      action: 'dismiss',
+      perType: { beforeunload: 'accept' },
+      oneShot: true,
+    })
+    expect(wc.fireWillPreventUnload().defaultPrevented).toBe(true)
+    // Reloading without a new setDialogPolicy must NOT re-arm the consumed one-shot (same generation).
+    await session.reload({ kind: 'index', index: 0 })
+    expect(wc.fireWillPreventUnload().defaultPrevented).toBe(false)
+
+    // When main is wedged (e.g. showMessageBoxSync), setDialogPolicy resolves within the 500ms bound.
+    hangEval = true
+    const t0 = Date.now()
+    await session.setDialogPolicy({ action: 'accept' })
+    expect(Date.now() - t0).toBeLessThan(1500)
+    resetMainBeforeUnloadHost()
+  })
+
+  it('awaits main-process revert before answering a non-beforeunload dialog that consumes a beforeunload-accept oneShot', async () => {
+    resetMainBeforeUnloadHost()
+    const main = createFakeElectronMain()
+    const wc = main.addWebContents(12, 'app:///doc', 'T-12')
+    const page = createFakePage('Doc', { url: 'app:///doc', targetId: 'T-12' })
+    const app = createFakeElectronApp([page], main.electron)
+    const transport = new PlaywrightElectronTransport({
+      loadElectron: async () => ({ launch: async () => app }),
+    })
+    const session = await transport.launch({ appPath: '/abs/main.js' })
+    await new Promise((r) => setTimeout(r, 15))
+
+    await session.setDialogPolicy({ action: 'accept', oneShot: true })
+    let preventedDuringConfirmAnswer: boolean | undefined
+    const rec = page.emitDialog({
+      type: 'confirm',
+      message: 'Save and reload?',
+      onRespond: () => {
+        // Simulates a synchronous reload triggered immediately when confirm() is answered:
+        // main must already be reverted to dismiss!
+        preventedDuringConfirmAnswer = wc.fireWillPreventUnload().defaultPrevented
+      },
+    })
+    await session.dialogEvents()
+    expect(rec.accepted).toBe(true)
+    expect(preventedDuringConfirmAnswer).toBe(false)
+    resetMainBeforeUnloadHost()
+  })
+
+  it('matches same-URL windows strictly by webContents.id without cross-window event theft and attaches to new windows', async () => {
+    resetMainBeforeUnloadHost()
+    const main = createFakeElectronMain()
+    const wc1 = main.addWebContents(21, 'app:///same', 'T-21')
+    const page1 = createFakePage('Win1', { url: 'app:///same', targetId: 'T-21' })
+    const app = createFakeElectronApp([page1], main.electron)
+    const transport = new PlaywrightElectronTransport({
+      loadElectron: async () => ({ launch: async () => app }),
+    })
+    const session = await transport.launch({ appPath: '/abs/main.js' })
+    await new Promise((r) => setTimeout(r, 15))
+
+    // Open a second window after launch via web-contents-created + window event.
+    const wc2 = main.emitCreated(22, 'app:///same', 'T-22')
+    const page2 = createFakePage('Win2', { url: 'app:///same', targetId: 'T-22' })
+    app.emitWindow(page2)
+    await new Promise((r) => setTimeout(r, 15))
+
+    // Both windows fire will-prevent-unload: wc1 blocked (dismiss), wc2 allowed (via app listener).
+    wc2.on('will-prevent-unload', (ev) => ev.preventDefault())
+    wc1.fireWillPreventUnload()
+    wc2.fireWillPreventUnload()
+    await Promise.resolve()
+
+    // Consume page2 FIRST (out of order) — must get wc2's allowed=true, leaving wc1's event intact.
+    page2.emitDialog({
+      type: 'beforeunload',
+      message: '',
+      rejectWith: 'No dialog is showing',
+    })
+    const r2 = await session.dialogEvents({ clear: true })
+    expect(r2.entries[0]).toMatchObject({ action: 'accept', requestedAction: 'dismiss' })
+
+    // Consume page2 AGAIN when only wc1's event remains — must NOT steal wc1's event (returns null -> failed).
+    page2.emitDialog({
+      type: 'beforeunload',
+      message: '',
+      rejectWith: 'No dialog is showing',
+    })
+    const r2Empty = await session.dialogEvents({ clear: true })
+    expect(r2Empty.entries[0]).toMatchObject({ action: 'failed', requestedAction: 'dismiss' })
+
+    // Now consume page1 — wc1's event is still there and matches wc1!
+    page1.emitDialog({
+      type: 'beforeunload',
+      message: '',
+      rejectWith: 'No dialog is showing',
+    })
+    const r1 = await session.dialogEvents({ clear: true })
+    expect(r1.entries[0]).toMatchObject({ action: 'dismiss' })
+    resetMainBeforeUnloadHost()
+  })
+
+  it('syncs accept during stopGracefully without breaking synchronous disposal idempotency', async () => {
+    resetMainBeforeUnloadHost()
+    const main = createFakeElectronMain()
+    const wc = main.addWebContents(30, 'app:///stop', 'T-30')
+    const page = createFakePage('Stop', { url: 'app:///stop', targetId: 'T-30' })
+    let syncEvaluated = 0
+    const app = createFakeElectronApp([page], main.electron, {
+      evaluateImpl: async (fn, arg) => {
+        syncEvaluated += 1
+        await new Promise((r) => setTimeout(r, 15))
+        return fn(main.electron, arg as { readonly body: string; readonly arg?: unknown })
+      },
+    })
+    const transport = new PlaywrightElectronTransport({
+      loadElectron: async () => ({ launch: async () => app }),
+    })
+    const session = await transport.launch({ appPath: '/abs/main.js' })
+    await session.setDialogPolicy({ action: 'dismiss', perType: { beforeunload: 'accept' } })
+    const beforeStop = syncEvaluated
+
+    // Concurrent stop calls: first owns shutdown, second is immediately a no-op.
+    const [first, second] = await Promise.all([
+      transport.stop(session, { timeoutMs: 2000 }),
+      transport.stop(session, { timeoutMs: 2000 }),
+    ])
+    expect(first).toEqual({ escalated: false })
+    expect(second).toEqual({ escalated: false })
+    expect(syncEvaluated).toBeGreaterThan(beforeStop)
+    expect(wc.fireWillPreventUnload().defaultPrevented).toBe(true)
+    resetMainBeforeUnloadHost()
+  })
+
+  it('ignores out-of-order stale sync generations, ignores stale events via minAt, and answers confirm even when revert sync times out', async () => {
+    resetMainBeforeUnloadHost()
+    const main = createFakeElectronMain()
+    const wc = main.addWebContents(40, 'app:///race', 'T-40')
+    const page = createFakePage('Race', { url: 'app:///race', targetId: 'T-40' })
+    let releaseFirstSync: (() => void) | undefined
+    let hangSync = false
+    const app = createFakeElectronApp([page], main.electron, {
+      evaluateImpl: async (fn, arg) => {
+        if (hangSync) return new Promise(() => {})
+        const innerArg = arg?.arg as { generation?: number; action?: string } | undefined
+        if (innerArg?.generation === 1 && innerArg.action === 'accept') {
+          await new Promise<void>((resolve) => {
+            releaseFirstSync = resolve
+          })
+        }
+        return fn(main.electron, arg as { readonly body: string; readonly arg?: unknown })
+      },
+    })
+    const transport = new PlaywrightElectronTransport({
+      loadElectron: async () => ({ launch: async () => app }),
+    })
+    const session = await transport.launch({ appPath: '/abs/main.js' })
+    await new Promise((r) => setTimeout(r, 15))
+
+    // Start gen 1 (accept), hold it in flight, then issue gen 2 (dismiss) which completes first.
+    const slowAccept = session.setDialogPolicy({
+      action: 'dismiss',
+      perType: { beforeunload: 'accept' },
+    })
+    await new Promise((r) => setTimeout(r, 5))
+    await session.setDialogPolicy({ action: 'dismiss', perType: { beforeunload: 'dismiss' } })
+    releaseFirstSync?.()
+    await slowAccept
+    // Late gen 1 must NOT overwrite gen 2's dismiss policy.
+    expect(wc.fireWillPreventUnload().defaultPrevented).toBe(false)
+
+    // Backdate the recorded main-process event past minAt (receivedAt - 5000): consume must ignore it.
+    const hostState = (
+      globalThis as unknown as Record<string, { events?: Array<{ at: number }> } | undefined>
+    )['__stagewright_beforeUnload']
+    if (hostState?.events) {
+      for (const ev of hostState.events) ev.at = Date.now() - 20_000
+    }
+    page.emitDialog({ type: 'beforeunload', message: '', rejectWith: 'No dialog is showing' })
+    const staleRes = await session.dialogEvents({ clear: true })
+    expect(staleRes.entries[0]).toMatchObject({ action: 'failed', requestedAction: 'dismiss' })
+
+    // Arm oneShot accept, then wedge main so confirm()'s 200ms revert sync times out:
+    // confirm() must STILL be answered so the renderer never hangs.
+    await session.setDialogPolicy({ action: 'accept', oneShot: true })
+    hangSync = true
+    const rec = page.emitDialog({ type: 'confirm', message: 'proceed despite stall?' })
+    await new Promise((r) => setTimeout(r, 250))
+    expect(rec.accepted).toBe(true)
+    resetMainBeforeUnloadHost()
   })
 })
 

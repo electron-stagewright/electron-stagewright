@@ -109,6 +109,8 @@ export interface FakeSessionOptions {
   readonly dialogEntries?: readonly DialogEvent[]
   /** Canned dropped-event count returned by `dialogEvents`. */
   readonly dialogOverflowed?: number
+  /** Cap for the simulated dialog ring buffer (default 200); set small to exercise overflow. */
+  readonly dialogCap?: number
   /** Initial dialog policy returned by `dialogEvents` (defaults to `{ action: 'dismiss' }`). */
   readonly dialogPolicy?: DialogPolicy
   /** Buffer returned by `screenshot` (defaults to an empty buffer). */
@@ -139,6 +141,7 @@ export class FakeSession implements TransportSession {
   readonly #consoleOverflowed: number
   readonly #dialogEntries: DialogEvent[]
   #dialogOverflowed: number
+  readonly #dialogCap: number
   #dialogPolicy: DialogPolicy = { action: 'dismiss' }
 
   #networkCapturing = false
@@ -186,6 +189,7 @@ export class FakeSession implements TransportSession {
     this.#consoleOverflowed = opts.consoleOverflowed ?? 0
     this.#dialogEntries = [...(opts.dialogEntries ?? [])]
     this.#dialogOverflowed = opts.dialogOverflowed ?? 0
+    this.#dialogCap = opts.dialogCap ?? 200
     if (opts.dialogPolicy !== undefined)
       this.#dialogPolicy = this.#copyDialogPolicy(opts.dialogPolicy)
     this.#screenshotResult = opts.screenshotResult ?? Buffer.alloc(0)
@@ -215,6 +219,15 @@ export class FakeSession implements TransportSession {
       this.#dialogOverflowed = 0
     }
     return result
+  }
+
+  /** Test seam: append a dialog event to the session buffer (enforcing the cap + overflow count). */
+  pushDialogEvent(event: DialogEvent): void {
+    this.#dialogEntries.push(event)
+    if (this.#dialogEntries.length > this.#dialogCap) {
+      this.#dialogEntries.shift()
+      this.#dialogOverflowed += 1
+    }
   }
 
   /** Every filter passed to `startNetworkCapture`, so a tool test can assert the relayed knobs. */
@@ -494,9 +507,12 @@ export class FakeSession implements TransportSession {
 
   /** Recorded reload calls, for asserting window targeting and cache bypass. */
   readonly reloadCalls: { readonly target: WindowRef; readonly opts?: ReloadOptions }[] = []
+  /** Optional hook invoked during {@link FakeSession.reload} (e.g. to emit a beforeunload dialog). */
+  onReload?: (target: WindowRef, opts?: ReloadOptions) => void | Promise<void>
 
   async reload(target: WindowRef, opts?: ReloadOptions): Promise<void> {
     this.reloadCalls.push({ target, ...(opts !== undefined ? { opts } : {}) })
+    await this.onReload?.(target, opts)
   }
 
   /** Recorded navigate calls, for asserting window targeting and action/URL resolution. */

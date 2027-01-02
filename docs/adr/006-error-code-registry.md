@@ -475,3 +475,13 @@ it:
 It is separate from `BAD_ARGUMENT` because changing the arguments cannot add a grant: only the
 operator can, by restarting the server. Operating-system denials (`EACCES`, `EPERM`) keep their
 existing codes.
+
+## Status Update (2027-01-02) — added `NAVIGATION_PREVENTED`
+
+`NAVIGATION_PREVENTED` (http 409, `retryable: false`, default next action
+`electron_dialog_handler({ perType: { beforeunload: "accept" }, oneShot: true })`) is returned by
+`electron_reload` and `electron_navigate` when a renderer `beforeunload` handler blocks the reload
+or navigation instead of swapping the document. Prior snapshots are preserved because the page did
+not unload. On the CDP transport (which has no Electron main-process access to `will-prevent-unload`),
+the error overrides `hint` and `next_actions` to advise saving or discarding changes in the app or
+launching via `electron_launch`.

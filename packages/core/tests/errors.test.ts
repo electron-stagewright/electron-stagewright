@@ -66,6 +66,15 @@ describe('ERROR_CODES registry', () => {
     expect(ERROR_CODES.EXPECTATION_FAILED.retryable).toBe(true)
   })
 
+  it('registers NAVIGATION_PREVENTED as a non-retryable 409 with beforeunload accept action', () => {
+    expect(ERROR_CODES.NAVIGATION_PREVENTED).toBeDefined()
+    expect(ERROR_CODES.NAVIGATION_PREVENTED.http).toBe(409)
+    expect(ERROR_CODES.NAVIGATION_PREVENTED.retryable).toBe(false)
+    expect(ERROR_CODES.NAVIGATION_PREVENTED.defaultNextActions).toEqual([
+      'electron_dialog_handler({ perType: { beforeunload: "accept" }, oneShot: true })',
+    ])
+  })
+
   it('isErrorCode narrows correctly for registered and unregistered strings', () => {
     expect(isErrorCode('NOT_RUNNING')).toBe(true)
     expect(isErrorCode('REF_NOT_FOUND')).toBe(true)

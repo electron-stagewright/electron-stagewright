@@ -38,6 +38,7 @@ export type {
   ConsoleEntry,
   ConsoleLogsResult,
   DialogAction,
+  DialogEventAction,
   DialogType,
   DialogPolicy,
   DialogEvent,

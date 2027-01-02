@@ -69,7 +69,7 @@
   },
   {
     "path": "packages/core/tests/reload-smoke.test.ts",
-    "tests": 2
+    "tests": 4
   },
   {
     "path": "packages/core/tests/screenshot-freshness-smoke.test.ts",

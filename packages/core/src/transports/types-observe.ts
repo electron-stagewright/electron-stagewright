@@ -64,6 +64,9 @@ export interface ConsoleLogsResult {
 /** How the dialog auto-responder resolves a native JS dialog. */
 export type DialogAction = 'accept' | 'dismiss'
 
+/** Recorded outcome of a dialog event (`'failed'` when the transport could not apply the policy). */
+export type DialogEventAction = DialogAction | 'failed'
+
 /** The kinds of native JS dialog an Electron renderer can raise. */
 export type DialogType = 'alert' | 'confirm' | 'prompt' | 'beforeunload'
 
@@ -101,8 +104,12 @@ export interface DialogEvent {
   readonly type: string
   /** The dialog's message text. */
   readonly message: string
-  /** How the auto-responder resolved this dialog. */
-  readonly action: DialogAction
+  /** Actual outcome observed for this dialog (`'failed'` when applying the policy failed). */
+  readonly action: DialogEventAction
+  /** Policy action that was requested when the final outcome differed or failed. */
+  readonly requestedAction?: DialogAction
+  /** Transport error reason when {@link DialogEvent.action} is `'failed'`. */
+  readonly error?: string
   /** The `prompt()` default value, when the renderer supplied a non-empty one. */
   readonly defaultValue?: string
   /** The text submitted to a `prompt()` accept, when any. */

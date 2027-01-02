@@ -12,7 +12,11 @@ import { SessionManager } from '../src/server/session-manager.js'
 import { SnapshotStore } from '../src/server/snapshot-store.js'
 import { walkAccessibilityTree } from '../src/snapshot/index.js'
 import { reloadTool } from '../src/tools/lifecycle/reload.js'
-import type { TransportCapabilities, WindowDescriptor } from '../src/transports/index.js'
+import type {
+  TransportCapabilities,
+  TransportId,
+  WindowDescriptor,
+} from '../src/transports/index.js'
 import { fullCapabilities } from '../../testkit/src/capabilities.js'
 import { FakeSession, FakeTransport, type FakeEvaluate } from './helpers/fake-transport.js'
 
@@ -90,11 +94,40 @@ function renderer(state: Renderer = {}): { evaluate: FakeEvaluate; bodies: strin
   return { evaluate, bodies }
 }
 
-function setup(evaluate: FakeEvaluate, capabilities?: TransportCapabilities, now?: () => number) {
+function setup(
+  evaluate: FakeEvaluate,
+  capabilities?: TransportCapabilities,
+  now?: () => number,
+  opts: {
+    transport?: TransportId
+    dialogCap?: number
+    dialogEntries?: readonly {
+      type: string
+      message: string
+      action: 'accept' | 'dismiss'
+      timestamp: number
+      windowId?: string
+    }[]
+  } = {},
+) {
   const sessions = new SessionManager()
   const snapshots = new SnapshotStore()
-  const session = new FakeSession({ id: 'sess', evaluate, windows: [MAIN, SETTINGS] })
-  sessions.register(new FakeTransport(capabilities !== undefined ? { capabilities } : {}), session)
+  const transportId = opts.transport ?? 'playwright-electron'
+  const session = new FakeSession({
+    id: 'sess',
+    transport: transportId,
+    evaluate,
+    windows: [MAIN, SETTINGS],
+    ...(opts.dialogCap !== undefined ? { dialogCap: opts.dialogCap } : {}),
+    ...(opts.dialogEntries !== undefined ? { dialogEntries: opts.dialogEntries } : {}),
+  })
+  sessions.register(
+    new FakeTransport({
+      id: transportId,
+      ...(capabilities !== undefined ? { capabilities } : {}),
+    }),
+    session,
+  )
   const dispatcher = new Dispatcher({ sessions, snapshots, ...(now === undefined ? {} : { now }) })
   dispatcher.register(reloadTool)
   return { dispatcher, session, snapshots }
@@ -324,5 +357,236 @@ describe('electron_reload', () => {
       code: 'TRANSPORT_UNSUPPORTED',
     })
     expect(session.reloadCalls).toEqual([])
+  })
+
+  it('returns NAVIGATION_PREVENTED and preserves snapshots when beforeunload dismisses reload', async () => {
+    const page = renderer({ oldDocumentChecks: 1_000_000, selector: { satisfied: true } })
+    const { dispatcher, session, snapshots } = setup(page.evaluate)
+    snapshots.set(
+      'sess',
+      walkAccessibilityTree(new JSDOM('<button id="keep">Keep</button>').window.document, {}),
+    )
+    session.onReload = () => {
+      session.pushDialogEvent({
+        type: 'beforeunload',
+        message: 'Unsaved changes',
+        action: 'dismiss',
+        timestamp: Date.now(),
+        windowId: 'w1',
+      })
+    }
+
+    const res = await dispatcher.dispatch('electron_reload', { readyTimeoutMs: 500 })
+    expect(res).toMatchObject({
+      ok: false,
+      code: 'NAVIGATION_PREVENTED',
+      retryable: false,
+      http: 409,
+      next_actions: [
+        'electron_dialog_handler({ perType: { beforeunload: "accept" }, oneShot: true })',
+      ],
+    })
+    expect(snapshots.get('sess')).toBeDefined()
+    expect(page.bodies).not.toContain('ready')
+
+    // Also blocks before waitForSelector can match the old DOM.
+    const resWithSel = await dispatcher.dispatch('electron_reload', {
+      waitForSelector: '#keep',
+      readyTimeoutMs: 500,
+    })
+    expect(resWithSel).toMatchObject({ ok: false, code: 'NAVIGATION_PREVENTED' })
+    expect(page.bodies).not.toContain('selector')
+    expect(snapshots.get('sess')).toBeDefined()
+  })
+
+  it('returns NAVIGATION_PREVENTED with CDP-specific hint and next_actions when CDP beforeunload fails', async () => {
+    const page = renderer({ oldDocumentChecks: 1_000_000 })
+    const { dispatcher, session } = setup(page.evaluate, undefined, undefined, {
+      transport: 'cdp',
+    })
+    session.onReload = () => {
+      session.pushDialogEvent({
+        type: 'beforeunload',
+        message: '',
+        action: 'failed',
+        requestedAction: 'accept',
+        error: 'Electron blocked beforeunload before CDP could accept it.',
+        timestamp: Date.now(),
+        windowId: 'w1',
+      })
+    }
+
+    const res = await dispatcher.dispatch('electron_reload', { readyTimeoutMs: 500 })
+    expect(res).toMatchObject({
+      ok: false,
+      code: 'NAVIGATION_PREVENTED',
+      hint: expect.stringMatching(/electron_launch/i),
+      next_actions: ['electron_snapshot({ format: "text" })'],
+    })
+    expect((res as { next_actions?: string[] }).next_actions).not.toContain(
+      'electron_dialog_handler({ perType: { beforeunload: "accept" }, oneShot: true })',
+    )
+  })
+
+  it('returns WAIT_TIMEOUT without matching old DOM when slow reload times out with waitForSelector', async () => {
+    const page = renderer({ oldDocumentChecks: 1_000_000, selector: { satisfied: true } })
+    const { dispatcher, snapshots } = setup(page.evaluate)
+    snapshots.set(
+      'sess',
+      walkAccessibilityTree(new JSDOM('<button id="old">Old</button>').window.document, {}),
+    )
+
+    const res = await dispatcher.dispatch('electron_reload', {
+      waitForSelector: '#old',
+      readyTimeoutMs: 50,
+    })
+    expect(res).toMatchObject({
+      ok: false,
+      code: 'WAIT_TIMEOUT',
+      error: expect.stringContaining('still navigating'),
+      details: { renderer_ready: false, navigating: true },
+      next_actions: ['electron_wait_for_selector({ selector: "#old" })', 'electron_snapshot()'],
+    })
+    expect(page.bodies).not.toContain('selector')
+    expect(snapshots.get('sess')).toBeUndefined()
+  })
+
+  it('reloads normally when beforeunload is accepted', async () => {
+    const page = renderer({ oldDocumentChecks: 1 })
+    const { dispatcher, session, snapshots } = setup(page.evaluate)
+    snapshots.set('sess', walkAccessibilityTree(new JSDOM('<button>Old</button>').window.document))
+    session.onReload = () => {
+      session.pushDialogEvent({
+        type: 'beforeunload',
+        message: '',
+        action: 'accept',
+        timestamp: Date.now(),
+        windowId: 'w1',
+      })
+    }
+
+    await expect(dispatcher.dispatch('electron_reload', {})).resolves.toMatchObject({
+      ok: true,
+      renderer_ready: true,
+    })
+    expect(snapshots.get('sess')).toBeUndefined()
+  })
+
+  it('catches late beforeunload after readyTimeoutMs: 0 and preserves snapshots', async () => {
+    const page = renderer({ oldDocumentChecks: 1_000_000 })
+    const { dispatcher, session, snapshots } = setup(page.evaluate)
+    snapshots.set('sess', walkAccessibilityTree(new JSDOM('<button>Keep</button>').window.document))
+    session.onReload = () => {
+      setTimeout(() => {
+        session.pushDialogEvent({
+          type: 'beforeunload',
+          message: 'Late dialog',
+          action: 'dismiss',
+          timestamp: Date.now(),
+          windowId: 'w1',
+        })
+      }, 20)
+    }
+
+    const res = await dispatcher.dispatch('electron_reload', { readyTimeoutMs: 0 })
+    expect(res).toMatchObject({ ok: false, code: 'NAVIGATION_PREVENTED' })
+    expect(snapshots.get('sess')).toBeDefined()
+  })
+
+  it('still clears snapshots when the post-reload poll throws an unexpected error', async () => {
+    const { dispatcher, snapshots } = setup(async (_target, body) => {
+      if (body.includes('__stagewrightReloadMark = arg.mark')) return true
+      throw new Error('renderer crashed unexpectedly')
+    })
+    snapshots.set('sess', walkAccessibilityTree(new JSDOM('<button>Old</button>').window.document))
+
+    await expect(dispatcher.dispatch('electron_reload', {})).resolves.toMatchObject({
+      ok: false,
+      code: 'INTERNAL_ERROR',
+    })
+    expect(snapshots.get('sess')).toBeUndefined()
+  })
+
+  it('tracks watermark across ring overflow, buffer clear, and ignores other-window beforeunload', async () => {
+    // 1. Overflow watermark: buffer already full before reload; new beforeunload shifts oldest out.
+    const fullEntries = Array.from({ length: 3 }, (_, i) => ({
+      type: 'alert',
+      message: `a${i}`,
+      action: 'dismiss' as const,
+      timestamp: 100 + i,
+      windowId: 'w1',
+    }))
+    const overflowSetup = setup(
+      renderer({ oldDocumentChecks: 1_000_000 }).evaluate,
+      undefined,
+      undefined,
+      { dialogCap: 3, dialogEntries: fullEntries },
+    )
+    overflowSetup.session.onReload = () => {
+      overflowSetup.session.pushDialogEvent({
+        type: 'beforeunload',
+        message: 'overflowed-in',
+        action: 'dismiss',
+        timestamp: 200,
+        windowId: 'w1',
+      })
+    }
+    await expect(
+      overflowSetup.dispatcher.dispatch('electron_reload', { readyTimeoutMs: 100 }),
+    ).resolves.toMatchObject({ ok: false, code: 'NAVIGATION_PREVENTED' })
+
+    // 2. Buffer cleared mid-operation: new beforeunload after clear is still caught.
+    const clearSetup = setup(
+      renderer({ oldDocumentChecks: 1_000_000 }).evaluate,
+      undefined,
+      undefined,
+      { dialogEntries: fullEntries },
+    )
+    clearSetup.session.onReload = async () => {
+      await clearSetup.session.dialogEvents({ clear: true })
+      clearSetup.session.pushDialogEvent({
+        type: 'beforeunload',
+        message: 'after-clear',
+        action: 'dismiss',
+        timestamp: 300,
+        windowId: 'w1',
+      })
+    }
+    await expect(
+      clearSetup.dispatcher.dispatch('electron_reload', { readyTimeoutMs: 100 }),
+    ).resolves.toMatchObject({ ok: false, code: 'NAVIGATION_PREVENTED' })
+
+    // 3. Other window's beforeunload does not block w1's reload.
+    const otherWin = setup(renderer({ oldDocumentChecks: 2 }).evaluate)
+    otherWin.session.onReload = () => {
+      otherWin.session.pushDialogEvent({
+        type: 'beforeunload',
+        message: 'other window',
+        action: 'dismiss',
+        timestamp: Date.now(),
+        windowId: 'w2',
+      })
+    }
+    await expect(
+      otherWin.dispatcher.dispatch('electron_reload', { readyTimeoutMs: 200 }),
+    ).resolves.toMatchObject({ ok: true, renderer_ready: true })
+  })
+
+  it('does not sleep extra grace ms when a full readyTimeoutMs budget already elapsed without beforeunload', async () => {
+    let clock = 0
+    const page = renderer({ oldDocumentChecks: 1_000_000 })
+    const { dispatcher } = setup(
+      async (target, body, arg) => {
+        if (body.includes('__stagewrightReloadMark === arg.mark')) clock += 500
+        return page.evaluate(target, body, arg)
+      },
+      undefined,
+      () => clock,
+    )
+    const t0 = Date.now()
+    const res = await dispatcher.dispatch('electron_reload', { readyTimeoutMs: 500 })
+    expect(res).toMatchObject({ ok: true, renderer_ready: false })
+    // graceMs = max(0, 150 - 500) = 0, so no 150ms real-time sleep runs.
+    expect(Date.now() - t0).toBeLessThan(100)
   })
 })
