@@ -43,7 +43,7 @@ import process from 'node:process'
 import { StagewrightError } from '../errors/registry.js'
 import { CdpConnection, type WebSocketFactory } from './cdp-connection.js'
 import { credentialStoreArgs, hasSwitch } from './credential-store.js'
-import { findDeniedEnvKeys, findDeniedLaunchArgs } from './launch-args.js'
+import { findDeniedEnvKeys, findDeniedLaunchArgs, sanitizeInheritedAppEnv } from './launch-args.js'
 import { assertLoopbackAttachTarget } from './loopback.js'
 import { createKillProcessTree, noProcessTree, type KillProcessTree } from './process-tree.js'
 import {
@@ -226,7 +226,7 @@ export class CDPTransport implements ITransport {
     try {
       child = this.#spawnProcess(opts.executablePath, launchArgs, {
         ...(opts.cwd !== undefined ? { cwd: opts.cwd } : {}),
-        env: { ...process.env, ...opts.env },
+        env: sanitizeInheritedAppEnv(process.env, opts.env, this.#deps.platform),
         shell: false,
         stdio: 'ignore',
         windowsHide: true,

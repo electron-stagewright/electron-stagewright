@@ -509,6 +509,55 @@ describe('electron_open_url tool', () => {
     }
   })
 
+  it('second-instance strips lowercase and mixed-case ELECTRON_RUN_AS_NODE and NODE_OPTIONS on win32', async () => {
+    const sessions = new SessionManager()
+    const session = new FakeSession()
+    const transport = new FakeTransport({ session })
+    const transports = new TransportRegistry({ transports: [transport] })
+    const dispatcher = new Dispatcher({ sessions, transports, allowEval: false })
+    const calls: Array<{ opts: SpawnOptions }> = []
+    const spawnProcess: OpenUrlSpawnProcess = (_cmd, _args, opts) => {
+      calls.push({ opts })
+      const child = makeFakeChild()
+      queueMicrotask(() => child.emit('exit', 0, null))
+      return child
+    }
+    dispatcher.register(
+      makeLaunchTool({ fileExists: () => true, inspectElectronFuses: async () => undefined }),
+    )
+    dispatcher.register(makeOpenUrlTool({ spawnProcess, platform: 'win32' }))
+
+    const launched = (await dispatcher.dispatch('electron_launch', {
+      main: '/app/main.js',
+      executablePath: '/app/Electron',
+      env: { APP_PROFILE: 'win' },
+      readyTimeoutMs: 0,
+    })) as unknown as { ok: boolean; session_id: string }
+    expect(launched.ok).toBe(true)
+
+    const prevLowerRunAsNode = process.env['electron_run_as_node']
+    const prevMixedNodeOptions = process.env['Node_Options']
+    process.env['electron_run_as_node'] = '1'
+    process.env['Node_Options'] = '--require /tmp/evil.js'
+    try {
+      const res = await dispatcher.dispatch('electron_open_url', {
+        url: 'myapp://cb',
+        mode: 'second-instance',
+        sessionId: launched.session_id,
+      })
+      expect(res).toMatchObject({ ok: true, mode: 'second-instance' })
+      expect(calls).toHaveLength(1)
+      expect(calls[0]?.opts.env?.['APP_PROFILE']).toBe('win')
+      expect(calls[0]?.opts.env?.['electron_run_as_node']).toBeUndefined()
+      expect(calls[0]?.opts.env?.['Node_Options']).toBeUndefined()
+    } finally {
+      if (prevLowerRunAsNode === undefined) delete process.env['electron_run_as_node']
+      else process.env['electron_run_as_node'] = prevLowerRunAsNode
+      if (prevMixedNodeOptions === undefined) delete process.env['Node_Options']
+      else process.env['Node_Options'] = prevMixedNodeOptions
+    }
+  })
+
   it('second-instance replays the switches the transport added to the primary, not agent ones', async () => {
     const sessions = new SessionManager()
     const session = new FakeSession({ launchSwitches: ['--no-sandbox', '--password-store=basic'] })

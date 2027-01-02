@@ -19,6 +19,8 @@ import {
   extractUserDataDirArgs,
   findDeniedEnvKeys,
   findDeniedLaunchArgs,
+  hasStrippedInheritedAppEnvKey,
+  sanitizeInheritedAppEnv,
 } from '../src/transports/launch-args.js'
 
 const created: string[] = []
@@ -146,5 +148,81 @@ describe('launch-args and env security policy', () => {
       'GTK_MODULES',
       'LD_PRELOAD',
     ])
+  })
+
+  it('detects stripped inherited app env keys case-sensitively on POSIX and case-insensitively on win32', () => {
+    expect(hasStrippedInheritedAppEnvKey({ PATH: '/usr/bin', NODE_ENV: 'test' }, 'linux')).toBe(
+      false,
+    )
+    expect(
+      hasStrippedInheritedAppEnvKey(
+        { ELECTRON_RUN_AS_NODE: undefined, NODE_OPTIONS: undefined },
+        'linux',
+      ),
+    ).toBe(false)
+    expect(hasStrippedInheritedAppEnvKey({ ELECTRON_RUN_AS_NODE: '1' }, 'darwin')).toBe(true)
+    expect(hasStrippedInheritedAppEnvKey({ ELECTRON_RUN_AS_NODE: '' }, 'linux')).toBe(true)
+    expect(hasStrippedInheritedAppEnvKey({ NODE_OPTIONS: '--inspect' }, 'linux')).toBe(true)
+    expect(hasStrippedInheritedAppEnvKey({ NODE_OPTIONS: '' }, 'win32')).toBe(true)
+    // POSIX env keys are case-sensitive; Windows env keys are case-insensitive.
+    expect(hasStrippedInheritedAppEnvKey({ electron_run_as_node: '1' }, 'linux')).toBe(false)
+    expect(hasStrippedInheritedAppEnvKey({ Node_Options: '--require /a.js' }, 'darwin')).toBe(false)
+    expect(hasStrippedInheritedAppEnvKey({ electron_run_as_node: '1' }, 'win32')).toBe(true)
+    expect(hasStrippedInheritedAppEnvKey({ Node_Options: '' }, 'win32')).toBe(true)
+  })
+
+  it('sanitizes inherited ELECTRON_RUN_AS_NODE and NODE_OPTIONS while preserving benign keys and blocking denied launchEnv overrides', () => {
+    const posix = sanitizeInheritedAppEnv(
+      {
+        PATH: '/usr/bin',
+        NODE_ENV: 'production',
+        ELECTRON_RUN_AS_NODE: '1',
+        NODE_OPTIONS: '--require /tmp/preload.js',
+        electron_run_as_node: 'keep-on-posix',
+        UNDEF_KEY: undefined,
+      },
+      {
+        APP_MODE: 'test',
+        NODE_ENV: 'test',
+        ELECTRON_RUN_AS_NODE: '1',
+        node_options: '--inspect',
+        LD_PRELOAD: '/tmp/evil.so',
+        ELECTRON_NO_ASAR: '1',
+      },
+      'linux',
+    )
+    expect(posix).toEqual({
+      PATH: '/usr/bin',
+      NODE_ENV: 'test',
+      electron_run_as_node: 'keep-on-posix',
+      APP_MODE: 'test',
+    })
+
+    const emptyStrings = sanitizeInheritedAppEnv(
+      { ELECTRON_RUN_AS_NODE: '', NODE_OPTIONS: '', APP_KEEP: 'ok' },
+      undefined,
+      'darwin',
+    )
+    expect(emptyStrings).toEqual({ APP_KEEP: 'ok' })
+
+    const win32 = sanitizeInheritedAppEnv(
+      {
+        PATH: 'C:\\Windows\\System32',
+        NODE_ENV: 'development',
+        electron_run_as_node: '1',
+        Node_Options: '--require C:\\evil.js',
+      },
+      {
+        APP_MODE: 'win',
+        Electron_Run_As_Node: '1',
+        NODE_EXTRA_CA_CERTS: 'C:\\ca.pem',
+      },
+      'win32',
+    )
+    expect(win32).toEqual({
+      PATH: 'C:\\Windows\\System32',
+      NODE_ENV: 'development',
+      APP_MODE: 'win',
+    })
   })
 })
