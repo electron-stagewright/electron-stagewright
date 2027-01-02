@@ -1,5 +1,22 @@
 import { McpServer, type Transport } from './mcp-sdk.js'
 
+function readProtocolVersion(message: unknown): string | undefined {
+  if (
+    typeof message !== 'object' ||
+    message === null ||
+    Array.isArray(message) ||
+    !('result' in message)
+  ) {
+    return undefined
+  }
+  const result = (message as { readonly result?: unknown }).result
+  if (typeof result !== 'object' || result === null || Array.isArray(result)) {
+    return undefined
+  }
+  const version = (result as Record<string, unknown>)['protocolVersion']
+  return typeof version === 'string' ? version : undefined
+}
+
 /** Observe the SDK's negotiated version without replacing its initialization handler. */
 export class EvidenceMcpServer extends McpServer {
   #protocolVersion: string | undefined
@@ -11,8 +28,9 @@ export class EvidenceMcpServer extends McpServer {
   override connect(transport: Transport): Promise<void> {
     this.#protocolVersion = undefined
     const send: Transport['send'] = (message, options) => {
-      if ('result' in message && typeof message.result['protocolVersion'] === 'string') {
-        this.#protocolVersion = message.result['protocolVersion']
+      const protocolVersion = readProtocolVersion(message)
+      if (protocolVersion !== undefined) {
+        this.#protocolVersion = protocolVersion
       }
       return transport.send(message, options)
     }

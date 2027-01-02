@@ -13,6 +13,8 @@ import {
 } from '../runtime/default-electron.js'
 import { hostPermissionDenied, isNodePermissionDenied } from '../runtime/node-permission.js'
 import {
+  ELECTRON_MIN_FOR_PLAYWRIGHT_166,
+  PLAYWRIGHT_ELECTRON_32_FLOOR,
   PLAYWRIGHT_ELECTRON_COMPAT_NEXT_ACTIONS,
   checkPlaywrightElectronCompatibility,
   inspectExecutableElectronVersion,
@@ -102,7 +104,7 @@ export async function loadPlaywrightElectron(
   if (!electron) {
     throw new StagewrightError(
       'TRANSPORT_UNSUPPORTED',
-      'The installed playwright build does not expose the experimental _electron API. Upgrade to playwright >= 1.49.',
+      `The installed playwright build does not expose the experimental _electron API. Upgrade to playwright >= ${PLAYWRIGHT_ELECTRON_32_FLOOR} (requires Electron >= ${ELECTRON_MIN_FOR_PLAYWRIGHT_166}).`,
       { transport: TRANSPORT_ID },
     )
   }
