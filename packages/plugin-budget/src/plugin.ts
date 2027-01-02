@@ -7,7 +7,6 @@
  * @module
  */
 
-import { realpath } from 'node:fs/promises'
 import path from 'node:path'
 
 import {
@@ -26,6 +25,7 @@ import {
 import {
   createPluginConfigState,
   createSessionCleanup,
+  isWithinRoot,
   sessionIdField,
 } from '@electron-stagewright/core/plugin-sdk'
 import { z } from 'zod'
@@ -121,28 +121,8 @@ export function createBudgetPlugin(): StagewrightPlugin {
   )
 
   /** Symlinks are resolved first, so a link inside the root cannot point the read outside it. */
-  async function escapes(
-    root: string,
-    target: string,
-    meta: Meta,
-  ): Promise<ToolResult | undefined> {
-    // A missing file keeps its nearest existing ancestor's canonical prefix, so it compares like
-    // its root does (macOS /var vs /private/var) instead of reading as outside it.
-    const canonical = async (file: string): Promise<string> => {
-      const resolved = path.resolve(file)
-      try {
-        return await realpath(resolved)
-      } catch {
-        const parent = path.dirname(resolved)
-        return parent === resolved
-          ? resolved
-          : path.join(await canonical(parent), path.basename(resolved))
-      }
-    }
-    const relative = path.relative(await canonical(root), await canonical(target))
-    if (relative === '' || (!relative.startsWith('..') && !path.isAbsolute(relative))) {
-      return undefined
-    }
+  function escapes(root: string, target: string, meta: Meta): ToolResult | undefined {
+    if (isWithinRoot(root, target)) return undefined
     return makeError('BAD_ARGUMENT', {
       ...meta,
       message: `Path must resolve within ${root}; "${target}" is outside it.`,
@@ -151,11 +131,7 @@ export function createBudgetPlugin(): StagewrightPlugin {
   }
 
   /** With `--app-root` set, files the tools read must sit inside it. */
-  async function outsideAppRoot(
-    ctx: ToolContext,
-    target: string,
-    meta: Meta,
-  ): Promise<ToolResult | undefined> {
+  function outsideAppRoot(ctx: ToolContext, target: string, meta: Meta): ToolResult | undefined {
     return ctx.appRoot === undefined ? undefined : escapes(ctx.appRoot, target, meta)
   }
 
@@ -202,7 +178,7 @@ export function createBudgetPlugin(): StagewrightPlugin {
         }),
       }
     }
-    const outside = await outsideAppRoot(ctx, target, meta)
+    const outside = outsideAppRoot(ctx, target, meta)
     if (outside !== undefined) return { error: outside }
     try {
       return { budget: await loadBudget(target), budgetPath: target }
@@ -449,9 +425,17 @@ export function createBudgetPlugin(): StagewrightPlugin {
       // Before measuring, so a refused entry neither waits out a window nor consumes budget_start's.
       for (const entry of budget.bundle?.entries ?? []) {
         // An agent can name the budget file, so its entries may not climb out of the root.
+        const rawEntryPath = path.isAbsolute(entry.path)
+          ? entry.path
+          : root.endsWith(path.sep)
+            ? `${root}${entry.path}`
+            : `${root}${path.sep}${entry.path}`
         const entryPath = path.resolve(root, entry.path)
         const outside =
-          (await escapes(root, entryPath, meta)) ?? (await outsideAppRoot(ctx, entryPath, meta))
+          escapes(root, rawEntryPath, meta) ??
+          escapes(root, entryPath, meta) ??
+          outsideAppRoot(ctx, rawEntryPath, meta) ??
+          outsideAppRoot(ctx, entryPath, meta)
         if (outside) return outside
       }
 

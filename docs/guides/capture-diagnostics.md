@@ -141,7 +141,10 @@ trace_view { "path": "/abs/traces/<artifact>.jsonl" }
 
 - **`trace_start`** begins recording (a streaming JSONL v2 artifact: header plus one sequenced
   record per dispatch — arguments, result envelope, timing, token estimate; sensitive values can
-  be redacted via plugin config). Calls land in a `.partial` file until a clean stop atomically
+  be redacted via plugin config). When `--app-root` is set, trace tools confine all paths to that
+  root and `trace_start` defaults to the configured `dir`, else `--app-root`, else the OS temp
+  directory (add `trace-*.jsonl*` to `.gitignore` or configure an in-root `dir`). Calls land in a
+  `.partial` file until a clean stop atomically
   publishes the final artifact; a partial is readable for crash recovery. Optional `budgetTokens`
   and `enforce` turn the trace into a live token budget: advisory by default, vetoing over-budget
   calls when enforced.

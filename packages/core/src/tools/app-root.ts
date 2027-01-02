@@ -18,6 +18,7 @@ import { StagewrightError } from '../errors/registry.js'
 import { grantPath, hasDirectoryGrant, isNodePermissionDenied } from '../runtime/node-permission.js'
 
 const MAX_SYMLINK_HOPS = 40
+const PATH_SEP_SPLIT = sep === '\\' ? /[\\/]+/ : /\/+/
 
 /** Lexical containment check (does not follow symlinks). Rejects `..` escapes without falsely rejecting `..foo`. */
 export function isLexicallyWithinRoot(root: string, candidate: string): boolean {
@@ -35,10 +36,20 @@ function isEnoent(err: unknown): boolean {
 }
 
 function splitPathParts(input: string): { readonly root: string; readonly segments: string[] } {
-  const full = isAbsolute(input) ? input : join(process.cwd(), input)
+  let full: string
+  if (isAbsolute(input)) {
+    full = input
+  } else if (sep === '\\' && /^[A-Za-z]:/.test(input)) {
+    const driveBase = resolve(input.slice(0, 2))
+    const tail = input.slice(2)
+    full = driveBase.endsWith(sep) ? `${driveBase}${tail}` : `${driveBase}${sep}${tail}`
+  } else {
+    const cwd = process.cwd()
+    full = cwd.endsWith(sep) ? `${cwd}${input}` : `${cwd}${sep}${input}`
+  }
   const { root } = parse(full)
   const rest = full.slice(root.length)
-  const segments = rest.split(/[\\/]+/).filter((seg) => seg.length > 0)
+  const segments = rest.split(PATH_SEP_SPLIT).filter((seg) => seg.length > 0)
   return { root, segments }
 }
 
@@ -114,7 +125,7 @@ export function canonicalizeForConfinement(target: string): string | undefined {
           }
           queue.unshift(...parsed.segments)
         } else {
-          const linkSegments = linkTarget.split(/[\\/]+/).filter((s) => s.length > 0)
+          const linkSegments = linkTarget.split(PATH_SEP_SPLIT).filter((s) => s.length > 0)
           queue.unshift(...linkSegments)
         }
         continue
