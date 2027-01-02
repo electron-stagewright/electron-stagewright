@@ -5,6 +5,8 @@ import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vite-plus/test'
 
 import {
+  ELECTRON_MIN_FOR_PLAYWRIGHT_166,
+  PLAYWRIGHT_ELECTRON_32_FLOOR,
   PLAYWRIGHT_ELECTRON_COMPAT_HINT,
   PLAYWRIGHT_ELECTRON_COMPAT_NEXT_ACTIONS,
   PLAYWRIGHT_REQUIRES_ELECTRON_32_REASON,
@@ -354,4 +356,30 @@ describe('loadPlaywrightElectron Playwright 1.66 + Electron < 32 preflight', () 
       await rm(fixture, { recursive: true, force: true })
     }
   })
+
+  it.each([
+    ['empty module', {}],
+    ['default export without _electron', { default: {} }],
+  ])(
+    'recommends current Playwright floor when %s lacks _electron API',
+    async (_label, fakeModule) => {
+      let caught: unknown
+      try {
+        await loadPlaywrightElectron({
+          importPlaywright: async () => fakeModule,
+        })
+      } catch (err) {
+        caught = err
+      }
+
+      expect(caught).toMatchObject({
+        code: 'TRANSPORT_UNSUPPORTED',
+        details: { transport: 'playwright-electron' },
+      })
+      const message = (caught as Error).message
+      expect(message).toContain(`playwright >= ${PLAYWRIGHT_ELECTRON_32_FLOOR}`)
+      expect(message).toContain(`Electron >= ${ELECTRON_MIN_FOR_PLAYWRIGHT_166}`)
+      expect(message).not.toContain('1.49')
+    },
+  )
 })
