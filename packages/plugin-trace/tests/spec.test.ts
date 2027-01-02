@@ -136,6 +136,15 @@ describe('promoteTrace', () => {
     expect(promoteTrace([launch('s1', 'a.js'), launch('s2')]).app).toBeUndefined()
   })
 
+  it('refuses an unsafe parameter pattern or an oversized value before matching', () => {
+    const promote = (pattern: string, value: string) =>
+      promoteTrace([call('electron_type', { text: value }, { ok: true })], {
+        parameters: { text: { definition: { type: 'string', pattern }, value } },
+      })
+    expect(() => promote('^(a+)+$', 'aaa')).toThrow(/unsafe pattern/)
+    expect(() => promote('^a*$', 'a'.repeat(10_001))).toThrow(/at most 10000 characters/)
+  })
+
   it('does not add a field for a redaction rule that names an absent one', () => {
     const typed = call('electron_type', { text: 'hi' }, { ok: true })
     const spec = promoteTrace([typed], { redactions: ['args.constructor'] })
@@ -320,6 +329,39 @@ describe('replaySpec', () => {
     const report = await replaySpec(spec, { dispatch: async () => result({ text: 'x' }) })
     expect(report.passed).toBe(false)
     expect(performance.now() - started).toBeLessThan(1_000)
+  })
+
+  it('refuses nested, counted, and optional repetitions, and says so', async () => {
+    for (const value of ['((a+))+$', '(a{1,})+$', '(a?a?)+$']) {
+      const spec: ReplaySpec = {
+        format: 'stagewright-replay',
+        version: 1,
+        normalizers: [],
+        redactions: [],
+        steps: [{ tool: 'regex', args: {}, expect: { result: { mode: 'regex', value } } }],
+      }
+      // Short enough to settle even when the pattern does run.
+      const report = await replaySpec(spec, { dispatch: async () => result({ text: 'aaa' }) })
+      expect(report.steps[0]?.message, value).toMatch(/was not run/)
+    }
+  })
+
+  it('still runs bounded repetitions such as an IPv4 address', async () => {
+    const spec: ReplaySpec = {
+      format: 'stagewright-replay',
+      version: 1,
+      normalizers: [],
+      redactions: [],
+      steps: [
+        {
+          tool: 'regex',
+          args: {},
+          expect: { result: { mode: 'regex', value: '(\\d{1,3}\\.){3}\\d{1,3}' } },
+        },
+      ],
+    }
+    const report = await replaySpec(spec, { dispatch: async () => result({ host: '10.0.0.1' }) })
+    expect(report.passed).toBe(true)
   })
 
   it('refuses a catastrophic regex matcher instead of running it on the event loop', async () => {

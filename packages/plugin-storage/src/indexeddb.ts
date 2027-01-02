@@ -139,7 +139,16 @@ export const INDEXEDDB_BODY = `
       tx.onabort = () => rej(tx.error || new Error('transaction_aborted'));
       tx.onerror = () => rej(tx.error || new Error('transaction_error'));
     });
-    const walk = (v, seen) => {
+    // The page controls these values, so bound what one read may send back. \`left\` counts characters
+    // plus a flat cost per value, which also stops shared references from expanding exponentially.
+    const MAX_DEPTH = 100;
+    let left = 8 * 1024 * 1024;
+    const charge = (size) => {
+      left -= size;
+      if (left < 0) throw new Error('the result exceeds the 8 MiB read limit');
+    };
+    const walk = (v, seen, depth) => {
+      charge(typeof v === 'string' ? v.length + 8 : 8);
       if (v === undefined) return null;
       if (typeof v === 'bigint') return { __type: 'BigInt', value: String(v) };
       if (v === null || typeof v !== 'object') return v;
@@ -148,21 +157,29 @@ export const INDEXEDDB_BODY = `
       if (v instanceof ArrayBuffer) return { __type: 'ArrayBuffer', byteLength: v.byteLength };
       if (ArrayBuffer.isView(v)) return { __type: (v.constructor && v.constructor.name) || 'TypedArray', byteLength: v.byteLength };
       if (seen.has(v)) return { __type: 'Circular' };
+      if (depth >= MAX_DEPTH) return { __type: 'MaxDepth' };
       seen.add(v);
       try {
-        if (Array.isArray(v)) return v.map((x) => walk(x, seen));
-        if (v instanceof Set) return { __type: 'Set', values: Array.from(v, (x) => walk(x, seen)) };
+        const each = (x) => walk(x, seen, depth + 1);
+        if (Array.isArray(v)) {
+          charge(v.length); // holes are skipped by map but sent as null
+          return v.map(each);
+        }
+        if (v instanceof Set) return { __type: 'Set', values: Array.from(v, each) };
         if (v instanceof Map) {
-          return { __type: 'Map', entries: Array.from(v, (pair) => pair.map((x) => walk(x, seen))) };
+          return { __type: 'Map', entries: Array.from(v, (pair) => pair.map(each)) };
         }
         const out = {};
-        for (const k of Object.keys(v)) out[k] = walk(v[k], seen);
+        for (const k of Object.keys(v)) {
+          charge(k.length);
+          out[k] = walk(v[k], seen, depth + 1);
+        }
         return out;
       } finally {
         seen.delete(v); // only an ancestor is a cycle; a sibling may share the reference
       }
     };
-    const norm = (v) => walk(v, new WeakSet());
+    const norm = (v) => walk(v, new WeakSet(), 0);
     const toRange = (r) => {
       if (!r) return undefined;
       const KR = window.IDBKeyRange;
@@ -255,7 +272,14 @@ export const INDEXEDDB_BODY = `
               const cursor = cursorReq.result;
               if (!cursor) { res(); return; }
               if (records.length >= LIMIT) { truncated = true; res(); return; }
-              records.push({ key: norm(cursor.primaryKey), value: norm(cursor.value) });
+              try {
+                records.push({ key: norm(cursor.primaryKey), value: norm(cursor.value) });
+              } catch (err) {
+                if (left >= 0 || records.length === 0) { rej(err); return; }
+                truncated = true;
+                res();
+                return;
+              }
               cursor.continue();
             };
             cursorReq.onerror = () => rej(cursorReq.error || new Error('cursor_failed'));

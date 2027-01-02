@@ -3,9 +3,11 @@
  * the main-process sampler and the renderer probe. The real bodies run in the gated smoke.
  */
 
+import { execFileSync } from 'node:child_process'
 import { mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
+import { setTimeout as sleep } from 'node:timers/promises'
 
 import type { EvalPolicy } from '@electron-stagewright/core'
 import {
@@ -132,6 +134,21 @@ const BUDGET = {
 }
 
 describe('memory collectors', () => {
+  it.skipIf(process.platform === 'win32')(
+    'refuses a budget path that is not a regular file instead of blocking on it',
+    async () => {
+      const fifo = path.join(path.dirname(await budgetFile(BUDGET)), 'fifo')
+      execFileSync('mkfifo', [fifo])
+      const { server, dispatch } = await setup()
+      await lifecycle.launch(server)
+      const pending = dispatch('budget_start', { budgetPath: fifo })
+      const first = await Promise.race([pending, sleep(1_000, 'blocked')])
+      // Release a reader that did block, so the worker thread can exit.
+      if (first === 'blocked') await writeFile(fifo, '{}')
+      expect(first).toMatchObject({ ok: false, code: 'budget.BUDGET_NOT_FOUND' })
+    },
+  )
+
   it('classifies Electron process types', () => {
     expect(['Browser', 'Tab', 'GPU', 'Utility', 'Zygote'].map(classifyProcess)).toEqual([
       'main',

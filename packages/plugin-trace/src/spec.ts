@@ -9,6 +9,7 @@
  */
 
 import type { ToolResult } from '@electron-stagewright/core'
+import { describeRegexSafety } from '@electron-stagewright/core/plugin-sdk'
 import { z } from 'zod'
 
 import { endsWithRelativePath, sanitizeProjectRelativePath } from './path-safety.js'
@@ -24,6 +25,7 @@ const SESSION_TOKEN_PREFIX = '$stagewright.session.'
 const REDACTED = '[redacted]'
 const MAX_REPORT_VALUE_CHARS = 1000
 const MAX_REGEX_SOURCE_CHARS = 512
+const MAX_PATTERN_VALUE_CHARS = 10_000
 const DEFAULT_PROMOTION_REDACTIONS = [
   'args.password',
   'args.token',
@@ -691,6 +693,10 @@ function checkParameterValue(definition: ReplayParameter, value: unknown): strin
         return `must be at most ${definition.maxLength} characters`
       }
       if (definition.pattern !== undefined) {
+        if (!isSafeRegex(definition.pattern)) return `has an unsafe pattern ${definition.pattern}`
+        if (value.length > MAX_PATTERN_VALUE_CHARS) {
+          return `must be at most ${MAX_PATTERN_VALUE_CHARS} characters to be checked against a pattern`
+        }
         try {
           if (!new RegExp(definition.pattern, 'u').test(value))
             return `must match ${definition.pattern}`
@@ -828,7 +834,14 @@ function evaluateStep(
     matcher: matcher.mode,
     expected,
     actual,
-    ...(matched ? {} : { message: `${matcher.mode} matcher did not match` }),
+    ...(matched
+      ? {}
+      : {
+          message:
+            matcher.mode === 'regex' && !isSafeRegex(matcher.value)
+              ? 'regex matcher was not run: its pattern is too long or can backtrack catastrophically'
+              : `${matcher.mode} matcher did not match`,
+        }),
   }
 }
 
@@ -1028,11 +1041,7 @@ function isAbsolutePath(value: unknown): boolean {
   return typeof value === 'string' && (value.startsWith('/') || /^[A-Za-z]:[\\/]/.test(value))
 }
 
-/** Conservative replay-spec regex guard: reject oversized and nested-quantifier patterns. */
+/** Replay-spec regex guard: reject oversized patterns and those that can backtrack catastrophically. */
 function isSafeRegex(source: string): boolean {
-  if (source.length > MAX_REGEX_SOURCE_CHARS) return false
-  // The standard catastrophic shape is a quantified group whose body already repeats, such as
-  // `(a+)+` or `([a-z]*){2,}`. Rejecting it keeps a committed spec from freezing a headless run.
-  // The classes exclude a backslash so this check cannot itself backtrack exponentially.
-  return !/\((?:\\.|[^()\\])*[*+](?:\\.|[^()\\])*\)[*+{]/u.test(source)
+  return source.length <= MAX_REGEX_SOURCE_CHARS && describeRegexSafety(source) === null
 }

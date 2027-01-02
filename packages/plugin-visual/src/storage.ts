@@ -1,8 +1,11 @@
 /** Root-confined filesystem operations for visual baselines and diagnostic artifacts. */
 
 import { randomUUID } from 'node:crypto'
-import { mkdir, lstat, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises'
+import { constants as fsConstants } from 'node:fs'
+import { mkdir, lstat, open, realpath, rename, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
+
+import { MAX_PNG_BYTES, VisualImageLimitError } from './image.js'
 
 export class VisualPathError extends Error {
   override readonly name = 'VisualPathError'
@@ -61,7 +64,23 @@ export async function readConfinedFile(root: string, filename: string): Promise<
   }
   const canonical = await realpath(target)
   assertContained(root, canonical)
-  return readFile(canonical)
+  // Check and read one handle, so a file swapped in after the checks above is not followed.
+  const handle = await open(canonical, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0)).catch(
+    (cause: NodeJS.ErrnoException) => {
+      if (cause.code !== 'ELOOP') throw cause
+      throw new VisualPathError(`Visual file must be a regular non-symlink file: ${filename}`)
+    },
+  )
+  try {
+    if ((await handle.stat()).size > MAX_PNG_BYTES) {
+      throw new VisualImageLimitError(
+        `${filename} is larger than the ${MAX_PNG_BYTES}-byte visual limit.`,
+      )
+    }
+    return await handle.readFile()
+  } finally {
+    await handle.close()
+  }
 }
 
 /** Write a complete file through a unique sibling temporary and atomic rename. */

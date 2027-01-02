@@ -22,81 +22,72 @@
 /** Hard cap on the length of an agent-supplied regular-expression source string. */
 export const MAX_USER_REGEX_LENGTH = 1000
 
-/** A quantifier that repeats its token: `*`, `+`, or a `{...}` brace count. */
-function isRepetitionStart(ch: string | undefined): boolean {
-  return ch === '*' || ch === '+' || ch === '{'
-}
+/**
+ * How many ways a bounded repetition such as `(\d{1,3}\.){3}` may split its input. Above this the
+ * pattern counts as unbounded; the common IPv4, IPv6, and digit-group patterns stay below it.
+ */
+const MAX_BOUNDED_WAYS = 100_000
 
-/** Any quantifier. `?` does not repeat, but inside a repeated group it makes the split ambiguous. */
-function isQuantifierStart(ch: string | undefined): boolean {
-  return ch === '?' || isRepetitionStart(ch)
-}
-
-/** Advance past a quantifier token at `i` (`*`/`+`/`?`, or `{...}`), including a trailing lazy/possessive `?`/`+`. */
-function skipQuantifier(source: string, i: number): number {
-  let j = i
-  if (source[j] === '{') {
-    while (j < source.length && source[j] !== '}') j += 1
-    j += 1 // past '}'
-  } else {
-    j += 1 // past '*', '+' or '?'
-  }
-  if (source[j] === '?' || source[j] === '+') j += 1 // lazy or possessive modifier
-  return j
+/** The quantifier at `index` (`*`, `+`, `?`, or `{n,m}`, with its lazy `?`), if there is one. */
+function readQuantifier(
+  source: string,
+  index: number,
+): { readonly min: number; readonly max: number; readonly end: number } | undefined {
+  const braces = /\{(\d+)(,(\d*))?\}/y
+  braces.lastIndex = index
+  const counted = braces.exec(source)
+  let min = 0
+  let max = Number.POSITIVE_INFINITY
+  let end = index + 1
+  if (counted !== null) {
+    min = Number(counted[1])
+    if (counted[2] === undefined) max = min
+    else if (counted[3] !== '') max = Number(counted[3])
+    end = index + counted[0].length
+  } else if (source[index] === '+') min = 1
+  else if (source[index] === '?') max = 1
+  else if (source[index] !== '*') return undefined
+  return { min, max, end: source[end] === '?' ? end + 1 : end }
 }
 
 /**
- * Whether `source` nests a backtracking quantifier inside a quantified group — the canonical
+ * Whether `source` repeats a group whose body can itself match in many ways — the canonical
  * catastrophic-backtracking shape. Walks the pattern once, honouring `\` escapes and `[...]`
- * character classes, tracking per-group whether the group's body contains a quantifier; a group
- * whose body has a quantifier AND that is itself quantified is reported unsafe. Body-quantifier
- * status propagates to the enclosing group on pop, so deeper nestings (`((a+))+`) are caught too.
+ * character classes, multiplying per group the lengths each quantified token allows; a fixed `{n}`
+ * allows one. The count carries into the enclosing group, so `((a+))+` is caught too.
  */
 function hasNestedQuantifier(source: string): boolean {
-  const stack: { bodyHasQuantifier: boolean }[] = []
-  const markEnclosing = (): void => {
-    const top = stack[stack.length - 1]
-    if (top !== undefined) top.bodyHasQuantifier = true
-  }
+  const ways = [1]
   let i = 0
   while (i < source.length) {
     const ch = source[i]
-    if (ch === '\\') {
-      i += 2 // skip the escaped char; an escaped quantifier is a literal, not a repetition
-      continue
-    }
-    if (ch === '[') {
-      i += 1
-      while (i < source.length && source[i] !== ']') i += source[i] === '\\' ? 2 : 1
-      i += 1 // past ']'
-      if (isQuantifierStart(source[i])) {
-        markEnclosing() // a quantified character class is a quantifier in the enclosing group
-        i = skipQuantifier(source, i)
-      }
-      continue
-    }
+    let tokenWays = 1
     if (ch === '(') {
-      stack.push({ bodyHasQuantifier: false })
+      ways.push(1)
       i += source[i + 1] === '?' ? 2 : 1 // the `?` of `(?:`, `(?=` or `(?<name>` is not a quantifier
       continue
     }
-    if (ch === ')') {
-      const frame = stack.pop()
+    if (ch === '\\') {
+      i += 2
+    } else if (ch === '[') {
       i += 1
-      const quantified = isQuantifierStart(source[i])
-      if (frame?.bodyHasQuantifier === true && isRepetitionStart(source[i])) return true
-      // Propagate: the enclosing group's body now contains a quantifier if this group did, or if
-      // this group is itself quantified.
-      if (frame?.bodyHasQuantifier === true || quantified) markEnclosing()
-      if (quantified) i = skipQuantifier(source, i)
-      continue
+      while (i < source.length && source[i] !== ']') i += source[i] === '\\' ? 2 : 1
+      i += 1 // past ']'
+    } else {
+      if (ch === ')' && ways.length > 1) tokenWays = ways.pop() ?? 1
+      i += 1
     }
-    if (isQuantifierStart(ch)) {
-      markEnclosing()
-      i = skipQuantifier(source, i)
-      continue
+    const quantifier = readQuantifier(source, i)
+    if (quantifier !== undefined) {
+      const { min, max, end } = quantifier
+      if (tokenWays > 1) {
+        tokenWays **= max
+        if (max > 1 && tokenWays > MAX_BOUNDED_WAYS) return true
+      }
+      tokenWays *= Math.max(1, max - min + 1)
+      i = end
     }
-    i += 1
+    ways.push((ways.pop() ?? 1) * tokenWays)
   }
   return false
 }

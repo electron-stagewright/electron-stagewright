@@ -25,6 +25,10 @@ describe('describeRegexSafety', () => {
       '(a?a?)+$',
       '(?:[a-z]?[a-z]?)*$',
       '((?:aa?))+$',
+      '(a{1,})+',
+      '(\\d{1,3})+',
+      '(a?){40}',
+      '((a?){10}){4}',
     ]) {
       expect(describeRegexSafety(evil), evil).not.toBeNull()
     }
@@ -46,6 +50,9 @@ describe('describeRegexSafety', () => {
       '(?:foo|bar)+',
       '(?<word>abc)+',
       '(?:foo)?bar',
+      '(?:\\d{1,3}\\.){3}\\d{1,3}',
+      '(?:[0-9a-f]{1,4}:){7}[0-9a-f]{1,4}',
+      '\\d{1,3}(?:,\\d{3})*',
     ]) {
       expect(describeRegexSafety(safe), safe).toBeNull()
     }

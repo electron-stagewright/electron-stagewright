@@ -77,7 +77,8 @@ placeholder (`{ __type, byteLength? }`; `BigInt`, `Map`, and `Set` also carry th
 
 - **`storage_idb_read`** `{ action, database?, store?, key?, index?, range?, limit?, sessionId? }`:
   - `action: "schema"` — omit `database` to list databases; pass `database` to list its object stores.
-  - `action: "get"` — read one record by `key`, a `range`, or all records (bounded by `limit`, default 1000).
+  - `action: "get"` — read one record by `key`, a `range`, or all records (bounded by `limit`, default 1000,
+    and by 8 MiB per read; `truncated` reports either bound, and a single record over it is `storage.ACCESS_FAILED`).
   - `action: "keys"` — list primary keys (no values).
   - `action: "count"` — count records in `store` (optionally filtered by `index` / `range`).
 - **`storage_idb_write`** `{ action, database, store, key?, value?, sessionId? }`:

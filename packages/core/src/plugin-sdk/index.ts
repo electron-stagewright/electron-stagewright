@@ -29,3 +29,4 @@ export type {
   ArtifactPublication,
   ArtifactPublisher,
 } from '../resources/artifacts.js'
+export { describeRegexSafety } from '../tools/regex-safety.js'
