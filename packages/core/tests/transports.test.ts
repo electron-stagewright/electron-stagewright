@@ -653,6 +653,29 @@ describe('PlaywrightElectronTransport', () => {
     expect(launched).toEqual([])
   })
 
+  it('rejects runtime-altering env vars before launching Playwright', async () => {
+    const launched: unknown[] = []
+    const transport = new PlaywrightElectronTransport({
+      loadElectron: async () => ({
+        launch: async (opts) => {
+          launched.push(opts)
+          return createFakeElectronApp([])
+        },
+      }),
+    })
+
+    await expect(
+      transport.launch({
+        appPath: '/abs/main.js',
+        env: { OPENSSL_CONF: '/tmp/x' },
+      }),
+    ).rejects.toMatchObject({
+      code: 'BAD_ARGUMENT',
+      details: { denied_env_keys: ['OPENSSL_CONF'] },
+    })
+    expect(launched).toEqual([])
+  })
+
   it.each(['package_missing', 'binary_missing'] as const)(
     'launches a named executable even when the default runtime has %s',
     async (reason) => {

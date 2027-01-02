@@ -7,18 +7,26 @@
  */
 
 /**
- * Env keys that reprogram module loading, TLS trust, or native libraries — turning an app
- * launch into arbitrary host code execution or credential exfiltration outside the app.
+ * Env keys that reprogram module loading, TLS trust, native libraries, Bash/POSIX shell
+ * hooks, or binary resolution — turning an app launch into arbitrary host code execution
+ * or credential exfiltration outside the app.
  */
 export const DENIED_ENV_KEYS: ReadonlySet<string> = new Set([
   'ELECTRON_RUN_AS_NODE',
   'ELECTRON_NO_ASAR',
   'ELECTRON_LOG_FILE',
+  'ELECTRON_OVERRIDE_DIST_PATH',
   'SSLKEYLOGFILE',
+  'BASH_ENV',
+  'ENV',
+  'SHELLOPTS',
+  'PS4',
 ])
 
 const DENIED_ENV_PREFIXES: readonly string[] = [
   'NODE_',
+  'OPENSSL_',
+  'BASH_FUNC_',
   'LD_',
   'DYLD_',
   'GTK_',
@@ -34,8 +42,10 @@ const ALLOWED_NODE_ENV_KEYS: ReadonlySet<string> = new Set(['NODE_ENV'])
 
 /** Whether an agent-supplied env key reprograms the loader/runtime and must be refused. */
 export function isDeniedEnvKey(key: string): boolean {
-  const upper = key.toUpperCase()
-  if (ALLOWED_NODE_ENV_KEYS.has(upper)) return false
+  // Node serializes env entries as `${key}=${value}`, so an embedded `=` sets the prefix name.
+  const eq = key.indexOf('=')
+  const upper = (eq === -1 ? key : key.slice(0, eq)).toUpperCase()
+  if (eq === -1 && ALLOWED_NODE_ENV_KEYS.has(upper)) return false
   if (DENIED_ENV_KEYS.has(upper)) return true
   return DENIED_ENV_PREFIXES.some((prefix) => upper.startsWith(prefix))
 }

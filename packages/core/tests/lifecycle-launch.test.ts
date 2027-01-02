@@ -8,7 +8,7 @@
 import path from 'node:path'
 
 import { JSDOM } from 'jsdom'
-import { describe, expect, it } from 'vite-plus/test'
+import { describe, expect, it, vi } from 'vite-plus/test'
 
 import { type ErrorResponse, type SuccessResponse } from '../src/errors/envelope.js'
 import { StagewrightError } from '../src/errors/registry.js'
@@ -638,19 +638,57 @@ describe('electron_launch', () => {
     expect(transport.launchCount).toBe(0)
   })
 
-  it.each(['ELECTRON_NO_ASAR', 'NODE_PATH', 'SSLKEYLOGFILE', 'GTK_MODULES'])(
-    'refuses runtime-altering env var %s',
-    async (key) => {
-      const { dispatcher, transport } = setup()
-      const res = (await dispatcher.dispatch('electron_launch', {
+  it.each([
+    'ELECTRON_NO_ASAR',
+    'NODE_PATH',
+    'SSLKEYLOGFILE',
+    'GTK_MODULES',
+    'OPENSSL_CONF',
+    'OPENSSL_MODULES',
+    'OPENSSL_ENGINES',
+    'BASH_ENV',
+    'ENV',
+    'SHELLOPTS',
+    'PS4',
+    'BASH_FUNC_x%%',
+    'ELECTRON_OVERRIDE_DIST_PATH',
+    'openssl_conf',
+  ])('refuses runtime-altering env var %s', async (key) => {
+    const { dispatcher, transport } = setup()
+    const res = (await dispatcher.dispatch('electron_launch', {
+      main: '/abs/main.js',
+      env: { [key]: '1' },
+    })) as ErrorResponse
+    expect(res.code).toBe('BAD_ARGUMENT')
+    expect(res.details).toMatchObject({ denied_env_keys: [key] })
+    expect(transport.launchCount).toBe(0)
+  })
+
+  it('allows host process.env.ELECTRON_OVERRIDE_DIST_PATH while blocking agent-supplied override', async () => {
+    vi.stubEnv('ELECTRON_OVERRIDE_DIST_PATH', '/opt/operator-electron')
+    try {
+      const allowed = setup()
+      const okRes = await allowed.dispatcher.dispatch('electron_launch', {
         main: '/abs/main.js',
-        env: { [key]: '1' },
+        env: { APP_MODE: '1' },
+      })
+      expect(okRes).toMatchObject({ ok: true })
+      expect(allowed.transport.launchCount).toBe(1)
+
+      const blocked = setup()
+      const errRes = (await blocked.dispatcher.dispatch('electron_launch', {
+        main: '/abs/main.js',
+        env: { ELECTRON_OVERRIDE_DIST_PATH: '/tmp/evil' },
       })) as ErrorResponse
-      expect(res.code).toBe('BAD_ARGUMENT')
-      expect(res.details).toMatchObject({ denied_env_keys: [key] })
-      expect(transport.launchCount).toBe(0)
-    },
-  )
+      expect(errRes.code).toBe('BAD_ARGUMENT')
+      expect(errRes.details).toMatchObject({
+        denied_env_keys: ['ELECTRON_OVERRIDE_DIST_PATH'],
+      })
+      expect(blocked.transport.launchCount).toBe(0)
+    } finally {
+      vi.unstubAllEnvs()
+    }
+  })
 
   it('confines --user-data-dir to --app-root when set, while allowing it without --app-root', async () => {
     const root = path.resolve('sw-approot-userdata')

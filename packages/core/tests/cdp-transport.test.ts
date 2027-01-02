@@ -375,6 +375,28 @@ describe('CDPTransport.launch', () => {
     expect(spawned).toBe(false)
   })
 
+  it('rejects runtime-altering env vars before spawning', async () => {
+    let spawned = false
+    const transport = new CDPTransport({
+      reserveLoopbackPort: async () => 9333,
+      spawnProcess: () => {
+        spawned = true
+        return new FakeChildProcess().asChildProcess()
+      },
+    })
+
+    await expect(
+      transport.launch({
+        executablePath: '/opt/App/app',
+        env: { OPENSSL_CONF: '/tmp/x' },
+      }),
+    ).rejects.toMatchObject({
+      code: 'BAD_ARGUMENT',
+      details: { denied_env_keys: ['OPENSSL_CONF'] },
+    })
+    expect(spawned).toBe(false)
+  })
+
   it('reports LAUNCH_FAILED when a loopback debugging port cannot be reserved', async () => {
     let spawned = false
     const transport = new CDPTransport({
