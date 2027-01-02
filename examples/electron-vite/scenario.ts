@@ -83,11 +83,11 @@ export function killProcessTree(
   if (child.exitCode !== null || child.signalCode !== null) return false
   if (platform === 'win32') {
     if (child.pid !== undefined) {
-      const exe = path.win32.join(
-        process.env['SystemRoot'] ?? 'C:\\Windows',
-        'System32',
-        'taskkill.exe',
-      )
+      const systemRoot =
+        typeof process.env['SystemRoot'] === 'string' && process.env['SystemRoot'] !== ''
+          ? process.env['SystemRoot']
+          : 'C:\\Windows'
+      const exe = path.win32.join(systemRoot, 'System32', 'taskkill.exe')
       const runTaskkill = opts.runTaskkill ?? defaultRunTaskkill
       if (runTaskkill(exe, ['/PID', String(child.pid), '/T', '/F']) === 0) return true
     }
@@ -417,6 +417,7 @@ async function runAttachToDevServer(client: Client): Promise<void> {
     // CDP attach can land mid-navigation from about:blank to the Vite dev URL.
     let selectorReady = false
     for (let attempt = 0; attempt < 5; attempt += 1) {
+      if (abortSignal.aborted) throw abortSignal.reason
       try {
         await call(client, 'electron_wait_for_selector', {
           sessionId,
@@ -427,6 +428,7 @@ async function runAttachToDevServer(client: Client): Promise<void> {
         selectorReady = true
         break
       } catch (err) {
+        if (abortSignal.aborted) throw abortSignal.reason
         const msg = err instanceof Error ? err.message : String(err)
         const isNavRace =
           msg.includes('RENDERER_NAVIGATED') || msg.includes('Execution context was destroyed')
@@ -456,7 +458,11 @@ async function runAttachToDevServer(client: Client): Promise<void> {
       selector: '#status',
       contains: 'Pong (dev-server): Live dev server',
     })
+    if (abortSignal.aborted) throw abortSignal.reason
     log('[dev-server-attach] Verified live Vite dev-server attach + preload IPC.')
+  } catch (err) {
+    if (abortSignal.aborted) throw abortSignal.reason
+    throw err
   } finally {
     unregisterSignals()
     try {
