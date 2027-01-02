@@ -19,7 +19,7 @@ import { mkdir, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-import { comparisonAdapters } from './adapters.js'
+import { resolveComparisonAdapters } from './adapters.js'
 import {
   computeContrast,
   runComparisonSeries,
@@ -352,7 +352,13 @@ async function runCompareMode(argv: readonly string[]): Promise<void> {
   const warmupRuns = parseNonNegativeInteger(argv, '--compare-warmup', 2)
   const iterations = parseNonNegativeInteger(argv, '--compare-iterations', 10)
   if (iterations < 1) throw new Error('--compare-iterations must be at least 1')
-  const adapters = comparisonAdapters()
+  const adapters = await resolveComparisonAdapters({
+    onInstall: (installDir) => {
+      log(
+        `Materializing isolated electron-driver@0.3.1 into ${path.relative(REPO_ROOT, installDir)}...`,
+      )
+    },
+  })
   const targets = new Set(adapters.map((a) => a.target.name))
   log(
     `Running the cross-server comparison (${warmupRuns} warmup + ${iterations} retained full run(s); ${adapters.length} task-runs across ${targets.size} target(s))...`,

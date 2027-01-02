@@ -147,9 +147,13 @@ alongside the table — this mode writes no JSON report to stdout) for you to pa
 ## Reproducible competitive comparison
 
 `pnpm bench --compare --json artifacts/comparison.json` runs the same two observable UI tasks against
-the built Stagewright server and the lockfile-pinned `electron-driver@0.3.1` adapter. Each target
-launches the same fixture entry point directly through Playwright/Electron; neither receives a CDP
-port, a privileged sidecar, or setup unavailable to the other.
+the built Stagewright server and the pinned `electron-driver@0.3.1` adapter. To keep the competitor's
+legacy MCP SDK v1 and duplicate Playwright tree out of the workspace lockfile, `--compare` materializes
+`electron-driver@0.3.1` on demand into the gitignored `.cache/bench-competitors/electron-driver-0.3.1`
+directory with `--ignore-workspace --ignore-scripts --save-exact` and verifies its package version and
+SHA-512 integrity before execution (subsequent runs reuse the verified cache). Each target launches
+the same fixture entry point with the workspace Electron binary directly through Playwright/Electron;
+neither receives a CDP port, a privileged sidecar, or setup unavailable to the other.
 
 The shared tasks use primitive type/click/wait/read interactions and one exact-text success oracle per
 task. A row passes only when the expected visible text matches exactly, so both targets are held to the
@@ -220,10 +224,10 @@ a public performance claim.
 - **First-party CI guards deterministic regressions.** A Linux/Xvfb job runs `pnpm bench --check` with
   a bounded phase timeout and uploads its JSON report even on failure. It runs no competitor command;
   latency and memory remain observed evidence rather than pull-request veto inputs.
-- **Competitive results are local evidence, not release copy.** The repository ships a pinned
-  `electron-driver@0.3.1` adapter and test coverage for the protocol, but no numeric claim or checked-in
-  benchmark result. Run it on demand, inspect the JSON artifact, and reproduce it before communicating
-  a conclusion.
+- **Competitive results are local evidence, not release copy.** The repository ships an on-demand
+  isolated `electron-driver@0.3.1` adapter and test coverage for the protocol, but no numeric claim or
+  checked-in benchmark result. Run it on demand, inspect the JSON artifact, and reproduce it before
+  communicating a conclusion.
 - **Regression thresholds enforce the deterministic metrics only** (tool-call counts +
   contrast savings) — see above. Latency and memory are never asserted. The blocking real-Electron
   job runs `pnpm bench:check`, while the pure checker also runs in CI via `pnpm test`.
