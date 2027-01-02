@@ -111,6 +111,19 @@ describe('replayTrace — divergence', () => {
     expect(outcome?.diff?.length ?? 0).toBeGreaterThan(0)
   })
 
+  it('never serializes the payload of a matching step', async () => {
+    const toJSON = vi.fn(() => [])
+    const result = { ...okResult(), data: Object.assign([], { toJSON }) }
+    const dispatch = vi.fn(async () => result as ToolResult)
+
+    await replayTrace([{ ...callRec('electron_snapshot', {}), result }], {
+      dispatch,
+      validate: neverValidate,
+    })
+
+    expect(toJSON).not.toHaveBeenCalled()
+  })
+
   it('caps the diff to diffLimit fields', async () => {
     const recorded = {
       ok: true,

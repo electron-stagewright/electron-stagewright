@@ -315,4 +315,15 @@ describe('scopeDiff', () => {
     expect(diff.removed).toEqual([])
     expect(diff._meta.entries_removed).toBe(0)
   })
+
+  it('pairs duplicate neighbours in document order', () => {
+    const prev = walk(
+      '<button>Same</button><div id="list"><button>Gone</button></div><button>Same</button>',
+      '#list',
+    )
+    const curr = walk('<button>Same</button><div id="list"></div><button>Same</button>', '#list')
+    if (curr.scope === undefined) throw new Error('Missing scope')
+    const diff = scopeDiff(diffSnapshots(prev, curr), prev, curr, curr.scope)
+    expect(diff.removed.map((entry) => entry.name)).toEqual(['Gone'])
+  })
 })
