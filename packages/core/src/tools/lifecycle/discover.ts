@@ -24,6 +24,7 @@ import { z } from 'zod'
 
 import { makeSuccess } from '../../errors/envelope.js'
 import { StagewrightError } from '../../errors/registry.js'
+import { assertNodePermissions } from '../../runtime/node-permission.js'
 import { withProgressPhases } from '../../server/progress.js'
 import { type AnyToolDefinition, defineTool } from '../types.js'
 
@@ -221,7 +222,7 @@ export function makeDiscoverTool(deps: DiscoverToolDeps = {}): AnyToolDefinition
       'debuggable Electron apps on loopback only. No session required. Returns: { ok, targets, count, scanned }',
       'where each target is { targetId, port, appName, pid } and scanned reports { host, ports,',
       'elapsed_ms } so an empty result is unambiguous. Errors: BAD_ARGUMENT (non-loopback host,',
-      'invalid port list, or timeout outside bounds). A failed probe is simply "no target on that port".',
+      'invalid port list, or timeout outside bounds), HOST_PERMISSION_DENIED. A failed probe is simply "no target on that port".',
     ].join(' '),
     inputSchema: z.object({
       ports: z
@@ -245,6 +246,7 @@ export function makeDiscoverTool(deps: DiscoverToolDeps = {}): AnyToolDefinition
     operationType: 'query',
     handler: async (args, ctx) =>
       withProgressPhases({ reporter: ctx.progress }, async (phase) => {
+        assertNodePermissions(['net'])
         phase('Scanning loopback CDP endpoints')
         const result = await discover({
           ...(args.ports !== undefined ? { ports: args.ports } : {}),
