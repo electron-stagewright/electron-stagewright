@@ -292,7 +292,7 @@ describe('runInit', () => {
       {
         inspectDefaultElectron: async () =>
           installed
-            ? { ok: true, version: '45.7.0' }
+            ? { ok: true, version: DEFAULT_ELECTRON_PIN }
             : { ok: false, reason: 'binary_missing', message: 'binary missing' },
         installElectronBinary: async (writeStderr) => {
           installed = true
