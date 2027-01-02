@@ -65,8 +65,9 @@ Follow this top to bottom. It publishes to npm by hand and to the MCP Registry f
    bump `server.json` (repo root) to the same core version; `packages/core/package.json`'s `mcpName`,
    `server.json`, and the npm `core` version must all match. Independent versioning applies — a
    plugin-only change bumps just that plugin (see the `workspace:*` note below).
-2. **Validate.** `pnpm install && pnpm verify && pnpm release:validate`. The last packs every tarball
-   and asks npm to validate it without publishing.
+2. **Validate.** `node scripts/check-package-manager-advisories.mjs && pnpm install && pnpm verify && pnpm release:validate`.
+   The first checks the pinned `packageManager` and `engines.pnpm` floor against npm advisories
+   before installing; the last packs every tarball and asks npm to validate it without publishing.
 3. **Build.** `pnpm build` — `dist/` is the only published content, so it must be current.
 4. **Publish to npm.** `pnpm -r publish --no-git-checks --otp <code>`, where `<code>` is a fresh
    six-digit 2FA code (the bare number, no angle brackets). pnpm publishes in dependency order (so a
@@ -151,8 +152,9 @@ only. The MCP Registry step is safe to re-dispatch; it only adds the server vers
 
 This is **not** the default — it exists for when CI should publish npm without a maintainer running
 commands locally. Publishing then runs through `.github/workflows/release.yml` (dispatch-only), whose
-protected `npm-publish` environment gates who may approve a run. The job has `id-token: write`, uses a
-recent npm, receives no long-lived credential, and npm attaches provenance automatically.
+protected `npm-publish` environment gates who may approve a run. The job runs
+`node scripts/check-package-manager-advisories.mjs` before installing pnpm, has `id-token: write`,
+uses a recent npm, receives no long-lived credential, and npm attaches provenance automatically.
 
 Before a package can publish this way, a maintainer configures a trusted publisher for it in the npm
 web UI (package **Settings → Trusted Publisher → GitHub Actions**), with exactly:
