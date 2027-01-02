@@ -35,8 +35,9 @@ const ALLOWED_NODE_ENV_KEYS: ReadonlySet<string> = new Set(['NODE_ENV'])
 
 /** Whether an agent-supplied env key reprograms the loader/runtime and must be refused. */
 export function isDeniedEnvKey(key: string): boolean {
-  const upper = key.toUpperCase()
-  if (ALLOWED_NODE_ENV_KEYS.has(upper)) return false
+  const eq = key.indexOf('=')
+  const upper = (eq === -1 ? key : key.slice(0, eq)).toUpperCase()
+  if (eq === -1 && ALLOWED_NODE_ENV_KEYS.has(upper)) return false
   if (DENIED_ENV_KEYS.has(upper)) return true
   return DENIED_ENV_PREFIXES.some((prefix) => upper.startsWith(prefix))
 }
@@ -92,12 +93,44 @@ const DENIED_LONG_FLAGS: ReadonlySet<string> = new Set([
   'host-rules',
 ])
 
+function isChromiumAsciiWhitespace(code: number): boolean {
+  return (code >= 0x09 && code <= 0x0d) || code === 0x20
+}
+
+function isChromiumWideWhitespace(code: number): boolean {
+  return (
+    isChromiumAsciiWhitespace(code) ||
+    code === 0x0085 ||
+    code === 0x00a0 ||
+    code === 0x1680 ||
+    (code >= 0x2000 && code <= 0x200a) ||
+    code === 0x2028 ||
+    code === 0x2029 ||
+    code === 0x202f ||
+    code === 0x205f ||
+    code === 0x3000
+  )
+}
+
+/**
+ * Trim leading/trailing whitespace matching Chromium's `CommandLine`:
+ * `kWhitespaceASCII` on POSIX and `kWhitespaceWide` (includes U+0085, excludes U+FEFF) on Windows.
+ */
+function trimChromiumArg(arg: string, platform: NodeJS.Platform): string {
+  const isWs = platform === 'win32' ? isChromiumWideWhitespace : isChromiumAsciiWhitespace
+  let start = 0
+  let end = arg.length
+  while (start < end && isWs(arg.charCodeAt(start))) start++
+  while (end > start && isWs(arg.charCodeAt(end - 1))) end--
+  return start === 0 && end === arg.length ? arg : arg.slice(start, end)
+}
+
 /**
  * Extract the normalized switch name (trimmed, lower-cased, `_` -> `-`) when `arg` has a
  * Chromium switch prefix (`--` or `-` everywhere, plus `/` on Windows).
  */
 function longFlagName(arg: string, platform: NodeJS.Platform): string | undefined {
-  const trimmed = arg.trim()
+  const trimmed = trimChromiumArg(arg, platform)
   let stripped: string | undefined
   if (trimmed.startsWith('--') && trimmed.length > 2) stripped = trimmed.slice(2)
   else if (trimmed.startsWith('-') && trimmed.length > 2) stripped = trimmed.slice(1)
@@ -120,7 +153,7 @@ export function findDeniedLaunchArgs(
 ): string[] {
   const denied: string[] = []
   for (const arg of args) {
-    const trimmed = arg.trim()
+    const trimmed = trimChromiumArg(arg, platform)
     if (trimmed === '--') break
     const name = longFlagName(trimmed, platform)
     if (name !== undefined && DENIED_LONG_FLAGS.has(name)) {
@@ -140,12 +173,12 @@ export function extractUserDataDirArgs(
 ): string[] {
   const values: string[] = []
   for (const arg of args) {
-    const trimmed = arg.trim()
+    const trimmed = trimChromiumArg(arg, platform)
     if (trimmed === '--') break
     const name = longFlagName(trimmed, platform)
     if (name !== 'user-data-dir') continue
     const eq = trimmed.indexOf('=')
-    values.push(eq === -1 ? '' : trimmed.slice(eq + 1).trim())
+    values.push(eq === -1 ? '' : trimChromiumArg(trimmed.slice(eq + 1), platform))
   }
   return values
 }

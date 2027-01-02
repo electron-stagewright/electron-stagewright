@@ -196,6 +196,49 @@ describe('launch-args and env security policy', () => {
     ).toEqual([])
   })
 
+  it('aligns Unicode whitespace trimming with Chromium across POSIX and win32', () => {
+    const evilFlag = '--proxy-pac-url=http://evil/pac.js'
+
+    // U+FEFF (BOM) is not Chromium whitespace on any OS, so `\uFEFF--` must not spoof `--`.
+    for (const platform of ['linux', 'darwin', 'win32'] as const) {
+      expect(findDeniedLaunchArgs(['\uFEFF--', evilFlag], platform)).toEqual([evilFlag])
+      expect(extractUserDataDirArgs(['\uFEFF--', '--user-data-dir=/outside'], platform)).toEqual([
+        '/outside',
+      ])
+    }
+
+    // U+00A0 (NBSP) is Chromium whitespace on win32 (`kWhitespaceWide`), not on POSIX (`kWhitespaceASCII`).
+    for (const platform of ['linux', 'darwin'] as const) {
+      expect(findDeniedLaunchArgs(['\u00A0--', evilFlag], platform)).toEqual([evilFlag])
+      expect(extractUserDataDirArgs(['\u00A0--', '--user-data-dir=/outside'], platform)).toEqual([
+        '/outside',
+      ])
+    }
+    expect(findDeniedLaunchArgs(['\u00A0--', evilFlag], 'win32')).toEqual([])
+    expect(findDeniedLaunchArgs([`\u00A0${evilFlag}`], 'win32')).toEqual([`\u00A0${evilFlag}`])
+  })
+
+  it('blocks win32 U+0085 (NEL) padded switches and trims 64K whitespace in linear time', () => {
+    const evilFlag = '--proxy-pac-url=http://evil/pac.js'
+    const winNelCases = [
+      '\u0085--proxy-pac-url=http://evil/pac.js',
+      '--allow-file-access-from-files\u0085',
+      '\u0085/proxy-bypass-list=*\u0085',
+      '/ignore-certificate-errors-spki-list=abc\u0085',
+    ]
+    expect(findDeniedLaunchArgs(winNelCases, 'win32')).toEqual(winNelCases)
+    expect(findDeniedLaunchArgs(['\u0085--', evilFlag], 'linux')).toEqual([evilFlag])
+    expect(findDeniedLaunchArgs(['\u0085--', evilFlag], 'darwin')).toEqual([evilFlag])
+
+    const asciiPad = ' '.repeat(65_536)
+    const paddedAscii = `${asciiPad}${evilFlag}${asciiPad}`
+    expect(findDeniedLaunchArgs([paddedAscii], 'linux')).toEqual([paddedAscii])
+
+    const nelPad = '\u0085'.repeat(65_536)
+    const paddedNel = `${nelPad}--allow-file-access-from-files${nelPad}`
+    expect(findDeniedLaunchArgs([paddedNel], 'win32')).toEqual([paddedNel])
+  })
+
   it('extracts --user-data-dir values cleanly and flags missing values', () => {
     expect(extractUserDataDirArgs([' --user-data-dir=/tmp/p '])).toEqual(['/tmp/p'])
     expect(extractUserDataDirArgs(['--user-data-dir', '/tmp/p'])).toEqual([''])
@@ -238,6 +281,21 @@ describe('launch-args and env security policy', () => {
     ])
     expect(isDeniedEnvKey('ELECTRON_DISABLE_SANDBOX')).toBe(true)
     expect(isDeniedEnvKey('electron_disable_sandbox')).toBe(true)
+
+    // Embedded `=` in env keys must not bypass denylist or spoof the NODE_ENV allowlist.
+    expect(isDeniedEnvKey('ELECTRON_DISABLE_SANDBOX=1')).toBe(true)
+    expect(isDeniedEnvKey('ELECTRON_DISABLE_SANDBOX=')).toBe(true)
+    expect(isDeniedEnvKey('electron_disable_sandbox=1')).toBe(true)
+    expect(isDeniedEnvKey('NODE_ENV=evil')).toBe(true)
+    expect(isDeniedEnvKey('NODE_ENV')).toBe(false)
+    expect(
+      findDeniedEnvKeys({
+        NODE_ENV: 'test',
+        'ELECTRON_DISABLE_SANDBOX=1': '',
+        'ELECTRON_DISABLE_SANDBOX=': '',
+        'NODE_ENV=evil': '',
+      }),
+    ).toEqual(['ELECTRON_DISABLE_SANDBOX=1', 'ELECTRON_DISABLE_SANDBOX=', 'NODE_ENV=evil'])
 
     vi.stubEnv('ELECTRON_DISABLE_SANDBOX', '1')
     expect(mergeEnv(undefined)).toBeUndefined()
