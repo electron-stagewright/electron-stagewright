@@ -41,7 +41,7 @@ import type { ChildProcess } from 'node:child_process'
 import process from 'node:process'
 
 import { StagewrightError } from '../errors/registry.js'
-import { CdpConnection, type WebSocketFactory } from './cdp-connection.js'
+import { CdpConnection, validateMaxFrameChars, type WebSocketFactory } from './cdp-connection.js'
 import { credentialStoreArgs, hasSwitch } from './credential-store.js'
 import { findDeniedEnvKeys, findDeniedLaunchArgs } from './launch-args.js'
 import { assertLoopbackAttachTarget } from './loopback.js'
@@ -108,6 +108,8 @@ export interface CDPTransportOptions {
   readonly launchPollIntervalMs?: number
   /** Default per-method CDP timeout override. */
   readonly defaultMethodTimeoutMs?: number
+  /** Upper bound on inbound CDP WebSocket frame length before `JSON.parse()`. Defaults to 32 Mi chars. */
+  readonly maxFrameChars?: number
 }
 
 export class CDPTransport implements ITransport {
@@ -140,11 +142,14 @@ export class CDPTransport implements ITransport {
   readonly #launchPollIntervalMs: number
 
   constructor(opts: CDPTransportOptions = {}) {
+    const maxFrameChars =
+      opts.maxFrameChars !== undefined ? validateMaxFrameChars(opts.maxFrameChars) : undefined
     this.#deps = {
       wsFactory: opts.wsFactory,
       fetchJson: opts.fetchJson ?? defaultFetchJson,
       killProcess: opts.killProcess ?? defaultKillProcess,
       defaultMethodTimeoutMs: opts.defaultMethodTimeoutMs,
+      maxFrameChars,
       platform: opts.platform ?? process.platform,
     }
     this.#spawnProcess = opts.spawnProcess ?? defaultSpawnProcess
@@ -350,6 +355,9 @@ export class CDPTransport implements ITransport {
           Math.max(1, remainingBudget(DISCOVERY_TIMEOUT_MS)),
         )
       } catch (cause) {
+        if (cause instanceof StagewrightError && cause.code === 'CDP_MESSAGE_TOO_LARGE') {
+          throw cause
+        }
         throw new StagewrightError(
           'CDP_DISCONNECTED',
           `Could not reach the CDP endpoint at ${httpBase}/json/version. Is the app running with --remote-debugging-port?`,
@@ -379,6 +387,9 @@ export class CDPTransport implements ITransport {
       ...(this.#deps.wsFactory !== undefined ? { factory: this.#deps.wsFactory } : {}),
       ...(this.#deps.defaultMethodTimeoutMs !== undefined
         ? { defaultTimeoutMs: this.#deps.defaultMethodTimeoutMs }
+        : {}),
+      ...(this.#deps.maxFrameChars !== undefined
+        ? { maxFrameChars: this.#deps.maxFrameChars }
         : {}),
       ...(connectBudget !== undefined ? { connectTimeoutMs: connectBudget } : {}),
     })
@@ -493,6 +504,9 @@ export class CDPTransport implements ITransport {
           }
           lastDiscoveryError = 'CDP is ready but no page target is open yet'
         } catch (cause) {
+          if (cause instanceof StagewrightError && cause.code === 'CDP_MESSAGE_TOO_LARGE') {
+            throw cause
+          }
           lastDiscoveryError = cause instanceof Error ? cause.message : String(cause)
         }
         const pollRemaining = deadline - Date.now()

@@ -48,8 +48,10 @@ import {
   CdpConnection,
   evaluateExpression,
   remoteObjectToText,
+  validateMaxFrameChars,
   type WebSocketFactory,
 } from './cdp-connection.js'
+import { defaultFetchJson } from './cdp-helpers.js'
 import { copyDialogPolicy } from './dialog-policy.js'
 import type { FetchJson, KillProcess } from './cdp.js'
 import { assertLoopbackAttachTarget } from './loopback.js'
@@ -154,14 +156,6 @@ export type DebugProcessTrigger = (pid: number) => void
 
 /** Probes whether a pid is alive (`kill(pid, 0)`). Injectable seam for tests. */
 export type ProcessAliveProbe = (pid: number) => boolean
-
-const defaultFetchJson: FetchJson = async (url, timeoutMs) => {
-  const response = await fetch(url, { signal: AbortSignal.timeout(timeoutMs), redirect: 'error' })
-  if (!response.ok) {
-    throw new Error(`HTTP ${response.status} from ${url}`)
-  }
-  return response.json()
-}
 
 const defaultDebugProcess: DebugProcessTrigger = (pid) => {
   const trigger = (process as unknown as { _debugProcess?: (pid: number) => void })._debugProcess
@@ -845,6 +839,8 @@ export interface InjectorTransportOptions {
   readonly evalTimeoutMs?: number
   /** Bounded timeout for the Debugger.pause probe after a main evaluation times out (default 2s). */
   readonly busyProbeTimeoutMs?: number
+  /** Upper bound on inbound CDP WebSocket frame length before `JSON.parse()`. Defaults to 32 Mi chars. */
+  readonly maxFrameChars?: number
 }
 
 export class InjectorTransport implements ITransport {
@@ -870,12 +866,15 @@ export class InjectorTransport implements ITransport {
   readonly #sessionDeps: InjectorSessionDeps
   readonly #inspectorPort: number
   readonly #pollIntervalMs: number
+  readonly #maxFrameChars: number | undefined
 
   constructor(opts: InjectorTransportOptions = {}) {
     const evalTimeoutMs = checkTimeoutMs('evalTimeoutMs', opts.evalTimeoutMs, false)
     const busyProbeTimeoutMs =
       checkTimeoutMs('busyProbeTimeoutMs', opts.busyProbeTimeoutMs, true) ??
       DEFAULT_BUSY_PROBE_TIMEOUT_MS
+    const maxFrameChars =
+      opts.maxFrameChars !== undefined ? validateMaxFrameChars(opts.maxFrameChars) : undefined
     this.#wsFactory = opts.wsFactory
     this.#fetchJson = opts.fetchJson ?? defaultFetchJson
     this.#debugProcess = opts.debugProcess ?? defaultDebugProcess
@@ -887,6 +886,7 @@ export class InjectorTransport implements ITransport {
     }
     this.#inspectorPort = opts.inspectorPort ?? DEFAULT_INSPECTOR_PORT
     this.#pollIntervalMs = opts.pollIntervalMs ?? DISCOVERY_POLL_MS
+    this.#maxFrameChars = maxFrameChars
   }
 
   launch(_opts: LaunchOptions): Promise<TransportSession> {
@@ -973,7 +973,10 @@ export class InjectorTransport implements ITransport {
       let targets: readonly NodeInspectorTarget[] = []
       try {
         targets = await this.#listTargets('127.0.0.1', this.#inspectorPort)
-      } catch {
+      } catch (cause) {
+        if (cause instanceof StagewrightError && cause.code === 'CDP_MESSAGE_TOO_LARGE') {
+          throw cause
+        }
         // Inspector not up yet — keep polling until the deadline.
       }
       const candidates = pidCandidates(targets, opts.pid).filter(
@@ -1050,6 +1053,7 @@ export class InjectorTransport implements ITransport {
     return CdpConnection.open(wsUrl, {
       ...(this.#wsFactory !== undefined ? { factory: this.#wsFactory } : {}),
       ...(timeoutMs !== undefined ? { connectTimeoutMs: timeoutMs } : {}),
+      ...(this.#maxFrameChars !== undefined ? { maxFrameChars: this.#maxFrameChars } : {}),
     })
   }
 

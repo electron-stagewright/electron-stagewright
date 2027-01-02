@@ -384,6 +384,9 @@ export class CdpSession implements TransportSession {
         ...(this.#deps.defaultMethodTimeoutMs !== undefined
           ? { defaultTimeoutMs: this.#deps.defaultMethodTimeoutMs }
           : {}),
+        ...(this.#deps.maxFrameChars !== undefined
+          ? { maxFrameChars: this.#deps.maxFrameChars }
+          : {}),
       })
       // A dispose, reconnect, or targetDestroyed while this open was in flight
       // means this socket must close immediately and never enter the pool.
@@ -484,6 +487,20 @@ export class CdpSession implements TransportSession {
     // Fetch interception listener for stubbing — inert until a stub is registered.
     conn.on('Fetch.requestPaused', (p) => {
       void this.#onFetchPaused(conn, targetId, p).catch(() => {})
+    })
+    // Release paused Fetch requests when an oversized event is dropped before JSON.parse so the renderer never hangs.
+    conn.onOversizedFrame((info) => {
+      if (info.method === 'Fetch.requestPaused') {
+        if (info.requestId !== undefined) {
+          void conn.send('Fetch.continueRequest', { requestId: info.requestId }).catch(() => {})
+        } else {
+          conn.close()
+        }
+        return
+      }
+      if (info.id === undefined && info.method === undefined && this.#networkStubs.length > 0) {
+        conn.close()
+      }
     })
     const state = {
       networkEnabled: this.#networkFilter !== null,
@@ -672,7 +689,10 @@ export class CdpSession implements TransportSession {
           requestId,
         })
         postData = res.postData
-      } catch {
+      } catch (err) {
+        if (err instanceof StagewrightError && err.code === 'CDP_MESSAGE_TOO_LARGE') {
+          return { requestBodyTruncated: true }
+        }
         return undefined
       }
     }
@@ -706,7 +726,10 @@ export class CdpSession implements TransportSession {
         )
         if (res.body === undefined) return undefined
         buf = Buffer.from(res.body, res.base64Encoded === true ? 'base64' : 'utf8')
-      } catch {
+      } catch (err) {
+        if (err instanceof StagewrightError && err.code === 'CDP_MESSAGE_TOO_LARGE') {
+          return { responseBodyTruncated: true }
+        }
         // The body may already be evicted — record the event WITHOUT a body rather than dropping it.
         return undefined
       }
@@ -1016,6 +1039,9 @@ export class CdpSession implements TransportSession {
       ...(this.#deps.defaultMethodTimeoutMs !== undefined
         ? { defaultTimeoutMs: this.#deps.defaultMethodTimeoutMs }
         : {}),
+      ...(this.#deps.maxFrameChars !== undefined
+        ? { maxFrameChars: this.#deps.maxFrameChars }
+        : {}),
       connectTimeoutMs: timeoutMs,
     })
   }
@@ -1057,6 +1083,9 @@ export class CdpSession implements TransportSession {
     try {
       listed = await this.#deps.fetchJson(`${this.#httpBase}/json/list`, DISCOVERY_TIMEOUT_MS)
     } catch (cause) {
+      if (cause instanceof StagewrightError && cause.code === 'CDP_MESSAGE_TOO_LARGE') {
+        throw cause
+      }
       throw new StagewrightError(
         'CDP_DISCONNECTED',
         `Could not list CDP targets at ${this.#httpBase}/json/list.`,
