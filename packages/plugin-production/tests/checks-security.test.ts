@@ -313,6 +313,12 @@ describe('webPreferences evaluation helpers', () => {
       contextIsolation: true,
       sandbox: true,
       webSecurity: true,
+      nodeIntegrationInWorker: false,
+      nodeIntegrationInSubFrames: false,
+      allowRunningInsecureContent: false,
+      experimentalFeatures: false,
+      webviewTag: false,
+      navigateOnDragDrop: false,
     },
   }
 
@@ -337,6 +343,7 @@ describe('webPreferences evaluation helpers', () => {
         {
           ...secureEntry,
           web_preferences: {
+            ...secureEntry.web_preferences,
             nodeIntegration: true,
             contextIsolation: false,
             sandbox: false,
@@ -396,13 +403,51 @@ describe('webPreferences evaluation helpers', () => {
             contextIsolation: null,
             sandbox: null,
             webSecurity: null,
+            nodeIntegrationInWorker: null,
+            nodeIntegrationInSubFrames: null,
+            allowRunningInsecureContent: null,
+            experimentalFeatures: null,
+            webviewTag: null,
+            navigateOnDragDrop: null,
+          },
+        },
+        {
+          ...secureEntry,
+          web_contents_id: 2,
+          window_id: 2,
+          available: false,
+          web_preferences: {
+            nodeIntegration: false,
+            contextIsolation: true,
+            sandbox: true,
+            webSecurity: true,
+            nodeIntegrationInWorker: false,
+            nodeIntegrationInSubFrames: false,
+            allowRunningInsecureContent: false,
+            experimentalFeatures: false,
+            webviewTag: false,
+            navigateOnDragDrop: false,
           },
         },
       ],
     }
     const evaluated = evaluateWebPreferencesInspection(raw)
     expect(evaluated.passed).toBe(false)
+    expect(evaluated.findings).toHaveLength(2)
     expect(evaluated.findings[0]?.setting).toBe('webPreferences')
+    expect(evaluated.windows[1]?.web_preferences).toEqual({
+      nodeIntegration: null,
+      contextIsolation: null,
+      sandbox: null,
+      webSecurity: null,
+      nodeIntegrationInWorker: null,
+      nodeIntegrationInSubFrames: null,
+      allowRunningInsecureContent: null,
+      experimentalFeatures: null,
+      webviewTag: null,
+      navigateOnDragDrop: null,
+    })
+    expect(evaluated.windows[0]?.web_preferences).not.toBe(evaluated.windows[1]?.web_preferences)
   })
 
   it('fails closed on ok: false, empty entries, and null webPreferences keys', () => {
@@ -425,6 +470,12 @@ describe('webPreferences evaluation helpers', () => {
             contextIsolation: null,
             sandbox: null,
             webSecurity: null,
+            nodeIntegrationInWorker: null,
+            nodeIntegrationInSubFrames: null,
+            allowRunningInsecureContent: null,
+            experimentalFeatures: null,
+            webviewTag: null,
+            navigateOnDragDrop: null,
           },
         },
       ],
@@ -437,6 +488,185 @@ describe('webPreferences evaluation helpers', () => {
       'webSecurity',
     ])
     expect(nullKeys.findings.every((finding) => finding.actual === null)).toBe(true)
+  })
+
+  it('flags each of the six additional critical webPreferences individually when true', () => {
+    const additionalFlags = [
+      'nodeIntegrationInWorker',
+      'nodeIntegrationInSubFrames',
+      'allowRunningInsecureContent',
+      'experimentalFeatures',
+      'webviewTag',
+      'navigateOnDragDrop',
+    ] as const
+
+    for (const flag of additionalFlags) {
+      const evaluated = evaluateWebPreferencesInspection({
+        ok: true,
+        entries: [
+          {
+            ...secureEntry,
+            web_preferences: {
+              ...secureEntry.web_preferences,
+              [flag]: true,
+            },
+          },
+        ],
+      })
+      expect(evaluated.passed).toBe(false)
+      expect(evaluated.insecure_count).toBe(1)
+      expect(evaluated.findings).toHaveLength(1)
+      expect(evaluated.findings[0]).toMatchObject({
+        setting: flag,
+        actual: true,
+        expected: false,
+      })
+      expect(evaluated.findings[0]?.recommendation.length).toBeGreaterThan(0)
+    }
+  })
+
+  it('reports all ten violations in deterministic order with deduplicated recommendations', () => {
+    const allInsecurePrefs = {
+      nodeIntegration: true,
+      contextIsolation: false,
+      sandbox: false,
+      webSecurity: false,
+      nodeIntegrationInWorker: true,
+      nodeIntegrationInSubFrames: true,
+      allowRunningInsecureContent: true,
+      experimentalFeatures: true,
+      webviewTag: true,
+      navigateOnDragDrop: true,
+    }
+    const evaluated = evaluateWebPreferencesInspection({
+      ok: true,
+      entries: [
+        { ...secureEntry, web_contents_id: 1, window_id: 1, web_preferences: allInsecurePrefs },
+        { ...secureEntry, web_contents_id: 2, window_id: 2, web_preferences: allInsecurePrefs },
+      ],
+    })
+    expect(evaluated.passed).toBe(false)
+    expect(evaluated.insecure_count).toBe(2)
+    expect(evaluated.windows[0]?.findings.map((finding) => finding.setting)).toEqual([
+      'nodeIntegration',
+      'contextIsolation',
+      'sandbox',
+      'webSecurity',
+      'nodeIntegrationInWorker',
+      'nodeIntegrationInSubFrames',
+      'allowRunningInsecureContent',
+      'experimentalFeatures',
+      'webviewTag',
+      'navigateOnDragDrop',
+    ])
+    expect(evaluated.findings).toHaveLength(20)
+    expect(evaluated.recommendations).toHaveLength(10)
+  })
+
+  it('does not fail when the six additional flags are null (omitted by Electron) and core flags are secure', () => {
+    const evaluated = evaluateWebPreferencesInspection({
+      ok: true,
+      entries: [
+        {
+          ...secureEntry,
+          web_preferences: {
+            nodeIntegration: false,
+            contextIsolation: true,
+            sandbox: true,
+            webSecurity: true,
+            nodeIntegrationInWorker: null,
+            nodeIntegrationInSubFrames: null,
+            allowRunningInsecureContent: null,
+            experimentalFeatures: null,
+            webviewTag: null,
+            navigateOnDragDrop: null,
+          },
+        },
+      ],
+    })
+    expect(evaluated.passed).toBe(true)
+    expect(evaluated.findings).toEqual([])
+    expect(evaluated.windows[0]?.web_preferences.navigateOnDragDrop).toBeNull()
+  })
+
+  it('honors allowWebviewTag for webviewTag: true without waiving other flags', () => {
+    const withWebview: RawWebPreferencesInspection = {
+      ok: true,
+      entries: [
+        {
+          ...secureEntry,
+          web_preferences: { ...secureEntry.web_preferences, webviewTag: true },
+        },
+      ],
+    }
+    expect(evaluateWebPreferencesInspection(withWebview).passed).toBe(false)
+    expect(evaluateWebPreferencesInspection(withWebview, { allowWebviewTag: false }).passed).toBe(
+      false,
+    )
+    expect(evaluateWebPreferencesInspection(withWebview, { allowWebviewTag: true }).passed).toBe(
+      true,
+    )
+
+    const withWebviewAndExperimental: RawWebPreferencesInspection = {
+      ok: true,
+      entries: [
+        {
+          ...secureEntry,
+          web_preferences: {
+            ...secureEntry.web_preferences,
+            webviewTag: true,
+            experimentalFeatures: true,
+          },
+        },
+      ],
+    }
+    const evaluated = evaluateWebPreferencesInspection(withWebviewAndExperimental, {
+      allowWebviewTag: true,
+    })
+    expect(evaluated.passed).toBe(false)
+    expect(evaluated.findings.map((finding) => finding.setting)).toEqual(['experimentalFeatures'])
+  })
+
+  it('does not silently waive allowRunningInsecureContent when allowWebSecurityFalse is true', () => {
+    const coupled = evaluateWebPreferencesInspection(
+      {
+        ok: true,
+        entries: [
+          {
+            ...secureEntry,
+            web_preferences: {
+              ...secureEntry.web_preferences,
+              webSecurity: false,
+              allowRunningInsecureContent: true,
+            },
+          },
+        ],
+      },
+      { allowWebSecurityFalse: true },
+    )
+    expect(coupled.passed).toBe(false)
+    expect(coupled.findings.map((finding) => finding.setting)).toEqual([
+      'allowRunningInsecureContent',
+    ])
+
+    const explicitFalse = evaluateWebPreferencesInspection(
+      {
+        ok: true,
+        entries: [
+          {
+            ...secureEntry,
+            web_preferences: {
+              ...secureEntry.web_preferences,
+              webSecurity: false,
+              allowRunningInsecureContent: false,
+            },
+          },
+        ],
+      },
+      { allowWebSecurityFalse: true },
+    )
+    expect(explicitFalse.passed).toBe(true)
+    expect(explicitFalse.findings).toEqual([])
   })
 
   it('parses valid raw payloads and rejects malformed ones', () => {
@@ -485,10 +715,78 @@ describe('webPreferences evaluation helpers', () => {
         ],
       }),
     ).toBeUndefined()
-    // Normalize web_preferences to null when available is false and clip oversized error strings.
+    // Reject missing or non-boolean/non-null values for every one of the six additional flags.
+    for (const flag of [
+      'nodeIntegrationInWorker',
+      'nodeIntegrationInSubFrames',
+      'allowRunningInsecureContent',
+      'experimentalFeatures',
+      'webviewTag',
+      'navigateOnDragDrop',
+    ] as const) {
+      expect(
+        parseRawWebPreferencesInspection({
+          ok: true,
+          entries: [
+            {
+              ...secureEntry,
+              web_preferences: { ...secureEntry.web_preferences, [flag]: 'true' },
+            },
+          ],
+        }),
+      ).toBeUndefined()
+      expect(
+        parseRawWebPreferencesInspection({
+          ok: true,
+          entries: [
+            {
+              ...secureEntry,
+              web_preferences: { ...secureEntry.web_preferences, [flag]: 1 },
+            },
+          ],
+        }),
+      ).toBeUndefined()
+      const missingKeyPrefs = { ...secureEntry.web_preferences } as Record<string, unknown>
+      delete missingKeyPrefs[flag]
+      expect(
+        parseRawWebPreferencesInspection({
+          ok: true,
+          entries: [{ ...secureEntry, web_preferences: missingKeyPrefs }],
+        }),
+      ).toBeUndefined()
+    }
+    // Reject prototype-inherited preference keys and strip unexpected extra keys.
+    const inheritedPrefs = Object.create(secureEntry.web_preferences)
+    expect(
+      parseRawWebPreferencesInspection({
+        ok: true,
+        entries: [{ ...secureEntry, web_preferences: inheritedPrefs }],
+      }),
+    ).toBeUndefined()
+    const withExtraKeys = parseRawWebPreferencesInspection({
+      ok: true,
+      entries: [
+        {
+          ...secureEntry,
+          web_preferences: {
+            ...secureEntry.web_preferences,
+            ...JSON.parse('{"__proto__":{"polluted":true},"extra":true}'),
+          },
+        },
+      ],
+    })
+    expect(withExtraKeys?.ok).toBe(true)
+    if (withExtraKeys && withExtraKeys.ok) {
+      expect(Object.keys(withExtraKeys.entries[0]?.web_preferences ?? {})).toHaveLength(10)
+      expect(Object.hasOwn(withExtraKeys.entries[0]?.web_preferences ?? {}, 'extra')).toBe(false)
+    }
+    // Normalize web_preferences to fresh null objects when available is false and clip oversized error strings.
     const unavailable = parseRawWebPreferencesInspection({
       ok: true,
-      entries: [{ ...secureEntry, available: false }],
+      entries: [
+        { ...secureEntry, web_contents_id: 1, available: false },
+        { ...secureEntry, web_contents_id: 2, available: false },
+      ],
     })
     expect(unavailable).toMatchObject({
       ok: true,
@@ -500,10 +798,36 @@ describe('webPreferences evaluation helpers', () => {
             contextIsolation: null,
             sandbox: null,
             webSecurity: null,
+            nodeIntegrationInWorker: null,
+            nodeIntegrationInSubFrames: null,
+            allowRunningInsecureContent: null,
+            experimentalFeatures: null,
+            webviewTag: null,
+            navigateOnDragDrop: null,
+          },
+        },
+        {
+          available: false,
+          web_preferences: {
+            nodeIntegration: null,
+            contextIsolation: null,
+            sandbox: null,
+            webSecurity: null,
+            nodeIntegrationInWorker: null,
+            nodeIntegrationInSubFrames: null,
+            allowRunningInsecureContent: null,
+            experimentalFeatures: null,
+            webviewTag: null,
+            navigateOnDragDrop: null,
           },
         },
       ],
     })
+    if (unavailable && unavailable.ok) {
+      expect(unavailable.entries[0]?.web_preferences).not.toBe(
+        unavailable.entries[1]?.web_preferences,
+      )
+    }
     const clippedError = parseRawWebPreferencesInspection({ ok: false, error: 'x'.repeat(1000) })
     expect(clippedError && !clippedError.ok ? clippedError.error?.length : 0).toBeLessThanOrEqual(
       501,
@@ -520,6 +844,12 @@ describe('webPreferences evaluation helpers', () => {
       contextIsolation: true,
       sandbox: true,
       webSecurity: true,
+      nodeIntegrationInWorker: false,
+      nodeIntegrationInSubFrames: true,
+      allowRunningInsecureContent: false,
+      experimentalFeatures: false,
+      webviewTag: true,
+      // Intentionally omit navigateOnDragDrop to match Electron 45 getLastWebPreferences().
     }
     const devToolsWc = {
       id: 10,
@@ -593,11 +923,36 @@ describe('webPreferences evaluation helpers', () => {
     expect(parsed.entries.map((entry) => entry.web_contents_id)).toEqual([1, 2, 4])
     // Credentials, query, and hash stripped from URL.
     expect(parsed.entries[0]?.url).toBe('https://app.example/dashboard')
+    // Present additional flags extracted as booleans; omitted navigateOnDragDrop becomes null.
+    expect(parsed.entries[0]?.web_preferences).toEqual({
+      nodeIntegration: false,
+      contextIsolation: true,
+      sandbox: true,
+      webSecurity: true,
+      nodeIntegrationInWorker: false,
+      nodeIntegrationInSubFrames: true,
+      allowRunningInsecureContent: false,
+      experimentalFeatures: false,
+      webviewTag: true,
+      navigateOnDragDrop: null,
+    })
     // Child webview inherits parent window_id and uppercase DATA: URL is truncated.
     expect(parsed.entries[1]?.window_id).toBe(7)
     expect(parsed.entries[1]?.url).toBe('DATA:text/html;base64,...')
-    // Array returned by getLastWebPreferences is treated as unavailable.
+    // Array returned by getLastWebPreferences is treated as unavailable with all 10 keys null.
     expect(parsed.entries[2]?.available).toBe(false)
+    expect(parsed.entries[2]?.web_preferences).toEqual({
+      nodeIntegration: null,
+      contextIsolation: null,
+      sandbox: null,
+      webSecurity: null,
+      nodeIntegrationInWorker: null,
+      nodeIntegrationInSubFrames: null,
+      allowRunningInsecureContent: null,
+      experimentalFeatures: null,
+      webviewTag: null,
+      navigateOnDragDrop: null,
+    })
     // Excluding window 7 excludes both mainWc (id 1) and its child webview (id 2).
     const evaluated = evaluateWebPreferencesInspection(parsed, { excludeWindowIds: [7] })
     expect(evaluated.excluded_count).toBe(2)

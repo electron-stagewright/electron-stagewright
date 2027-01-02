@@ -10,12 +10,38 @@
 
 import { clip } from './checks-types.js'
 
-/** Security-relevant effective `webPreferences` read from one `webContents`. */
+/**
+ * Security-relevant effective `webPreferences` read from one `webContents`.
+ *
+ * A `null` value means the flag was unavailable or omitted by Electron's
+ * `getLastWebPreferences()` (for example, `navigateOnDragDrop` on Electron 45).
+ */
 export interface WebPreferencesSnapshot {
   readonly nodeIntegration: boolean | null
   readonly contextIsolation: boolean | null
   readonly sandbox: boolean | null
   readonly webSecurity: boolean | null
+  readonly nodeIntegrationInWorker: boolean | null
+  readonly nodeIntegrationInSubFrames: boolean | null
+  readonly allowRunningInsecureContent: boolean | null
+  readonly experimentalFeatures: boolean | null
+  readonly webviewTag: boolean | null
+  readonly navigateOnDragDrop: boolean | null
+}
+
+function createNullWebPreferences(): WebPreferencesSnapshot {
+  return {
+    nodeIntegration: null,
+    contextIsolation: null,
+    sandbox: null,
+    webSecurity: null,
+    nodeIntegrationInWorker: null,
+    nodeIntegrationInSubFrames: null,
+    allowRunningInsecureContent: null,
+    experimentalFeatures: null,
+    webviewTag: null,
+    navigateOnDragDrop: null,
+  }
 }
 
 /** Raw per-webContents row returned by {@link INSPECT_WEBPREFERENCES_BODY}. */
@@ -59,6 +85,12 @@ export interface WebPreferencesFinding {
     | 'contextIsolation'
     | 'sandbox'
     | 'webSecurity'
+    | 'nodeIntegrationInWorker'
+    | 'nodeIntegrationInSubFrames'
+    | 'allowRunningInsecureContent'
+    | 'experimentalFeatures'
+    | 'webviewTag'
+    | 'navigateOnDragDrop'
     | 'webPreferences'
   readonly actual: boolean | null
   readonly expected: boolean | 'inspectable'
@@ -82,6 +114,7 @@ export interface InspectedWindowSecurity {
 export interface WebPreferencesEvaluationOptions {
   readonly excludeWindowIds?: readonly number[]
   readonly allowWebSecurityFalse?: boolean
+  readonly allowWebviewTag?: boolean
 }
 
 /** Evaluated posture across all non-excluded windows/webContents. */
@@ -328,6 +361,12 @@ for (const wc of allWebContents) {
         contextIsolation: available ? boolOrNull(prefs.contextIsolation) : null,
         sandbox: available ? boolOrNull(prefs.sandbox) : null,
         webSecurity: available ? boolOrNull(prefs.webSecurity) : null,
+        nodeIntegrationInWorker: available ? boolOrNull(prefs.nodeIntegrationInWorker) : null,
+        nodeIntegrationInSubFrames: available ? boolOrNull(prefs.nodeIntegrationInSubFrames) : null,
+        allowRunningInsecureContent: available ? boolOrNull(prefs.allowRunningInsecureContent) : null,
+        experimentalFeatures: available ? boolOrNull(prefs.experimentalFeatures) : null,
+        webviewTag: available ? boolOrNull(prefs.webviewTag) : null,
+        navigateOnDragDrop: available ? boolOrNull(prefs.navigateOnDragDrop) : null,
       },
     });
   } catch {
@@ -348,9 +387,21 @@ const RECOMMENDATIONS = {
     'Set webPreferences.sandbox to true so the renderer runs inside Chromium OS-level process sandboxing.',
   webSecurity:
     'Keep webPreferences.webSecurity enabled (true) so same-origin policy and mixed-content protections remain active.',
+  nodeIntegrationInWorker:
+    'Set webPreferences.nodeIntegrationInWorker to false so Web Workers cannot access Node.js APIs.',
+  nodeIntegrationInSubFrames:
+    'Set webPreferences.nodeIntegrationInSubFrames to false so embedded iframes do not receive Node.js or preload privileges.',
+  allowRunningInsecureContent:
+    'Set webPreferences.allowRunningInsecureContent to false so HTTPS pages cannot execute HTTP scripts or CSS (note: webSecurity: false enables it unless explicitly set to false).',
+  experimentalFeatures:
+    'Set webPreferences.experimentalFeatures to false to keep unstabilized Chromium features disabled in production.',
+  webviewTag:
+    'Disable webPreferences.webviewTag (prefer WebContentsView or BrowserWindow), or validate every tag via will-attach-webview and pass allowWebviewTag: true if required.',
+  navigateOnDragDrop:
+    'Set webPreferences.navigateOnDragDrop to false so dropping files or links onto the window cannot trigger navigation.',
   webPreferences:
     'webContents.getLastWebPreferences() was unavailable for this renderer; verify BrowserWindow webPreferences explicitly.',
-} as const
+} as const satisfies Record<WebPreferencesFinding['setting'], string>
 
 /** Evaluate collected per-webContents `webPreferences` against Electron security defaults. */
 export function evaluateWebPreferencesInspection(
@@ -377,6 +428,7 @@ export function evaluateWebPreferencesInspection(
 
   const excluded = new Set(options.excludeWindowIds ?? [])
   const allowWebSecurityFalse = options.allowWebSecurityFalse === true
+  const allowWebviewTag = options.allowWebviewTag === true
   const entries = raw.entries
 
   let excludedCount = 0
@@ -442,6 +494,60 @@ export function evaluateWebPreferencesInspection(
           recommendation: RECOMMENDATIONS.webSecurity,
         })
       }
+      if (prefs.nodeIntegrationInWorker === true) {
+        windowFindings.push({
+          ...base,
+          setting: 'nodeIntegrationInWorker',
+          actual: prefs.nodeIntegrationInWorker,
+          expected: false,
+          recommendation: RECOMMENDATIONS.nodeIntegrationInWorker,
+        })
+      }
+      if (prefs.nodeIntegrationInSubFrames === true) {
+        windowFindings.push({
+          ...base,
+          setting: 'nodeIntegrationInSubFrames',
+          actual: prefs.nodeIntegrationInSubFrames,
+          expected: false,
+          recommendation: RECOMMENDATIONS.nodeIntegrationInSubFrames,
+        })
+      }
+      if (prefs.allowRunningInsecureContent === true) {
+        windowFindings.push({
+          ...base,
+          setting: 'allowRunningInsecureContent',
+          actual: prefs.allowRunningInsecureContent,
+          expected: false,
+          recommendation: RECOMMENDATIONS.allowRunningInsecureContent,
+        })
+      }
+      if (prefs.experimentalFeatures === true) {
+        windowFindings.push({
+          ...base,
+          setting: 'experimentalFeatures',
+          actual: prefs.experimentalFeatures,
+          expected: false,
+          recommendation: RECOMMENDATIONS.experimentalFeatures,
+        })
+      }
+      if (!allowWebviewTag && prefs.webviewTag === true) {
+        windowFindings.push({
+          ...base,
+          setting: 'webviewTag',
+          actual: prefs.webviewTag,
+          expected: false,
+          recommendation: RECOMMENDATIONS.webviewTag,
+        })
+      }
+      if (prefs.navigateOnDragDrop === true) {
+        windowFindings.push({
+          ...base,
+          setting: 'navigateOnDragDrop',
+          actual: prefs.navigateOnDragDrop,
+          expected: false,
+          recommendation: RECOMMENDATIONS.navigateOnDragDrop,
+        })
+      }
     }
 
     for (const finding of windowFindings) {
@@ -451,12 +557,7 @@ export function evaluateWebPreferencesInspection(
 
     const normalizedPrefs: WebPreferencesSnapshot = entry.available
       ? entry.web_preferences
-      : {
-          nodeIntegration: null,
-          contextIsolation: null,
-          sandbox: null,
-          webSecurity: null,
-        }
+      : createNullWebPreferences()
 
     windows.push({
       ...base,
@@ -491,38 +592,53 @@ function isNullableBool(value: unknown): value is boolean | null {
   return typeof value === 'boolean' || value === null
 }
 
+function readOwnNullableBool(
+  obj: Record<string, unknown>,
+  key: keyof WebPreferencesSnapshot,
+): boolean | null | undefined {
+  if (!Object.hasOwn(obj, key)) return undefined
+  const value = obj[key]
+  return isNullableBool(value) ? value : undefined
+}
+
 /** Validate the untrusted shape returned from main-process evaluation. */
 export function parseRawWebPreferencesInspection(
   value: unknown,
 ): RawWebPreferencesInspection | undefined {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined
   const record = value as Record<string, unknown>
-  if (typeof record['ok'] !== 'boolean') return undefined
+  if (!Object.hasOwn(record, 'ok') || typeof record['ok'] !== 'boolean') return undefined
   if (!record['ok']) {
-    const rawError = record['error']
+    const rawError = Object.hasOwn(record, 'error') ? record['error'] : undefined
     if (rawError !== undefined && typeof rawError !== 'string') return undefined
     return {
       ok: false,
       ...(typeof rawError === 'string' ? { error: clipErrorMessage(rawError) } : {}),
     }
   }
-  const skippedDevtools = record['skipped_devtools']
+  const skippedDevtools = Object.hasOwn(record, 'skipped_devtools')
+    ? record['skipped_devtools']
+    : undefined
   if (skippedDevtools !== undefined && !isNonNegativeSafeInt(skippedDevtools)) return undefined
-  if (!Array.isArray(record['entries'])) return undefined
+  if (!Object.hasOwn(record, 'entries') || !Array.isArray(record['entries'])) return undefined
   const entries: RawInspectedWebContents[] = []
   for (const item of record['entries']) {
     if (typeof item !== 'object' || item === null || Array.isArray(item)) return undefined
     const row = item as Record<string, unknown>
-    const prefs = row['web_preferences']
-    const webContentsId = row['web_contents_id']
-    const windowId = row['window_id']
+    const prefs = Object.hasOwn(row, 'web_preferences') ? row['web_preferences'] : undefined
+    const webContentsId = Object.hasOwn(row, 'web_contents_id') ? row['web_contents_id'] : undefined
+    const windowId = Object.hasOwn(row, 'window_id') ? row['window_id'] : undefined
+    const type = Object.hasOwn(row, 'type') ? row['type'] : undefined
+    const title = Object.hasOwn(row, 'title') ? row['title'] : undefined
+    const url = Object.hasOwn(row, 'url') ? row['url'] : undefined
+    const available = Object.hasOwn(row, 'available') ? row['available'] : undefined
     if (
       !isNonNegativeSafeInt(webContentsId) ||
       (windowId !== undefined && !isNonNegativeSafeInt(windowId)) ||
-      typeof row['type'] !== 'string' ||
-      typeof row['title'] !== 'string' ||
-      typeof row['url'] !== 'string' ||
-      typeof row['available'] !== 'boolean' ||
+      typeof type !== 'string' ||
+      typeof title !== 'string' ||
+      typeof url !== 'string' ||
+      typeof available !== 'boolean' ||
       typeof prefs !== 'object' ||
       prefs === null ||
       Array.isArray(prefs)
@@ -530,33 +646,51 @@ export function parseRawWebPreferencesInspection(
       return undefined
     }
     const p = prefs as Record<string, unknown>
-    const nodeIntegration = p['nodeIntegration']
-    const contextIsolation = p['contextIsolation']
-    const sandbox = p['sandbox']
-    const webSecurity = p['webSecurity']
+    const nodeIntegration = readOwnNullableBool(p, 'nodeIntegration')
+    const contextIsolation = readOwnNullableBool(p, 'contextIsolation')
+    const sandbox = readOwnNullableBool(p, 'sandbox')
+    const webSecurity = readOwnNullableBool(p, 'webSecurity')
+    const nodeIntegrationInWorker = readOwnNullableBool(p, 'nodeIntegrationInWorker')
+    const nodeIntegrationInSubFrames = readOwnNullableBool(p, 'nodeIntegrationInSubFrames')
+    const allowRunningInsecureContent = readOwnNullableBool(p, 'allowRunningInsecureContent')
+    const experimentalFeatures = readOwnNullableBool(p, 'experimentalFeatures')
+    const webviewTag = readOwnNullableBool(p, 'webviewTag')
+    const navigateOnDragDrop = readOwnNullableBool(p, 'navigateOnDragDrop')
     if (
-      !isNullableBool(nodeIntegration) ||
-      !isNullableBool(contextIsolation) ||
-      !isNullableBool(sandbox) ||
-      !isNullableBool(webSecurity)
+      nodeIntegration === undefined ||
+      contextIsolation === undefined ||
+      sandbox === undefined ||
+      webSecurity === undefined ||
+      nodeIntegrationInWorker === undefined ||
+      nodeIntegrationInSubFrames === undefined ||
+      allowRunningInsecureContent === undefined ||
+      experimentalFeatures === undefined ||
+      webviewTag === undefined ||
+      navigateOnDragDrop === undefined
     ) {
       return undefined
     }
     entries.push({
       web_contents_id: webContentsId,
       ...(windowId !== undefined ? { window_id: windowId } : {}),
-      type: row['type'],
-      title: row['title'],
-      url: row['url'],
-      available: row['available'],
-      web_preferences: row['available']
-        ? { nodeIntegration, contextIsolation, sandbox, webSecurity }
-        : {
-            nodeIntegration: null,
-            contextIsolation: null,
-            sandbox: null,
-            webSecurity: null,
-          },
+      type,
+      title,
+      url,
+      available,
+      web_preferences: available
+        ? {
+            nodeIntegration,
+            contextIsolation,
+            sandbox,
+            webSecurity,
+            nodeIntegrationInWorker,
+            nodeIntegrationInSubFrames,
+            allowRunningInsecureContent,
+            experimentalFeatures,
+            webviewTag,
+            navigateOnDragDrop,
+          }
+        : createNullWebPreferences(),
     })
   }
   return {
