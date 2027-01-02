@@ -422,19 +422,14 @@ export class PlaywrightSession implements TransportSession {
     // lingering `accept` cannot silently confirm a later, unexpected dialog. Only a
     // real (readable) dialog consumes the one-shot grant.
     if (policy.oneShot === true && fields !== undefined) {
-      this.dialogPolicy = { action: 'dismiss' }
+      const revertedPolicy: DialogPolicy = { action: 'dismiss' }
+      this.dialogPolicy = revertedPolicy
       this.dialogPolicyGeneration += 1
-      if (
-        fields.type !== 'beforeunload' &&
-        resolveDialogResponse(policy, 'beforeunload').action === 'accept'
-      ) {
-        // Revert main before answering so a synchronous reload from e.g. confirm() cannot hit stale accept.
-        await this.syncBeforeUnloadHook(
-          this.app,
-          this.dialogPolicy,
-          this.dialogPolicyGeneration,
-          200,
-        )
+      const revertedGeneration = this.dialogPolicyGeneration
+      if (resolveDialogResponse(policy, 'beforeunload').action === 'accept') {
+        // Revert main at the new generation so a synchronous reload cannot hit stale accept and an
+        // in-flight oneShot accept sync at the prior generation cannot overwrite main later.
+        await this.syncBeforeUnloadHook(this.app, revertedPolicy, revertedGeneration, 200)
       }
     }
 

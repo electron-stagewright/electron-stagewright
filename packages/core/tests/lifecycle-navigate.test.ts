@@ -106,6 +106,7 @@ function setup(
   opts: {
     capabilities?: TransportCapabilities
     transport?: TransportId
+    now?: () => number
     navigateResult?:
       | NavigateResult
       | ((request: NavigateRequest, target: WindowRef) => NavigateResult | Promise<NavigateResult>)
@@ -131,7 +132,12 @@ function setup(
     }),
     session,
   )
-  const dispatcher = new Dispatcher({ sessions, snapshots, allowEval: false })
+  const dispatcher = new Dispatcher({
+    sessions,
+    snapshots,
+    allowEval: false,
+    ...(opts.now !== undefined ? { now: opts.now } : {}),
+  })
   dispatcher.register(navigateTool)
   return { dispatcher, session, snapshots }
 }
@@ -770,5 +776,63 @@ describe('electron_navigate', () => {
       hint: expect.stringMatching(/electron_launch/i),
       next_actions: ['electron_snapshot({ format: "text" })'],
     })
+  })
+
+  it('starts the prevented-unload grace window after session.navigate returns on goto ERR_ABORTED and history navigation', async () => {
+    // 1. goto net::ERR_ABORTED after 200ms inside session.navigate, dialog arrives 30ms later.
+    let clockGoto = 0
+    const gotoPage = navRenderer({ oldDocumentChecks: 100 })
+    const gotoSetup = setup(gotoPage.evaluate, { now: () => clockGoto })
+    gotoSetup.snapshots.set(
+      'sess',
+      walkAccessibilityTree(new JSDOM('<button>Stay</button>').window.document),
+    )
+    gotoSetup.session.navigateResult = () => {
+      clockGoto += 200
+      setTimeout(() => {
+        gotoSetup.session.pushDialogEvent({
+          type: 'beforeunload',
+          message: 'Unsaved on goto',
+          action: 'dismiss',
+          timestamp: Date.now(),
+          windowId: 'w1',
+        })
+      }, 30)
+      return { navigated: false, errorText: 'net::ERR_ABORTED' }
+    }
+    const gotoRes = await gotoSetup.dispatcher.dispatch('electron_navigate', {
+      path: '/next',
+      readyTimeoutMs: 500,
+    })
+    expect(gotoRes).toMatchObject({ ok: false, code: 'NAVIGATION_PREVENTED' })
+    expect(gotoSetup.snapshots.get('sess')).toBeDefined()
+
+    // 2. back navigation with readyTimeoutMs: 0 after 200ms inside session.navigate, dialog arrives 30ms later.
+    let clockBack = 0
+    const backPage = navRenderer({ oldDocumentChecks: 100 })
+    const backSetup = setup(backPage.evaluate, { now: () => clockBack })
+    backSetup.snapshots.set(
+      'sess',
+      walkAccessibilityTree(new JSDOM('<button>Stay</button>').window.document),
+    )
+    backSetup.session.navigateResult = () => {
+      clockBack += 200
+      setTimeout(() => {
+        backSetup.session.pushDialogEvent({
+          type: 'beforeunload',
+          message: 'Unsaved on back',
+          action: 'dismiss',
+          timestamp: Date.now(),
+          windowId: 'w1',
+        })
+      }, 30)
+      return { navigated: true }
+    }
+    const backRes = await backSetup.dispatcher.dispatch('electron_navigate', {
+      action: 'back',
+      readyTimeoutMs: 0,
+    })
+    expect(backRes).toMatchObject({ ok: false, code: 'NAVIGATION_PREVENTED' })
+    expect(backSetup.snapshots.get('sess')).toBeDefined()
   })
 })

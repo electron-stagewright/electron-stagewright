@@ -93,9 +93,9 @@ export const reloadTool: AnyToolDefinition = defineTool({
       await sleep(Math.min(NEW_DOCUMENT_POLL_MS, remaining()), ctx.signal)
     }
     const watermark = await captureDialogWatermark(session)
-    const navStartedAt = ctx.now()
     ctx.signal?.throwIfAborted()
     await session.reload({ kind: 'id', id: windowId }, { ignoreCache: args.ignoreCache === true })
+    const navStartedAt = ctx.now()
 
     // The old document keeps the mark until it unloads; checks during the swap may fail outright.
     let reloaded = false

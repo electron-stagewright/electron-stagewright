@@ -3753,6 +3753,59 @@ describe('PlaywrightSession beforeunload main-process hook', () => {
     expect(rec.accepted).toBe(true)
     resetMainBeforeUnloadHost()
   })
+
+  it('syncs dismiss revert at gen+1 when beforeunload consumes an in-flight oneShot accept (gen 1 vs gen 2 race)', async () => {
+    resetMainBeforeUnloadHost()
+    const main = createFakeElectronMain()
+    const wc = main.addWebContents(41, 'app:///oneshot-race', 'T-41')
+    const page = createFakePage('OneShotRace', { url: 'app:///oneshot-race', targetId: 'T-41' })
+    let releaseGen1!: () => void
+    let gen1Started!: () => void
+    const gen1ReachedMain = new Promise<void>((resolve) => {
+      gen1Started = resolve
+    })
+    const app = createFakeElectronApp([page], main.electron, {
+      evaluateImpl: async (fn, arg) => {
+        const innerArg = arg?.arg as { generation?: number; action?: string } | undefined
+        if (innerArg?.generation === 1 && innerArg.action === 'accept') {
+          gen1Started()
+          await new Promise<void>((resolve) => {
+            releaseGen1 = resolve
+          })
+        }
+        return fn(main.electron, arg as { readonly body: string; readonly arg?: unknown })
+      },
+    })
+    const transport = new PlaywrightElectronTransport({
+      loadElectron: async () => ({ launch: async () => app }),
+    })
+    const session = await transport.launch({ appPath: '/abs/main.js' })
+    await new Promise((r) => setTimeout(r, 15))
+
+    // Start gen 1 (oneShot beforeunload: accept) and hold it in flight before it lands in main.
+    const pendingGen1 = session.setDialogPolicy({
+      action: 'dismiss',
+      perType: { beforeunload: 'accept' },
+      oneShot: true,
+    })
+    await gen1ReachedMain
+
+    // While gen 1 is in flight, an earlier beforeunload dialog arrives and consumes the one-shot,
+    // bumping Node to gen 2 (dismiss). Main must receive gen 2 (dismiss) so late gen 1 is ignored!
+    page.emitDialog({ type: 'beforeunload', message: '', rejectWith: 'No dialog is showing' })
+    await session.dialogEvents()
+
+    // Now release the stale gen 1 accept sync.
+    releaseGen1()
+    await pendingGen1
+
+    const hostState = (
+      globalThis as unknown as Record<string, { action?: string; generation?: number } | undefined>
+    )['__stagewright_beforeUnload']
+    expect(hostState).toMatchObject({ action: 'dismiss', generation: 2 })
+    expect(wc.fireWillPreventUnload().defaultPrevented).toBe(false)
+    resetMainBeforeUnloadHost()
+  })
 })
 
 describe('PlaywrightSession multi-window capture', () => {

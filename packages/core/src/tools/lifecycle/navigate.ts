@@ -423,9 +423,9 @@ export const navigateTool: AnyToolDefinition = defineTool({
     }
 
     const watermark = await captureDialogWatermark(session)
-    const navStartedAt = ctx.now()
     ctx.signal?.throwIfAborted()
     const nav = await session.navigate({ kind: 'id', id: windowId }, request)
+    const navStartedAt = ctx.now()
     if (!nav.navigated) {
       if (nav.errorText !== undefined) {
         if (nav.errorText === 'net::ERR_ABORTED') {

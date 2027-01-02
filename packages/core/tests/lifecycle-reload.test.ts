@@ -589,4 +589,28 @@ describe('electron_reload', () => {
     // graceMs = max(0, 150 - 500) = 0, so no 150ms real-time sleep runs.
     expect(Date.now() - t0).toBeLessThan(100)
   })
+
+  it('starts the prevented-unload grace window after session.reload returns so pre-reload sync cannot exhaust it', async () => {
+    let clock = 0
+    const page = renderer({ oldDocumentChecks: 1_000_000 })
+    const { dispatcher, session, snapshots } = setup(page.evaluate, undefined, () => clock)
+    snapshots.set('sess', walkAccessibilityTree(new JSDOM('<button>Keep</button>').window.document))
+    session.onReload = () => {
+      // Simulate pre-reload syncBeforeUnloadHook spending 200ms (> 150ms grace window).
+      clock += 200
+      setTimeout(() => {
+        session.pushDialogEvent({
+          type: 'beforeunload',
+          message: 'Unsaved after slow sync',
+          action: 'dismiss',
+          timestamp: Date.now(),
+          windowId: 'w1',
+        })
+      }, 30)
+    }
+
+    const res = await dispatcher.dispatch('electron_reload', { readyTimeoutMs: 0 })
+    expect(res).toMatchObject({ ok: false, code: 'NAVIGATION_PREVENTED' })
+    expect(snapshots.get('sess')).toBeDefined()
+  })
 })
