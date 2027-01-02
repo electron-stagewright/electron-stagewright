@@ -40,6 +40,7 @@ export { OBSERVE_TOOLS } from './observe/index.js'
 export { EXPECT_TOOLS } from './expect/index.js'
 export {
   compareMcpToolNames,
+  coreToolProfileMembership,
   coveringToolProfile,
   DEBUG_CORE_TOOL_NAMES,
   DEFAULT_TOOL_PROFILE,

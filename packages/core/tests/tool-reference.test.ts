@@ -8,19 +8,30 @@
  *    tool added/changed without running `pnpm docs:tools` fails CI (the bench `--check` analog).
  */
 
-import { readFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-import { describe, expect, it } from 'vite-plus/test'
+import { afterAll, describe, expect, it } from 'vite-plus/test'
 
-import { renderToolReference } from '../src/manifest/tool-reference.js'
-import { NOOP_LOGGER } from '../src/server/logger.js'
-import { createServer } from '../src/server/server.js'
+import {
+  discoverWorkspacePlugins,
+  generateToolReferences,
+  parseCliArgs,
+  runCli,
+} from '../src/manifest/gen-tool-reference.js'
+import {
+  renderPluginToolReference,
+  renderToolReference,
+  type PluginToolCatalogEntry,
+} from '../src/manifest/tool-reference.js'
 import type { ToolManifestEntry } from '../src/server/dispatcher.js'
+import type { ToolProfile } from '../src/tools/profiles.js'
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..')
 const REFERENCE_PATH = path.join(REPO_ROOT, 'TOOL-REFERENCE.md')
+const PLUGIN_REFERENCE_PATH = path.join(REPO_ROOT, 'docs', 'reference', 'plugin-tool-reference.md')
 
 const MANIFEST: readonly ToolManifestEntry[] = [
   {
@@ -118,20 +129,291 @@ describe('renderToolReference', () => {
     // input order must not matter — a reversed manifest renders the same.
     expect(renderToolReference([...MANIFEST].reverse())).toBe(md)
   })
+
+  it('renders --tool-profile badges and plugin-reference link when options are supplied', () => {
+    const profilesByTool = new Map<string, readonly ToolProfile[]>([
+      ['demo_click', ['minimal', 'essential', 'testing', 'debug', 'full']],
+      ['demo_status', ['debug', 'full']],
+      ['demo_eval', ['minimal', 'essential', 'testing', 'debug', 'full']],
+    ])
+    const enriched = renderToolReference(MANIFEST, {
+      profilesByTool,
+      pluginReferencePath: 'docs/reference/plugin-tool-reference.md',
+    })
+    expect(enriched).toContain('`--tool-profile`')
+    expect(enriched).toContain('[Plugin tool reference](docs/reference/plugin-tool-reference.md)')
+    expect(enriched).toContain(
+      '- Operation: `command` · Profiles: `minimal`, `essential`, `testing`, `debug`, `full`',
+    )
+    expect(enriched).toContain('- Operation: `query` · Profiles: `debug`, `full`')
+    expect(enriched).toContain(
+      '- Operation: `eval` · Requires `--allow-eval=renderer` · Profiles: `minimal`, `essential`, `testing`, `debug`, `full`',
+    )
+  })
 })
 
-describe('TOOL-REFERENCE.md is in sync with the live manifest', () => {
-  it('matches what the current dispatcher manifest renders (run pnpm docs:tools if this fails)', async () => {
-    const server = await createServer({ toolProfile: 'full', allowEval: true, logger: NOOP_LOGGER })
-    try {
-      const expected = renderToolReference(server.dispatcher.listManifest())
-      // Normalise CRLF -> LF: git may check the committed file out with CRLF on Windows
-      // (core.autocrlf=true), but line-ending representation is not content drift. (`.gitattributes`
-      // also pins the file to LF; this keeps the assertion correct regardless of git config.)
-      const onDisk = (await readFile(REFERENCE_PATH, 'utf8')).replace(/\r\n/g, '\n')
-      expect(onDisk).toBe(expected)
-    } finally {
-      await server.close().catch(() => undefined)
-    }
+const SYNTHETIC_PLUGINS: readonly PluginToolCatalogEntry[] = [
+  {
+    dirName: 'plugin-zeta',
+    packageName: '@electron-stagewright/plugin-zeta',
+    namespace: 'zeta',
+    description: 'Zeta diagnostic plugin.',
+    cliAliases: ['zeta', 'z-alias'],
+    readmePath: '../../packages/plugin-zeta/README.md',
+    requirements: {
+      evalTargets: ['main'],
+      transportCapabilities: ['supportsMainEval'],
+    },
+    errorCodes: ['zeta.UNSUPPORTED', 'zeta.FAILED'],
+    tools: [
+      {
+        name: 'zeta_probe',
+        title: 'Run zeta probe',
+        description: 'Inspect main state.',
+        annotations: {},
+        operationType: 'eval',
+        requiresEvalFlag: true,
+        evalTarget: 'main',
+        inputJsonSchema: {
+          type: 'object',
+          properties: {
+            target: { type: 'string', description: 'Probe target | mode.' },
+          },
+          required: ['target'],
+        },
+      },
+    ],
+  },
+  {
+    dirName: 'plugin-alpha',
+    packageName: '@electron-stagewright/plugin-alpha',
+    namespace: 'alpha',
+    cliAliases: ['alpha'],
+    tools: [
+      {
+        name: 'alpha_ping',
+        description: 'Ping alpha.',
+        annotations: {},
+        operationType: 'query',
+        inputJsonSchema: { type: 'object', properties: {} },
+      },
+    ],
+  },
+]
+
+const INTROSPECTION_ENTRY: ToolManifestEntry = {
+  name: 'electron_plugins',
+  title: 'List loaded plugins',
+  description: 'List loaded plugins.',
+  annotations: {},
+  operationType: 'query',
+  inputJsonSchema: { type: 'object', properties: {} },
+}
+
+describe('renderPluginToolReference', () => {
+  const md = renderPluginToolReference(SYNTHETIC_PLUGINS, {
+    introspectionTool: INTROSPECTION_ENTRY,
+  })
+
+  it('renders header, summary counts, cross-links, and clean contents anchors', () => {
+    expect(md.startsWith('# Plugin tool reference')).toBe(true)
+    expect(md).toContain('do not edit by hand')
+    expect(md).toContain('2 namespaced tools across 2 first-party plugins')
+    expect(md).toContain('[Tool reference](../../TOOL-REFERENCE.md)')
+    expect(md).toContain('[Load, configure, and diagnose plugins](../guides/plugins.md)')
+    expect(md).toContain(
+      '- [plugin-alpha](#plugin-alpha) — `@electron-stagewright/plugin-alpha` (1 tool)',
+    )
+    expect(md).toContain(
+      '- [plugin-zeta](#plugin-zeta) — `@electron-stagewright/plugin-zeta` (1 tool)',
+    )
+    expect(md).toContain('- [Plugin introspection](#plugin-introspection) (`electron_plugins`)')
+  })
+
+  it('renders per-plugin metadata, requirements, error codes, and tool schemas cleanly', () => {
+    expect(md).toContain('## plugin-zeta')
+    expect(md).toContain('Zeta diagnostic plugin.')
+    expect(md).toContain(
+      '- Package: `@electron-stagewright/plugin-zeta` ([README](../../packages/plugin-zeta/README.md))',
+    )
+    expect(md).toContain(
+      '- Enable: `--plugin z-alias`, `--plugin zeta` (or `--plugin @electron-stagewright/plugin-zeta`)',
+    )
+    expect(md).toContain('- Namespace: `zeta` (`zeta_*`)')
+    expect(md).toContain(
+      '- Requirements: eval targets `main`; transport capabilities `supportsMainEval`',
+    )
+    expect(md).toContain('- Error codes: `zeta.FAILED`, `zeta.UNSUPPORTED`')
+    expect(md).toContain('### `zeta_probe`')
+    expect(md).toContain('- Operation: `eval` · Requires `--allow-eval=main`')
+    expect(md).toContain('| `target` | string | yes | Probe target \\| mode. |')
+
+    // Optional fields omitted cleanly for plugin-alpha.
+    const alphaSection = md.slice(md.indexOf('## plugin-alpha'), md.indexOf('## plugin-zeta'))
+    expect(alphaSection).not.toContain('- Requirements:')
+    expect(alphaSection).not.toContain('- Error codes:')
+    expect(alphaSection).toContain('_No parameters._')
+
+    // Introspection section included at the end.
+    expect(md).toContain('## Plugin introspection')
+    expect(md).toContain('### `electron_plugins`')
+  })
+
+  it('is deterministic regardless of input plugin, alias, error-code, or tool order', () => {
+    const reversed = renderPluginToolReference([...SYNTHETIC_PLUGINS].reverse(), {
+      introspectionTool: INTROSPECTION_ENTRY,
+    })
+    expect(reversed).toBe(md)
+  })
+})
+
+describe('gen-tool-reference CLI and workspace discovery', () => {
+  const tempDirs: string[] = []
+  afterAll(async () => {
+    await Promise.all(tempDirs.map((dir) => rm(dir, { recursive: true, force: true })))
+  })
+
+  async function makeTempDir(prefix: string): Promise<string> {
+    const dir = await mkdtemp(path.join(tmpdir(), prefix))
+    tempDirs.push(dir)
+    return dir
+  }
+
+  it('parses valid CLI options and fails closed on unknown flags or malformed arguments', () => {
+    expect(parseCliArgs([])).toMatchObject({ check: false, writePluginDoc: true })
+    expect(parseCliArgs(['--check'])).toMatchObject({ check: true, writePluginDoc: true })
+    expect(
+      parseCliArgs(['--check', '--out', 'a.md', '--plugin-out=b.md', '--repo-root', '/repo']),
+    ).toMatchObject({
+      check: true,
+      writePluginDoc: true,
+    })
+    expect(parseCliArgs(['custom.md'])).toMatchObject({ check: false, writePluginDoc: false })
+
+    expect(() => parseCliArgs(['--bogus'])).toThrow(/Unknown option/i)
+    expect(() => parseCliArgs(['--out'])).toThrow(/Missing value/i)
+    expect(() => parseCliArgs(['--out', 'a.md', 'extra.md'])).toThrow(/Unexpected argument/i)
+    expect(() => parseCliArgs(['first.md', 'second.md'])).toThrow(/Unexpected argument/i)
+  })
+
+  it('fails closed when workspace has zero plugins or symlinked plugin directories', async () => {
+    const emptyRoot = await makeTempDir('sw-empty-workspace-')
+    await mkdir(path.join(emptyRoot, 'packages'), { recursive: true })
+    await expect(discoverWorkspacePlugins(emptyRoot)).rejects.toThrow(/No first-party/)
+
+    // Private plugin packages are ignored; symlinked plugin directories are never followed.
+    const privatePkg = path.join(emptyRoot, 'packages', 'plugin-private')
+    await mkdir(privatePkg, { recursive: true })
+    await writeFile(
+      path.join(privatePkg, 'package.json'),
+      JSON.stringify({ name: '@electron-stagewright/plugin-private', private: true }),
+      'utf8',
+    )
+    const outsideTarget = await makeTempDir('sw-outside-plugin-')
+    await writeFile(
+      path.join(outsideTarget, 'package.json'),
+      JSON.stringify({ name: '@electron-stagewright/plugin-symlinked' }),
+      'utf8',
+    )
+    await symlink(
+      outsideTarget,
+      path.join(emptyRoot, 'packages', 'plugin-symlinked'),
+      process.platform === 'win32' ? 'junction' : 'dir',
+    )
+    await expect(discoverWorkspacePlugins(emptyRoot)).rejects.toThrow(/No first-party/)
+  })
+
+  it('supports --check pass (including CRLF), drift detection, missing file, unknown flag, and empty workspace', async () => {
+    const outDir = await makeTempDir('sw-gen-cli-')
+    const coreOut = path.join(outDir, 'TOOL-REFERENCE.md')
+    const pluginOut = path.join(outDir, 'plugin-tool-reference.md')
+
+    // Unknown flag exits non-zero.
+    const bogusErrors: string[] = []
+    expect(await runCli(['--bogus'], { writeErr: (line) => bogusErrors.push(line) })).toBe(1)
+    expect(bogusErrors.join('')).toMatch(/Unknown option/i)
+
+    // Empty workspace fails closed and never writes an empty artifact.
+    const emptyRoot = await makeTempDir('sw-empty-cli-')
+    await mkdir(path.join(emptyRoot, 'packages'), { recursive: true })
+    const emptyPluginOut = path.join(outDir, 'never-written.md')
+    expect(
+      await runCli(['--repo-root', emptyRoot, '--out', coreOut, '--plugin-out', emptyPluginOut], {
+        writeErr: () => undefined,
+      }),
+    ).toBe(1)
+    await expect(readFile(emptyPluginOut, 'utf8')).rejects.toThrow()
+
+    // Missing files fail --check without creating them.
+    expect(
+      await runCli(
+        ['--check', '--repo-root', REPO_ROOT, '--out', coreOut, '--plugin-out', pluginOut],
+        { writeErr: () => undefined },
+      ),
+    ).toBe(1)
+
+    // Write both files cleanly.
+    expect(
+      await runCli(['--repo-root', REPO_ROOT, '--out', coreOut, '--plugin-out', pluginOut], {
+        writeErr: () => undefined,
+      }),
+    ).toBe(0)
+
+    // --check passes when files match.
+    expect(
+      await runCli(
+        ['--check', '--repo-root', REPO_ROOT, '--out', coreOut, '--plugin-out', pluginOut],
+        { writeErr: () => undefined },
+      ),
+    ).toBe(0)
+
+    // --check passes when on-disk files use Windows CRLF line endings.
+    const coreContent = await readFile(coreOut, 'utf8')
+    const pluginContent = await readFile(pluginOut, 'utf8')
+    await writeFile(coreOut, coreContent.replace(/\n/g, '\r\n'), 'utf8')
+    await writeFile(pluginOut, pluginContent.replace(/\n/g, '\r\n'), 'utf8')
+    expect(
+      await runCli(
+        ['--check', '--repo-root', REPO_ROOT, '--out', coreOut, '--plugin-out', pluginOut],
+        { writeErr: () => undefined },
+      ),
+    ).toBe(0)
+
+    // Drift in plugin doc fails --check without overwriting the file.
+    const driftedPlugin = `${pluginContent}\n<!-- drifted -->\n`
+    await writeFile(pluginOut, driftedPlugin, 'utf8')
+    const driftErrors: string[] = []
+    expect(
+      await runCli(
+        ['--check', '--repo-root', REPO_ROOT, '--out', coreOut, '--plugin-out', pluginOut],
+        { writeErr: (line) => driftErrors.push(line) },
+      ),
+    ).toBe(1)
+    expect(driftErrors.join('')).toContain(pluginOut)
+    expect(await readFile(pluginOut, 'utf8')).toBe(driftedPlugin)
+
+    // Drift in core doc fails --check without overwriting the file.
+    await writeFile(pluginOut, pluginContent, 'utf8')
+    const driftedCore = `${coreContent}\n<!-- drifted -->\n`
+    await writeFile(coreOut, driftedCore, 'utf8')
+    expect(
+      await runCli(
+        ['--check', '--repo-root', REPO_ROOT, '--out', coreOut, '--plugin-out', pluginOut],
+        { writeErr: () => undefined },
+      ),
+    ).toBe(1)
+    expect(await readFile(coreOut, 'utf8')).toBe(driftedCore)
+  }, 15_000)
+})
+
+describe('TOOL-REFERENCE.md and docs/reference/plugin-tool-reference.md are in sync', () => {
+  it('both committed references match the live workspace manifests (run pnpm docs:tools if this fails)', async () => {
+    const generated = await generateToolReferences(REPO_ROOT)
+    // Normalise CRLF -> LF: git may check committed files out with CRLF on Windows
+    // (core.autocrlf=true), but line-ending representation is not content drift.
+    const coreOnDisk = (await readFile(REFERENCE_PATH, 'utf8')).replace(/\r\n/g, '\n')
+    const pluginOnDisk = (await readFile(PLUGIN_REFERENCE_PATH, 'utf8')).replace(/\r\n/g, '\n')
+    expect(coreOnDisk).toBe(generated.coreMarkdown)
+    expect(pluginOnDisk).toBe(generated.pluginMarkdown)
   })
 })

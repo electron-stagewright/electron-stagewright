@@ -53,6 +53,7 @@ export function mapDocToOutput(sourceRel: string): string | null {
   if (normalized === 'TOOL-REFERENCE.md') return 'tool-reference.html'
   for (const [dir, prefix] of [
     ['docs/guides/', 'guides/'],
+    ['docs/reference/', 'reference/'],
     ['docs/adr/', 'adr/'],
   ] as const) {
     if (normalized.startsWith(dir) && normalized.endsWith('.md')) {
@@ -282,6 +283,7 @@ function renderNav(
         heading: 'Reference',
         items: [
           { target: 'tool-reference.html', label: 'Tool reference' },
+          { target: 'reference/plugin-tool-reference.html', label: 'Plugin tool reference' },
           { target: 'guides/index.html', label: 'Guides index' },
           { target: 'adr/index.html', label: 'Architecture decisions' },
         ],
@@ -868,6 +870,7 @@ ${panelsHtml}
 <p class="docs-group__label">Reference</p>
 <ul class="docs-links">
 <li><a href="tool-reference.html"><span>Tool reference</span><span>→</span></a></li>
+<li><a href="reference/plugin-tool-reference.html"><span>Plugin tool reference</span><span>→</span></a></li>
 <li><a href="guides/choosing-an-electron-mcp-server.html"><span>Choose an Electron MCP server</span><span>→</span></a></li>
 <li><a href="guides/compatibility.html"><span>Compatibility</span><span>→</span></a></li>
 <li><a href="adr/index.html"><span>Architecture decisions</span><span>→</span></a></li>
@@ -1163,6 +1166,7 @@ export async function buildDocsSite(
     'README.md',
     'TOOL-REFERENCE.md',
     ...(await listMarkdown(repoRoot, 'docs/guides')),
+    ...(await listMarkdown(repoRoot, 'docs/reference')),
     ...(await listMarkdown(repoRoot, 'docs/adr')),
     ...(await listMarkdown(repoRoot, '.github')),
   ]

@@ -169,6 +169,27 @@ export function resolveCoreToolProfile(
 }
 
 /**
+ * Map each core tool name in `definitions` to the ordered list of {@link TOOL_PROFILES} that
+ * include it. Derived directly from {@link resolveCoreToolProfile} so generated docs and CLI stay
+ * aligned on a single source of truth.
+ */
+export function coreToolProfileMembership(
+  definitions: Iterable<AnyToolDefinition>,
+): ReadonlyMap<string, readonly ToolProfile[]> {
+  const all = [...definitions]
+  const membership = new Map<string, ToolProfile[]>()
+  for (const definition of all) {
+    membership.set(definition.name, [])
+  }
+  for (const profile of TOOL_PROFILES) {
+    for (const definition of resolveCoreToolProfile(all, profile)) {
+      membership.get(definition.name)?.push(profile)
+    }
+  }
+  return membership
+}
+
+/**
  * The first profile, in {@link TOOL_PROFILES} order, that keeps every safe core tool of `current`
  * and adds `wanted`. A restart replaces the core tool set, so a sideways swap would drop tools the
  * agent already uses. Eval-gated names never resolve here: no profile grants them.

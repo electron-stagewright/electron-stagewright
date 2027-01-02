@@ -8,6 +8,7 @@ import type { StagewrightPlugin } from '../src/plugins/types.js'
 import { createServer } from '../src/server/server.js'
 import {
   compareMcpToolNames,
+  coreToolProfileMembership,
   coveringToolProfile,
   DEBUG_CORE_TOOL_NAMES,
   DEFAULT_TOOLS,
@@ -17,6 +18,7 @@ import {
   MINIMAL_CORE_TOOL_NAMES,
   resolveCoreToolProfile,
   TESTING_CORE_TOOL_NAMES,
+  TOOL_PROFILES,
 } from '../src/tools/index.js'
 import { defineTool } from '../src/tools/types.js'
 
@@ -260,5 +262,44 @@ describe('core tool profiles', () => {
     expect(formatToolProfileList({ markDefault: true })).toBe(
       'minimal, essential (default), testing, debug, or full',
     )
+  })
+
+  it('derives ordered profile membership for every core tool from resolveCoreToolProfile', () => {
+    const membership = coreToolProfileMembership(DEFAULT_TOOLS)
+    expect(membership.size).toBe(DEFAULT_TOOLS.length)
+
+    expect(membership.get('electron_launch')).toEqual([
+      'minimal',
+      'essential',
+      'testing',
+      'debug',
+      'full',
+    ])
+    expect(membership.get('electron_expect_text')).toEqual([
+      'essential',
+      'testing',
+      'debug',
+      'full',
+    ])
+    expect(membership.get('electron_set_window_size')).toEqual(['testing', 'debug', 'full'])
+    expect(membership.get('electron_hover')).toEqual(['testing', 'full'])
+    expect(membership.get('electron_doctor')).toEqual(['debug', 'full'])
+    expect(membership.get('electron_inject')).toEqual(['debug', 'full'])
+    expect(membership.get('electron_discover_running')).toEqual(['debug', 'full'])
+    // Eval-gated tools are orthogonal to profiles and stay listed in all five.
+    expect(membership.get('electron_eval_main')).toEqual([...TOOL_PROFILES])
+    expect(membership.get('electron_eval_renderer')).toEqual([...TOOL_PROFILES])
+
+    // Every profile's member count matches resolveCoreToolProfile exactly.
+    for (const profile of TOOL_PROFILES) {
+      const fromMembership = [...membership.entries()]
+        .filter(([, profiles]) => profiles.includes(profile))
+        .map(([name]) => name)
+        .sort()
+      const fromResolver = resolveCoreToolProfile(DEFAULT_TOOLS, profile)
+        .map((tool) => tool.name)
+        .sort()
+      expect(fromMembership, profile).toEqual(fromResolver)
+    }
   })
 })
