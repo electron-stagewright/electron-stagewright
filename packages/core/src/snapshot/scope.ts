@@ -68,7 +68,9 @@ function pairedPrevIndices(prev: Snapshot, curr: Snapshot): (number | undefined)
     if (queue === undefined) queues.set(entry.fingerprint, [index])
     else queue.push(index)
   })
-  return curr.entries.map((entry: SnapshotEntry) => queues.get(entry.fingerprint)?.shift())
+  // pop() stays constant-time; shift() turns quadratic on very large queues.
+  for (const queue of queues.values()) queue.reverse()
+  return curr.entries.map((entry: SnapshotEntry) => queues.get(entry.fingerprint)?.pop())
 }
 
 /**
