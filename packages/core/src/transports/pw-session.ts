@@ -109,6 +109,11 @@ import type {
   NotificationCaptureFilter,
   PressOptions,
   ReloadOptions,
+  ScreencastEndReason,
+  ScreencastFrame,
+  ScreencastHandle,
+  ScreencastListener,
+  ScreencastOptions,
   ScreenshotOptions,
   ScrollOptions,
   StopOptions,
@@ -198,6 +203,7 @@ export class PlaywrightSession implements TransportSession {
   private networkStubs: ActiveStub[] = []
   private readonly stubbedPages = new Set<PWPage>()
   private readonly routeHandler = (route: PWRoute): Promise<void> => this.handleRoute(route)
+  private readonly activeScreencasts = new Set<() => void>()
 
   /** Window-recovery budget — how long `activePage` waits for a window to (re)appear. */
   private readonly windowRecoveryBudgetMs: number
@@ -1042,6 +1048,149 @@ export class PlaywrightSession implements TransportSession {
     return page.screenshot(playwrightOpts)
   }
 
+  async startScreencast(
+    target: WindowRef,
+    opts: ScreencastOptions,
+    listener: ScreencastListener,
+  ): Promise<ScreencastHandle> {
+    const app = this.requireRunning()
+    const page = await this.resolveWindow(app, target)
+    if (page.isClosed?.() === true) {
+      throw new StagewrightError('REF_NOT_FOUND', 'The target window is already closed.', {
+        transport: TRANSPORT_ID,
+        ref: target,
+      })
+    }
+    const context = page.context()
+    if (context.newCDPSession === undefined) {
+      throw new StagewrightError(
+        'TRANSPORT_UNSUPPORTED',
+        'This Playwright build cannot open a CDP session for video screencast.',
+        { transport: TRANSPORT_ID, capability: 'canRecordVideo' },
+      )
+    }
+    const cdp = await context.newCDPSession(page)
+    if (cdp.on === undefined) {
+      await cdp.detach().catch(() => undefined)
+      throw new StagewrightError(
+        'TRANSPORT_UNSUPPORTED',
+        'This Playwright CDP session does not support event listeners for video screencast.',
+        { transport: TRANSPORT_ID, capability: 'canRecordVideo' },
+      )
+    }
+
+    let stopped = false
+    let endedNotified = false
+    const notifyEnded = (reason: ScreencastEndReason): void => {
+      if (endedNotified) return
+      endedNotified = true
+      try {
+        listener.onEnded?.(reason)
+      } catch {
+        // Screencast end observers must not break transport teardown.
+      }
+    }
+
+    const frameHandler = (raw: unknown): void => {
+      if (stopped) return
+      const payload = raw as {
+        readonly data?: unknown
+        readonly sessionId?: unknown
+        readonly metadata?: {
+          readonly timestamp?: unknown
+          readonly deviceWidth?: unknown
+          readonly deviceHeight?: unknown
+        }
+      }
+      if (typeof payload?.data !== 'string' || typeof payload?.sessionId !== 'number') return
+      const frameSessionId = payload.sessionId
+      const frame: ScreencastFrame = {
+        dataBase64: payload.data,
+        ...(typeof payload.metadata?.timestamp === 'number'
+          ? { timestamp: payload.metadata.timestamp }
+          : {}),
+        ...(typeof payload.metadata?.deviceWidth === 'number'
+          ? { deviceWidth: payload.metadata.deviceWidth }
+          : {}),
+        ...(typeof payload.metadata?.deviceHeight === 'number'
+          ? { deviceHeight: payload.metadata.deviceHeight }
+          : {}),
+      }
+      void (async () => {
+        try {
+          if (!stopped) await listener.onFrame(frame)
+        } catch {
+          // Consumer errors must not suppress Page.screencastFrameAck.
+        } finally {
+          if (!stopped) {
+            await cdp
+              .send('Page.screencastFrameAck', { sessionId: frameSessionId })
+              .catch(() => undefined)
+          }
+        }
+      })()
+    }
+
+    const detachListeners = (): void => {
+      cdp.off?.('Page.screencastFrame', frameHandler)
+      page.off?.('close', closeHandler)
+    }
+
+    const closeHandler = (): void => {
+      if (stopped) return
+      stopped = true
+      this.activeScreencasts.delete(teardown)
+      detachListeners()
+      void cdp.detach().catch(() => undefined)
+      notifyEnded(this.disposed ? 'session_ended' : 'window_closed')
+    }
+
+    const teardown = (): void => {
+      if (stopped) return
+      stopped = true
+      this.activeScreencasts.delete(teardown)
+      detachListeners()
+      void cdp.send('Page.stopScreencast').catch(() => undefined)
+      void cdp.detach().catch(() => undefined)
+      notifyEnded('session_ended')
+    }
+
+    this.activeScreencasts.add(teardown)
+    cdp.on('Page.screencastFrame', frameHandler)
+    page.on('close', closeHandler)
+
+    try {
+      await cdp.send('Page.enable')
+      await cdp.send('Page.startScreencast', {
+        format: 'jpeg',
+        quality: opts.quality,
+        ...(opts.maxWidth !== undefined ? { maxWidth: opts.maxWidth } : {}),
+        ...(opts.maxHeight !== undefined ? { maxHeight: opts.maxHeight } : {}),
+        everyNthFrame: opts.everyNthFrame ?? 1,
+      })
+    } catch (err) {
+      stopped = true
+      this.activeScreencasts.delete(teardown)
+      detachListeners()
+      await cdp.detach().catch(() => undefined)
+      throw err
+    }
+
+    return {
+      stop: async (): Promise<void> => {
+        if (stopped) return
+        stopped = true
+        this.activeScreencasts.delete(teardown)
+        detachListeners()
+        try {
+          await cdp.send('Page.stopScreencast').catch(() => undefined)
+        } finally {
+          await cdp.detach().catch(() => undefined)
+        }
+      },
+    }
+  }
+
   async windowsList(): Promise<readonly WindowDescriptor[]> {
     const app = this.requireRunning()
     const pages = this.openPages(app)
@@ -1766,6 +1915,8 @@ export class PlaywrightSession implements TransportSession {
   async stopGracefully(opts: StopOptions): Promise<StopResult> {
     if (this.disposed) return { escalated: false }
     this.disposed = true
+    for (const stopScreencast of [...this.activeScreencasts]) stopScreencast()
+    this.activeScreencasts.clear()
     const app = this.app
     this.app = null
     try {

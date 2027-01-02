@@ -314,6 +314,20 @@ export const ERROR_CODES = {
     defaultNextActions: ['electron_status()'],
   },
 
+  // Window video recording
+  RECORDING_ALREADY_ACTIVE: {
+    http: 409,
+    retryable: false,
+    hint: 'A video recording is already active on this window; stop it with electron_record_stop before starting another.',
+    defaultNextActions: ['electron_record_stop()'],
+  },
+  RECORDING_NOT_ACTIVE: {
+    http: 409,
+    retryable: false,
+    hint: 'No matching video recording is active or awaiting retrieval; start one with electron_record_start first.',
+    defaultNextActions: ['electron_record_start()'],
+  },
+
   // Catch-all
   NOT_IMPLEMENTED: {
     http: 501,

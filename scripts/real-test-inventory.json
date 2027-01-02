@@ -57,7 +57,7 @@
   },
   {
     "path": "packages/core/tests/observe-smoke.test.ts",
-    "tests": 2
+    "tests": 3
   },
   {
     "path": "packages/core/tests/project-runtime-smoke.test.ts",

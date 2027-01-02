@@ -475,3 +475,15 @@ it:
 It is separate from `BAD_ARGUMENT` because changing the arguments cannot add a grant: only the
 operator can, by restarting the server. Operating-system denials (`EACCES`, `EPERM`) keep their
 existing codes.
+
+## Status Update (2027-01-02) — added `RECORDING_ALREADY_ACTIVE` and `RECORDING_NOT_ACTIVE`
+
+Optional window video recording (`electron_record_start`, `electron_record_stop`) introduces two
+core error codes:
+
+- **`RECORDING_ALREADY_ACTIVE`** — `http: 409`, `retryable: false`, default next action
+  `electron_record_stop()`, hint: a video recording is already active on this window; stop it with
+  `electron_record_stop` before starting another.
+- **`RECORDING_NOT_ACTIVE`** — `http: 409`, `retryable: false`, default next action
+  `electron_record_start()`, hint: no matching video recording is active or awaiting retrieval;
+  start one with `electron_record_start` first.

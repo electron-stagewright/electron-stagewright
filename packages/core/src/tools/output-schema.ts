@@ -68,3 +68,17 @@ export const artifactOutputFields = {
     .optional(),
   artifact_unavailable: z.enum(['too_large', 'capacity', 'closed', 'unsupported_type']).optional(),
 }
+
+/** Narrowed portable artifact fields used exclusively by `electron_record_stop`. */
+export const videoArtifactOutputFields = {
+  artifact: z
+    .object({
+      uri: z.string(),
+      name: z.string(),
+      mimeType: z.enum(['video/quicktime']),
+      size: z.number().int().nonnegative(),
+      expires_at: z.string(),
+    })
+    .optional(),
+  artifact_unavailable: z.enum(['too_large', 'capacity', 'closed', 'unsupported_type']).optional(),
+}

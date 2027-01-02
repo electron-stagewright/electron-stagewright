@@ -298,3 +298,44 @@ export interface NetworkStub {
   /** Delay before fulfilling/aborting, in ms, to simulate a slow endpoint. */
   readonly delayMs?: number
 }
+
+/** Why an active CDP screencast ended from the transport side. */
+export type ScreencastEndReason = 'window_closed' | 'disconnected' | 'session_ended'
+
+/** Options for {@link TransportSession.startScreencast}. */
+export interface ScreencastOptions {
+  /** JPEG quality (1–100). */
+  readonly quality: number
+  /** Maximum frame width in pixels. */
+  readonly maxWidth?: number
+  /** Maximum frame height in pixels. */
+  readonly maxHeight?: number
+  /** Capture every Nth compositor frame (>= 1). Defaults to 1. */
+  readonly everyNthFrame?: number
+}
+
+/** One raw JPEG frame emitted by Chromium's `Page.screencastFrame` event. */
+export interface ScreencastFrame {
+  /** Base64-encoded JPEG frame bytes (decoded lazily by consumers that accept the frame). */
+  readonly dataBase64: string
+  /** Optional compositor timestamp in seconds reported by CDP metadata. */
+  readonly timestamp?: number
+  /** Optional device viewport width from CDP metadata. */
+  readonly deviceWidth?: number
+  /** Optional device viewport height from CDP metadata. */
+  readonly deviceHeight?: number
+}
+
+/** Callbacks passed to {@link TransportSession.startScreencast}. */
+export interface ScreencastListener {
+  /** Invoked for each frame; transport acks the frame in `try/finally` after this settles. */
+  readonly onFrame: (frame: ScreencastFrame) => void | Promise<void>
+  /** Invoked once when the window or connection ends before `handle.stop()` is called. */
+  readonly onEnded?: (reason: ScreencastEndReason) => void
+}
+
+/** Handle returned by {@link TransportSession.startScreencast}. */
+export interface ScreencastHandle {
+  /** Stop the screencast and detach its event listeners. Idempotent. */
+  stop(): Promise<void>
+}

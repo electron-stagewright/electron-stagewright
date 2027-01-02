@@ -248,3 +248,26 @@ Promoted specs gain a version 2 with declared, typed parameters and whole-value 
 the headless runner gains `--param`, `--params-file` and `--param-env`. The rules, validation and
 redaction policy are recorded in the [ADR-026](./026-workflow-composition.md) amendment.
 `trace_promote` can declare parameters from recorded values.
+
+## Status Update (2027-01-02) — window video recording observer and v2 `recording` records
+
+`ToolContext` exposes an optional best-effort `addRecordingObserver` seam wired by `Dispatcher` to
+`VideoRecordingManager`, so `@electron-stagewright/plugin-trace` observes window video recording
+start/stop lifecycle events without core depending on the trace plugin.
+
+- **Trace v2 extension.** While a trace is active, `plugin-trace` appends JSONL records with
+  `kind: "recording"` (`event: "start" | "stop"`, `session_id`, `window_id`, `path: string | null`,
+  `started_at`, optional `ended_at` / `duration_ms` / `bytes` / `frames` / `stopped_reason`, and
+  `format`), subject to configured redaction. Recording events share the same capture and streaming
+  queue as `call` records (preserving byte-for-byte parity between disk files and published MCP
+  trace artifacts), are ignored once `Recorder.stop()` begins finalizing, and use a dedicated 256-event
+  cap independent of `maxRecords` so call overflow does not drop video evidence. `readTraceV2`
+  rejects `kind: "recording"` after `footer`.
+- **Compatibility note.** Existing v1 and v2 traces without recordings remain readable unchanged,
+  and `replayTrace`, `promoteTrace`, and `summarizeTrace` operate on `calls` as before. Older
+  published `@electron-stagewright/plugin-trace` readers reject traces containing `kind: "recording"`
+  records (forward-incompatible v2 extension); upgrade readers before consuming traces that include
+  window video recordings.
+- **Surfaces.** `trace_stop` includes an optional `recordings` summary array when non-empty, and
+  `renderTraceHtml` (`viewer.ts`) renders an HTML-escaped "Video recordings" section handling
+  `path: null` cleanly.

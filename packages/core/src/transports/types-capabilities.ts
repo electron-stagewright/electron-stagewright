@@ -60,6 +60,11 @@ export interface TransportCapabilities {
    * transport written before the option is never trusted to enforce a pin it would ignore.
    */
   readonly supportsPinnedEvaluate?: boolean
+  /**
+   * The transport can stream window frames via CDP screencast (`startScreencast`) for optional
+   * video recording. Absent means `false`.
+   */
+  readonly canRecordVideo?: boolean
 }
 
 /**
@@ -80,6 +85,7 @@ const TRANSPORT_CAPABILITY_REGISTRY = {
   supportsInteraction: true,
   supportsSurfaceTargeting: true,
   supportsPinnedEvaluate: true,
+  canRecordVideo: true,
 } as const satisfies Record<keyof TransportCapabilities, true>
 
 /** Runtime capability names accepted by declarative plugin requirements. */

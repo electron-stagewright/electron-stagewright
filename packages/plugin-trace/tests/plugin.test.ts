@@ -658,4 +658,55 @@ describe('trace plugin (over the MCP protocol)', () => {
       await server.close().catch(() => undefined)
     }
   })
+
+  it('captures window recording events in trace_stop and matches published artifact bytes to disk', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'sw-trace-video-plugin-'))
+    created.push(dir)
+    const file = path.join(dir, 'trace.jsonl')
+    const { FakeSession, FakeTransport, fullCapabilities } =
+      await import('../../testkit/src/index.js')
+    const { TransportRegistry, OBSERVE_TOOLS } = await import('@electron-stagewright/core')
+    const session = new FakeSession({
+      windows: [{ id: 'win-0', index: 0, title: 'Main', visible: true, focused: true }],
+    })
+    const transport = new FakeTransport({
+      id: 'playwright-electron',
+      session,
+      capabilities: fullCapabilities(),
+    })
+    const server = await createServer({
+      screenshotDir: dir,
+      plugins: [tracePlugin],
+      tools: [...OBSERVE_TOOLS],
+      transports: new TransportRegistry({ transports: [transport] }),
+    })
+    server.sessions.register(transport, session)
+    const connection = await connectMcpTestClient(server)
+    const { client } = connection
+    try {
+      await client.callTool({ name: 'trace_start', arguments: { path: file } })
+      await server.dispatcher.dispatch('electron_record_start', {})
+      const head = Buffer.from([
+        0xff, 0xd8, 0xff, 0xc0, 0x00, 0x0b, 0x08, 0x00, 0xf0, 0x01, 0x40, 0x01, 0x01, 0x11, 0x00,
+        0xff, 0xda, 0x00, 0x08, 0x01, 0x01, 0x00, 0x00, 0x3f, 0x00, 0xff, 0xd9,
+      ])
+      await session.emitScreencastFrame({ dataBase64: head.toString('base64') })
+      await server.dispatcher.dispatch('electron_record_stop', {})
+
+      const stop = (await client.callTool({ name: 'trace_stop', arguments: {} })) as CallToolResult
+      const envelope = envelopeOf(stop)
+      expect(envelope['ok']).toBe(true)
+      expect((envelope['recordings'] as unknown[]).length).toBe(2)
+
+      const link = stop.content.find((c) => c.type === 'resource_link')
+      if (link?.type !== 'resource_link') throw new Error('Expected trace resource_link')
+      const res = await client.readResource({ uri: link.uri })
+      const content = res.contents[0]
+      if (content === undefined || !('text' in content)) throw new Error('Expected text artifact')
+      expect(content.text).toBe(await readFile(file, 'utf8'))
+    } finally {
+      await connection.close()
+      await server.close().catch(() => undefined)
+    }
+  })
 })

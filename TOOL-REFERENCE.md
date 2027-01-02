@@ -2,7 +2,7 @@
 
 > Generated from the dispatcher manifest — do not edit by hand. Run `pnpm docs:tools` to regenerate.
 
-The server exposes 54 tools across 7 operation types. Tools marked with a "Requires `--allow-eval…`" label register only when the eval policy permits that target.
+The server exposes 56 tools across 7 operation types. Tools marked with a "Requires `--allow-eval…`" label register only when the eval policy permits that target.
 
 For the call sequence that checks a UI change end to end, see [Verify a desktop change](docs/guides/verify-desktop-change.md).
 
@@ -13,7 +13,7 @@ For the call sequence that checks a UI change end to end, see [Verify a desktop 
 - [Eval tools](#eval-tools) (2)
 - [Logs tools](#logs-tools) (1)
 - [Query tools](#query-tools) (24)
-- [Screenshot tools](#screenshot-tools) (1)
+- [Screenshot tools](#screenshot-tools) (3)
 - [Window_info tools](#window_info-tools) (2)
 
 ## Command tools
@@ -842,6 +842,44 @@ Wait until ref or selector atomically matches all given state flags (visible, en
 | `sessionId` | string | no | Target session id. Omit when a single session is running. |
 
 ## Screenshot tools
+
+### `electron_record_start`
+
+**Start window video recording**
+
+Start recording an Electron renderer window to a QuickTime .mov (Photo-JPEG) file on disk; returns path and metadata, never inline video bytes. Captures only the renderer page (native dialogs, OS menus, and other windows do not appear) and may record sensitive on-screen content (passwords, tokens). Window targeting: windowId > windowTitle > windowIndex (default active). Output: absolute path, absolute dir, server --screenshot-dir, or OS temp dir. Returns: { ok, session_id, window_id, path, format, fps, max_duration_ms, max_bytes, started_at }. Errors: RECORDING_ALREADY_ACTIVE, ABSOLUTE_PATH_REQUIRED, BAD_ARGUMENT, REF_NOT_FOUND, NOT_RUNNING, TRANSPORT_UNSUPPORTED, HOST_PERMISSION_DENIED.
+
+- Operation: `screenshot`
+
+| Parameter | Type | Required | Description |
+| --- | --- | --- | --- |
+| `windowId` | string | no | Target window transport id (highest precedence). |
+| `windowTitle` | string | no | Target window by exact title. |
+| `windowIndex` | integer | no | Target window by 0-based index. |
+| `path` | string | no | Absolute output .mov file path. Takes precedence over dir / server default. |
+| `dir` | string | no | Absolute output directory; generates stagewright-video-<uuid>.mov. Mutually exclusive with path. |
+| `fps` | integer | no | Maximum frame rate (1–30). Default 10. |
+| `quality` | integer | no | JPEG frame quality (1–100). Default 75. |
+| `maxDurationMs` | integer | no | Auto-stop duration ceiling in ms (500–300000). Default 30000. |
+| `maxBytes` | integer | no | Auto-stop output file byte cap (65536–104857600). Default 25 MiB. |
+| `maxWidth` | integer | no | Maximum screencast frame width in px (64–3840). Default 1280. |
+| `maxHeight` | integer | no | Maximum screencast frame height in px (64–2160). Default 720. |
+| `sessionId` | string | no | Target session id. Omit when a single session is running. |
+
+### `electron_record_stop`
+
+**Stop window video recording**
+
+Stop an active window video recording (or retrieve an auto-stopped summary) and finalize its QuickTime .mov file. Returns path and metadata, never inline video bytes; may attach a portable video/quicktime artifact + MCP resource_link when within size limits. Returns: { ok, session_id, window_id, path, bytes, duration_ms, frames, dropped_frames, format, width?, height?, stopped_reason, started_at, ended_at, content_sha256?, warning?, artifact?, artifact_unavailable? }. Errors: RECORDING_NOT_ACTIVE, BAD_ARGUMENT, HOST_PERMISSION_DENIED.
+
+- Operation: `screenshot`
+
+| Parameter | Type | Required | Description |
+| --- | --- | --- | --- |
+| `windowId` | string | no | Target window transport id. |
+| `windowTitle` | string | no | Target window by exact title. |
+| `windowIndex` | integer | no | Target window by 0-based index. |
+| `sessionId` | string | no | Target session id. Omit when a single session is running. |
 
 ### `electron_screenshot`
 

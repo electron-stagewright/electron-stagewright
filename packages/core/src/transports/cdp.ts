@@ -129,6 +129,7 @@ export class CDPTransport implements ITransport {
     supportsInteraction: true,
     supportsSurfaceTargeting: true,
     supportsPinnedEvaluate: true,
+    canRecordVideo: true,
   }
 
   readonly #deps: CdpSessionDeps

@@ -148,4 +148,53 @@ describe('renderTraceHtml', () => {
     expect(html).toContain('call-err')
     expect(html).toContain('electron.SELECTOR_NO_MATCH')
   })
+
+  it('renders an HTML-escaped Video recordings section and handles null paths cleanly', () => {
+    const html = renderTraceHtml({
+      formatVersion: 2,
+      complete: true,
+      header: {
+        kind: 'header',
+        format: 'stagewright-trace',
+        version: 2,
+        started_at: 1_700_000_000_000,
+        core_version: '9.9.9',
+      },
+      calls: [call()],
+      recordings: [
+        {
+          kind: 'recording',
+          event: 'stop',
+          session_id: 's1',
+          window_id: 'w1',
+          path: '/tmp/<script>alert(1)</script>.mov',
+          started_at: 1_700_000_000_000,
+          ended_at: 1_700_000_002_000,
+          duration_ms: 2_000,
+          bytes: 4096,
+          frames: 12,
+          format: 'mov',
+          stopped_reason: 'manual',
+        },
+        {
+          kind: 'recording',
+          event: 'stop',
+          session_id: 's1',
+          window_id: 'w2',
+          path: null,
+          started_at: 1_700_000_003_000,
+          ended_at: 1_700_000_003_100,
+          duration_ms: 0,
+          bytes: 0,
+          frames: 0,
+          format: 'mov',
+          stopped_reason: 'window_closed',
+        },
+      ],
+    })
+    expect(html).toContain('Video recordings')
+    expect(html).not.toContain('<script>alert(1)')
+    expect(html).toContain('&lt;script&gt;alert(1)&lt;/script&gt;.mov')
+    expect(html).toContain('window_closed')
+  })
 })

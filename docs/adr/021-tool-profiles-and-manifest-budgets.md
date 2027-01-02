@@ -223,3 +223,23 @@ core catalog opt in via `--tool-profile full`.
 | `debug-safe`     |    44 |    14,321 |
 | `core-safe`      |    50 |    16,550 |
 | `core-eval`      |    52 |    17,243 |
+
+## Status update (2027-01-02): optional window video recording tools
+
+`electron_record_start` and `electron_record_stop` join the `testing`, `debug`, and `full`
+profiles alongside `electron_screenshot`, and `trace_stop` adds an optional `recordings` summary
+field. `minimal` and `essential` are unchanged by this addition (0 BPE added; the +48 BPE movement
+recorded when regenerating `manifest-baseline.json` reflects pre-existing drift already on `main`
+within the 3% gate). Callers on `essential` receive an automatic `--tool-profile testing` hint via
+`excludedCoreToolProfileHints`.
+
+| Variant             | Tools | BPE after |
+| ------------------- | ----: | --------: |
+| `minimal-safe`      |    20 |     8,098 |
+| `essential-safe`    |    32 |    12,010 |
+| `testing-safe`      |    51 |    18,776 |
+| `debug-safe`        |    48 |    17,120 |
+| `core-safe`         |    54 |    19,449 |
+| `plugin-trace-safe` |    61 |    23,136 |
+| `all-safe`          |    91 |    33,094 |
+| `all-eval`          |    98 |    35,619 |

@@ -148,4 +148,142 @@ describe('observe smoke (real Electron)', () => {
     },
     60_000,
   )
+
+  it.skipIf(!RUN_E2E)(
+    'records a ~2s live renderer animation to a valid .mov, handles mid-recording resize, and finalizes on session stop',
+    async () => {
+      await mkdir(ARTIFACT_DIR, { recursive: true })
+      const server = await createServer({
+        toolProfile: 'testing',
+        allowEval: { main: false, renderer: true },
+        screenshotDir: ARTIFACT_DIR,
+        transports: new TransportRegistry({ transports: [new PlaywrightElectronTransport()] }),
+      })
+      try {
+        const launched = await server.dispatcher.dispatch('electron_launch', {
+          main: FIXTURE_MAIN,
+        })
+        expect(launched.ok).toBe(true)
+        const sessionId = (launched as SuccessResponse & { session_id: string }).session_id
+
+        // Drive a ~2s rAF animation in the renderer so Chromium emits multiple compositor frames.
+        const animPath = path.join(ARTIFACT_DIR, 'animation.mov')
+        const recStart = await server.dispatcher.dispatch('electron_record_start', {
+          sessionId,
+          path: animPath,
+          fps: 10,
+        })
+        expect(recStart.ok).toBe(true)
+
+        await server.dispatcher.dispatch('electron_eval_renderer', {
+          sessionId,
+          code: `
+            const box = document.createElement('div');
+            box.id = 'anim-box';
+            box.style.cssText = 'width:80px;height:80px;background:#0969da;position:fixed;top:20px;left:20px;';
+            document.body.appendChild(box);
+            let step = 0;
+            window.__animStop = false;
+            function tick() {
+              if (window.__animStop) return;
+              step += 1;
+              box.style.transform = 'translateX(' + ((step * 6) % 240) + 'px)';
+              box.style.background = step % 2 === 0 ? '#0969da' : '#cf222e';
+              requestAnimationFrame(tick);
+            }
+            requestAnimationFrame(tick);
+            return true;
+          `,
+        })
+        await new Promise((r) => setTimeout(r, 2_000))
+
+        const recStop = (await server.dispatcher.dispatch('electron_record_stop', {
+          sessionId,
+        })) as SuccessResponse & {
+          path: string
+          bytes: number
+          frames: number
+          duration_ms: number
+          width: number
+          height: number
+          stopped_reason: string
+        }
+        expect(recStop.ok).toBe(true)
+        expect(recStop.stopped_reason).toBe('manual')
+        expect(recStop.frames).toBeGreaterThan(1)
+        expect(recStop.duration_ms).toBeGreaterThanOrEqual(1_500)
+        expect(recStop.bytes).toBeGreaterThan(0)
+        expect((await stat(recStop.path)).size).toBe(recStop.bytes)
+        const movBytes = await readFile(recStop.path)
+        expect(movBytes.subarray(4, 8).toString('ascii')).toBe('ftyp')
+        expect(movBytes.includes(Buffer.from('moov'))).toBe(true)
+
+        // Mid-recording resize -> valid prefix finalized with frame_size_changed.
+        const resizePath = path.join(ARTIFACT_DIR, 'resize.mov')
+        expect(
+          (
+            await server.dispatcher.dispatch('electron_record_start', {
+              sessionId,
+              path: resizePath,
+              fps: 10,
+            })
+          ).ok,
+        ).toBe(true)
+        await new Promise((r) => setTimeout(r, 400))
+        await server.dispatcher.dispatch('electron_set_window_size', {
+          sessionId,
+          width: 640,
+          height: 420,
+        })
+        await new Promise((r) => setTimeout(r, 500))
+        const resizeStop = (await server.dispatcher.dispatch('electron_record_stop', {
+          sessionId,
+        })) as SuccessResponse & {
+          path: string | null
+          frames: number
+          stopped_reason: string
+        }
+        expect(resizeStop.ok).toBe(true)
+        expect(resizeStop.stopped_reason).toBe('frame_size_changed')
+        expect(resizeStop.frames).toBeGreaterThanOrEqual(1)
+        expect(typeof resizeStop.path).toBe('string')
+        if (resizeStop.path === null) throw new Error('Expected resize.mov path')
+        const resizeBytes = await readFile(resizeStop.path)
+        expect(resizeBytes.subarray(4, 8).toString('ascii')).toBe('ftyp')
+
+        // Stopping session mid-recording finalizes valid .mov retrievable via electron_record_stop.
+        const endPath = path.join(ARTIFACT_DIR, 'session-end.mov')
+        expect(
+          (
+            await server.dispatcher.dispatch('electron_record_start', {
+              sessionId,
+              path: endPath,
+              fps: 10,
+            })
+          ).ok,
+        ).toBe(true)
+        await new Promise((r) => setTimeout(r, 500))
+        const stoppedSession = await server.dispatcher.dispatch('electron_stop', { sessionId })
+        expect(stoppedSession.ok).toBe(true)
+
+        const endStop = (await server.dispatcher.dispatch('electron_record_stop', {
+          sessionId,
+        })) as SuccessResponse & {
+          path: string | null
+          frames: number
+          stopped_reason: string
+        }
+        expect(endStop.ok).toBe(true)
+        expect(endStop.stopped_reason).toBe('session_ended')
+        expect(endStop.frames).toBeGreaterThanOrEqual(1)
+        expect(typeof endStop.path).toBe('string')
+        if (endStop.path === null) throw new Error('Expected session-end.mov path')
+        const endBytes = await readFile(endStop.path)
+        expect(endBytes.subarray(4, 8).toString('ascii')).toBe('ftyp')
+      } finally {
+        await server.close()
+      }
+    },
+    90_000,
+  )
 })

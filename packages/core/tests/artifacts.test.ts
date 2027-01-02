@@ -357,4 +357,41 @@ describe('portable screenshot over MCP', () => {
     })
     expect(result.content.some((item) => item.type === 'resource_link')).toBe(false)
   })
+
+  it('publishes and reads video/quicktime artifacts as base64 blobs', async () => {
+    const a = store()
+    const payload = Buffer.from([0x00, 0x00, 0x00, 0x14, 0x66, 0x74, 0x79, 0x70])
+    const pub = a.publish(payload, 'video/quicktime', 'clip.mov')
+    expect('artifact' in pub).toBe(true)
+    if (!('artifact' in pub)) throw new Error('Expected video/quicktime artifact')
+    expect(pub.artifact.mimeType).toBe('video/quicktime')
+
+    const dir = await mkdtemp(path.join(tmpdir(), 'stagewright-video-artifacts-'))
+    dirs.push(dir)
+    const { client, server } = await connect(Buffer.from('unused'))
+    // Publish a video artifact directly on the connected server's ArtifactStore via a custom tool
+    // or verify through registerArtifactResources using a dedicated server:
+    await client.close()
+    await server.close()
+
+    const { McpServer } = await import('../src/server/mcp-sdk.js')
+    const { registerArtifactResources } = await import('../src/resources/artifacts.js')
+    const mcp = new McpServer({ name: 'video-test', version: '0.0.0' })
+    registerArtifactResources(mcp, a)
+    const c = new Client({ name: 'video-client', version: '1.0.0' })
+    const [ct, st] = InMemoryTransport.createLinkedPair()
+    await Promise.all([mcp.connect(st), c.connect(ct)])
+    try {
+      const resource = await c.readResource({ uri: pub.artifact.uri })
+      const content = resource.contents[0]
+      if (content === undefined || !('blob' in content) || typeof content.blob !== 'string') {
+        throw new Error('Expected video/quicktime resource to be returned as a base64 blob')
+      }
+      expect(content.mimeType).toBe('video/quicktime')
+      expect(Buffer.from(content.blob, 'base64')).toEqual(payload)
+    } finally {
+      await c.close()
+      await mcp.close()
+    }
+  })
 })

@@ -609,4 +609,83 @@ describe('detected_main path safety and recording', () => {
       ]),
     ).toThrow('detected_main')
   })
+
+  it('records video events in v2 traces with byte-parity capture, redaction, post-footer rejection, and finalizing guard', async () => {
+    const baseDir = await mkdtemp(path.join(tmpdir(), 'sw-trace-video-'))
+    created.push(baseDir)
+    const file = path.join(baseDir, 'video-trace.jsonl')
+    const recorder = await startedRecorder(file, {
+      captureBytes: 1024 * 1024,
+      redact: ['session_id'],
+    })
+
+    recorder.recordVideoEvent({
+      event: 'start',
+      session_id: 'secret-sess',
+      window_id: 'win-0',
+      path: '/tmp/clip.mov',
+      started_at: 1_000,
+      format: 'mov',
+    })
+    recorder.recordVideoEvent({
+      event: 'stop',
+      session_id: 'secret-sess',
+      window_id: 'win-0',
+      path: null,
+      started_at: 1_000,
+      ended_at: 1_500,
+      duration_ms: 0,
+      bytes: 0,
+      frames: 0,
+      format: 'mov',
+      stopped_reason: 'window_closed',
+    })
+
+    const summary = await recorder.stop()
+    // Ignored once stopped/finalizing
+    recorder.recordVideoEvent({
+      event: 'stop',
+      session_id: 'late',
+      window_id: 'win-0',
+      path: '/tmp/late.mov',
+      started_at: 2_000,
+      format: 'mov',
+    })
+
+    expect(summary.recordings).toHaveLength(2)
+    expect(summary.recordings?.[0]?.session_id).toBe('[redacted]')
+    expect(summary.recordings?.[1]?.path).toBeNull()
+
+    const captured = recorder.takeCapturedBytes()
+    const onDisk = await readFile(file)
+    expect(captured).toEqual(onDisk)
+
+    const parsed = await readTrace(file)
+    expect(parsed.recordings).toHaveLength(2)
+    expect(parsed.recordings?.[0]?.event).toBe('start')
+    expect(parsed.recordings?.[1]?.path).toBeNull()
+
+    // Post-footer recording record rejected by readTraceV2
+    expect(() =>
+      readTraceV2([
+        {
+          kind: 'header',
+          format: 'stagewright-trace',
+          version: TRACE_FORMAT_VERSION,
+          started_at: 1,
+          core_version: '0.0.0',
+        },
+        { kind: 'footer', complete: true, calls: 0, overflowed: false },
+        {
+          kind: 'recording',
+          event: 'start',
+          session_id: 's1',
+          window_id: 'w1',
+          path: '/tmp/a.mov',
+          started_at: 1,
+          format: 'mov',
+        },
+      ]),
+    ).toThrow(/Invalid v2 trace/)
+  })
 })
