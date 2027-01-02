@@ -170,6 +170,7 @@ interface ActiveRecording {
   resolveStartDone: (() => void) | undefined
   abortedDuringStart: boolean
   abortReasonDuringStart: RecordingStopReason | undefined
+  stopClaimed: boolean
 }
 
 interface FinalizedRecord {
@@ -351,6 +352,7 @@ export class VideoRecordingManager {
       resolveStartDone,
       abortedDuringStart: false,
       abortReasonDuringStart: undefined,
+      stopClaimed: false,
     }
     this.#active.set(slotKey, entry)
     this.#syncSessionEndingSubscription()
@@ -410,7 +412,7 @@ export class VideoRecordingManager {
             void this.#finalize(entry, stopReason, {
               fastSessionEnd: stopReason === 'session_ended',
               retainCompleted: true,
-            })
+            }).catch(() => undefined)
           },
         },
       )
@@ -421,7 +423,7 @@ export class VideoRecordingManager {
 
       entry.state = 'active'
       entry.durationTimer = setTimeout(() => {
-        void this.#finalize(entry, 'max_duration', { retainCompleted: true })
+        void this.#finalize(entry, 'max_duration', { retainCompleted: true }).catch(() => undefined)
       }, entry.maxDurationMs)
       entry.durationTimer.unref?.()
 
@@ -463,7 +465,9 @@ export class VideoRecordingManager {
   ): Promise<RecordingStopSummary & Partial<ArtifactPublication>> {
     this.#expireCompleted()
 
-    const activeMatches = [...this.#active.values()].filter((e) => matchesFilter(e, filter))
+    const activeMatches = [...this.#active.values()].filter(
+      (e) => !e.stopClaimed && matchesFilter(e, filter),
+    )
     if (activeMatches.length > 1) {
       throw new StagewrightError(
         'BAD_ARGUMENT',
@@ -482,12 +486,15 @@ export class VideoRecordingManager {
     const activeTarget = activeMatches[0]
     if (activeMatches.length === 1 && activeTarget !== undefined) {
       const target = activeTarget
+      // Claim consumption synchronously so concurrent stop() calls cannot both succeed.
+      target.stopClaimed = true
       if (target.state === 'starting' && target.startDone !== undefined) {
         await target.startDone
         // If start failed and rolled back, fall through to RECORDING_NOT_ACTIVE.
         if (
           this.#active.get(target.slotKey) !== target &&
-          !this.#completed.has(target.recordingId)
+          !this.#completed.has(target.recordingId) &&
+          target.finalizePromise === undefined
         ) {
           throw new StagewrightError(
             'RECORDING_NOT_ACTIVE',
@@ -627,7 +634,7 @@ export class VideoRecordingManager {
         )
         entry.pendingTimer = setTimeout(() => {
           entry.pendingTimer = undefined
-          void this.#flushPendingTimer(entry)
+          void this.#flushPendingTimer(entry).catch(() => undefined)
         }, delayMs)
         entry.pendingTimer.unref?.()
       }
@@ -683,7 +690,7 @@ export class VideoRecordingManager {
     entry.writeChain = step.catch(() => undefined)
     await step
     if (autoStopReason !== undefined) {
-      void this.#finalize(entry, autoStopReason, { retainCompleted: true })
+      void this.#finalize(entry, autoStopReason, { retainCompleted: true }).catch(() => undefined)
     }
   }
 
@@ -705,9 +712,10 @@ export class VideoRecordingManager {
     const work = this.#runFinalize(entry, reason, opts)
     entry.finalizePromise = work
     this.#inflightFinalizations.add(work)
-    void work.finally(() => {
+    const removeInflight = (): void => {
       this.#inflightFinalizations.delete(work)
-    })
+    }
+    work.then(removeInflight, removeInflight)
     return work
   }
 
@@ -720,134 +728,150 @@ export class VideoRecordingManager {
       readonly skipArtifactBuffer?: boolean
     },
   ): Promise<FinalizedRecord> {
-    const handle = entry.handle
-    entry.handle = undefined
-    if (handle !== undefined) {
-      if (opts.fastSessionEnd === true) {
-        void handle.stop().catch(() => undefined)
-      } else {
-        await handle.stop().catch(() => undefined)
-      }
-    }
-
-    await entry.writeChain
-
-    const writer = entry.writer
-    const pending = entry.pendingFrame
-    entry.pendingFrame = undefined
-
-    // Flush a settled throttled frame unless we already stopped on max_bytes or frame_size_changed.
-    if (
-      writer !== undefined &&
-      pending !== undefined &&
-      reason !== 'max_bytes' &&
-      reason !== 'frame_size_changed'
-    ) {
-      const pendingBytes = Buffer.from(pending.dataBase64, 'base64')
-      const res = await writer.appendFrame(pendingBytes, pending.arrivalMs, pending.fallbackSize)
-      if (!res.accepted) {
-        entry.droppedFrames += 1
-      }
-    }
-
-    // Live-window zero-frame fallback: capture one JPEG frame if the window is still alive.
-    if (
-      writer !== undefined &&
-      writer.frameCount === 0 &&
-      opts.fastSessionEnd !== true &&
-      (reason === 'manual' || reason === 'max_duration')
-    ) {
-      try {
-        const shot = await entry.session.screenshot(
-          { kind: 'id', id: entry.windowId },
-          { format: 'jpeg', quality: entry.quality },
-        )
-        if (shot.length > 0) {
-          await writer.appendFrame(shot, this.#now())
+    let finalizedOk = false
+    try {
+      const handle = entry.handle
+      entry.handle = undefined
+      if (handle !== undefined) {
+        if (opts.fastSessionEnd === true) {
+          void handle.stop().catch(() => undefined)
+        } else {
+          await handle.stop().catch(() => undefined)
         }
-      } catch {
-        // Window may have closed or screenshot failed; fall through to zero-frame abort.
       }
-    }
 
-    const endedAt = this.#now()
-    const maxArtifactBytes = opts.skipArtifactBuffer === true ? undefined : this.#maxArtifactBytes()
-    const finalized =
-      writer !== undefined
-        ? await writer.finalize(endedAt, {
-            ...(maxArtifactBytes !== undefined ? { captureMaxBytes: maxArtifactBytes } : {}),
-          })
-        : ({ finalized: false, bytes: 0, frames: 0, durationMs: 0 } as const)
+      await entry.writeChain
 
-    let record: FinalizedRecord
-    if (!finalized.finalized) {
-      record = {
-        summary: {
+      const writer = entry.writer
+      const pending = entry.pendingFrame
+      entry.pendingFrame = undefined
+
+      // Flush a settled throttled frame unless we already stopped on max_bytes or frame_size_changed.
+      if (
+        writer !== undefined &&
+        pending !== undefined &&
+        reason !== 'max_bytes' &&
+        reason !== 'frame_size_changed'
+      ) {
+        const pendingBytes = Buffer.from(pending.dataBase64, 'base64')
+        const res = await writer.appendFrame(pendingBytes, pending.arrivalMs, pending.fallbackSize)
+        if (!res.accepted) {
+          entry.droppedFrames += 1
+        }
+      }
+
+      // Live-window zero-frame fallback: capture one JPEG frame if the window is still alive.
+      if (
+        writer !== undefined &&
+        writer.frameCount === 0 &&
+        opts.fastSessionEnd !== true &&
+        (reason === 'manual' || reason === 'max_duration')
+      ) {
+        try {
+          const shot = await entry.session.screenshot(
+            { kind: 'id', id: entry.windowId },
+            { format: 'jpeg', quality: entry.quality },
+          )
+          if (shot.length > 0) {
+            await writer.appendFrame(shot, this.#now())
+          }
+        } catch {
+          // Window may have closed or screenshot failed; fall through to zero-frame abort.
+        }
+      }
+
+      const endedAt = this.#now()
+      const maxArtifactBytes =
+        opts.skipArtifactBuffer === true ? undefined : this.#maxArtifactBytes()
+      const finalized =
+        writer !== undefined
+          ? await writer.finalize(endedAt, {
+              ...(maxArtifactBytes !== undefined ? { captureMaxBytes: maxArtifactBytes } : {}),
+            })
+          : ({ finalized: false, bytes: 0, frames: 0, durationMs: 0 } as const)
+
+      let record: FinalizedRecord
+      if (!finalized.finalized) {
+        record = {
+          summary: {
+            session_id: entry.sessionId,
+            window_id: entry.windowId,
+            path: null,
+            bytes: 0,
+            duration_ms: 0,
+            frames: 0,
+            dropped_frames: entry.droppedFrames,
+            format: 'mov',
+            stopped_reason: reason,
+            started_at: entry.startedAt,
+            ended_at: endedAt,
+            warning: zeroFrameWarning(reason),
+          },
+        }
+      } else {
+        const summary: RecordingStopSummary = {
           session_id: entry.sessionId,
           window_id: entry.windowId,
-          path: null,
-          bytes: 0,
-          duration_ms: 0,
-          frames: 0,
+          path: finalized.path,
+          bytes: finalized.bytes,
+          duration_ms: finalized.durationMs,
+          frames: finalized.frames,
           dropped_frames: entry.droppedFrames,
           format: 'mov',
+          width: finalized.width,
+          height: finalized.height,
           stopped_reason: reason,
           started_at: entry.startedAt,
           ended_at: endedAt,
-          warning: zeroFrameWarning(reason),
-        },
+          content_sha256: finalized.contentSha256,
+        }
+        record = {
+          summary,
+          ...(finalized.capturedBytes !== undefined
+            ? { artifactBytes: finalized.capturedBytes }
+            : maxArtifactBytes !== undefined && finalized.bytes > maxArtifactBytes
+              ? { artifactUnavailable: 'too_large' as const }
+              : {}),
+        }
       }
-    } else {
-      const summary: RecordingStopSummary = {
-        session_id: entry.sessionId,
-        window_id: entry.windowId,
-        path: finalized.path,
-        bytes: finalized.bytes,
-        duration_ms: finalized.durationMs,
-        frames: finalized.frames,
-        dropped_frames: entry.droppedFrames,
+
+      finalizedOk = true
+      if (this.#active.get(entry.slotKey) === entry) {
+        this.#active.delete(entry.slotKey)
+        this.#syncSessionEndingSubscription()
+      }
+
+      if (opts.retainCompleted && !this.#closed && !entry.stopClaimed) {
+        this.#storeCompleted(entry, record)
+      }
+
+      this.#notifyObservers({
+        event: 'stop',
+        session_id: record.summary.session_id,
+        window_id: record.summary.window_id,
+        path: record.summary.path,
+        started_at: record.summary.started_at,
+        ended_at: record.summary.ended_at,
+        duration_ms: record.summary.duration_ms,
+        bytes: record.summary.bytes,
+        frames: record.summary.frames,
         format: 'mov',
-        width: finalized.width,
-        height: finalized.height,
-        stopped_reason: reason,
-        started_at: entry.startedAt,
-        ended_at: endedAt,
-        content_sha256: finalized.contentSha256,
+        stopped_reason: record.summary.stopped_reason,
+      })
+
+      return record
+    } finally {
+      if (!finalizedOk && entry.writer !== undefined) {
+        await entry.writer.abort()
       }
-      record = {
-        summary,
-        ...(finalized.capturedBytes !== undefined
-          ? { artifactBytes: finalized.capturedBytes }
-          : maxArtifactBytes !== undefined && finalized.bytes > maxArtifactBytes
-            ? { artifactUnavailable: 'too_large' as const }
-            : {}),
+      if (this.#active.get(entry.slotKey) === entry) {
+        this.#active.delete(entry.slotKey)
+        this.#syncSessionEndingSubscription()
+      }
+      if (entry.finalizePromise !== undefined) {
+        this.#inflightFinalizations.delete(entry.finalizePromise)
       }
     }
-
-    if (this.#active.get(entry.slotKey) === entry) {
-      this.#active.delete(entry.slotKey)
-      this.#syncSessionEndingSubscription()
-    }
-
-    if (opts.retainCompleted && !this.#closed) {
-      this.#storeCompleted(entry, record)
-    }
-
-    this.#notifyObservers({
-      event: 'stop',
-      session_id: record.summary.session_id,
-      window_id: record.summary.window_id,
-      path: record.summary.path,
-      started_at: record.summary.started_at,
-      ended_at: record.summary.ended_at,
-      duration_ms: record.summary.duration_ms,
-      bytes: record.summary.bytes,
-      frames: record.summary.frames,
-      format: 'mov',
-      stopped_reason: record.summary.stopped_reason,
-    })
-
-    return record
   }
 
   #storeCompleted(entry: ActiveRecording, record: FinalizedRecord): void {

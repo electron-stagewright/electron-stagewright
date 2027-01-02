@@ -381,26 +381,30 @@ export class Recorder {
     }
   }
 
+  #redactStringField(key: string, value: string): string {
+    return this.#redact.has(normalizeRedactKey(key)) ? '[redacted]' : value
+  }
+
   /** Record a window video recording start/stop event (capped independently of `#maxRecords`). */
   recordVideoEvent(event: RecordingEvent): void {
     if (this.#state !== 'recording') return
     if (this.#recordings.length >= Recorder.#MAX_RECORDING_EVENTS) return
-    const raw: TraceRecordingRecord = {
+    const record: TraceRecordingRecord = {
       kind: 'recording',
       event: event.event,
-      session_id: event.session_id,
-      window_id: event.window_id,
-      path: event.path,
+      session_id: this.#redactStringField('session_id', event.session_id),
+      window_id: this.#redactStringField('window_id', event.window_id),
+      path: event.path !== null ? this.#redactStringField('path', event.path) : null,
       started_at: event.started_at,
       ...(event.ended_at !== undefined ? { ended_at: event.ended_at } : {}),
       ...(event.duration_ms !== undefined ? { duration_ms: event.duration_ms } : {}),
       ...(event.bytes !== undefined ? { bytes: event.bytes } : {}),
       ...(event.frames !== undefined ? { frames: event.frames } : {}),
       format: event.format,
-      ...(event.stopped_reason !== undefined ? { stopped_reason: event.stopped_reason } : {}),
+      ...(event.stopped_reason !== undefined
+        ? { stopped_reason: this.#redactStringField('stopped_reason', event.stopped_reason) }
+        : {}),
     }
-    const redacted = redactValue(raw, this.#redact) as TraceRecordingRecord
-    const record: TraceRecordingRecord = { ...redacted, kind: 'recording' }
     this.#recordings.push(record)
     if (this.#writeError === undefined) {
       const line = `${JSON.stringify(record)}\n`
@@ -806,8 +810,21 @@ function validateRecording(record: Record<string, unknown>): TraceRecordingRecor
   if (record['path'] !== null && typeof record['path'] !== 'string') {
     throw new Error('Invalid trace recording record: path must be a string or null')
   }
-  if (typeof record['started_at'] !== 'number' || typeof record['format'] !== 'string') {
+  if (
+    typeof record['started_at'] !== 'number' ||
+    !Number.isFinite(record['started_at']) ||
+    typeof record['format'] !== 'string'
+  ) {
     throw new Error('Invalid trace recording record: missing started_at or format')
+  }
+  for (const numField of ['ended_at', 'duration_ms', 'bytes', 'frames'] as const) {
+    const val = record[numField]
+    if (val !== undefined && (typeof val !== 'number' || !Number.isFinite(val))) {
+      throw new Error(`Invalid trace recording record: ${numField} must be a finite number`)
+    }
+  }
+  if (record['stopped_reason'] !== undefined && typeof record['stopped_reason'] !== 'string') {
+    throw new Error('Invalid trace recording record: stopped_reason must be a string')
   }
   return record as unknown as TraceRecordingRecord
 }

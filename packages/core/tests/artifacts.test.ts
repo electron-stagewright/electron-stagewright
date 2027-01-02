@@ -366,14 +366,6 @@ describe('portable screenshot over MCP', () => {
     if (!('artifact' in pub)) throw new Error('Expected video/quicktime artifact')
     expect(pub.artifact.mimeType).toBe('video/quicktime')
 
-    const dir = await mkdtemp(path.join(tmpdir(), 'stagewright-video-artifacts-'))
-    dirs.push(dir)
-    const { client, server } = await connect(Buffer.from('unused'))
-    // Publish a video artifact directly on the connected server's ArtifactStore via a custom tool
-    // or verify through registerArtifactResources using a dedicated server:
-    await client.close()
-    await server.close()
-
     const { McpServer } = await import('../src/server/mcp-sdk.js')
     const { registerArtifactResources } = await import('../src/resources/artifacts.js')
     const mcp = new McpServer({ name: 'video-test', version: '0.0.0' })

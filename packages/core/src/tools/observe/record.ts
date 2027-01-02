@@ -221,9 +221,10 @@ export const recordStartTool: AnyToolDefinition = defineTool({
       args.dir !== undefined
         ? (confinedExplicitTarget ?? args.dir)
         : (ctx.screenshotDir ?? tmpdir())
+    // Preserve the un-dereferenced explicit path so MjpegMovWriter's lstat still catches leaf symlinks.
     const finalPath =
       args.path !== undefined
-        ? (confinedExplicitTarget ?? args.path)
+        ? args.path
         : path.join(baseDir, `stagewright-video-${randomUUID()}.mov`)
 
     const started = await manager.start({

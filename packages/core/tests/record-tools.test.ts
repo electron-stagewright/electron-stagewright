@@ -4,7 +4,7 @@
  */
 
 import { createHash } from 'node:crypto'
-import { mkdtemp, readFile, realpath, rm, stat, symlink } from 'node:fs/promises'
+import { mkdtemp, readFile, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 
@@ -576,5 +576,85 @@ describe('electron_record_start / electron_record_stop', () => {
     expect(stop.ok).toBe(true)
     if (!stop.ok) throw new Error(stop.error)
     expect(stop['path']).toBe(path.join(await realpath(actualChild), 'via-symlink-parent.mov'))
+  })
+
+  it('cleans up active slot without unhandled rejections when finalize fails (manual stop and auto-stop) and allows clean restart', async () => {
+    if (process.platform === 'win32') return
+    const dir = await makeTempDir()
+    const { dispatcher, session, advance } = setupDispatcher({ screenshotDir: dir })
+
+    const unhandled: unknown[] = []
+    const onUnhandled = (reason: unknown) => {
+      unhandled.push(reason)
+    }
+    process.on('unhandledRejection', onUnhandled)
+    try {
+      // 1) Swap destination to a symlink before manual stop() -> error envelope, slot released, clean restart
+      const target1 = path.join(dir, 'swap-manual.mov')
+      const start1 = await dispatcher.dispatch('electron_record_start', { path: target1 })
+      expect(start1.ok).toBe(true)
+      await session.emitScreencastFrame({ dataBase64: makeBase64Jpeg(320, 240, 16) })
+      advance(100)
+      await symlink(path.join(dir, 'decoy1.mov'), target1)
+
+      const stop1 = await dispatcher.dispatch('electron_record_stop', {})
+      expect(stop1).toMatchObject({ ok: false, code: 'BAD_ARGUMENT' })
+
+      // Next start on the same window must succeed cleanly (no infinite loop / leaked slot)
+      const target2 = path.join(dir, 'swap-autostop.mov')
+      const start2 = await dispatcher.dispatch('electron_record_start', { path: target2 })
+      expect(start2.ok).toBe(true)
+      await session.emitScreencastFrame({ dataBase64: makeBase64Jpeg(320, 240, 16) })
+      advance(100)
+      // 2) Swap destination to a symlink before auto-stop (frame_size_changed) -> zero unhandledRejection, slot released
+      await symlink(path.join(dir, 'decoy2.mov'), target2)
+      await session.emitScreencastFrame({ dataBase64: makeBase64Jpeg(640, 480, 16) })
+      await new Promise((r) => setTimeout(r, 30))
+
+      const target3 = path.join(dir, 'after-autostop-fail.mov')
+      const start3 = await dispatcher.dispatch('electron_record_start', { path: target3 })
+      expect(start3.ok).toBe(true)
+      await session.emitScreencastFrame({ dataBase64: makeBase64Jpeg(320, 240, 16) })
+      advance(100)
+      const stop3 = await dispatcher.dispatch('electron_record_stop', {})
+      expect(stop3.ok).toBe(true)
+
+      expect(unhandled).toEqual([])
+    } finally {
+      process.off('unhandledRejection', onUnhandled)
+    }
+  })
+
+  it('refuses intra-root leaf symlinks under --app-root without overwriting the symlink target', async () => {
+    if (process.platform === 'win32') return
+    const appRoot = await makeTempDir()
+    const secretFile = path.join(appRoot, 'secret.json')
+    await writeFile(secretFile, '{"secret":true}', 'utf8')
+    const leafLink = path.join(appRoot, 'clip.mov')
+    await symlink(secretFile, leafLink)
+
+    const { dispatcher } = setupDispatcher({ appRoot })
+    const res = await dispatcher.dispatch('electron_record_start', { path: leafLink })
+    expect(res).toMatchObject({ ok: false, code: 'BAD_ARGUMENT' })
+    expect(await readFile(secretFile, 'utf8')).toBe('{"secret":true}')
+  })
+
+  it('allows only one concurrent electron_record_stop to succeed on the same active recording', async () => {
+    const dir = await makeTempDir()
+    const { dispatcher, session, advance } = setupDispatcher({ screenshotDir: dir })
+
+    expect((await dispatcher.dispatch('electron_record_start', {})).ok).toBe(true)
+    await session.emitScreencastFrame({ dataBase64: makeBase64Jpeg(320, 240, 16) })
+    advance(150)
+
+    const [r1, r2] = await Promise.all([
+      dispatcher.dispatch('electron_record_stop', {}),
+      dispatcher.dispatch('electron_record_stop', {}),
+    ])
+    const oks = [r1, r2].filter((r) => r.ok)
+    const errs = [r1, r2].filter((r) => !r.ok)
+    expect(oks).toHaveLength(1)
+    expect(errs).toHaveLength(1)
+    expect(errs[0]).toMatchObject({ ok: false, code: 'RECORDING_NOT_ACTIVE' })
   })
 })

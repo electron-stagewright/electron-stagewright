@@ -122,13 +122,28 @@ function recordingsSection(recordings: readonly TraceRecordingRecord[] | undefin
   const rows = recordings
     .map((r) => {
       const pathCell =
-        r.path === null ? '<span class="empty">none</span>' : `<code>${escapeHtml(r.path)}</code>`
-      const framesCell = r.frames !== undefined ? escapeHtml(String(r.frames)) : '—'
+        typeof r.path === 'string'
+          ? `<code>${escapeHtml(r.path)}</code>`
+          : '<span class="empty">none</span>'
+      const framesCell =
+        typeof r.frames === 'number' && Number.isFinite(r.frames)
+          ? escapeHtml(String(r.frames))
+          : '—'
       const durationCell =
-        r.duration_ms !== undefined ? `${escapeHtml(String(r.duration_ms))} ms` : '—'
-      const bytesCell = r.bytes !== undefined ? escapeHtml(String(r.bytes)) : '—'
-      const reasonCell = r.stopped_reason !== undefined ? escapeHtml(r.stopped_reason) : '—'
-      return `<tr><td><span class="badge badge-ok">${escapeHtml(r.event)}</span></td><td>${escapeHtml(r.window_id)}</td><td>${pathCell}</td><td class="num">${framesCell}</td><td class="num">${durationCell}</td><td class="num">${bytesCell}</td><td>${reasonCell}</td><td class="time">${escapeHtml(formatTime(r.started_at))}</td></tr>`
+        typeof r.duration_ms === 'number' && Number.isFinite(r.duration_ms)
+          ? `${escapeHtml(String(r.duration_ms))} ms`
+          : '—'
+      const bytesCell =
+        typeof r.bytes === 'number' && Number.isFinite(r.bytes) ? escapeHtml(String(r.bytes)) : '—'
+      const reasonCell =
+        typeof r.stopped_reason === 'string' && r.stopped_reason.length > 0
+          ? escapeHtml(r.stopped_reason)
+          : '—'
+      const startedCell =
+        typeof r.started_at === 'number' && Number.isFinite(r.started_at)
+          ? escapeHtml(formatTime(r.started_at))
+          : '—'
+      return `<tr><td><span class="badge badge-ok">${escapeHtml(String(r.event ?? ''))}</span></td><td>${escapeHtml(String(r.window_id ?? ''))}</td><td>${pathCell}</td><td class="num">${framesCell}</td><td class="num">${durationCell}</td><td class="num">${bytesCell}</td><td>${reasonCell}</td><td class="time">${startedCell}</td></tr>`
     })
     .join('')
   return `<section class="recordings">

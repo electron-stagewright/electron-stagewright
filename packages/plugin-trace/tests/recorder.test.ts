@@ -688,4 +688,89 @@ describe('detected_main path safety and recording', () => {
       ]),
     ).toThrow(/Invalid v2 trace/)
   })
+
+  it('preserves structural TraceRecordingRecord fields when redact matches event/bytes/started_at and validates optional fields', async () => {
+    const baseDir = await mkdtemp(path.join(tmpdir(), 'sw-trace-video-redact-'))
+    created.push(baseDir)
+    const file = path.join(baseDir, 'video-redact.jsonl')
+    const recorder = await startedRecorder(file, {
+      redact: ['event', 'bytes', 'started_at', 'path'],
+    })
+
+    recorder.recordVideoEvent({
+      event: 'stop',
+      session_id: 's1',
+      window_id: 'w1',
+      path: '/tmp/sensitive.mov',
+      started_at: 1_000,
+      ended_at: 2_000,
+      duration_ms: 1_000,
+      bytes: 4096,
+      frames: 10,
+      format: 'mov',
+      stopped_reason: 'manual',
+    })
+    recorder.recordVideoEvent({
+      event: 'stop',
+      session_id: 's1',
+      window_id: 'w1',
+      path: null,
+      started_at: 3_000,
+      ended_at: 3_500,
+      duration_ms: 0,
+      bytes: 0,
+      frames: 0,
+      format: 'mov',
+      stopped_reason: 'manual',
+    })
+
+    const summary = await recorder.stop()
+    expect(summary.recordings?.[0]).toMatchObject({
+      kind: 'recording',
+      event: 'stop',
+      path: '[redacted]',
+      started_at: 1_000,
+      bytes: 4096,
+      frames: 10,
+      format: 'mov',
+    })
+    expect(summary.recordings?.[1]?.path).toBeNull()
+
+    const parsed = await readTrace(file)
+    expect(parsed.recordings?.[0]?.event).toBe('stop')
+    expect(parsed.recordings?.[0]?.bytes).toBe(4096)
+    expect(parsed.recordings?.[0]?.path).toBe('[redacted]')
+
+    // validateRecording rejects non-string stopped_reason and non-number optional numeric fields
+    for (const bad of [
+      { stopped_reason: null },
+      { stopped_reason: 42 },
+      { ended_at: 'not-a-number' },
+      { duration_ms: '100' },
+      { bytes: null },
+      { frames: '10' },
+    ]) {
+      expect(() =>
+        readTraceV2([
+          {
+            kind: 'header',
+            format: 'stagewright-trace',
+            version: TRACE_FORMAT_VERSION,
+            started_at: 1,
+            core_version: '0.0.0',
+          },
+          {
+            kind: 'recording',
+            event: 'stop',
+            session_id: 's1',
+            window_id: 'w1',
+            path: '/tmp/a.mov',
+            started_at: 1,
+            format: 'mov',
+            ...bad,
+          },
+        ]),
+      ).toThrow(/Invalid trace recording record/)
+    }
+  })
 })

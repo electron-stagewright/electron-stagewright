@@ -9,7 +9,7 @@
 import { describe, expect, it } from 'vite-plus/test'
 
 import { escapeHtml, renderTraceHtml } from '../src/viewer.js'
-import type { ParsedTrace, TraceCallRecord } from '../src/recorder.js'
+import type { ParsedTrace, TraceCallRecord, TraceRecordingRecord } from '../src/recorder.js'
 
 function call(overrides: Partial<TraceCallRecord> = {}): TraceCallRecord {
   return {
@@ -196,5 +196,27 @@ describe('renderTraceHtml', () => {
     expect(html).not.toContain('<script>alert(1)')
     expect(html).toContain('&lt;script&gt;alert(1)&lt;/script&gt;.mov')
     expect(html).toContain('window_closed')
+  })
+
+  it('guards against non-string stopped_reason or malformed optional recording fields without crashing', () => {
+    const malformed: TraceRecordingRecord = {
+      kind: 'recording',
+      event: 'stop',
+      session_id: 's1',
+      window_id: 'w1',
+      path: null,
+      started_at: 1_700_000_000_000,
+      format: 'mov',
+      stopped_reason: null as unknown as string,
+      frames: 'bad' as unknown as number,
+    }
+    const html = renderTraceHtml({
+      formatVersion: 2,
+      complete: true,
+      calls: [],
+      recordings: [malformed],
+    })
+    expect(html).toContain('Video recordings')
+    expect(html).toContain('—')
   })
 })
