@@ -28,10 +28,14 @@ import {
   DEFAULT_INVOKE_TIMEOUT_MS,
   MAX_INVOKE_TIMEOUT_MS,
   MAX_LIST_RESPONSE_BYTES,
+  MAX_SCANNED_TOOLS,
+  MAX_TEXT_CHARS,
   MIN_INVOKE_TIMEOUT_MS,
   MAX_TOOLS,
   UNTRUSTED_CONTENT_WARNING,
   boundInvokeResult,
+  boundListedTools,
+  boundOptionalText,
   boundToolDescriptor,
   buildInvokeToolBody,
   capListedTools,
@@ -141,11 +145,9 @@ interface CallMeta {
   readonly session_id?: string
 }
 
-function unavailableError(
-  reason: 'not_exposed' | 'security_error',
-  message: string | undefined,
-  meta: CallMeta,
-): ToolResult {
+function unavailableError(rawReason: unknown, rawMessage: unknown, meta: CallMeta): ToolResult {
+  const message = boundOptionalText(rawMessage, MAX_TEXT_CHARS)
+  const reason = rawReason === 'security_error' ? 'security_error' : 'not_exposed'
   if (reason === 'security_error') {
     return makePluginError('webmcp.UNAVAILABLE', {
       ...meta,
@@ -196,6 +198,23 @@ function ambiguousError(
   })
 }
 
+const SCAN_CAP_NOTE = `Only the first ${MAX_SCANNED_TOOLS} tool registrations on the page were read.`
+
+/** One match on a capped scan: an unread registration could carry the same name. */
+function unconfirmedMatchError(
+  name: string,
+  candidates: readonly WebMcpToolCandidate[],
+  meta: CallMeta,
+): ToolResult {
+  return makePluginError('webmcp.TOOL_AMBIGUOUS', {
+    ...meta,
+    message: `Cannot confirm WebMCP tool ${JSON.stringify(name)} is unique. ${SCAN_CAP_NOTE}`,
+    hint: `Reduce the page's WebMCP registrations to ${MAX_SCANNED_TOOLS} or fewer, then retry.`,
+    details: { name, candidates, scan_truncated: true },
+    next_actions: ['webmcp_list'],
+  })
+}
+
 type ListedTools = Extract<WebMcpListRendererResult, { readonly kind: 'ok' }>
 
 /** Count of tools hidden on a child-frame surface because their owner could not be read. */
@@ -209,13 +228,17 @@ function unownedExcluded(listed: ListedTools): number {
 
 function notFoundScope(listed: ListedTools): {
   readonly suffix: string
-  readonly details: { readonly unowned_excluded?: number }
+  readonly details: { readonly unowned_excluded?: number; readonly scan_truncated?: true }
 } {
   const excluded = unownedExcluded(listed)
-  if (excluded === 0) return { suffix: '', details: {} }
+  const capped = listed.scan_truncated === true
+  const unownedNote = ` ${excluded} tool(s) whose owning frame could not be read were excluded on this child-frame surface; switch to the top-level surface to reach them.`
   return {
-    suffix: ` ${excluded} tool(s) whose owning frame could not be read were excluded on this child-frame surface; switch to the top-level surface to reach them.`,
-    details: { unowned_excluded: excluded },
+    suffix: `${excluded > 0 ? unownedNote : ''}${capped ? ` ${SCAN_CAP_NOTE}` : ''}`,
+    details: {
+      ...(excluded > 0 ? { unowned_excluded: excluded } : {}),
+      ...(capped ? { scan_truncated: true } : {}),
+    },
   }
 }
 
@@ -394,19 +417,21 @@ export function createWebMcpPlugin(): StagewrightPlugin {
       if (listed.kind === 'unavailable') {
         return unavailableError(listed.reason, listed.message, meta)
       }
-      const capped = capListedTools(listed.tools.slice(0, MAX_TOOLS).map(boundToolDescriptor))
+      const capped = capListedTools(boundListedTools(listed.tools))
       const count = Math.max(positiveCount(listed.total), listed.tools.length)
       const omitted = count - capped.length
+      const scanTruncated = listed.scan_truncated === true
       return makeSuccess(
         {
           experimental: true,
           webmcp_available: true,
-          api_surface: listed.api_surface,
+          api_surface: 'document.modelContext',
           ...(resolved.surfaceId !== undefined ? { surface_id: resolved.surfaceId } : {}),
           trust: 'untrusted_app_content',
           untrusted_content_warning: UNTRUSTED_CONTENT_WARNING,
           count,
-          truncated: omitted > 0,
+          truncated: omitted > 0 || scanTruncated,
+          ...(scanTruncated ? { scan_truncated: true } : {}),
           ...(omitted > 0
             ? { omitted, next_actions: ['webmcp_list({ query: "<part of a tool name>" })'] }
             : {}),
@@ -459,6 +484,9 @@ export function createWebMcpPlugin(): StagewrightPlugin {
       }
       if (lookup.total > 1 || lookup.tools.length > 1) {
         return ambiguousError(args.name, toCandidates(lookup.tools), meta)
+      }
+      if (lookup.scan_truncated === true) {
+        return unconfirmedMatchError(args.name, toCandidates(lookup.tools), meta)
       }
       const expectedSchemaJson = lookup.canonicalSchemas?.[0] ?? null
 
@@ -537,13 +565,22 @@ export function createWebMcpPlugin(): StagewrightPlugin {
       if (invoked.kind === 'not_found') {
         return makePluginError('webmcp.TOOL_NOT_FOUND', {
           ...meta,
-          message: `WebMCP tool ${JSON.stringify(args.name)} was unregistered before invocation.`,
-          details: { name: args.name },
+          message:
+            invoked.scan_truncated === true
+              ? `WebMCP tool ${JSON.stringify(args.name)} was not found again before invocation. ${SCAN_CAP_NOTE}`
+              : `WebMCP tool ${JSON.stringify(args.name)} was unregistered before invocation.`,
+          details: {
+            name: args.name,
+            ...(invoked.scan_truncated === true ? { scan_truncated: true } : {}),
+          },
           next_actions: ['webmcp_list'],
         })
       }
       if (invoked.kind === 'ambiguous') {
-        return ambiguousError(args.name, toCandidates(invoked.candidates), meta)
+        const candidates = toCandidates(invoked.candidates)
+        return invoked.scan_truncated === true && candidates.length === 1
+          ? unconfirmedMatchError(args.name, candidates, meta)
+          : ambiguousError(args.name, candidates, meta)
       }
       if (invoked.kind === 'tool_changed') {
         return makePluginError('webmcp.TOOL_CHANGED', {
@@ -557,12 +594,14 @@ export function createWebMcpPlugin(): StagewrightPlugin {
         return invocationTimeoutError(args.name, args.timeoutMs, meta)
       }
       if (invoked.kind === 'invocation_failed') {
+        const message = boundOptionalText(invoked.message, MAX_TEXT_CHARS) ?? ''
+        const errorName = boundOptionalText(invoked.errorName, MAX_TEXT_CHARS)
         return makePluginError('webmcp.INVOCATION_FAILED', {
           ...meta,
-          message: `WebMCP tool ${JSON.stringify(args.name)} failed: ${invoked.message}`,
+          message: `WebMCP tool ${JSON.stringify(args.name)} failed: ${message}`,
           details: {
             tool: args.name,
-            ...(invoked.errorName !== undefined ? { error_name: invoked.errorName } : {}),
+            ...(errorName !== undefined ? { error_name: errorName } : {}),
           },
         })
       }
@@ -630,6 +669,19 @@ export function createWebMcpPlugin(): StagewrightPlugin {
             next_actions: ['electron_surfaces_list', 'electron_switch_surface'],
           })
         }
+        if (lookup.total === 0 && lookup.scan_truncated === true) {
+          return makePluginError('webmcp.EXPECTATION_FAILED', {
+            ...meta,
+            message: `Cannot confirm WebMCP tool ${JSON.stringify(args.name)} is absent. ${SCAN_CAP_NOTE}`,
+            details: {
+              expected: { name: args.name, exists: false },
+              actual: { exists: 'unknown', scan_truncated: true },
+              mismatches: [
+                `Tool ${JSON.stringify(args.name)} may be among the registrations that were not read.`,
+              ],
+            },
+          })
+        }
         if (lookup.total === 0) {
           return makeSuccess(
             {
@@ -643,12 +695,13 @@ export function createWebMcpPlugin(): StagewrightPlugin {
             meta,
           )
         }
+        const count = Math.max(positiveCount(lookup.total), lookup.tools.length)
         return makePluginError('webmcp.EXPECTATION_FAILED', {
           ...meta,
-          message: `Expected WebMCP tool ${JSON.stringify(args.name)} not to exist, but found ${lookup.total} registration(s).`,
+          message: `Expected WebMCP tool ${JSON.stringify(args.name)} not to exist, but found ${count} registration(s).`,
           details: {
             expected: { name: args.name, exists: false },
-            actual: { exists: true, count: lookup.total },
+            actual: { exists: true, count },
             mismatches: [`Tool ${JSON.stringify(args.name)} is registered.`],
           },
         })
@@ -657,13 +710,21 @@ export function createWebMcpPlugin(): StagewrightPlugin {
       const rawTool = lookup.tools[0]
       if (lookup.total === 0 || rawTool === undefined) {
         const scope = notFoundScope(lookup)
+        const capped = lookup.scan_truncated === true
+        const hidden = positiveCount(lookup.unowned_name_matches) > 0
         return makePluginError('webmcp.EXPECTATION_FAILED', {
           ...meta,
           message: `Expected WebMCP tool ${JSON.stringify(args.name)} to be registered, but it was not found.${scope.suffix}`,
           details: {
             expected: { name: args.name, exists: true },
-            actual: { exists: false, ...scope.details },
-            mismatches: [`Tool ${JSON.stringify(args.name)} is not registered.`],
+            actual: { exists: capped || hidden ? 'unknown' : false, ...scope.details },
+            mismatches: [
+              hidden
+                ? `Tool ${JSON.stringify(args.name)} may be registered by an unreadable frame.`
+                : capped
+                  ? `Tool ${JSON.stringify(args.name)} may be among the registrations that were not read.`
+                  : `Tool ${JSON.stringify(args.name)} is not registered.`,
+            ],
           },
           next_actions: ['webmcp_list'],
         })
@@ -671,6 +732,9 @@ export function createWebMcpPlugin(): StagewrightPlugin {
 
       if (lookup.total > 1 || lookup.tools.length > 1) {
         return ambiguousError(args.name, toCandidates(lookup.tools), meta)
+      }
+      if (lookup.scan_truncated === true) {
+        return unconfirmedMatchError(args.name, toCandidates(lookup.tools), meta)
       }
 
       const tool = boundToolDescriptor(rawTool)
