@@ -54,7 +54,7 @@ function extractRunBlocks(yaml: string): string[] {
     if (match === null) continue
     const baseIndent = (match[1] ?? '').length + (line.trimStart().startsWith('- ') ? 2 : 0)
     const rest = (match[2] ?? '').trim()
-    const isBlockScalar = /^[|>][+-]?\d*(?:\s+#.*)?$/.test(rest)
+    const isBlockScalar = /^[|>](?:[+-]?\d*|\d+[+-]?)(?:\s+#.*)?$/.test(rest)
     const bodyLines: string[] = isBlockScalar || rest === '' || rest.startsWith('#') ? [] : [rest]
     for (let j = i + 1; j < lines.length; j += 1) {
       const nextLine = lines[j] ?? ''
@@ -150,6 +150,24 @@ describe('GitHub Actions runtime policy', () => {
       '    shell: bash',
     ].join('\n')
     expect(extractRunBlocks(plainContinued).join('\n')).toContain('${{ inputs.version }}')
+
+    const indentBeforeChomp = [
+      'steps:',
+      '  - name: Indent before chomp',
+      '    run: |2- # indent indicator before chomp',
+      '      echo "${{ inputs.version }}"',
+      '    shell: bash',
+      '  - name: Folded indent before chomp',
+      '    run: >2+',
+      '      echo "${{ inputs.version }}"',
+      '    shell: bash',
+    ].join('\n')
+    const indentBlocks = extractRunBlocks(indentBeforeChomp)
+    expect(indentBlocks).toHaveLength(2)
+    expect(indentBlocks[0]).not.toContain('|2-')
+    expect(indentBlocks[0]).toContain('${{ inputs.version }}')
+    expect(indentBlocks[1]).not.toContain('>2+')
+    expect(indentBlocks[1]).toContain('${{ inputs.version }}')
   })
 
   it('audits quoted action declarations instead of silently skipping them', () => {

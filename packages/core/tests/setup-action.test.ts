@@ -331,7 +331,7 @@ describe('cross-OS Electron cache paths and version detection', () => {
       resolveElectronCachePath('linux', { electron_config_cache: '/tmp/bad\npath' }, '/home/r'),
     ).toThrow()
 
-    // Finding 7: relative electron_config_cache / ELECTRON_CACHE resolve against workingDirectory.
+    // Relative electron_config_cache / ELECTRON_CACHE resolve against workingDirectory.
     expect(
       resolveElectronCachePath(
         'linux',
@@ -499,7 +499,7 @@ describe('local core resolution, symlink containment, and Electron binary checks
       expect(binEscaped.reason).toMatch(/bin|escape|inside/i)
     }
 
-    // Finding 1a: Hoisted monorepo .bin with electron-stagewright shim beats package-local .bin without shim.
+    // Hoisted monorepo .bin with electron-stagewright shim beats package-local .bin without shim.
     const mono = await makeTempDir('sw-mono-bin-')
     const monoApp = path.join(mono, 'packages', 'desktop')
     mkdirSync(path.join(monoApp, 'node_modules', '.bin'), { recursive: true })
@@ -522,7 +522,7 @@ describe('local core resolution, symlink containment, and Electron binary checks
       expect(monoLocal.binDir).toBe(monoRootBin)
     }
 
-    // Finding 1b: Symlinked .bin pointing outside containment boundary is rejected.
+    // Symlinked .bin pointing outside containment boundary is rejected.
     const symBinWs = await makeTempDir('sw-sym-bin-')
     const evilBinDir = await makeTempDir('sw-evil-bin-')
     writeFileSync(path.join(evilBinDir, shimName), '#!/bin/sh\n', 'utf8')
@@ -540,7 +540,7 @@ describe('local core resolution, symlink containment, and Electron binary checks
       expect(symBinRes.binDir).toBe('')
     }
 
-    // Finding 4: Symlinked working-directory escaping GITHUB_WORKSPACE fails closed.
+    // Symlinked working-directory escaping GITHUB_WORKSPACE fails closed.
     const wdWs = await makeTempDir('sw-wd-ws-')
     const wdOutside = await makeTempDir('sw-wd-out-')
     const wdRunnerTemp = await makeTempDir('sw-wd-rt-')
@@ -604,7 +604,7 @@ describe('local core resolution, symlink containment, and Electron binary checks
       }),
     ).toBe(path.join(electronDir, 'dist', validRel))
 
-    // Finding 3a: electron/dist symlinked outside electronDir is rejected.
+    // electron/dist symlinked outside electronDir is rejected.
     const distEscapeBase = await makeTempDir('sw-dist-escape-')
     const outsideDist = await makeTempDir('sw-outside-dist-')
     const outsideBin = path.join(outsideDist, validRel)
@@ -618,16 +618,24 @@ describe('local core resolution, symlink containment, and Electron binary checks
     expect(isElectronBinaryReady(symElectronDir)).toBe(false)
     expect(resolveElectronBinaryPath({ projectWorkingDirectory: distEscapeBase, env: {} })).toBe('')
 
-    // Finding 7a: isolated mode binary-path does not let workspace node_modules/electron hijack it.
+    // When isolatedElectronDir is provided, workspace node_modules/electron must not hijack binary-path.
     const isolatedDir = await makeTempDir('sw-isolated-electron-')
     const isolatedElectron = path.join(isolatedDir, 'node_modules', 'electron')
-    createFakeElectronPackage(isolatedElectron, '45.7.0', { pathTxt: validRel })
+    createFakeElectronPackage(isolatedElectron, '45.7.0', { pathTxt: 'custom-isolated-electron' })
     expect(
       resolveElectronBinaryPath({
+        projectWorkingDirectory: dir,
         isolatedElectronDir: isolatedElectron,
         env: {},
       }),
-    ).toBe(path.join(isolatedElectron, 'dist', validRel))
+    ).toBe(path.join(isolatedElectron, 'dist', 'custom-isolated-electron'))
+    expect(
+      resolveElectronBinaryPath({
+        projectWorkingDirectory: dir,
+        isolatedElectronDir: isolatedElectron,
+        env: { ELECTRON_OVERRIDE_DIST_PATH: overrideDir },
+      }),
+    ).toBe(path.join(overrideDir, 'custom-isolated-electron'))
   })
 })
 
@@ -664,14 +672,14 @@ describe('Xvfb, npm invocation, GitHub file commands, and doctor preflight', () 
       prefixArgs: [posixCli],
     })
 
-    // Finding 5: Windows fails closed instead of falling back to cmd.exe when npm-cli.js is absent.
+    // Windows fails closed instead of falling back to cmd.exe when npm-cli.js is absent.
     expect(() =>
       resolveNpmInvocation('C:\\Program Files\\nodejs\\node.exe', 'win32', () => false),
     ).toThrow(/npm-cli\.js|cmd\.exe/i)
   })
 
   it('hardens isolated toolDir creation and scrubs isolated npm install args and env', async () => {
-    // Finding 5: prepareIsolatedToolDir rejects symlinked toolDir and control chars, uses mkdtemp without RUNNER_TEMP.
+    // prepareIsolatedToolDir rejects symlinked or dangling-symlink toolDir/package.json and control chars.
     const runnerTemp = await makeTempDir('sw-rt-safe-')
     const outsideTarget = await makeTempDir('sw-rt-evil-')
     const firstDir = prepareIsolatedToolDir('0.13.0', '1.66.0', '45.7.0', {
@@ -685,6 +693,28 @@ describe('Xvfb, npm invocation, GitHub file commands, and doctor preflight', () 
     expect(() =>
       prepareIsolatedToolDir('0.13.0', '1.66.0', '45.7.0', { RUNNER_TEMP: symRunnerTemp }),
     ).toThrow(/symlink/i)
+
+    // Dangling symlink for toolDir itself must be rejected.
+    const danglingDirTemp = await makeTempDir('sw-rt-dangling-dir-')
+    symlinkSync(
+      path.join(outsideTarget, 'nonexistent-dir'),
+      path.join(danglingDirTemp, hashDirName),
+    )
+    expect(() =>
+      prepareIsolatedToolDir('0.13.0', '1.66.0', '45.7.0', { RUNNER_TEMP: danglingDirTemp }),
+    ).toThrow(/symlink/i)
+
+    // Dangling symlink for toolDir/package.json must be rejected without writing to the outside target.
+    const danglingPkgTemp = await makeTempDir('sw-rt-dangling-pkg-')
+    const preCreatedToolDir = path.join(danglingPkgTemp, hashDirName)
+    mkdirSync(preCreatedToolDir, { recursive: true })
+    const victimFile = path.join(outsideTarget, 'victim.json')
+    symlinkSync(victimFile, path.join(preCreatedToolDir, 'package.json'))
+    expect(() =>
+      prepareIsolatedToolDir('0.13.0', '1.66.0', '45.7.0', { RUNNER_TEMP: danglingPkgTemp }),
+    ).toThrow(/symlink/i)
+    expect(() => readFileSync(victimFile, 'utf8')).toThrow()
+
     expect(() =>
       prepareIsolatedToolDir('0.13.0', '1.66.0', '45.7.0', { RUNNER_TEMP: '/tmp/bad\npath' }),
     ).toThrow(/control characters/i)
@@ -694,7 +724,7 @@ describe('Xvfb, npm invocation, GitHub file commands, and doctor preflight', () 
     tempDirs.push(uniqueDirA, uniqueDirB)
     expect(uniqueDirA).not.toBe(uniqueDirB)
 
-    // Finding 6: isolated npm install passes --ignore-scripts and scrubs CI/cloud tokens.
+    // Isolated npm install passes --ignore-scripts and scrubs CI/cloud tokens (preserving Windows casing variants).
     const args = buildIsolatedNpmArgs(firstDir, '0.13.0', '1.66.0', '45.7.0', ['/path/npm-cli.js'])
     expect(args).toContain('--ignore-scripts')
     expect(args).toContain('@electron-stagewright/core@0.13.0')
@@ -703,6 +733,8 @@ describe('Xvfb, npm invocation, GitHub file commands, and doctor preflight', () 
       {
         PATH: '/usr/bin',
         HOME: '/home/runner',
+        LocalAppData: 'C:\\Users\\runner\\AppData\\Local',
+        windir: 'C:\\Windows',
         HTTPS_PROXY: 'http://proxy.internal:8080',
         npm_config_registry: 'https://registry.npmjs.org/',
         NPM_CONFIG_REGISTRY: 'https://registry.npmjs.org/',
@@ -719,6 +751,8 @@ describe('Xvfb, npm invocation, GitHub file commands, and doctor preflight', () 
     )
     expect(scrubbed['PATH']).toBe('/usr/bin')
     expect(scrubbed['HOME']).toBe('/home/runner')
+    expect(scrubbed['LocalAppData']).toBe('C:\\Users\\runner\\AppData\\Local')
+    expect(scrubbed['windir']).toBe('C:\\Windows')
     expect(scrubbed['HTTPS_PROXY']).toBe('http://proxy.internal:8080')
     expect(scrubbed['npm_config_registry']).toBe('https://registry.npmjs.org/')
     expect(scrubbed['NPM_CONFIG_REGISTRY']).toBe('https://registry.npmjs.org/')

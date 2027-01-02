@@ -750,16 +750,18 @@ export function resolveElectronBinaryPath({
   platform = process.platform,
   boundaryDir,
 }) {
-  const projectElectronDir = projectWorkingDirectory
-    ? resolveElectronPackageDir(projectWorkingDirectory, env, boundaryDir)
-    : null
+  const hasIsolated = typeof isolatedElectronDir === 'string' && isolatedElectronDir.trim() !== ''
+  const projectElectronDir =
+    !hasIsolated && projectWorkingDirectory
+      ? resolveElectronPackageDir(projectWorkingDirectory, env, boundaryDir)
+      : null
 
   const override = env['ELECTRON_OVERRIDE_DIST_PATH']?.trim()
   if (override) {
     assertNoControlChars('ELECTRON_OVERRIDE_DIST_PATH', override)
     const recorded =
+      (hasIsolated ? readSafePathTxt(isolatedElectronDir) : null) ??
       (projectElectronDir ? readSafePathTxt(projectElectronDir) : null) ??
-      (isolatedElectronDir ? readSafePathTxt(isolatedElectronDir) : null) ??
       platformDefaultElectronExecutable(platform)
     const resolvedOverride = path.resolve(override)
     const resolvedTarget = path.resolve(resolvedOverride, recorded)
@@ -769,13 +771,11 @@ export function resolveElectronBinaryPath({
     return joined
   }
 
-  const fromProject = readVerifiedDistBinary(projectElectronDir)
-  if (fromProject !== '') return fromProject
+  if (hasIsolated) {
+    return readVerifiedDistBinary(isolatedElectronDir)
+  }
 
-  const fromIsolated = readVerifiedDistBinary(isolatedElectronDir)
-  if (fromIsolated !== '') return fromIsolated
-
-  return ''
+  return readVerifiedDistBinary(projectElectronDir)
 }
 
 export function needsHeadlessXvfb(
@@ -972,42 +972,47 @@ function ensureElectronBinary(electronDir, cachePath, env) {
   }
 }
 
-const ALLOWED_NPM_ENV_KEYS = new Set([
-  'PATH',
-  'Path',
-  'PATHEXT',
-  'HOME',
-  'USERPROFILE',
-  'HOMEDRIVE',
-  'HOMEPATH',
-  'APPDATA',
-  'LOCALAPPDATA',
-  'TEMP',
-  'TMP',
-  'TMPDIR',
-  'SystemRoot',
-  'SYSTEMROOT',
-  'WINDIR',
-  'LANG',
-  'LC_ALL',
-  'LC_CTYPE',
-  'TERM',
-  'TZ',
-  'SSL_CERT_FILE',
-  'SSL_CERT_DIR',
-  'NODE_EXTRA_CA_CERTS',
-  'XDG_CACHE_HOME',
-  'XDG_CONFIG_HOME',
-  'XDG_DATA_HOME',
-  'HTTP_PROXY',
-  'HTTPS_PROXY',
-  'NO_PROXY',
-  'ALL_PROXY',
+const ALLOWED_NPM_ENV_KEYS_LOWER = new Set([
+  'path',
+  'pathext',
+  'home',
+  'userprofile',
+  'homedrive',
+  'homepath',
+  'appdata',
+  'localappdata',
+  'temp',
+  'tmp',
+  'tmpdir',
+  'systemroot',
+  'windir',
+  'lang',
+  'lc_all',
+  'lc_ctype',
+  'term',
+  'tz',
+  'ssl_cert_file',
+  'ssl_cert_dir',
+  'node_extra_ca_certs',
+  'xdg_cache_home',
+  'xdg_config_home',
+  'xdg_data_home',
   'http_proxy',
   'https_proxy',
   'no_proxy',
   'all_proxy',
 ])
+
+function probeLstat(targetPath) {
+  try {
+    return lstatSync(targetPath)
+  } catch (err) {
+    if (err && typeof err === 'object' && 'code' in err && err.code === 'ENOENT') {
+      return null
+    }
+    throw err
+  }
+}
 
 export function buildIsolatedNpmEnv(env = process.env, cachePath) {
   assertNoControlChars('cache-path', cachePath)
@@ -1016,7 +1021,7 @@ export function buildIsolatedNpmEnv(env = process.env, cachePath) {
     if (value === undefined) continue
     const lower = key.toLowerCase()
     if (lower === 'npm_config_ignore_scripts') continue
-    if (ALLOWED_NPM_ENV_KEYS.has(key) || lower.startsWith('npm_config_')) {
+    if (ALLOWED_NPM_ENV_KEYS_LOWER.has(lower) || lower.startsWith('npm_config_')) {
       scrubbed[key] = value
     }
   }
@@ -1080,14 +1085,15 @@ export function prepareIsolatedToolDir(
     assertNoControlChars('RUNNER_TEMP', baseDir)
     toolDir = path.join(baseDir, `stagewright-setup-${keyHash}`)
     assertNoControlChars('toolDir', toolDir)
-    if (existsSync(toolDir)) {
-      const st = lstatSync(toolDir)
-      if (st.isSymbolicLink() || !st.isDirectory()) {
+    const dirStat = probeLstat(toolDir)
+    if (dirStat !== null) {
+      if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) {
         throw new Error(`Refusing to use symlinked or non-directory isolated toolDir "${toolDir}".`)
       }
     } else {
       mkdirSync(toolDir, { recursive: true, mode: 0o700 })
-      if (lstatSync(toolDir).isSymbolicLink()) {
+      const createdStat = lstatSync(toolDir)
+      if (createdStat.isSymbolicLink() || !createdStat.isDirectory()) {
         throw new Error(`Refusing to use symlinked isolated toolDir "${toolDir}".`)
       }
     }
@@ -1098,15 +1104,16 @@ export function prepareIsolatedToolDir(
   }
 
   const toolPkgPath = path.join(toolDir, 'package.json')
-  if (existsSync(toolPkgPath)) {
-    if (lstatSync(toolPkgPath).isSymbolicLink()) {
-      throw new Error(`Refusing to write symlinked manifest "${toolPkgPath}".`)
+  const pkgStat = probeLstat(toolPkgPath)
+  if (pkgStat !== null) {
+    if (pkgStat.isSymbolicLink() || !pkgStat.isFile()) {
+      throw new Error(`Refusing to write symlinked or non-regular manifest "${toolPkgPath}".`)
     }
   } else {
     writeFileSync(
       toolPkgPath,
       `${JSON.stringify({ name: 'stagewright-setup-prefix', private: true }, null, 2)}\n`,
-      'utf8',
+      { encoding: 'utf8', flag: 'wx' },
     )
   }
 
