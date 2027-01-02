@@ -1710,6 +1710,14 @@ describe('Playwright codegen argument accounting, env safety, and window/visibil
     })
   })
 
+  it('reads a long run of inner whitespace in linear time', async () => {
+    const arg = `x${' '.repeat(60_000)}x`
+    const { code } = renderPlaywrightSpec(makeSpec([launchWith({ args: [arg] })]))
+    const start = performance.now()
+    expect((await runSpec(code, {}))[0]?.args).toContain(arg)
+    expect(performance.now() - start).toBeLessThan(500)
+  })
+
   it('decides from the store a parameter selects at runtime', async () => {
     const args = ['--user-data-dir=/real']
     const { code, partialSteps } = renderPlaywrightSpec(

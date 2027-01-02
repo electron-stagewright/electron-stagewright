@@ -8,7 +8,7 @@
 import path from 'node:path'
 
 import { JSDOM } from 'jsdom'
-import { describe, expect, it } from 'vite-plus/test'
+import { describe, expect, it, vi } from 'vite-plus/test'
 
 import { type ErrorResponse, type SuccessResponse } from '../src/errors/envelope.js'
 import { StagewrightError } from '../src/errors/registry.js'
@@ -1199,6 +1199,47 @@ describe('electron_launch waitForUrl and waitForSelector', () => {
               ? ', with a test key. If it holds real data, stop the app and relaunch with credentialStore: "system" and no test-key switch in args.'
               : '. If it holds real data, stop the app: this session can change it.'),
         )
+      },
+    )
+
+    const BUS = { DBUS_SESSION_BUS_ADDRESS: 'unix:path=/run/user/1/bus' }
+    it.each([
+      ['linux', 'system', [], {}, 'DBUS_SESSION_BUS_ADDRESS and XDG_CURRENT_DESKTOP,'],
+      ['linux', 'system', [], { XDG_CURRENT_DESKTOP: 'GNOME' }, 'DBUS_SESSION_BUS_ADDRESS,'],
+      ['linux', 'system', [], BUS, 'XDG_CURRENT_DESKTOP,'],
+      ['linux', 'system', [], { ...BUS, DESKTOP_SESSION: 'gnome' }, undefined],
+      ['linux', 'system', ['--password-store=gnome-libsecret'], BUS, undefined],
+      ['linux', 'testing', ['--password-store=kwallet6'], {}, 'DBUS_SESSION_BUS_ADDRESS,'],
+      ['linux', 'system', ['--password-store=basic'], {}, undefined],
+      ['linux', 'testing', [], {}, undefined],
+      ['darwin', 'system', [], {}, undefined],
+    ] as const)(
+      'on %s with store %s, args %s and env %j warns about %s',
+      async (platform, credentialStore, args, env, missing) => {
+        for (const name of ['DBUS_SESSION_BUS_ADDRESS', 'XDG_CURRENT_DESKTOP', 'DESKTOP_SESSION']) {
+          vi.stubEnv(name, '')
+        }
+        vi.stubEnv('GNOME_DESKTOP_SESSION_ID', '')
+        vi.stubEnv('KDE_FULL_SESSION', '')
+        try {
+          const { dispatcher } = setup({ platform })
+          const res = await dispatcher.dispatch('electron_launch', {
+            main: '/abs/main.js',
+            credentialStore,
+            args,
+            env,
+          })
+          expect(res).toMatchObject({ ok: true })
+          if (missing === undefined) expect(res).not.toHaveProperty('user_data_warning')
+          else {
+            expect(res).toHaveProperty(
+              'user_data_warning',
+              expect.stringContaining(`started without ${missing}`),
+            )
+          }
+        } finally {
+          vi.unstubAllEnvs()
+        }
       },
     )
 

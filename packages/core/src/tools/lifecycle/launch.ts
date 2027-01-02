@@ -32,7 +32,7 @@ import {
   inspectElectronLaunchFuses,
   type ElectronLaunchFuseInspection,
 } from '../../runtime/electron-fuses.js'
-import { credentialStoreSetup } from '../../transports/credential-store.js'
+import { credentialStoreSetup, missingKeyStoreEnv } from '../../transports/credential-store.js'
 import {
   extractUserDataDirArgs,
   findDeniedEnvKeys,
@@ -289,6 +289,22 @@ async function reportUserData(
     return { user_data: 'unverified', user_data_path: requested }
   }
   return { user_data: testDir !== undefined ? 'test' : 'custom', user_data_path: userData }
+}
+
+/** Adds a warning when the app may have opened its profile without the user's key. */
+function withKeyStoreWarning(
+  report: UserDataReport,
+  launchOptions: LaunchOptions,
+  platform: NodeJS.Platform,
+): UserDataReport {
+  const missing = missingKeyStoreEnv(launchOptions, platform)
+  if (missing.length === 0) return report
+  const warning = `The app started without ${missing.join(' and ')}, so it may be using a test key on this profile and can lose its saved logins. Stop it and relaunch with these variables in env, copied from your desktop session.`
+  const previous = report.user_data_warning
+  return {
+    ...report,
+    user_data_warning: previous === undefined ? warning : `${previous} ${warning}`,
+  }
 }
 
 /**
@@ -564,12 +580,16 @@ export function makeLaunchTool(deps: LaunchToolDeps = {}): AnyToolDefinition {
           session,
           'stop',
           async () => {
-            userData = await reportUserData(
-              session,
+            userData = withKeyStoreWarning(
+              await reportUserData(
+                session,
+                launchOptions,
+                platform,
+                transport.capabilities.supportsMainEval,
+                ctx.signal,
+              ),
               launchOptions,
               platform,
-              transport.capabilities.supportsMainEval,
-              ctx.signal,
             )
             const readyDeadline = ctx.now() + readyBudgetMs
             const remainingReady = (): number => Math.max(0, readyDeadline - ctx.now())

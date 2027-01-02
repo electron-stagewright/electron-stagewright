@@ -175,6 +175,13 @@ describe('launch-args and env security policy', () => {
     }
   })
 
+  it.each(platforms)('reads a long run of inner whitespace on %s in linear time', (platform) => {
+    const args = [`x${' '.repeat(60_000)}x`, '--no-sandbox']
+    const start = performance.now()
+    expect(findDeniedLaunchArgs(args, platform)).toEqual(['--no-sandbox'])
+    expect(performance.now() - start).toBeLessThan(500)
+  })
+
   it('reads the folder without trimming what Chromium keeps', () => {
     expect(extractUserDataDirArgs(['--user-data-dir= /x '], 'linux')).toEqual([' /x'])
     expect(extractUserDataDirArgs(['--user-data-dir=/x\u00a0'], 'linux')).toEqual(['/x\u00a0'])

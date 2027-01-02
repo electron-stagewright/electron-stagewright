@@ -29,7 +29,7 @@ traces from different runs never mix. Every path the tools take is absolute.
 
 Every step is an ordinary tool call; stop or change course between any two.
 
-1. `electron_launch { main, env }` against a throwaway profile.
+1. `electron_launch { main, args: ["--user-data-dir=<new folder>"] }`, a throwaway profile.
 2. `storage_kv { scope: "local", action: "set", key, value }` for flags, language and theme, then
    `electron_reload { waitForSelector }`.
 3. `electron_dialog_handler { action: "dismiss" }`. First-run screens can open seconds after
@@ -56,12 +56,16 @@ Each step, with example calls and the traps the tools report, is under _Step by 
 
 ## Step by step
 
-1. **Launch a clean session.** Point the app at a throwaway profile, the way your app supports it
-   (an env var or a flag), so earlier runs cannot leak state.
+1. **Launch a clean session.** Point the app at a throwaway profile, so earlier runs cannot leak
+   state.
 
    ```json
-   electron_launch { "main": "/abs/app/main.js", "env": { "APP_PROFILE_DIR": "/abs/evidence/run-42/profile" } }
+   electron_launch { "main": "/abs/app/main.js", "args": ["--user-data-dir=/abs/evidence/run-42/profile"] }
    ```
+
+   If the app sets its profile path in code from its own env var, pass that in `env` instead. The
+   launch then returns `user_data: "app"` and a `user_data_warning`; when `user_data_path` is your
+   throwaway folder, ignore the warning and keep the default `credentialStore`.
 
    Add `"instrumentNative": true` only when the app keeps its own reference to the dialog functions
    (`const { showOpenDialog } = dialog` at import): it installs the file-dialog hook before the

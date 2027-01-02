@@ -855,7 +855,7 @@ const PROFILED_ARGS_HELPER: readonly string[] = [
   '  // Read switches as Chromium does: the last one before `--` wins.',
   '  const switches = new Map<string, string>()',
   '  for (const arg of args) {',
-  "    const text = arg.replace(/^[\\t-\\r ]+|[\\t-\\r ]+$/g, '')",
+  "    const text = arg.replace(/^[\\t-\\r ]*((?:.*[^\\t-\\r ])?).*$/s, '$1')",
   "    if (text === '--') break",
   "    const [, name, value = ''] = /^--?([^=]*)=?(.*)$/s.exec(text) ?? []",
   '    if (name !== undefined) switches.set(name, value)',

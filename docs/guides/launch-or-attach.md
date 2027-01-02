@@ -106,7 +106,11 @@ response names the profile in `user_data`, and in `user_data_path` the folder th
 
 - **Clean profile:** pass `args: ["--user-data-dir=<new folder>"]`. With a test key it must be a
   folder for tests, never a copy of real data.
-- **The app's own profile and key:** pass `credentialStore: "system"`.
+- **The app's own profile and key:** pass `credentialStore: "system"`. On Linux the app also needs
+  `DBUS_SESSION_BUS_ADDRESS` and `XDG_CURRENT_DESKTOP` from your desktop session. MCP clients often
+  start servers without them; Chromium then uses a test key on the real profile and can destroy its
+  saved logins. Set them in the server's environment or in `env` **before the first launch**: the
+  `user_data_warning` that names the missing ones comes only after the app has started.
 - **Parallel launches** of one app share its test profile. If the app holds a single-instance lock,
   give each launch its own `--user-data-dir`.
 - **Scripts that reset the app's own folder** no longer reset the automated session. Let them reset a
@@ -118,6 +122,11 @@ An app that sets a fixed `userData` or `sessionData` path in code ignores the sw
 then returns `user_data: "app"` with a `user_data_warning`, but only after the app has started. An
 `executablePath` launch cannot ask the app, so it returns `"unverified"`. Use
 `credentialStore: "system"` for such an app from its first launch.
+
+The same applies to an app that runs in an OS sandbox (macOS App Sandbox, a strict snap). When the
+sandbox blocks the test profile, Electron silently opens the app's own profile with the test key, and
+the response still says `"unverified"`. Use `credentialStore: "system"`, or pass a `--user-data-dir`
+inside the app's container.
 
 This default is for reliable automation, not security verification. A mock macOS keychain or
 Linux basic store does **not** prove genuine OS-backed `safeStorage` sealing. Use

@@ -97,11 +97,15 @@ export interface LaunchSwitch {
   readonly value: string
 }
 
+/** Captures the text between `space` characters; unlike `/[…]+$/`, linear on long inner runs. */
+const between = (space: string): RegExp => new RegExp(`^[${space}]*((?:.*[^${space}])?).*$`, 's')
+
 /** Edge whitespace Chromium trims from an argument: ASCII on POSIX, Unicode on Windows. */
-const POSIX_EDGES = /^[\t-\r ]+|[\t-\r ]+$/g
-const WINDOWS_EDGES =
-  /^[\t-\r \x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+|[\t-\r \x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+$/g
-const ANY_EDGES = /^[\s\x85\u180e]+|[\s\x85\u180e]+$/g
+const POSIX_EDGES = between('\\t-\\r ')
+const WINDOWS_EDGES = between(
+  '\\t-\\r \\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000',
+)
+const ANY_EDGES = between('\\s\\x85\\u180e')
 
 /**
  * The only reader of launch switches, so that checks and their consumers cannot disagree. Only an
@@ -115,11 +119,11 @@ export function readLaunchSwitches(
   const prefix = windows ? /^(?:--?|\/)/ : /^--?/
   const switches: LaunchSwitch[] = []
   for (const arg of args) {
-    if (arg.replace(POSIX_EDGES, '') === '--') break
-    const trimmed = arg.replace(windows ? WINDOWS_EDGES : POSIX_EDGES, '')
+    if (arg.replace(POSIX_EDGES, '$1') === '--') break
+    const trimmed = arg.replace(windows ? WINDOWS_EDGES : POSIX_EDGES, '$1')
     const eq = trimmed.indexOf('=')
     const key = eq === -1 ? trimmed : trimmed.slice(0, eq)
-    const looseKey = key.replace(ANY_EDGES, '')
+    const looseKey = key.replace(ANY_EDGES, '$1')
     if (!prefix.test(looseKey)) continue
     const exact = prefix.test(key) ? key.replace(prefix, '') : undefined
     switches.push({

@@ -13,7 +13,7 @@ Default `--tool-profile essential` covers launch, snapshot, find, waits (`electr
 
 Every step is an ordinary tool call; stop or change course between any two.
 
-1. `electron_launch { main, env }` against a throwaway profile.
+1. `electron_launch { main, args: ["--user-data-dir=<new folder>"] }`, a throwaway profile.
 2. `storage_kv { scope: "local", action: "set", key, value }` for flags, language and theme, then
    `electron_reload { waitForSelector }`.
 3. `electron_dialog_handler { action: "dismiss" }`. First-run screens can open seconds after

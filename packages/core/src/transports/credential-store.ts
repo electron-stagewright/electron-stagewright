@@ -122,6 +122,30 @@ export function credentialStoreSetup(
   return { args: [...args, `--user-data-dir=${profileDir}`], profileDir }
 }
 
+/** Any of these is enough for Chromium to recognise the desktop, and with it the key store. */
+const DESKTOP_ENV = [
+  'XDG_CURRENT_DESKTOP',
+  'DESKTOP_SESSION',
+  'GNOME_DESKTOP_SESSION_ID',
+  'KDE_FULL_SESSION',
+]
+
+/**
+ * Variables that a Linux launch without a test key lacks. Chromium then cannot reach the user's key,
+ * silently uses the test one and drops the cookies it cannot decrypt.
+ */
+export function missingKeyStoreEnv(opts: LaunchOptions, platform: NodeJS.Platform): string[] {
+  if (platform !== 'linux' || credentialStoreSetup(opts, platform).profileDir !== undefined) {
+    return []
+  }
+  const env: NodeJS.ProcessEnv = { ...process.env, ...opts.env }
+  // Chromium does not look for the bus in XDG_RUNTIME_DIR.
+  const missing = env['DBUS_SESSION_BUS_ADDRESS'] ? [] : ['DBUS_SESSION_BUS_ADDRESS']
+  const namesStore = lastSwitchValue(opts.args ?? [], 'password-store', platform) !== undefined
+  if (!namesStore && !DESKTOP_ENV.some((name) => env[name])) missing.push('XDG_CURRENT_DESKTOP')
+  return missing
+}
+
 /** Creates the profile folder of a launch, or throws. */
 export type EnsureProfileDir = (dir: string) => Promise<void>
 
