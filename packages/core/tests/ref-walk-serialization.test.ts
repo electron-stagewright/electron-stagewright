@@ -335,17 +335,7 @@ describe('ref walk serialization', () => {
       evaluate: async (_target, body) => {
         if (body === WALK_GENERATION_BODY) return 0
         polled.resolve()
-        let fallback: ReturnType<typeof setTimeout> | undefined
-        try {
-          await Promise.race([
-            clicked.promise,
-            new Promise((resolve) => {
-              fallback = setTimeout(resolve, 200)
-            }),
-          ])
-        } finally {
-          clearTimeout(fallback)
-        }
+        await Promise.race([clicked.promise, new Promise((resolve) => setTimeout(resolve, 200))])
         return { satisfied: isClicked, state: 'detached' }
       },
     })
@@ -543,17 +533,10 @@ describe('ref walk serialization', () => {
     for (let i = 0; i < 4; i++) await flush()
     expect(walks).toBe(1)
     await session.activateSurface('side')
-    let blockedTimer: ReturnType<typeof setTimeout> | undefined
-    const blocked = new Promise((resolve) => {
-      blockedTimer = setTimeout(() => resolve('blocked'), 200)
-    })
-    try {
-      expect(
-        await Promise.race([dispatcher.dispatch('electron_snapshot', {}), blocked]),
-      ).toMatchObject({ ok: true })
-    } finally {
-      clearTimeout(blockedTimer)
-    }
+    const blocked = new Promise((resolve) => setTimeout(() => resolve('blocked'), 200))
+    expect(
+      await Promise.race([dispatcher.dispatch('electron_snapshot', {}), blocked]),
+    ).toMatchObject({ ok: true })
     firstWalk.resolve()
     expect(await first).toMatchObject({ ok: true })
   })

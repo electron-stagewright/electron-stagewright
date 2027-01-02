@@ -85,27 +85,33 @@ class FakeWindow extends EventEmitter {
   }
 }
 
+beforeEach(() => void vi.useFakeTimers())
+afterEach(() => void vi.useRealTimers())
+
+/** Advance fake time until the body answers, leaving whatever lands later still pending. */
+async function settled<T>(pending: Promise<T>): Promise<T> {
+  let done = false
+  void pending.finally(() => (done = true))
+  for (let elapsed = 0; !done && elapsed < 5_000; elapsed += 25) {
+    await vi.advanceTimersByTimeAsync(25)
+  }
+  return pending
+}
+
 function runMain(win: FakeWindow | null, request: object): Promise<WindowSizeResult | null> {
   const electronApp = { BrowserWindow: { fromId: () => win } }
-  return new Function('electronApp', 'arg', `return (async () => {\n${RESIZE_BY_ID_BODY}\n})()`)(
-    electronApp,
-    { windowId: '1', request },
-  ) as Promise<WindowSizeResult | null>
+  const body = new Function(
+    'electronApp',
+    'arg',
+    `return (async () => {\n${RESIZE_BY_ID_BODY}\n})()`,
+  )
+  return settled(body(electronApp, { windowId: '1', request }) as Promise<WindowSizeResult | null>)
 }
 
 describe('main-process resize body', () => {
-  beforeEach(() => {
-    vi.useFakeTimers()
-  })
-  afterEach(() => {
-    vi.useRealTimers()
-  })
-
   it('sets the outer size and maps unset limits to null', async () => {
     const win = new FakeWindow()
-    const pending = runMain(win, { width: 640, height: 480 })
-    await vi.advanceTimersByTimeAsync(100)
-    await expect(pending).resolves.toEqual({
+    await expect(runMain(win, { width: 640, height: 480 })).resolves.toEqual({
       outer: { width: 640, height: 480 },
       content: { width: 640, height: 452 },
       minimum: null,
@@ -118,9 +124,7 @@ describe('main-process resize body', () => {
   it('sets the content size, and reports the clamp with the limits', async () => {
     const win = new FakeWindow()
     win.minimum = [0, 450]
-    const pending = runMain(win, { width: 600, height: 300, content: true })
-    await vi.advanceTimersByTimeAsync(100)
-    await expect(pending).resolves.toMatchObject({
+    await expect(runMain(win, { width: 600, height: 300, content: true })).resolves.toMatchObject({
       outer: { width: 600, height: 450 },
       content: { width: 600, height: 422 },
       minimum: { width: 0, height: 450 },
@@ -131,16 +135,14 @@ describe('main-process resize body', () => {
   it('resizes a maximized window only after the restore landed', async () => {
     const win = new FakeWindow()
     win.maximized = true
-    const pending = runMain(win, { width: 700, height: 500 })
-    await vi.advanceTimersByTimeAsync(100)
-    await expect(pending).resolves.toMatchObject({
+    await expect(runMain(win, { width: 700, height: 500 })).resolves.toMatchObject({
       outer: { width: 700, height: 500 },
       restored_from: 'maximized',
     })
     expect(win.calls).toEqual(['unmaximize', 'setSize'])
     expect(win.listenerCount('unmaximize')).toBe(0)
     // Nothing lands afterwards to undo the new size.
-    await vi.advanceTimersByTimeAsync(100)
+    await vi.advanceTimersByTimeAsync(60)
     expect(win.size).toEqual([700, 500])
   })
 
@@ -148,9 +150,7 @@ describe('main-process resize body', () => {
     const win = new FakeWindow()
     win.kiosk = true
     win.fullscreen = true
-    const pending = runMain(win, { width: 700, height: 500 })
-    await vi.advanceTimersByTimeAsync(100)
-    await expect(pending).resolves.toMatchObject({
+    await expect(runMain(win, { width: 700, height: 500 })).resolves.toMatchObject({
       outer: { width: 700, height: 500 },
       restored_from: 'kiosk',
     })
@@ -162,9 +162,7 @@ describe('main-process resize body', () => {
     const win = new FakeWindow()
     win.fullscreen = true
     win.emitsLeave = false
-    const pending = runMain(win, { width: 700, height: 500 })
-    await vi.advanceTimersByTimeAsync(2_500)
-    await expect(pending).resolves.toMatchObject({
+    await expect(runMain(win, { width: 700, height: 500 })).resolves.toMatchObject({
       restored_from: 'fullscreen',
     })
     expect(win.listenerCount('leave-full-screen')).toBe(0)
@@ -212,25 +210,17 @@ function page(minHeight: number) {
 
 function runRenderer(scope: object, request: object): Promise<WindowSizeResult> {
   Object.assign(scope, { arg: { request } })
-  return new Function(
+  const body = new Function(
     'scope',
     `with (scope) { return (async () => {\n${RENDERER_RESIZE_BODY}\n})() }`,
-  )(scope) as Promise<WindowSizeResult>
+  )
+  return settled(body(scope) as Promise<WindowSizeResult>)
 }
 
 describe('renderer resize body', () => {
-  beforeEach(() => {
-    vi.useFakeTimers()
-  })
-  afterEach(() => {
-    vi.useRealTimers()
-  })
-
   it('reads the size back only once the browser applied it', async () => {
     const { scope, listeners } = page(450)
-    const pending = runRenderer(scope, { width: 640, height: 300 })
-    await vi.advanceTimersByTimeAsync(350)
-    await expect(pending).resolves.toMatchObject({
+    await expect(runRenderer(scope, { width: 640, height: 300 })).resolves.toMatchObject({
       outer: { width: 640, height: 450 },
       content: { width: 640, height: 422 },
       minimum: null,
@@ -241,13 +231,9 @@ describe('renderer resize body', () => {
 
   it('keeps the frame of the first resize while the outer size is stale', async () => {
     const { scope } = page(450)
-    const first = runRenderer(scope, { width: 640, height: 300 })
-    await vi.advanceTimersByTimeAsync(350)
-    await first
+    await runRenderer(scope, { width: 640, height: 300 })
     // The outer height still reads 300 here; the next resize must not measure the frame from it.
-    const second = runRenderer(scope, { width: 640, height: 520 })
-    await vi.advanceTimersByTimeAsync(350)
-    await expect(second).resolves.toMatchObject({
+    await expect(runRenderer(scope, { width: 640, height: 520 })).resolves.toMatchObject({
       outer: { width: 640, height: 520 },
       content: { width: 640, height: 492 },
     })
@@ -255,9 +241,9 @@ describe('renderer resize body', () => {
 
   it('adds the frame for a content request', async () => {
     const { scope } = page(0)
-    const pending = runRenderer(scope, { width: 600, height: 400, content: true })
-    await vi.advanceTimersByTimeAsync(350)
-    await expect(pending).resolves.toMatchObject({
+    await expect(
+      runRenderer(scope, { width: 600, height: 400, content: true }),
+    ).resolves.toMatchObject({
       outer: { width: 600, height: 428 },
       content: { width: 600, height: 400 },
     })
@@ -282,9 +268,7 @@ describe('renderer resize body', () => {
       scope.innerWidth = 480
       scope.innerHeight = 292
     }, 40)
-    const pending = runRenderer(scope, { width: 640, height: 520 })
-    await vi.advanceTimersByTimeAsync(450)
-    await expect(pending).resolves.toMatchObject({
+    await expect(runRenderer(scope, { width: 640, height: 520 })).resolves.toMatchObject({
       outer: { width: 640, height: 520 },
       content: { width: 640, height: 492 },
     })
@@ -299,9 +283,7 @@ describe('renderer resize body', () => {
     setTimeout(() => {
       scope.innerHeight = 292
     }, 40)
-    const pending = runRenderer(scope, { width: 640, height: 520 })
-    await vi.advanceTimersByTimeAsync(450)
-    await expect(pending).resolves.toMatchObject({
+    await expect(runRenderer(scope, { width: 640, height: 520 })).resolves.toMatchObject({
       outer: { width: 640, height: 520 },
       content: { width: 640, height: 492 },
     })

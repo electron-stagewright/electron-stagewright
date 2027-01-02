@@ -116,7 +116,7 @@ export function deserializeError(serialized: SerializedError): Error {
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
+  return typeof value === 'object' && value !== null
 }
 
 function isId(value: unknown): value is number {

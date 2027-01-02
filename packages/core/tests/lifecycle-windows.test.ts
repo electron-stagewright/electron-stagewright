@@ -86,9 +86,12 @@ describe('electron_switch_window', () => {
     expect(session.activateWindowCalls).toEqual([{ kind: 'id', id: 'w1' }])
   })
 
-  it('returns REF_NOT_FOUND when no window matches', async () => {
+  it.each([
+    { windowId: 'nope', windowTitle: 'Prefs' },
+    { windowTitle: 'nope', windowIndex: 1 },
+  ])('returns REF_NOT_FOUND for %j instead of falling through', async (selector) => {
     const { dispatcher } = setup()
-    const res = await dispatcher.dispatch('electron_switch_window', { windowId: 'nope' })
+    const res = await dispatcher.dispatch('electron_switch_window', selector)
     expect((res as ErrorResponse).code).toBe('REF_NOT_FOUND')
   })
 
