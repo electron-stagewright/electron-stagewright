@@ -86,7 +86,7 @@ export function orderPackages(packages) {
   return ordered
 }
 
-function selectedNames(selection, publishable) {
+export function selectedNames(selection, publishable) {
   if (selection.trim() === 'all') return new Set(publishable.map((pkg) => pkg.name))
   const names = selection
     .split(',')
@@ -102,7 +102,7 @@ function selectedNames(selection, publishable) {
   return new Set(names)
 }
 
-async function loadPublishablePackages() {
+export async function loadPublishablePackages() {
   const entries = await readdir(PACKAGES_DIR, { withFileTypes: true })
   const packages = await Promise.all(
     entries

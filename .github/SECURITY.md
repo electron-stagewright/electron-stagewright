@@ -45,3 +45,13 @@ In one line: the server is **a privileged local tool, not a sandbox**. It runs w
 - The `trace` plugin writes session artifacts to disk, and the `ipc` plugin returns captured channel payloads to the agent; configure `redact` for structured argument/payload fields, and treat screenshots, console output, and tool results as sensitive.
 
 See the threat model for the full analysis and a deployment checklist.
+
+## Supply chain and SBOMs
+
+To support downstream supply-chain auditing and EU Cyber Resilience Act (CRA) SBOM and vulnerability-handling workflows alongside the coordinated disclosure process above, releases ship machine-readable Software Bills of Materials (SBOMs) generated from the locked production dependency graph (`pnpm release:sbom`):
+
+- Per-package CycloneDX 1.6 SBOMs (`<package>-<version>.cdx.json`) identifying each published `@electron-stagewright/*` package by PURL and its runtime dependencies.
+- Combined third-party runtime dependency SBOMs in CycloneDX 1.6 (`sbom.cdx.json`) and SPDX 2.3 (`sbom.spdx.json`).
+- `SHA256SUMS.txt` with bare-basename digests verifiable directly on downloaded GitHub Release assets via `shasum -a 256 -c SHA256SUMS.txt` or `sha256sum -c SHA256SUMS.txt`.
+
+SBOMs are attached to GitHub Releases and preserved as `release-sbom-*` artifacts on `.github/workflows/release.yml` runs. Optional npm OIDC trusted publishing (which attaches npm provenance) is documented in [RELEASING.md](./RELEASING.md).
