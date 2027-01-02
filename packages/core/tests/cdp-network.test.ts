@@ -266,6 +266,102 @@ describe('cdp-network pure helpers', () => {
       ],
     })
   })
+
+  it('rejects control chars, leading/trailing CRLF, internal whitespace, and non-token preflight methods', () => {
+    for (const badOrigin of [
+      'app://test\x00',
+      'app://test\x0b',
+      'app://test\x7f',
+      '\r\napp://test',
+      'app://test\r\n',
+      'app://test extra',
+      'app://test\textra',
+    ]) {
+      expect(
+        fetchHeaderEntries(
+          { status: 200 },
+          { url: 'https://api.test/x', method: 'GET', headers: { Origin: badOrigin } },
+        ),
+      ).toBeUndefined()
+      expect(
+        corsPreflightInfo({
+          url: 'https://api.test/x',
+          method: 'OPTIONS',
+          headers: { Origin: badOrigin, 'Access-Control-Request-Method': 'POST' },
+        }),
+      ).toBeUndefined()
+    }
+
+    for (const badMethod of ['POST, DELETE', '\r\nPOST', 'POST\r\n', 'POST\x00', 'POST\x0b']) {
+      expect(
+        corsPreflightInfo({
+          url: 'https://api.test/x',
+          method: 'OPTIONS',
+          headers: { Origin: 'app://test', 'Access-Control-Request-Method': badMethod },
+        }),
+      ).toBeUndefined()
+    }
+
+    for (const badReqHeaders of ['x-a\x00', 'x-a\x0b', 'x-a\x7f', '\r\nx-a', 'x-a\r\n']) {
+      const info = corsPreflightInfo({
+        url: 'https://api.test/x',
+        method: 'OPTIONS',
+        headers: {
+          Origin: 'app://test',
+          'Access-Control-Request-Method': 'POST',
+          'Access-Control-Request-Headers': badReqHeaders,
+        },
+      })
+      expect(info?.method).toBe('POST')
+      expect(info?.headers.some((h) => h.name === 'access-control-allow-headers')).toBe(false)
+    }
+  })
+
+  it('normalizes canonical same-origin Origin values while keeping custom schemes cross-origin', () => {
+    const sameOriginCases: readonly [string, string][] = [
+      ['https://example.com/api', 'https://example.com:443'],
+      ['http://example.com/api', 'http://example.com:80'],
+      ['https://example.com/api', 'HTTPS://EXAMPLE.COM'],
+      ['http://[::1]:8080/api', 'http://[0:0:0:0:0:0:0:1]:8080'],
+    ]
+    for (const [url, origin] of sameOriginCases) {
+      expect(
+        fetchHeaderEntries({ status: 200 }, { url, method: 'GET', headers: { Origin: origin } }),
+      ).toBeUndefined()
+      expect(
+        corsPreflightInfo({
+          url,
+          method: 'OPTIONS',
+          headers: { Origin: origin, 'Access-Control-Request-Method': 'POST' },
+        }),
+      ).toBeUndefined()
+    }
+
+    expect(
+      fetchHeaderEntries(
+        { status: 200 },
+        { url: 'https://example.com/api', method: 'GET', headers: { Origin: 'app://test' } },
+      ),
+    ).toEqual([
+      { name: 'access-control-allow-origin', value: 'app://test' },
+      { name: 'access-control-allow-credentials', value: 'true' },
+      { name: 'vary', value: 'Origin' },
+    ])
+    expect(
+      fetchHeaderEntries(
+        { status: 200 },
+        {
+          url: 'https://example.com/api',
+          method: 'GET',
+          headers: { Origin: 'https://other.example.com:443' },
+        },
+      ),
+    ).toEqual([
+      { name: 'access-control-allow-origin', value: 'https://other.example.com:443' },
+      { name: 'access-control-allow-credentials', value: 'true' },
+      { name: 'vary', value: 'Origin' },
+    ])
+  })
 })
 
 describe('CdpSession network capture', () => {
@@ -1446,6 +1542,85 @@ describe('CdpSession network stubbing', () => {
     expect(server.sentTo('page/T1', 'Fetch.fulfillRequest')[3]?.params).toMatchObject({
       requestId: 'F-manual-options',
       responseCode: 200,
+    })
+  })
+
+  it('does not classify mixed-method stubs like [GET, OPTIONS] as explicit OPTIONS preflight overrides', async () => {
+    const { server, transport } = setup()
+    const session = await transport.attach({ port: 9222 })
+    await session.stubNetwork({
+      urls: ['/api/mixed-get'],
+      methods: ['GET', 'OPTIONS'],
+      times: 1,
+      fulfill: { status: 418, body: 'get-or-options' },
+    })
+    await session.stubNetwork({
+      urls: ['/api/mixed-get'],
+      methods: ['POST'],
+      fulfill: { status: 201, body: 'posted' },
+    })
+    await session.stubNetwork({
+      urls: ['/api/get-opts-only'],
+      methods: ['GET', 'OPTIONS'],
+      times: 1,
+      fulfill: { status: 418, body: 'only' },
+    })
+
+    // POST preflight on /api/mixed-get must get auto-204 (for the POST stub), not 418, and not consume GET/OPTIONS times.
+    server.emit('page/T1', 'Fetch.requestPaused', {
+      requestId: 'F-pre-post',
+      request: {
+        url: 'https://api.example.invalid/api/mixed-get',
+        method: 'OPTIONS',
+        headers: { Origin: 'app://test', 'Access-Control-Request-Method': 'POST' },
+      },
+    })
+    // POST preflight on /api/get-opts-only (no POST stub) must continue, not hit 418 or consume times.
+    server.emit('page/T1', 'Fetch.requestPaused', {
+      requestId: 'F-pre-unmatched',
+      request: {
+        url: 'https://api.example.invalid/api/get-opts-only',
+        method: 'OPTIONS',
+        headers: { Origin: 'app://test', 'Access-Control-Request-Method': 'POST' },
+      },
+    })
+    await flush()
+
+    expect(server.sentTo('page/T1', 'Fetch.fulfillRequest')).toHaveLength(1)
+    expect(server.sentTo('page/T1', 'Fetch.fulfillRequest')[0]?.params).toMatchObject({
+      requestId: 'F-pre-post',
+      responseCode: 204,
+    })
+    expect(
+      server.sentTo('page/T1', 'Fetch.continueRequest').map((c) => c.params?.['requestId']),
+    ).toEqual(['F-pre-unmatched'])
+
+    // Both GET/OPTIONS stubs must still have their times: 1 intact.
+    server.emit('page/T1', 'Fetch.requestPaused', {
+      requestId: 'F-get-1',
+      request: {
+        url: 'https://api.example.invalid/api/mixed-get',
+        method: 'GET',
+        headers: { Origin: 'app://test' },
+      },
+    })
+    server.emit('page/T1', 'Fetch.requestPaused', {
+      requestId: 'F-get-2',
+      request: {
+        url: 'https://api.example.invalid/api/get-opts-only',
+        method: 'GET',
+        headers: { Origin: 'app://test' },
+      },
+    })
+    await flush()
+
+    expect(server.sentTo('page/T1', 'Fetch.fulfillRequest')[1]?.params).toMatchObject({
+      requestId: 'F-get-1',
+      responseCode: 418,
+    })
+    expect(server.sentTo('page/T1', 'Fetch.fulfillRequest')[2]?.params).toMatchObject({
+      requestId: 'F-get-2',
+      responseCode: 418,
     })
   })
 })

@@ -738,6 +738,7 @@ export class CdpSession implements TransportSession {
             entry.remaining > 0 &&
             entry.stub.methods !== undefined &&
             entry.stub.methods.length > 0 &&
+            entry.stub.methods.every((m) => m.toUpperCase() === 'OPTIONS') &&
             matchesNetworkFilter({ url, method }, entry.stub) &&
             !matchesNetworkFilter({ url, method: preflight.method }, entry.stub),
         )
