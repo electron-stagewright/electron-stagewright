@@ -6,10 +6,13 @@
 
 import { readFile, readdir, stat } from 'node:fs/promises'
 import path from 'node:path'
-import { gzipSync } from 'node:zlib'
+import { promisify } from 'node:util'
+import { gzip as gzipCallback } from 'node:zlib'
 
 import type { BundleEntryBudget } from './budget.js'
 import type { BundleEntryMeasurement } from './run.js'
+
+const gzipAsync = promisify(gzipCallback)
 
 async function listFiles(target: string): Promise<string[]> {
   const info = await stat(target)
@@ -58,7 +61,7 @@ export async function measureBundle(
     let bytes = 0
     if (gzip) {
       // Sequential: holding every file buffer (and fd) at once does not scale to large trees.
-      for (const file of matching) bytes += gzipSync(await readFile(file)).byteLength
+      for (const file of matching) bytes += (await gzipAsync(await readFile(file))).byteLength
     } else {
       const sizes = await Promise.all(matching.map(async (file) => (await stat(file)).size))
       bytes = sizes.reduce((sum, size) => sum + size, 0)

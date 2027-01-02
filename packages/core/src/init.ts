@@ -18,6 +18,11 @@ import { runDoctorChecks, type DoctorReport } from './doctor.js'
 import { inspectDefaultElectron } from './runtime/default-electron.js'
 import { detectAppEntry, type DetectedAppEntry } from './runtime/detect-app-entry.js'
 import {
+  hostPermissionDenied,
+  isNodePermissionDenied,
+  stripPermissionFlags,
+} from './runtime/node-permission.js'
+import {
   resolveProjectElectron,
   type ProjectElectronResolution,
 } from './runtime/project-electron.js'
@@ -671,12 +676,25 @@ export async function runInit(options: InitOptions, deps: InitDeps = {}): Promis
   const env = deps.env ?? process.env
   const home = deps.homeDir ?? homedir()
   const writeStderr = deps.writeStderr ?? ((chunk: string) => process.stderr.write(chunk))
-  const inspectDefault = deps.inspectDefaultElectron ?? inspectDefaultElectron
+  // A refused read is reported like a missing package, so doctor and the config snippet still run.
+  const inspectDefault = async () => {
+    try {
+      return await (deps.inspectDefaultElectron ?? inspectDefaultElectron)()
+    } catch (err) {
+      if (!isNodePermissionDenied(err)) throw err
+      const { message } = hostPermissionDenied(err, { operation: 'Could not inspect Electron' })
+      return { ok: false, reason: 'denied', message } as const
+    }
+  }
 
   let rootStats
   try {
     rootStats = await stat(options.appRoot)
-  } catch {
+  } catch (err) {
+    if (isNodePermissionDenied(err)) {
+      const { message } = hostPermissionDenied(err, { operation: 'Could not read --app-root' })
+      throw new CliUsageError(message)
+    }
     throw new CliUsageError(`--app-root directory does not exist: ${options.appRoot}`)
   }
   if (!rootStats.isDirectory()) {
@@ -757,6 +775,8 @@ export async function runInit(options: InitOptions, deps: InitDeps = {}): Promis
     electronProvisionMessage = defaultElectron.message
   }
 
+  // The installer above keeps the restrictions; doctor's Electron probe cannot start with them.
+  if (process.permission !== undefined) stripPermissionFlags(process.execArgv)
   const doctor = await (deps.runDoctorChecks ?? runDoctorChecks)({
     appRoot: options.appRoot,
     allowEvalMain: false,

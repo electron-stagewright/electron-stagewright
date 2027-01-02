@@ -52,7 +52,7 @@ describe('reviewed real-runtime inventory', () => {
     expect(discovered.sort((a, b) => a.path.localeCompare(b.path))).toEqual(
       [...inventory].sort((a, b) => a.path.localeCompare(b.path)),
     )
-    expect(inventory).toHaveLength(37)
+    expect(inventory).toHaveLength(38)
   })
 
   it('fails if discovery or opt-in silently leaves every test pending', () => {
@@ -107,6 +107,7 @@ describe('reviewed real-runtime inventory', () => {
     ).toHaveLength(2)
     expect(runtime).toContain('electron: [43, 44, 45]')
     expect(runtime).toContain('add -D electron@beta')
+    expect(runtime).toContain("if: github.event_name != 'pull_request'")
     expect(runtime).toContain('continue-on-error: true')
     expect(runtime).toContain('ELECTRON_SKIP_BINARY_DOWNLOAD')
     expect(runtime).toContain('scripts/ensure-linux-electron-binary.mjs')
