@@ -609,4 +609,80 @@ describe('detected_main path safety and recording', () => {
       ]),
     ).toThrow('detected_main')
   })
+
+  it('redacts non-empty typing args.text on sensitive/textFromEnv calls even when redactSecureDefaults is false', async () => {
+    const file = await tmpFile()
+    const recorder = new Recorder({
+      path: file,
+      maxRecords: 100,
+      redact: [],
+      redactSecureDefaults: false,
+      coreVersion: '0.0.0',
+      startedAt: 1000,
+    })
+    await recorder.start()
+
+    const callerArgs = { selector: '#pw', text: 'synthetic-live-pw', sensitive: true }
+    const malformedStringArgs = {
+      selector: '#pw',
+      text: 'synthetic-malformed-1',
+      sensitive: 'true',
+    }
+    const malformedNumArgs = { selector: '#pw', text: 'synthetic-malformed-2', sensitive: 1 }
+    const clearArgs = { selector: '#pw', text: '', sensitive: true }
+    const envOnlyArgs = { selector: '#pw', textFromEnv: 'E2E_PASSWORD' }
+    const envPlusTextArgs = {
+      selector: '#pw',
+      text: 'synthetic-accidental-literal',
+      textFromEnv: 'E2E_PASSWORD',
+    }
+
+    recorder.record(record('electron_type', 5, { args: callerArgs }))
+    recorder.record(record('electron_keyboard_type', 5, { ok: false, args: malformedStringArgs }))
+    recorder.record(record('electron_type_into_editor', 5, { ok: false, args: malformedNumArgs }))
+    recorder.record(record('electron_type', 5, { args: clearArgs }))
+    recorder.record(record('electron_type', 5, { args: envOnlyArgs }))
+    recorder.record(record('electron_type', 5, { ok: false, args: envPlusTextArgs }))
+    await recorder.stop()
+
+    // Never mutates caller args in place.
+    expect(callerArgs.text).toBe('synthetic-live-pw')
+    expect(malformedStringArgs.text).toBe('synthetic-malformed-1')
+
+    const parsed = await readTrace(file)
+    expect(parsed.calls[0]?.args).toEqual({
+      selector: '#pw',
+      text: '[redacted]',
+      sensitive: true,
+    })
+    expect(parsed.calls[1]?.args).toEqual({
+      selector: '#pw',
+      text: '[redacted]',
+      sensitive: 'true',
+    })
+    expect(parsed.calls[2]?.args).toEqual({
+      selector: '#pw',
+      text: '[redacted]',
+      sensitive: 1,
+    })
+    expect(parsed.calls[3]?.args).toEqual({
+      selector: '#pw',
+      text: '',
+      sensitive: true,
+    })
+    expect(parsed.calls[4]?.args).toEqual({
+      selector: '#pw',
+      textFromEnv: 'E2E_PASSWORD',
+    })
+    expect(parsed.calls[5]?.args).toEqual({
+      selector: '#pw',
+      text: '[redacted]',
+      textFromEnv: 'E2E_PASSWORD',
+    })
+    const raw = await readFile(file, 'utf8')
+    expect(raw).not.toContain('synthetic-live-pw')
+    expect(raw).not.toContain('synthetic-malformed-1')
+    expect(raw).not.toContain('synthetic-malformed-2')
+    expect(raw).not.toContain('synthetic-accidental-literal')
+  })
 })

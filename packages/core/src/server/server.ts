@@ -92,6 +92,13 @@ export interface CreateServerOptions {
   readonly appRoot?: string
   /** Optional Electron main entry used when `electron_launch` omits its own entry arguments. */
   readonly launchDefaultMain?: string
+  /**
+   * Operator-allowlisted env var patterns (`exact` or `PREFIX_*`) readable by typing tools via
+   * `textFromEnv`. Empty/unset disables `textFromEnv` (default-deny).
+   */
+  readonly allowSecretEnv?: readonly string[]
+  /** Optional environment map for `textFromEnv` resolution (defaults to `process.env`). */
+  readonly secretEnv?: Readonly<Record<string, string | undefined>>
   /** Clock injection for deterministic timing in tests. */
   readonly now?: () => number
   /**
@@ -174,6 +181,8 @@ export async function createServer(opts: CreateServerOptions = {}): Promise<Stag
     ...(opts.screenshotDir !== undefined ? { screenshotDir: opts.screenshotDir } : {}),
     ...(opts.appRoot !== undefined ? { appRoot: opts.appRoot } : {}),
     ...(opts.launchDefaultMain !== undefined ? { launchDefaultMain: opts.launchDefaultMain } : {}),
+    ...(opts.allowSecretEnv !== undefined ? { allowSecretEnv: opts.allowSecretEnv } : {}),
+    ...(opts.secretEnv !== undefined ? { secretEnv: opts.secretEnv } : {}),
     ...(opts.now !== undefined ? { now: opts.now } : {}),
     ...(opts.operationTimeoutMs !== undefined
       ? { operationTimeoutMs: opts.operationTimeoutMs }

@@ -235,3 +235,32 @@ describe('CLI failure classification', () => {
     )
   })
 })
+
+describe('--allow-secret-env CLI flag', () => {
+  it('omits allowSecretEnv when unset and parses repeatable comma-separated specs', () => {
+    const unset = parseCliArgs([])
+    expect('allowSecretEnv' in unset).toBe(false)
+
+    const parsed = parseCliArgs([
+      '--allow-secret-env',
+      'TEST_PASSWORD,E2E_*',
+      '--allow-secret-env',
+      'QA_*',
+    ])
+    expect(parsed.allowSecretEnv).toEqual(['TEST_PASSWORD', 'E2E_*', 'QA_*'])
+    expect(formatCliHelp()).toContain('--allow-secret-env')
+  })
+
+  it.each([
+    [['--allow-secret-env']],
+    [['--allow-secret-env', '--demo']],
+    [['--allow-secret-env=TEST_PASSWORD']],
+    [['--allow-secret-env', '*']],
+    [['--allow-secret-env', '_*']],
+    [['--allow-secret-env', 'A*']],
+    [['--allow-secret-env', 'A_*']],
+    [['--allow-secret-env', '__proto__']],
+  ])('rejects invalid --allow-secret-env usage %j as CliUsageError', (args) => {
+    expect(() => parseCliArgs(args)).toThrow(CliUsageError)
+  })
+})

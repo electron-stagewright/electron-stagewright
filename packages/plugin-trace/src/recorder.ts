@@ -144,6 +144,59 @@ function normalizeRedactKey(key: string): string {
   return key.toLowerCase().replace(/[-_]/g, '')
 }
 
+/** Typing tools that support `sensitive` and `textFromEnv` secret handling. */
+export const TYPING_TOOLS: ReadonlySet<string> = new Set([
+  'electron_type',
+  'electron_keyboard_type',
+  'electron_type_into_editor',
+])
+
+/**
+ * Fail-closed check whether a typing call's raw args mark its text as sensitive.
+ * Treats any non-`false`, non-`undefined` `sensitive` value (including malformed rawArgs on
+ * failed validation) or any defined `textFromEnv` as sensitive.
+ */
+export function isSensitiveTypingArgs(tool: string, args: unknown): boolean {
+  if (!TYPING_TOOLS.has(tool) || args === null || typeof args !== 'object' || Array.isArray(args)) {
+    return false
+  }
+  const rec = args as Record<string, unknown>
+  const hasSensitive =
+    Object.prototype.hasOwnProperty.call(rec, 'sensitive') &&
+    rec['sensitive'] !== undefined &&
+    rec['sensitive'] !== false
+  const hasEnv =
+    Object.prototype.hasOwnProperty.call(rec, 'textFromEnv') && rec['textFromEnv'] !== undefined
+  return hasSensitive || hasEnv
+}
+
+/**
+ * Redact call arguments: applies configured key-based redaction and unconditionally redacts
+ * non-empty `args.text` on sensitive / `textFromEnv` typing calls (leaving `text: ""` clears intact).
+ * Clones into a fresh null-prototype object before mutating if `redactValue` returned `rawArgs` unchanged.
+ */
+function redactArgs(tool: string, rawArgs: unknown, keys: ReadonlySet<string>): unknown {
+  const redacted = redactValue(rawArgs, keys)
+  if (!isSensitiveTypingArgs(tool, rawArgs)) return redacted
+  const rawRecord = rawArgs as Record<string, unknown>
+  if (
+    !Object.prototype.hasOwnProperty.call(rawRecord, 'text') ||
+    rawRecord['text'] === undefined ||
+    rawRecord['text'] === ''
+  ) {
+    return redacted
+  }
+  if (redacted === null || typeof redacted !== 'object' || Array.isArray(redacted)) {
+    return redacted
+  }
+  const out: Record<string, unknown> =
+    redacted === rawArgs
+      ? Object.assign(Object.create(null) as Record<string, unknown>, redacted)
+      : (redacted as Record<string, unknown>)
+  out['text'] = '[redacted]'
+  return out
+}
+
 /** Replace any property whose normalized key is in `keys` with `'[redacted]'`, recursively. */
 function redactValue(value: unknown, keys: ReadonlySet<string>): unknown {
   if (keys.size === 0) return value
@@ -339,7 +392,7 @@ export class Recorder {
       finished_at: rec.finishedAt,
       elapsed_ms: Math.max(0, rec.finishedAt - rec.startedAt),
       estimated_tokens: tokens,
-      args: redactValue(rec.args, this.#redact),
+      args: redactArgs(rec.tool, rec.args, this.#redact),
       result: redactedResult,
     }
     this.#records += 1

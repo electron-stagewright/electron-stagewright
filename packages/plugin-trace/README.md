@@ -94,6 +94,10 @@ The tools advertise success/error output schemas and always include structured c
 - **`maxRecords`** — cap on written call records (default 10000); later calls are dropped and
   `overflowed` is reported.
 - **`redact`** — argument property names to replace with `"[redacted]"` before recording.
+  Typing calls (`electron_type`, `electron_keyboard_type`, `electron_type_into_editor`) with
+  `sensitive: true` or `textFromEnv` always redact non-empty `args.text` to `"[redacted]"` (even
+  when `redactSecureDefaults: false`), while leaving `text: ""` clears intact and recording only
+  the `textFromEnv` variable name.
 - **`budgetTokens`** — default estimated-token budget when `trace_start` gets no `budgetTokens`.
 - **`enforceBudget`** — when true, budgeted recordings block over-budget calls (default false).
 - **`warnThreshold`** — fraction of the budget (`0 < warnThreshold <= 1`) at which `near_budget`
@@ -131,7 +135,10 @@ reader.
 Replay is deterministic only for traces whose arguments remain meaningful in a fresh app run.
 `trace_replay` automatically remaps session ids created by `electron_launch` / attach-style
 calls, but it cannot reconstruct values removed by `redact`: a redacted argument such as
-`"[redacted]"` is replayed exactly as recorded and may diverge. Use `dryRun` to check schema
+`"[redacted]"` is replayed exactly as recorded and may diverge (sensitive typing calls with
+`sensitive: true` and `text: "[redacted]"` fail closed with `BAD_ARGUMENT` instead of typing the
+placeholder; use `textFromEnv` with `--allow-secret-env` or a sensitive v2 parameter for replayable
+secret entry). Use `dryRun` to check schema
 drift without launching an app, and `include` / `exclude` / `maxCalls` to narrow a replay.
 
 ## Promoted regression specs
@@ -223,9 +230,10 @@ electron-stagewright-replay tests/regressions/greeting.replay.json --json
 `--json` writes exactly one `stagewright-replay-report` object to stdout; diagnostics stay on
 stderr. Its exit codes distinguish a checkpoint mismatch (`1`), malformed spec (`2`), failed app
 launch (`3`), infrastructure failure (`4`), and invalid CLI usage (`64`). It accepts
-`--include` / `--exclude`, `--plugin` / `--plugin-config`, `--allow-eval`, `--app-root`,
-`--operation-timeout-ms`, and `--tool-profile` where a spec needs the same core configuration as
-an MCP run. Filtered execution retains the session creator required by a selected later step.
+`--include` / `--exclude`, `--plugin` / `--plugin-config`, `--allow-eval`, `--allow-secret-env`,
+`--app-root`, `--operation-timeout-ms`, and `--tool-profile` where a spec needs the same core
+configuration as an MCP run. Filtered execution retains the session creator required by a selected
+later step.
 Supply parameter values with `--param name=value` (repeatable), `--params-file values.json` (a
 JSON object), and `--param-env name=ENV_VAR` for secrets. When sources set the same name,
 `--param` beats `--param-env`, which beats the file, whatever the flag order; within one flag the

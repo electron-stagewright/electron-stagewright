@@ -16,8 +16,14 @@ import process from 'node:process'
 import { z } from 'zod'
 
 import { TARGET_RESOLVER_FN } from '../../snapshot/resolve-target.js'
-import { makeError } from '../../errors/envelope.js'
+import { type ErrorResponse, makeError } from '../../errors/envelope.js'
 import { StagewrightError } from '../../errors/registry.js'
+import {
+  createSecretEnvResolver,
+  scrubSecret,
+  scrubSecretFromError,
+  scrubSecretFromResult,
+} from '../../server/secret-env.js'
 import type { PressOptions, TransportSession, TypeOutcome } from '../../transports/index.js'
 import { isPageClockHeld } from '../../transports/page-clock.js'
 import { loadInjectedWalker, runProbe } from '../snapshot/inject.js'
@@ -116,6 +122,7 @@ async function resolveKeyFocus(
   bundle: string,
   selector: string | undefined,
   args: FocusArgs,
+  sensitiveSecret?: string,
 ): Promise<KeyFocus | null> {
   const waitMs = selector === undefined ? (args.waitForFocusMs ?? 0) : 0
   const strict = args.requireEditable === true || waitMs > 0
@@ -130,6 +137,13 @@ async function resolveKeyFocus(
   } catch (err) {
     if (strict) throw err
     return null
+  }
+  if (focused !== null && sensitiveSecret !== undefined && sensitiveSecret.length > 0) {
+    focused = {
+      ...focused,
+      role: scrubSecret(focused.role, sensitiveSecret),
+      name: scrubSecret(focused.name, sensitiveSecret),
+    }
   }
   // A missing target is left to the transport, which reports it with similar_refs.
   const missing = focused === null && selector !== undefined
@@ -246,6 +260,74 @@ function unverified(outcome: void | TypeOutcome): { effect_verified?: false } {
   return outcome?.effectVerified === false ? { effect_verified: false } : {}
 }
 
+const REDACTED_SENTINEL = '[redacted]'
+
+const textFromEnvField = z
+  .string()
+  .optional()
+  .describe('Allowed env var to type (--allow-secret-env; implies sensitive).')
+
+const sensitiveField = z.boolean().optional().describe('Redact text in traces/errors.')
+
+interface ResolvedTypingInput {
+  readonly text: string
+  readonly sensitive: boolean
+}
+
+function resolveTypingInput(
+  args: {
+    readonly text?: string | undefined
+    readonly textFromEnv?: string | undefined
+    readonly sensitive?: boolean | undefined
+    readonly sessionId?: string | undefined
+  },
+  ctx: ToolContext,
+  maxLength: number,
+): ResolvedTypingInput | ErrorResponse {
+  const hasText = args.text !== undefined
+  const hasEnv = args.textFromEnv !== undefined
+  if (hasText === hasEnv) {
+    return makeError('BAD_ARGUMENT', {
+      message: 'Provide exactly one of text or textFromEnv.',
+      startedAt: ctx.startedAt,
+      now: ctx.now,
+      next_actions: [
+        'Pass { text: "<value>" } for literal text, or { textFromEnv: "<ENV_VAR>" } for an allowlisted host secret.',
+      ],
+      ...(args.sessionId !== undefined ? { session_id: args.sessionId } : {}),
+    })
+  }
+  if (hasEnv) {
+    if (args.sensitive === false) {
+      return makeError('BAD_ARGUMENT', {
+        message: 'textFromEnv is always sensitive and cannot be combined with sensitive: false.',
+        startedAt: ctx.startedAt,
+        now: ctx.now,
+        next_actions: ['Omit sensitive or set sensitive: true when using textFromEnv.'],
+        ...(args.sessionId !== undefined ? { session_id: args.sessionId } : {}),
+      })
+    }
+    const resolver = ctx.resolveSecretEnv ?? createSecretEnvResolver([])
+    const value = resolver(args.textFromEnv as string, maxLength)
+    return { text: value, sensitive: true }
+  }
+  const text = args.text as string
+  const sensitive = args.sensitive === true
+  if (sensitive && text === REDACTED_SENTINEL) {
+    return makeError('BAD_ARGUMENT', {
+      message:
+        'Refusing to type literal "[redacted]" in sensitive mode; supply the secret via textFromEnv or a sensitive replay parameter.',
+      startedAt: ctx.startedAt,
+      now: ctx.now,
+      next_actions: [
+        'Use textFromEnv with an operator-allowlisted env var (--allow-secret-env), or bind a sensitive parameter during replay.',
+      ],
+      ...(args.sessionId !== undefined ? { session_id: args.sessionId } : {}),
+    })
+  }
+  return { text, sensitive }
+}
+
 /** `electron_type` — set or clear the value of an input/textarea (fires one input event). */
 export const typeTool: AnyToolDefinition = defineTool({
   name: 'electron_type',
@@ -264,17 +346,34 @@ export const typeTool: AnyToolDefinition = defineTool({
     text: z
       .string()
       .max(MAX_TYPE_TEXT_LENGTH)
-      .describe('Text to set as the element value; pass "" to clear.'),
+      .optional()
+      .describe('Value to set ("" clears); mutually exclusive with textFromEnv.'),
+    textFromEnv: textFromEnvField,
+    sensitive: sensitiveField,
     force: forceField,
     timeoutMs: timeoutField,
     sessionId: sessionIdField,
   }),
   operationType: 'command',
-  handler: (args, ctx) =>
-    runTargetedInteraction(ctx, args, async (session, selector, opts) => {
-      const outcome = await session.fill(selector, args.text, opts)
-      return { target: selector, ...unverified(outcome) }
-    }),
+  handler: async (args, ctx) => {
+    const resolved = resolveTypingInput(args, ctx, MAX_TYPE_TEXT_LENGTH)
+    if ('ok' in resolved) return resolved
+    const secret = resolved.sensitive && resolved.text.length > 0 ? resolved.text : undefined
+    const result = await runTargetedInteraction(
+      ctx,
+      args,
+      async (session, selector, opts) => {
+        try {
+          const outcome = await session.fill(selector, resolved.text, opts)
+          return { target: selector, ...unverified(outcome) }
+        } catch (err) {
+          throw secret !== undefined ? scrubSecretFromError(err, secret) : err
+        }
+      },
+      secret !== undefined ? { secret } : undefined,
+    )
+    return secret !== undefined ? scrubSecretFromResult(result, secret) : result
+  },
 })
 
 /** Build `electron_keyboard_type` — type text as real per-character keystrokes. */
@@ -298,21 +397,40 @@ export function makeKeyboardTypeTool(deps: KeyboardToolDeps = {}): AnyToolDefini
       text: z
         .string()
         .max(MAX_KEYSTROKE_TEXT_LENGTH)
-        .describe('The text to type, character by character.'),
+        .optional()
+        .describe('Text to type per character; mutually exclusive with textFromEnv.'),
+      textFromEnv: textFromEnvField,
+      sensitive: sensitiveField,
       force: forceField,
       timeoutMs: timeoutField,
       ...focusOptionFields,
       sessionId: sessionIdField,
     }),
     operationType: 'command',
-    handler: (args, ctx) =>
-      runInteraction(ctx, args, async (session) => {
-        const opts = pressOptionsFor(args)
-        const focused = await resolveKeyFocus(ctx, session, loadBundle(), opts.selector, args)
-        ctx.signal?.throwIfAborted()
-        const outcome = await session.typeText(args.text, opts)
-        return { typed: args.text.length, focused, ...unverified(outcome) }
-      }),
+    handler: async (args, ctx) => {
+      const resolved = resolveTypingInput(args, ctx, MAX_KEYSTROKE_TEXT_LENGTH)
+      if ('ok' in resolved) return resolved
+      const secret = resolved.sensitive && resolved.text.length > 0 ? resolved.text : undefined
+      const result = await runInteraction(ctx, args, async (session) => {
+        try {
+          const opts = pressOptionsFor(args)
+          const focused = await resolveKeyFocus(
+            ctx,
+            session,
+            loadBundle(),
+            opts.selector,
+            args,
+            secret,
+          )
+          ctx.signal?.throwIfAborted()
+          const outcome = await session.typeText(resolved.text, opts)
+          return { typed: resolved.text.length, focused, ...unverified(outcome) }
+        } catch (err) {
+          throw secret !== undefined ? scrubSecretFromError(err, secret) : err
+        }
+      })
+      return secret !== undefined ? scrubSecretFromResult(result, secret) : result
+    },
   })
 }
 
@@ -346,7 +464,10 @@ export const typeIntoEditorTool: AnyToolDefinition = defineTool({
     text: z
       .string()
       .max(MAX_KEYSTROKE_TEXT_LENGTH)
-      .describe('The text to type into the focused editor.'),
+      .optional()
+      .describe('Text to type into editor; mutually exclusive with textFromEnv.'),
+    textFromEnv: textFromEnvField,
+    sensitive: sensitiveField,
     replace: z
       .boolean()
       .optional()
@@ -355,38 +476,52 @@ export const typeIntoEditorTool: AnyToolDefinition = defineTool({
     sessionId: sessionIdField,
   }),
   operationType: 'command',
-  handler: (args, ctx) =>
-    runTargetedInteraction(ctx, args, async (session, selector, opts) => {
-      // Click the visible content area to focus the editor's real input (the path that engages
-      // an EditContext editor), then type into the active element with no selector.
-      const before = await readEditorSignature(session, selector, 0)
-      ctx.signal?.throwIfAborted()
-      await session.click(selector, opts)
-      ctx.signal?.throwIfAborted()
-      if (args.replace === true) {
-        // Select all against the ACTIVE element — re-targeting the selector here
-        // would click again and collapse the selection (the dogfooded failure
-        // this option exists to prevent).
-        await session.press(selectAllChord())
-        ctx.signal?.throwIfAborted()
-        if (args.text.length === 0) {
-          // replace with empty text = clear the editor.
-          await session.press('Delete')
+  handler: async (args, ctx) => {
+    const resolved = resolveTypingInput(args, ctx, MAX_KEYSTROKE_TEXT_LENGTH)
+    if ('ok' in resolved) return resolved
+    const secret = resolved.sensitive && resolved.text.length > 0 ? resolved.text : undefined
+    const result = await runTargetedInteraction(
+      ctx,
+      args,
+      async (session, selector, opts) => {
+        try {
+          // Click the visible content area to focus the editor's real input (the path that engages
+          // an EditContext editor), then type into the active element with no selector.
+          const before = await readEditorSignature(session, selector, 0)
           ctx.signal?.throwIfAborted()
-          const outcome = await assertEditorChanged(session, selector, before)
-          return { target: selector, typed: 0, replaced: true, ...unverified(outcome) }
+          await session.click(selector, opts)
+          ctx.signal?.throwIfAborted()
+          if (args.replace === true) {
+            // Select all against the ACTIVE element — re-targeting the selector here
+            // would click again and collapse the selection (the dogfooded failure
+            // this option exists to prevent).
+            await session.press(selectAllChord())
+            ctx.signal?.throwIfAborted()
+            if (resolved.text.length === 0) {
+              // replace with empty text = clear the editor.
+              await session.press('Delete')
+              ctx.signal?.throwIfAborted()
+              const outcome = await assertEditorChanged(session, selector, before)
+              return { target: selector, typed: 0, replaced: true, ...unverified(outcome) }
+            }
+          }
+          await session.typeText(resolved.text)
+          ctx.signal?.throwIfAborted()
+          const outcome = await assertEditorTyped(session, selector, resolved.text, before)
+          return {
+            target: selector,
+            typed: resolved.text.length,
+            replaced: args.replace === true,
+            ...unverified(outcome),
+          }
+        } catch (err) {
+          throw secret !== undefined ? scrubSecretFromError(err, secret) : err
         }
-      }
-      await session.typeText(args.text)
-      ctx.signal?.throwIfAborted()
-      const outcome = await assertEditorTyped(session, selector, args.text, before)
-      return {
-        target: selector,
-        typed: args.text.length,
-        replaced: args.replace === true,
-        ...unverified(outcome),
-      }
-    }),
+      },
+      secret !== undefined ? { secret } : undefined,
+    )
+    return secret !== undefined ? scrubSecretFromResult(result, secret) : result
+  },
 })
 
 /** Build `electron_key` — press a single key/chord or an ordered sequence of keys. */

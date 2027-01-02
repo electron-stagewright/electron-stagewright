@@ -213,6 +213,8 @@ export interface ToolContext {
    * `executablePath`. It is explicit server configuration, never agent-provided input.
    */
   readonly launchDefaultMain?: string | undefined
+  /** Fail-closed resolver for `--allow-secret-env`; absent defaults to disabled. */
+  readonly resolveSecretEnv?: ((name: string, maxLength: number) => string) | undefined
   /**
    * Epoch-ms timestamp captured by the dispatcher when the call began. Pass it
    * (with {@link ToolContext.now}) to `makeSuccess` / `makeError` so the

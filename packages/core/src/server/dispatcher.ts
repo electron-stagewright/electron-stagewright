@@ -74,6 +74,7 @@ import {
 } from './progress.js'
 import { RequestArtifacts } from './request-artifacts.js'
 import { RequestOperation } from './request-operation.js'
+import { createSecretEnvResolver, type SecretEnvResolver } from './secret-env.js'
 import type { SessionManager } from './session-manager.js'
 import { SnapshotStore } from './snapshot-store.js'
 import { ServerStatus } from './status.js'
@@ -138,6 +139,13 @@ export interface DispatcherOptions {
   readonly appRoot?: string
   /** Optional Electron main entry used when `electron_launch` omits its own app entry. */
   readonly launchDefaultMain?: string
+  /**
+   * Operator-allowlisted env var patterns (`exact` or `PREFIX_*`) readable by typing tools via
+   * `textFromEnv`. Empty/unset disables `textFromEnv` (default-deny).
+   */
+  readonly allowSecretEnv?: readonly string[]
+  /** Optional environment map for `textFromEnv` resolution (defaults to `process.env`). */
+  readonly secretEnv?: Readonly<Record<string, string | undefined>>
   /** Clock injection for deterministic `_meta.elapsed_ms` in tests. */
   readonly now?: () => number
   /** Elapsed-ms threshold above which a dispatch logs a slow-op warning. */
@@ -435,6 +443,8 @@ export class Dispatcher {
   readonly #excludedToolProfileHints: ReadonlyMap<string, string>
   /** Active core tool profile (or `'custom'`), surfaced in `electron_status`. */
   readonly #toolProfile: ToolProfile | 'custom' | undefined
+  /** Fail-closed resolver for `textFromEnv` typing calls. */
+  readonly #resolveSecretEnv: SecretEnvResolver
 
   constructor(opts: DispatcherOptions) {
     this.#sessions = opts.sessions
@@ -443,6 +453,7 @@ export class Dispatcher {
     this.#snapshots = opts.snapshots ?? new SnapshotStore()
     this.#logger = opts.logger ?? NOOP_LOGGER
     this.#evalPolicy = normalizeEvalPolicy(opts.allowEval)
+    this.#resolveSecretEnv = createSecretEnvResolver(opts.allowSecretEnv, opts.secretEnv)
     if (this.#evalPolicy.main) {
       // Main-process eval is the high-blast-radius grant (full Node/Electron). One stderr
       // breadcrumb at startup so an operator who enabled it is reminded; renderer-only eval
@@ -1004,6 +1015,7 @@ export class Dispatcher {
       ...(this.#launchDefaultMain !== undefined
         ? { launchDefaultMain: this.#launchDefaultMain }
         : {}),
+      resolveSecretEnv: this.#resolveSecretEnv,
       startedAt,
       now: this.#now,
       addDispatchObserver: (observer) => this.addObserver(observer),

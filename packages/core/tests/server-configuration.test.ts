@@ -163,4 +163,24 @@ describe('inspectServerConfiguration', () => {
       createConfiguredServer({ ...BASE_CONFIGURATION, demo: true, appRoot: '/app' }, NOOP_LOGGER),
     ).rejects.toBeInstanceOf(CliUsageError)
   })
+
+  it('forwards allowSecretEnv and reports secret_env_patterns only when configured', async () => {
+    const result = await inspectServerConfiguration({
+      ...BASE_CONFIGURATION,
+      allowSecretEnv: ['E2E_*', 'TEST_PW'],
+    })
+    expect(result).toMatchObject({
+      ok: true,
+      status: 'pass',
+      details: {
+        secret_env_patterns: ['E2E_*', 'TEST_PW'],
+      },
+    })
+
+    const invalid = await inspectServerConfiguration({
+      ...BASE_CONFIGURATION,
+      allowSecretEnv: ['*'],
+    })
+    expect(invalid.ok).toBe(false)
+  })
 })

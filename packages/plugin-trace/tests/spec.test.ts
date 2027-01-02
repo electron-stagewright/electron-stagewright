@@ -3,7 +3,14 @@
 import type { ToolResult } from '@electron-stagewright/core'
 import { describe, expect, it, vi } from 'vite-plus/test'
 
-import { parseReplaySpec, promoteTrace, replaySpec, type ReplaySpec } from '../src/spec.js'
+import {
+  ReplayParameterError,
+  parseReplaySpec,
+  promoteTrace,
+  promoteTraceWithParameters,
+  replaySpec,
+  type ReplaySpec,
+} from '../src/spec.js'
 import type { TraceCallRecord } from '../src/recorder.js'
 
 function call(tool: string, args: unknown, result: unknown, ok = true): TraceCallRecord {
@@ -359,5 +366,71 @@ describe('replaySpec', () => {
       { tool: 'electron_launch', args: { main: '/app/main.js' } },
       { tool: 'electron_snapshot', args: { sessionId: 'new-1' } },
     ])
+  })
+
+  it('redacts non-empty sensitive typing text on promotion even when a boolean parameter matches true, leaves clears intact, and enforces sensitive params', () => {
+    const calls = [
+      call('electron_launch', { main: '/app/main.js' }, { ok: true, _meta: { session_id: 's1' } }),
+      call(
+        'electron_type',
+        { sessionId: 's1', selector: '#pw', text: 'synthetic-promo-pw', sensitive: true },
+        { ok: true, _meta: { session_id: 's1' } },
+      ),
+      call(
+        'electron_type',
+        { sessionId: 's1', selector: '#pw', text: '', sensitive: true },
+        { ok: true, _meta: { session_id: 's1' } },
+      ),
+      call(
+        'electron_keyboard_type',
+        { sessionId: 's1', selector: '#pw', textFromEnv: 'E2E_PASS' },
+        { ok: true, _meta: { session_id: 's1' } },
+      ),
+    ]
+
+    const { spec } = promoteTraceWithParameters(calls, {
+      parameters: {
+        flag: { definition: { type: 'boolean' }, value: true },
+      },
+    })
+    expect(spec.redactions).not.toContain('args.text')
+    expect(spec.steps[1]?.args).toEqual({
+      sessionId: '$stagewright.session.1',
+      selector: '#pw',
+      text: '[redacted]',
+      sensitive: { $param: 'flag' },
+    })
+    expect(spec.steps[2]?.args).toEqual({
+      sessionId: '$stagewright.session.1',
+      selector: '#pw',
+      text: '',
+      sensitive: { $param: 'flag' },
+    })
+    expect(spec.steps[3]?.args).toEqual({
+      sessionId: '$stagewright.session.1',
+      selector: '#pw',
+      textFromEnv: 'E2E_PASS',
+    })
+    expect(JSON.stringify(spec)).not.toContain('synthetic-promo-pw')
+
+    expect(() =>
+      promoteTraceWithParameters(calls, {
+        parameters: {
+          pw: { definition: { type: 'string' }, value: 'synthetic-promo-pw' },
+        },
+      }),
+    ).toThrow(ReplayParameterError)
+
+    const { spec: sensitiveParamSpec } = promoteTraceWithParameters(calls, {
+      parameters: {
+        pw: { definition: { type: 'string', sensitive: true }, value: 'synthetic-promo-pw' },
+      },
+    })
+    expect(sensitiveParamSpec.steps[1]?.args).toEqual({
+      sessionId: '$stagewright.session.1',
+      selector: '#pw',
+      text: { $param: 'pw' },
+      sensitive: true,
+    })
   })
 })
