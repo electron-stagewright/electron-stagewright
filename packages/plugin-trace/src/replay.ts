@@ -289,7 +289,6 @@ export async function replayTrace(
     let replayedOk: boolean
     let replayedCode: string | undefined
     let replayedResult: unknown
-    const diffs: ResultDiff[] = []
 
     if (dryRun) {
       // Schema re-validation only: no dispatch, no session remap (a recorded sessionId is still a
@@ -317,14 +316,13 @@ export async function replayTrace(
 
     const callDiverged = replayedOk !== call.ok || replayedCode !== call.code
     replayed += 1
-    if (callDiverged) {
-      diverged += 1
-      // Diffs only illuminate a real divergence; avoid walking/stringifying matching payloads.
-      if (!dryRun && diffLimit > 0) {
-        collectDiffs(call.result, replayedResult, '', diffs, diffLimit)
-      }
-    } else {
-      matched += 1
+    if (callDiverged) diverged += 1
+    else matched += 1
+
+    // Diffs only illuminate a real divergence; matching payloads are never walked.
+    const diffs: ResultDiff[] = []
+    if (callDiverged && !dryRun && diffLimit > 0) {
+      collectDiffs(call.result, replayedResult, '', diffs, diffLimit)
     }
 
     outcomes.push({

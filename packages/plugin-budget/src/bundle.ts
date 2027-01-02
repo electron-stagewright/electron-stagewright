@@ -4,39 +4,15 @@
  * @module
  */
 
-import { createReadStream } from 'node:fs'
-import { readdir, stat } from 'node:fs/promises'
+import { readFile, readdir, stat } from 'node:fs/promises'
 import path from 'node:path'
-import { Writable } from 'node:stream'
-import { pipeline } from 'node:stream/promises'
-import { createGzip } from 'node:zlib'
+import { promisify } from 'node:util'
+import { gzip as gzipCallback } from 'node:zlib'
 
 import type { BundleEntryBudget } from './budget.js'
 import type { BundleEntryMeasurement } from './run.js'
 
-const STAT_CONCURRENCY = 32
-
-async function gzipByteLength(file: string): Promise<number> {
-  let bytes = 0
-  const counter = new Writable({
-    write(chunk: Buffer, _encoding, callback) {
-      bytes += chunk.byteLength
-      callback()
-    },
-  })
-  await pipeline(createReadStream(file), createGzip(), counter)
-  return bytes
-}
-
-async function sumFileSizes(files: readonly string[]): Promise<number> {
-  let total = 0
-  for (let i = 0; i < files.length; i += STAT_CONCURRENCY) {
-    const batch = files.slice(i, i + STAT_CONCURRENCY)
-    const sizes = await Promise.all(batch.map(async (file) => (await stat(file)).size))
-    for (const size of sizes) total += size
-  }
-  return total
-}
+const gzipAsync = promisify(gzipCallback)
 
 async function listFiles(target: string): Promise<string[]> {
   const info = await stat(target)
@@ -84,10 +60,11 @@ export async function measureBundle(
     }
     let bytes = 0
     if (gzip) {
-      // Stream each file through libuv gzip instead of blocking the event loop with gzipSync.
-      for (const file of matching) bytes += await gzipByteLength(file)
+      // Sequential: holding every file buffer (and fd) at once does not scale to large trees.
+      for (const file of matching) bytes += (await gzipAsync(await readFile(file))).byteLength
     } else {
-      bytes = await sumFileSizes(matching)
+      const sizes = await Promise.all(matching.map(async (file) => (await stat(file)).size))
+      bytes = sizes.reduce((sum, size) => sum + size, 0)
     }
     measured.push({ ...base, files: matching.length, bytes })
   }

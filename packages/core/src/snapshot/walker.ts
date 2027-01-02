@@ -197,10 +197,8 @@ export function walkAccessibilityTree(
     options.scopeRoot !== undefined
       ? { root: options.scopeRoot, start: undefined, indices: [] }
       : undefined
-  const visitedRoots: (Document | ShadowRoot)[] = []
-  const pendingTags: [Element, string][] = []
 
-  // Light DOM + open shadow roots, recursively (read-only pass; DOM ref tagging is batched below).
+  // Light DOM + open shadow roots, recursively.
   walkRoot(
     document,
     entries,
@@ -208,8 +206,6 @@ export function walkAccessibilityTree(
     { shadowClosed: false, depth: 0 },
     options.refAttribute,
     scope,
-    visitedRoots,
-    pendingTags,
   )
 
   // Closed shadow roots the app author opted to expose.
@@ -221,22 +217,7 @@ export function walkAccessibilityTree(
       { shadowClosed: true, depth: 0 },
       options.refAttribute,
       scope,
-      visitedRoots,
-      pendingTags,
     )
-  }
-
-  // Batch all DOM writes after the read pass so getComputedStyle / getBoundingClientRect never
-  // interleave with setAttribute / removeAttribute and trigger forced synchronous layouts.
-  if (options.refAttribute !== undefined) {
-    for (const root of visitedRoots) clearRefAttributes(root, options.refAttribute)
-    for (const [element, ref] of pendingTags) {
-      try {
-        element.setAttribute(options.refAttribute, ref)
-      } catch {
-        // ignore — tagging is an optimisation, not a correctness requirement
-      }
-    }
   }
 
   const snapshot: Snapshot = { schemaVersion: 1, entries, meta: extractMeta(document, options) }
@@ -268,10 +249,8 @@ function walkRoot(
   ctx: WalkContext,
   refAttribute: string | undefined,
   scope: ScopeTracker | undefined,
-  visitedRoots: (Document | ShadowRoot)[],
-  pendingTags: [Element, string][],
 ): void {
-  if (refAttribute !== undefined) visitedRoots.push(root)
+  if (refAttribute !== undefined) clearRefAttributes(root, refAttribute)
   const candidates = collectCandidateSet(root)
   for (const element of collectElements(root)) {
     if (scope !== undefined && element === scope.root) scope.start = entries.length
@@ -282,8 +261,15 @@ function walkRoot(
         // ref slot; interactive elements get the next ref and increment the counter.
         if (entry.ref !== null) {
           refCounter.next++
+          // Tag the element so a ref resolves to a [refAttribute="<ref>"] selector
+          // for later interaction. Best-effort: a frozen/locked element that
+          // refuses the attribute must not abort the whole walk.
           if (refAttribute !== undefined) {
-            pendingTags.push([element, String(entry.ref)])
+            try {
+              element.setAttribute(refAttribute, String(entry.ref))
+            } catch {
+              // ignore — tagging is an optimisation, not a correctness requirement
+            }
           }
         }
         if (scope !== undefined && isInComposedSubtree(element, scope.root)) {
@@ -303,8 +289,6 @@ function walkRoot(
         { shadowClosed: ctx.shadowClosed, depth: ctx.depth + 1 },
         refAttribute,
         scope,
-        visitedRoots,
-        pendingTags,
       )
     }
   }
