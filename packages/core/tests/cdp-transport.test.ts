@@ -257,6 +257,66 @@ describe('CDPTransport.launch', () => {
     expect(child.killSignals).toEqual([])
   })
 
+  it('preserves operator-inherited process.env.ELECTRON_DISABLE_SANDBOX on packaged launch', async () => {
+    const server = new FakeCdpServer()
+    const child = new FakeChildProcess()
+    const spawnCalls: Array<{
+      readonly command: string
+      readonly args: readonly string[]
+      readonly options: SpawnOptions
+    }> = []
+    const fetchJson: FetchJson = async (url) => {
+      if (url.endsWith('/json/version')) return { webSocketDebuggerUrl: BROWSER_WS }
+      if (url.endsWith('/json/list')) {
+        return [
+          {
+            id: 'T1',
+            type: 'page',
+            title: 'Packaged',
+            url: 'app://packaged.html',
+            webSocketDebuggerUrl: PAGE_T1_WS,
+          },
+        ]
+      }
+      throw new Error(`unexpected discovery url ${url}`)
+    }
+    const transport = new CDPTransport({
+      wsFactory: server.factory,
+      fetchJson,
+      platform: 'linux',
+      reserveLoopbackPort: async () => 9334,
+      spawnProcess: (command, args, options) => {
+        spawnCalls.push({ command, args, options })
+        return child.asChildProcess()
+      },
+      killProcess: () => {
+        child.kill('SIGKILL')
+      },
+      defaultMethodTimeoutMs: 250,
+    })
+    server.respond('Browser.close', () => {
+      queueMicrotask(() => child.exit(0))
+      return {}
+    })
+
+    vi.stubEnv('ELECTRON_DISABLE_SANDBOX', '1')
+    try {
+      const session = await transport.launch({
+        executablePath: '/opt/Packaged/packaged',
+        env: { APP_ENV: 'test' },
+        credentialStore: 'testing',
+      })
+      expect(spawnCalls).toHaveLength(1)
+      expect(spawnCalls[0]?.options.env).toMatchObject({
+        APP_ENV: 'test',
+        ELECTRON_DISABLE_SANDBOX: '1',
+      })
+      await transport.stop(session, { timeoutMs: 100 })
+    } finally {
+      vi.unstubAllEnvs()
+    }
+  })
+
   it('adds the Linux basic store by default, respects an explicit store, and supports system mode', async () => {
     const launches: readonly {
       readonly options: Parameters<CDPTransport['launch']>[0]

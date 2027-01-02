@@ -7,13 +7,14 @@
  */
 
 /**
- * Env keys that reprogram module loading, TLS trust, or native libraries — turning an app
- * launch into arbitrary host code execution or credential exfiltration outside the app.
+ * Env keys that reprogram module loading, TLS trust, native libraries, or the Chromium sandbox —
+ * turning an app launch into arbitrary host code execution, sandbox bypass, or credential exfiltration.
  */
 export const DENIED_ENV_KEYS: ReadonlySet<string> = new Set([
   'ELECTRON_RUN_AS_NODE',
   'ELECTRON_NO_ASAR',
   'ELECTRON_LOG_FILE',
+  'ELECTRON_DISABLE_SANDBOX',
   'SSLKEYLOGFILE',
 ])
 
@@ -47,8 +48,9 @@ export function findDeniedEnvKeys(env: Readonly<Record<string, string>>): string
 
 /**
  * Best-effort denylist of Chromium/Electron switches that hijack remote debugging, spawn
- * arbitrary host commands, disable process sandboxes, write arbitrary files, or tamper with
- * TLS/network routing. Compared lower-cased with underscores normalized to hyphens.
+ * arbitrary host commands, disable process sandboxes, write arbitrary files, expand
+ * file-origin access, or tamper with TLS/network routing. Compared lower-cased with
+ * underscores normalized to hyphens.
  */
 const DENIED_LONG_FLAGS: ReadonlySet<string> = new Set([
   'remote-debugging-port',
@@ -68,6 +70,7 @@ const DENIED_LONG_FLAGS: ReadonlySet<string> = new Set([
   'utility-cmd-prefix',
   'browser-subprocess-path',
   'disable-web-security',
+  'allow-file-access-from-files',
   'no-sandbox',
   'disable-gpu-sandbox',
   'single-process',
@@ -81,7 +84,10 @@ const DENIED_LONG_FLAGS: ReadonlySet<string> = new Set([
   'log-net-log',
   'trace-startup-file',
   'ignore-certificate-errors',
+  'ignore-certificate-errors-spki-list',
   'proxy-server',
+  'proxy-pac-url',
+  'proxy-bypass-list',
   'host-resolver-rules',
   'host-rules',
 ])

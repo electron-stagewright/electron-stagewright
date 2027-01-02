@@ -627,6 +627,10 @@ describe('electron_launch', () => {
     ['--gpu-launcher=/bin/sh'],
     ['--js-flags=--expose-gc'],
     ['--proxy-server=http://evil:8080'],
+    ['--proxy-pac-url=http://evil/pac.js'],
+    ['--proxy-bypass-list=*'],
+    ['--ignore-certificate-errors-spki-list=abc'],
+    ['--allow-file-access-from-files'],
   ])('refuses restricted launch switch %s before spawning', async (flag) => {
     const { dispatcher, transport } = setup()
     const res = (await dispatcher.dispatch('electron_launch', {
@@ -638,19 +642,23 @@ describe('electron_launch', () => {
     expect(transport.launchCount).toBe(0)
   })
 
-  it.each(['ELECTRON_NO_ASAR', 'NODE_PATH', 'SSLKEYLOGFILE', 'GTK_MODULES'])(
-    'refuses runtime-altering env var %s',
-    async (key) => {
-      const { dispatcher, transport } = setup()
-      const res = (await dispatcher.dispatch('electron_launch', {
-        main: '/abs/main.js',
-        env: { [key]: '1' },
-      })) as ErrorResponse
-      expect(res.code).toBe('BAD_ARGUMENT')
-      expect(res.details).toMatchObject({ denied_env_keys: [key] })
-      expect(transport.launchCount).toBe(0)
-    },
-  )
+  it.each([
+    'ELECTRON_NO_ASAR',
+    'ELECTRON_DISABLE_SANDBOX',
+    'electron_disable_sandbox',
+    'NODE_PATH',
+    'SSLKEYLOGFILE',
+    'GTK_MODULES',
+  ])('refuses runtime-altering env var %s', async (key) => {
+    const { dispatcher, transport } = setup()
+    const res = (await dispatcher.dispatch('electron_launch', {
+      main: '/abs/main.js',
+      env: { [key]: '1' },
+    })) as ErrorResponse
+    expect(res.code).toBe('BAD_ARGUMENT')
+    expect(res.details).toMatchObject({ denied_env_keys: [key] })
+    expect(transport.launchCount).toBe(0)
+  })
 
   it('confines --user-data-dir to --app-root when set, while allowing it without --app-root', async () => {
     const root = path.resolve('sw-approot-userdata')
