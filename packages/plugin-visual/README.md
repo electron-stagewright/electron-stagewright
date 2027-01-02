@@ -39,11 +39,15 @@ resources while a screenshot is prepared.
 - A selected `window` surface is required. Frames, webviews, and `WebContentsView` surfaces return
   `visual.SURFACE_UNSUPPORTED` instead of being mislabeled as a host-window crop.
 - Metadata (`schemaVersion: 2`) binds a baseline to PNG dimensions, platform, architecture, Electron
-  user agent and version, viewport, DPR, color scheme, locale, capture profile, optional font
-  fingerprint, and the pixel comparator (`comparator: { name, version, metric }`).
-  `visual.ENV_MISMATCH` stops before any pixel diff when environment or capture-profile fields are
-  incompatible. Comparator differences (including reading legacy `schemaVersion: 1` baselines) do
-  not block comparison; instead, `visual_expect` reports `comparator_changed: true` and a
+  and Chromium versions, viewport, DPR, color scheme, locale, capture profile, optional font
+  fingerprint, and the pixel comparator (`comparator: { name, version, metric }`). The full
+  `userAgent` string is kept in the sidecar as informational diagnostic metadata (and used to derive
+  the Chromium version), so bumping the app's own version does not invalidate baselines.
+  `visual.ENV_MISMATCH` stops before any pixel diff with expected and current values when
+  environment or capture-profile fields are incompatible (including Electron major/minor/prerelease
+  or Chromium major changes). Stable Electron patch updates, same-major Chromium patch updates, and
+  comparator differences (including reading legacy `schemaVersion: 1` baselines) do not block
+  comparison; instead, `visual_expect` emits a non-blocking `environment_warning` or
   `comparator_warning` recommending review and regeneration with `visual_update_baseline`.
 - Baseline names are strict root-level leaf names. Reads reject symlinks and non-regular files; all
   writes use unique temporary files and atomic rename under configured canonical roots.

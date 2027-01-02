@@ -37,10 +37,11 @@ import {
   assertImageBounds,
   captureProfileHash,
   compareComparators,
+  compareMetadata,
   comparePngs,
   currentVisualComparator,
   decodePng,
-  incompatibleMetadata,
+  formatMetadataDifferences,
   MAX_PIXELS,
   sha256,
   type VisualMetadata,
@@ -528,13 +529,15 @@ export function createVisualPlugin(): StagewrightPlugin {
               phase('Capturing visual comparison')
               const captured = await capture(args, ctx, managed)
               if ('ok' in captured) return captured
-              const incompatible = incompatibleMetadata(baseline, captured.metadata)
-              if (incompatible.length > 0) {
+              const metadataCheck = compareMetadata(baseline, captured.metadata)
+              if (metadataCheck.differences.length > 0) {
                 return makePluginError('visual.ENV_MISMATCH', {
                   ...meta,
-                  message:
-                    'The current capture environment is incompatible with the accepted visual baseline; no diff was computed.',
-                  details: { fields: incompatible },
+                  message: `The current capture environment is incompatible with the accepted visual baseline (${formatMetadataDifferences(metadataCheck.differences)}); no diff was computed.`,
+                  details: {
+                    fields: metadataCheck.differences.map((difference) => difference.field),
+                    differences: metadataCheck.differences,
+                  },
                 })
               }
               const actual = decodePng(captured.screenshot)
@@ -575,6 +578,9 @@ export function createVisualPlugin(): StagewrightPlugin {
                     ...(comparatorCheck.changed
                       ? { comparator_warning: comparatorCheck.warning }
                       : {}),
+                    ...(metadataCheck.warning !== undefined
+                      ? { environment_warning: metadataCheck.warning }
+                      : {}),
                     masks_truncated: captured.masksTruncated,
                   },
                   { ...meta, session_id: captured.sessionId },
@@ -608,12 +614,16 @@ export function createVisualPlugin(): StagewrightPlugin {
                   ...(comparatorCheck.changed
                     ? { comparator_warning: comparatorCheck.warning }
                     : {}),
+                  ...(metadataCheck.warning !== undefined
+                    ? { environment_warning: metadataCheck.warning }
+                    : {}),
                   actual_path: actualPath,
                   diff_path: diffPath,
                   masks_truncated: captured.masksTruncated,
                 },
                 next_actions: [
                   ...(comparatorCheck.changed ? [comparatorCheck.warning] : []),
+                  ...(metadataCheck.warning !== undefined ? [metadataCheck.warning] : []),
                   'Inspect the actual_path and diff_path artifacts, then use visual_update_baseline only after intentional review.',
                 ],
               })
@@ -680,7 +690,7 @@ export function createVisualPlugin(): StagewrightPlugin {
       ENV_MISMATCH: {
         http: 409,
         retryable: false,
-        hint: 'Match the baseline platform, viewport, DPR, Electron version, locale, color scheme, and font fingerprint before comparison.',
+        hint: 'Match the baseline platform, viewport, DPR, Electron and Chromium versions, locale, color scheme, and font fingerprint before comparison.',
       },
       MISMATCH: {
         http: 409,

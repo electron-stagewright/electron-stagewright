@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto'
 import { mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
+import vm from 'node:vm'
 
 import type { StagewrightServer, TransportCapabilities } from '@electron-stagewright/core'
 import {
@@ -16,6 +17,7 @@ import { PNG } from 'pngjs'
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test'
 
 import packageJson from '../package.json' with { type: 'json' }
+import { PREPARE_CAPTURE_BODY, type CapturePreparationResult } from '../src/capture.js'
 import { currentVisualComparator, MAX_PIXELS } from '../src/image.js'
 import visualPlugin from '../src/index.js'
 
@@ -96,11 +98,14 @@ function session(
   screenshot: Buffer,
   opts: {
     readonly colorScheme?: 'dark' | 'light' | 'no-preference'
+    readonly electronVersion?: string
+    readonly userAgent?: string
     readonly masksTruncated?: boolean
     readonly preparation?: unknown
     readonly surfaces?: FakeSessionOptions['surfaces']
   } = {},
 ): FakeSession {
+  const electronVersion = opts.electronVersion ?? '42.3.0'
   return new FakeSession({
     screenshotResult: screenshot,
     windows: [{ id: 'window-1', index: 0, title: 'Visual fixture', visible: true, focused: true }],
@@ -112,8 +117,8 @@ function session(
             kind: 'prepared',
             masksTruncated: opts.masksTruncated ?? false,
             environment: {
-              electronVersion: '42.3.0',
-              userAgent: 'VisualFixture Electron/42.3.0',
+              electronVersion,
+              userAgent: opts.userAgent ?? `VisualFixture Electron/${electronVersion}`,
               viewport: { width: 800, height: 600 },
               devicePixelRatio: 1,
               colorScheme: opts.colorScheme ?? 'light',
@@ -322,17 +327,334 @@ describe('visual plugin (in-process)', () => {
 
     const comparisonServer = await open(configured, session(png(10), { colorScheme: 'dark' }))
     const comparisonSessionId = await launch(comparisonServer)
-    expect(
-      await comparisonServer.dispatcher.dispatch('visual_expect', {
-        sessionId: comparisonSessionId,
-        name: 'checkout',
-      }),
-    ).toMatchObject({
+    const mismatch = await comparisonServer.dispatcher.dispatch('visual_expect', {
+      sessionId: comparisonSessionId,
+      name: 'checkout',
+    })
+    expect(mismatch).toMatchObject({
       ok: false,
       code: 'visual.ENV_MISMATCH',
-      details: { fields: expect.arrayContaining(['environment.colorScheme']) },
+      error: expect.stringContaining('environment.colorScheme'),
+      details: {
+        fields: expect.arrayContaining(['environment.colorScheme']),
+        differences: [{ field: 'environment.colorScheme', expected: 'light', actual: 'dark' }],
+      },
     })
+    if (!mismatch.ok) {
+      expect(mismatch.error).toContain('light')
+      expect(mismatch.error).toContain('dark')
+    }
     await expect(readdir(configured.artifactsDir)).rejects.toMatchObject({ code: 'ENOENT' })
+  })
+
+  it('keeps baselines valid across app version bumps on v2 and legacy v1 sidecars', async () => {
+    const configured = await roots()
+    const uaV1 =
+      'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) my-app/1.0.0 Chrome/142.0.7444.52 Electron/45.7.0 Safari/537.36'
+    const uaV2 =
+      'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) my-app/1.0.1 Chrome/142.0.7444.52 Electron/45.7.0 Safari/537.36'
+
+    const baselineServer = await open(
+      configured,
+      session(png(10), { electronVersion: '45.7.0', userAgent: uaV1 }),
+    )
+    const baselineSessionId = await launch(baselineServer)
+    await baselineServer.dispatcher.dispatch('visual_update_baseline', {
+      sessionId: baselineSessionId,
+      name: 'checkout',
+      confirm: true,
+    })
+    const sidecarPath = path.join(configured.baselineDir, 'checkout.meta.json')
+    const rawV2Sidecar = await readFile(sidecarPath, 'utf8')
+
+    const bumpedServer = await open(
+      configured,
+      session(png(10), { electronVersion: '45.7.0', userAgent: uaV2 }),
+    )
+    const bumpedSessionId = await launch(bumpedServer)
+    const v2Result = await bumpedServer.dispatcher.dispatch('visual_expect', {
+      sessionId: bumpedSessionId,
+      name: 'checkout',
+    })
+    expect(v2Result).toMatchObject({
+      ok: true,
+      matched: true,
+      diff_pixels: 0,
+      comparator_changed: false,
+    })
+    if (v2Result.ok) {
+      expect(v2Result).not.toHaveProperty('environment_warning')
+    }
+    await expect(readFile(sidecarPath, 'utf8')).resolves.toBe(rawV2Sidecar)
+
+    // Legacy schemaVersion 1 baseline with older app version also matches without sidecar edits.
+    const parsed = JSON.parse(rawV2Sidecar) as Record<string, unknown>
+    delete parsed['comparator']
+    parsed['schemaVersion'] = 1
+    const rawV1Sidecar = `${JSON.stringify(parsed, null, 2)}\n`
+    await writeFile(sidecarPath, rawV1Sidecar)
+
+    const v1Result = await bumpedServer.dispatcher.dispatch('visual_expect', {
+      sessionId: bumpedSessionId,
+      name: 'checkout',
+    })
+    expect(v1Result).toMatchObject({
+      ok: true,
+      matched: true,
+      comparator_changed: true,
+      comparator_warning: expect.stringContaining('schemaVersion 1'),
+    })
+    if (v1Result.ok) {
+      expect(v1Result).not.toHaveProperty('environment_warning')
+    }
+    await expect(readFile(sidecarPath, 'utf8')).resolves.toBe(rawV1Sidecar)
+  })
+
+  it('rejects Chromium major and one-sided Chrome/ mismatches with expected and current values', async () => {
+    const configured = await roots()
+    const baseUa = 'my-app/1.0.0 Chrome/142.0.7444.52 Electron/45.7.0 Safari/537.36'
+    const baselineServer = await open(
+      configured,
+      session(png(10), { electronVersion: '45.7.0', userAgent: baseUa }),
+    )
+    const baselineSessionId = await launch(baselineServer)
+    await baselineServer.dispatcher.dispatch('visual_update_baseline', {
+      sessionId: baselineSessionId,
+      name: 'checkout',
+      confirm: true,
+    })
+
+    const nextChromeServer = await open(
+      configured,
+      session(png(10), {
+        electronVersion: '45.7.0',
+        userAgent: 'my-app/1.0.0 Chrome/143.0.7499.10 Electron/45.7.0 Safari/537.36',
+      }),
+    )
+    const nextChromeSessionId = await launch(nextChromeServer)
+    const majorMismatch = await nextChromeServer.dispatcher.dispatch('visual_expect', {
+      sessionId: nextChromeSessionId,
+      name: 'checkout',
+    })
+    expect(majorMismatch).toMatchObject({
+      ok: false,
+      code: 'visual.ENV_MISMATCH',
+      error: expect.stringContaining('environment.chromiumVersion'),
+      details: {
+        fields: ['environment.chromiumVersion'],
+        differences: [
+          {
+            field: 'environment.chromiumVersion',
+            expected: '142.0.7444.52',
+            actual: '143.0.7499.10',
+          },
+        ],
+      },
+    })
+    if (!majorMismatch.ok) {
+      expect(majorMismatch.error).toContain('142.0.7444.52')
+      expect(majorMismatch.error).toContain('143.0.7499.10')
+    }
+
+    const noChromeServer = await open(
+      configured,
+      session(png(10), {
+        electronVersion: '45.7.0',
+        userAgent: 'my-app/1.0.0 Electron/45.7.0 Safari/537.36',
+      }),
+    )
+    const noChromeSessionId = await launch(noChromeServer)
+    const missingChrome = await noChromeServer.dispatcher.dispatch('visual_expect', {
+      sessionId: noChromeSessionId,
+      name: 'checkout',
+    })
+    expect(missingChrome).toMatchObject({
+      ok: false,
+      code: 'visual.ENV_MISMATCH',
+      details: {
+        fields: ['environment.chromiumVersion'],
+        differences: [
+          { field: 'environment.chromiumVersion', expected: '142.0.7444.52', actual: null },
+        ],
+      },
+    })
+    if (!missingChrome.ok) {
+      expect(missingChrome.error).toContain('unset')
+    }
+  })
+
+  it('warns on stable Electron and same-major Chromium patch updates on both match and mismatch', async () => {
+    const configured = await roots()
+    const baselineServer = await open(
+      configured,
+      session(png(10), {
+        electronVersion: '45.7.0',
+        userAgent: 'my-app/1.0.0 Chrome/142.0.7444.52 Electron/45.7.0 Safari/537.36',
+      }),
+    )
+    const baselineSessionId = await launch(baselineServer)
+    await baselineServer.dispatcher.dispatch('visual_update_baseline', {
+      sessionId: baselineSessionId,
+      name: 'checkout',
+      confirm: true,
+    })
+
+    const patchedOpts = {
+      electronVersion: '45.7.1',
+      userAgent: 'my-app/1.0.0 Chrome/142.0.7444.175 Electron/45.7.1 Safari/537.36',
+    } as const
+
+    const matchServer = await open(configured, session(png(10), patchedOpts))
+    const matchSessionId = await launch(matchServer)
+    const matchResult = await matchServer.dispatcher.dispatch('visual_expect', {
+      sessionId: matchSessionId,
+      name: 'checkout',
+    })
+    expect(matchResult).toMatchObject({
+      ok: true,
+      matched: true,
+      environment_warning: expect.stringContaining('45.7.1'),
+    })
+    if (matchResult.ok) {
+      expect(matchResult['environment_warning']).toContain('45.7.0')
+      expect(matchResult['environment_warning']).toContain('142.0.7444.52')
+      expect(matchResult['environment_warning']).toContain('142.0.7444.175')
+    }
+
+    const mismatchServer = await open(configured, session(png(240), patchedOpts))
+    const mismatchSessionId = await launch(mismatchServer)
+    const mismatchResult = await mismatchServer.dispatcher.dispatch('visual_expect', {
+      sessionId: mismatchSessionId,
+      name: 'checkout',
+    })
+    expect(mismatchResult).toMatchObject({
+      ok: false,
+      code: 'visual.MISMATCH',
+      details: {
+        environment_warning: expect.stringContaining('45.7.1'),
+      },
+      next_actions: expect.arrayContaining([expect.stringContaining('45.7.1')]),
+    })
+  })
+
+  it('rejects Electron minor and prerelease mismatches with both versions in error and details', async () => {
+    const configured = await roots()
+    const cases: readonly [string, string][] = [
+      ['45.7.0', '45.8.0'],
+      ['46.0.0-beta.8', '46.0.0-beta.9'],
+    ]
+    for (const [index, [expectedVersion, actualVersion]] of cases.entries()) {
+      const name = `electron-ver-${index}`
+      const baselineServer = await open(
+        configured,
+        session(png(10), {
+          electronVersion: expectedVersion,
+          userAgent: `my-app/1.0.0 Chrome/142.0.7444.52 Electron/${expectedVersion} Safari/537.36`,
+        }),
+      )
+      const baselineSessionId = await launch(baselineServer)
+      await baselineServer.dispatcher.dispatch('visual_update_baseline', {
+        sessionId: baselineSessionId,
+        name,
+        confirm: true,
+      })
+
+      const comparisonServer = await open(
+        configured,
+        session(png(10), {
+          electronVersion: actualVersion,
+          userAgent: `my-app/1.0.0 Chrome/142.0.7444.52 Electron/${actualVersion} Safari/537.36`,
+        }),
+      )
+      const comparisonSessionId = await launch(comparisonServer)
+      const result = await comparisonServer.dispatcher.dispatch('visual_expect', {
+        sessionId: comparisonSessionId,
+        name,
+      })
+      expect(result).toMatchObject({
+        ok: false,
+        code: 'visual.ENV_MISMATCH',
+        error: expect.stringContaining('environment.electronVersion'),
+        details: {
+          fields: ['environment.electronVersion'],
+          differences: [
+            {
+              field: 'environment.electronVersion',
+              expected: expectedVersion,
+              actual: actualVersion,
+            },
+          ],
+        },
+      })
+      if (!result.ok) {
+        expect(result.error).toContain(expectedVersion)
+        expect(result.error).toContain(actualVersion)
+      }
+    }
+  })
+
+  it('extracts the trailing standalone Electron token in renderer capture preparation', async () => {
+    async function runPrepare(userAgent: string): Promise<CapturePreparationResult> {
+      const appended: unknown[] = []
+      const sandbox = {
+        arg: {
+          token: 'tok-1',
+          animations: 'disabled',
+          caret: 'hide',
+          masks: [],
+          settleMs: 0,
+        },
+        requestAnimationFrame: (cb: () => void) => {
+          cb()
+        },
+        setTimeout,
+        window: {
+          innerWidth: 800,
+          innerHeight: 600,
+          devicePixelRatio: 1,
+          scrollX: 0,
+          scrollY: 0,
+          matchMedia: (query: string) => ({ matches: query.includes('light') }),
+        },
+        document: {
+          documentElement: { scrollWidth: 800, scrollHeight: 600, append: () => {} },
+          head: { append: (el: unknown) => appended.push(el) },
+          body: { append: (el: unknown) => appended.push(el) },
+          createElement: () => ({
+            textContent: '',
+            style: {},
+            setAttribute: () => {},
+            remove: () => {},
+          }),
+          querySelectorAll: () => [],
+        },
+        navigator: { userAgent, language: 'en-US' },
+      }
+      const script = `(async () => {\n${PREPARE_CAPTURE_BODY}\n})()`
+      return (await vm.runInNewContext(script, sandbox)) as CapturePreparationResult
+    }
+
+    const withHyphenApp = await runPrepare(
+      'Mozilla/5.0 AppleWebKit/537.36 my-Electron/1.0.0 Chrome/142.0.7444.52 Electron/45.7.0 Safari/537.36',
+    )
+    expect(withHyphenApp).toMatchObject({
+      kind: 'prepared',
+      environment: { electronVersion: '45.7.0' },
+    })
+
+    const withCollisionApp = await runPrepare(
+      'Mozilla/5.0 AppleWebKit/537.36 Electron/1.0.0 Chrome/142.0.7444.52 Electron/45.7.0 Safari/537.36',
+    )
+    expect(withCollisionApp).toMatchObject({
+      kind: 'prepared',
+      environment: { electronVersion: '45.7.0' },
+    })
+
+    const withoutStandaloneToken = await runPrepare('Mozilla/5.0 my-Electron/1.0.0 Safari/537.36')
+    expect(withoutStandaloneToken).toMatchObject({
+      kind: 'prepared',
+      environment: { electronVersion: 'unknown' },
+    })
   })
 
   it('rejects an externally substituted symlink or mismatched metadata sidecar', async () => {

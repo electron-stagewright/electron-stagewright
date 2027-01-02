@@ -111,7 +111,10 @@ try {
   }
   entries.set(input.token, entry);
   const userAgent = String(navigator.userAgent).slice(0, 1024);
-  const electron = /Electron\\/([^\\s]+)/.exec(userAgent)?.[1] ?? 'unknown';
+  let electron = 'unknown';
+  for (const match of userAgent.matchAll(/(?:^|\\s)Electron\\/([^\\s]+)/g)) {
+    if (match[1] !== undefined) electron = match[1];
+  }
   const colorScheme = window.matchMedia('(prefers-color-scheme: dark)').matches
     ? 'dark'
     : window.matchMedia('(prefers-color-scheme: light)').matches

@@ -55,6 +55,17 @@ export type ComparatorComparison =
   | { readonly changed: false }
   | { readonly changed: true; readonly warning: string }
 
+export interface MetadataDifference {
+  readonly field: string
+  readonly expected: unknown
+  readonly actual: unknown
+}
+
+export interface MetadataComparison {
+  readonly differences: readonly MetadataDifference[]
+  readonly warning?: string
+}
+
 export interface CaptureProfileInput {
   readonly fullPage: boolean
   readonly animations: AnimationMode
@@ -271,35 +282,159 @@ export function comparePngs(
   return { diffPixels, ignoredPixels, diffPng: PNG.sync.write(diff) }
 }
 
-/** Enumerate the metadata fields that must agree before a pixel comparison is meaningful. */
-export function incompatibleMetadata(
+const MAX_METADATA_VALUE_LENGTH = 128
+
+/** Extract the trailing standalone `Chrome/<version>` token from a user-agent string. */
+export function extractChromiumVersion(userAgent: string): string | undefined {
+  let version: string | undefined
+  for (const match of userAgent.matchAll(/(?:^|\s)Chrome\/([^\s]+)/g)) {
+    if (match[1] !== undefined) version = match[1]
+  }
+  return version
+}
+
+function parseStableSemver(version: string): readonly [string, string, string] | undefined {
+  const match = /^(\d+)\.(\d+)\.(\d+)$/.exec(version)
+  if (match?.[1] === undefined || match[2] === undefined || match[3] === undefined) {
+    return undefined
+  }
+  return [match[1], match[2], match[3]]
+}
+
+function parseNumericVersionMajor(version: string): string | undefined {
+  const match = /^(\d+)(?:\.\d+)*$/.exec(version)
+  return match?.[1]
+}
+
+function normalizeDifferenceValue(value: unknown): unknown {
+  return value === undefined ? null : value
+}
+
+function formatMetadataValue(value: unknown): string {
+  if (value === null || value === undefined) return 'unset'
+  const encoded = JSON.stringify(value)
+  if (encoded === undefined) return 'unset'
+  if (encoded.length <= MAX_METADATA_VALUE_LENGTH) return encoded
+  return `${encoded.slice(0, MAX_METADATA_VALUE_LENGTH - 3)}...`
+}
+
+/** Format blocking metadata differences with bounded expected and current values. */
+export function formatMetadataDifferences(differences: readonly MetadataDifference[]): string {
+  return differences
+    .map(
+      (difference) =>
+        `${difference.field}: expected ${formatMetadataValue(difference.expected)}, current ${formatMetadataValue(difference.actual)}`,
+    )
+    .join('; ')
+}
+
+/**
+ * Compare baseline and capture metadata for rendering compatibility.
+ *
+ * Raw `userAgent` is informational so app version bumps do not invalidate
+ * baselines; Electron major/minor/prerelease and Chromium major changes block,
+ * while stable Electron patch and same-major Chromium patch updates warn.
+ */
+export function compareMetadata(
   expected: VisualMetadata,
   actual: VisualMetadata,
-): readonly string[] {
-  const differences: string[] = []
-  if (expected.name !== actual.name) differences.push('name')
-  if (expected.image.width !== actual.image.width) differences.push('image.width')
-  if (expected.image.height !== actual.image.height) differences.push('image.height')
-  if (expected.captureProfile.fullPage !== actual.captureProfile.fullPage)
-    differences.push('captureProfile.fullPage')
-  if (expected.captureProfile.hash !== actual.captureProfile.hash)
-    differences.push('captureProfile.hash')
+): MetadataComparison {
+  const differences: MetadataDifference[] = []
+  const drift: string[] = []
 
-  const fields: (keyof VisualEnvironment)[] = [
+  const pushDiff = (field: string, expectedValue: unknown, actualValue: unknown): void => {
+    differences.push({
+      field,
+      expected: normalizeDifferenceValue(expectedValue),
+      actual: normalizeDifferenceValue(actualValue),
+    })
+  }
+
+  if (expected.name !== actual.name) pushDiff('name', expected.name, actual.name)
+  if (expected.image.width !== actual.image.width) {
+    pushDiff('image.width', expected.image.width, actual.image.width)
+  }
+  if (expected.image.height !== actual.image.height) {
+    pushDiff('image.height', expected.image.height, actual.image.height)
+  }
+  if (expected.captureProfile.fullPage !== actual.captureProfile.fullPage) {
+    pushDiff(
+      'captureProfile.fullPage',
+      expected.captureProfile.fullPage,
+      actual.captureProfile.fullPage,
+    )
+  }
+  if (expected.captureProfile.hash !== actual.captureProfile.hash) {
+    pushDiff('captureProfile.hash', expected.captureProfile.hash, actual.captureProfile.hash)
+  }
+
+  const exactFields: (keyof VisualEnvironment)[] = [
     'platform',
     'arch',
-    'electronVersion',
-    'userAgent',
     'viewport',
     'devicePixelRatio',
     'colorScheme',
     'locale',
     'fontFingerprint',
   ]
-  for (const field of fields) {
-    if (JSON.stringify(expected.environment[field]) !== JSON.stringify(actual.environment[field])) {
-      differences.push(`environment.${field}`)
+  for (const field of exactFields) {
+    const expectedValue = expected.environment[field]
+    const actualValue = actual.environment[field]
+    if (JSON.stringify(expectedValue) !== JSON.stringify(actualValue)) {
+      pushDiff(`environment.${field}`, expectedValue, actualValue)
     }
   }
-  return differences
+
+  const expectedElectron = expected.environment.electronVersion
+  const actualElectron = actual.environment.electronVersion
+  if (expectedElectron !== actualElectron) {
+    const expectedSemver = parseStableSemver(expectedElectron)
+    const actualSemver = parseStableSemver(actualElectron)
+    if (
+      expectedSemver !== undefined &&
+      actualSemver !== undefined &&
+      expectedSemver[0] === actualSemver[0] &&
+      expectedSemver[1] === actualSemver[1]
+    ) {
+      drift.push(`Electron ${expectedElectron} -> ${actualElectron}`)
+    } else {
+      pushDiff('environment.electronVersion', expectedElectron, actualElectron)
+    }
+  }
+
+  const expectedChromium = extractChromiumVersion(expected.environment.userAgent)
+  const actualChromium = extractChromiumVersion(actual.environment.userAgent)
+  if (expectedChromium !== actualChromium) {
+    if (expectedChromium === undefined || actualChromium === undefined) {
+      pushDiff('environment.chromiumVersion', expectedChromium, actualChromium)
+    } else {
+      const expectedMajor = parseNumericVersionMajor(expectedChromium)
+      const actualMajor = parseNumericVersionMajor(actualChromium)
+      if (
+        expectedMajor !== undefined &&
+        actualMajor !== undefined &&
+        expectedMajor === actualMajor
+      ) {
+        drift.push(`Chromium ${expectedChromium} -> ${actualChromium}`)
+      } else {
+        pushDiff('environment.chromiumVersion', expectedChromium, actualChromium)
+      }
+    }
+  }
+
+  if (differences.length === 0 && drift.length > 0) {
+    return {
+      differences,
+      warning: `Capture environment drifted on patch versions (${drift.join('; ')}). Review any pixel differences and regenerate the baseline with visual_update_baseline if intended.`,
+    }
+  }
+  return { differences }
+}
+
+/** Enumerate the metadata fields that must agree before a pixel comparison is meaningful. */
+export function incompatibleMetadata(
+  expected: VisualMetadata,
+  actual: VisualMetadata,
+): readonly string[] {
+  return compareMetadata(expected, actual).differences.map((difference) => difference.field)
 }
