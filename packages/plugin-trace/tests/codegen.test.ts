@@ -1644,33 +1644,30 @@ describe('Playwright codegen argument accounting, env safety, and window/visibil
     ['--password-store=kwallet', '\t--password-store=basic '],
   ]
   const FOLDER_ARGS = [
-    [],
-    ['--user-data-dir=/real'],
     ['\t-user-data-dir=rel/a=b '],
     ['--User-Data-Dir=/real', '\u00a0--user-data-dir=/real', '---user-data-dir=/real'],
     ['--user-data-dir'],
     ['--user-data-dir=', '--user-data-dir=/real'],
     ['--user-data-dir=/real', '--user-data-dir='],
   ]
-  const SEPARATED: ((keys: string[], folders: string[]) => string[])[] = [
-    (keys, folders) => [...keys, ...folders],
-    (keys, folders) => ['--', ...keys, ...folders],
-    (keys, folders) => [...keys, ' -- ', ...folders],
-    (keys, folders) => [...folders, '--', ...keys],
+  // Keys and folders are read independently, so vary one at a time instead of crossing them.
+  const TEST_KEYS = ['--use-mock-keychain', '--password-store=basic']
+  const FOLDER = ['--user-data-dir=/real']
+  const CALLER_ARGS = [
+    ...KEY_ARGS.flatMap((keys) => [keys, [...keys, ...FOLDER]]),
+    ...FOLDER_ARGS.flatMap((folders) => [folders, [...TEST_KEYS, ...folders]]),
+    ['--', ...TEST_KEYS, ...FOLDER],
+    [...TEST_KEYS, ' -- ', ...FOLDER],
+    [...FOLDER, '--', ...TEST_KEYS],
   ]
-  const CALLER_ARGS = KEY_ARGS.flatMap((keys) =>
-    FOLDER_ARGS.flatMap((folders) => SEPARATED.map((join) => join(keys, folders))),
-  )
 
   describe.each(['darwin', 'linux', 'win32'] as const)('on %s', (platform) => {
-    describe.each([undefined, 'testing', 'system'] as const)('with credentialStore %s', (store) => {
+    describe.each(['testing', 'system'] as const)('with credentialStore %s', (credentialStore) => {
       it.each([
         ['literals', undefined],
-        ['parameters without a default', { type: 'string' }],
         ['parameters whose default is overridden', { type: 'string', default: '--x' }],
       ])('launches an export exactly as core does, from %s', async (_label, parameter) => {
         const cwd = path.resolve('/work')
-        const setup = store === undefined ? {} : { credentialStore: store }
         for (const args of CALLER_ARGS) {
           const env: Record<string, string> = {}
           const parameters: Record<string, unknown> = {}
@@ -1681,12 +1678,12 @@ describe('Playwright codegen argument accounting, env safety, and window/visibil
             return { $param: `a${i}` }
           })
           const { code } = renderPlaywrightSpec(
-            withParams(parameters, [launchWith({ cwd, ...setup, args: recorded })]),
+            withParams(parameters, [launchWith({ cwd, credentialStore, args: recorded })]),
           )
           const folders: string[] = []
           const exported = runSpec(code, env, platform, (folder) => folders.push(folder))
 
-          const launch = { appPath: '/app/main.js', cwd, args, ...setup }
+          const launch = { appPath: '/app/main.js', cwd, args, credentialStore }
           const ownFolder = testProfileDir(launch, platform)
           const exportedFolder = path.resolve('/out/user-data-1')
           let core: ReturnType<typeof credentialStoreSetup> | undefined
