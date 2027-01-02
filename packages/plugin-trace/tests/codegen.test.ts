@@ -1647,7 +1647,7 @@ describe('Playwright codegen argument accounting, env safety, and window/visibil
           instrumentNative: true,
         },
       ],
-      electron_stop: [{ force: true, timeoutMs: 5000, all: true }],
+      electron_stop: [{ force: true, timeoutMs: 5000 }, { all: true }],
       electron_click: [
         { selector: '#a', button: 'right', clickCount: 2, force: true, timeoutMs: 1000 },
         { ref: 3 },
@@ -2067,5 +2067,30 @@ describe('Playwright codegen argument accounting, env safety, and window/visibil
     expect(allFalse.translatedSteps).toBe(2)
     expect(allFalse.partialSteps).toBe(0)
     expect(allFalse.code).toContain('const closingApp1 = app')
+
+    const invalidAllWithSession = renderPlaywrightSpec(
+      makeSpec([
+        {
+          tool: 'electron_launch',
+          args: { main: '/app/one.js' },
+          captureSession: '$stagewright.session.1',
+          expect: { ok: true },
+        },
+        {
+          tool: 'electron_stop',
+          args: { all: true, sessionId: '$stagewright.session.1' },
+          expect: { ok: true },
+        },
+        {
+          tool: 'electron_click',
+          args: { sessionId: '$stagewright.session.1', selector: '#ok' },
+          expect: { ok: true },
+        },
+      ]),
+    )
+    expect(invalidAllWithSession.commentedSteps).toBe(1)
+    expect(invalidAllWithSession.translatedSteps).toBe(2)
+    expect(invalidAllWithSession.code).not.toContain('closingApp')
+    expect(invalidAllWithSession.code).toContain('locator("#ok").click()')
   })
 })

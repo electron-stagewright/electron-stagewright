@@ -135,6 +135,32 @@ async function runWithinBudget(work: () => Promise<void>, budgetMs: number): Pro
   }
 }
 
+async function awaitEndingOutcome(
+  outcome: Promise<SessionEndingOutcome>,
+  timeoutMs: number | undefined,
+): Promise<
+  { readonly timedOut: true } | { readonly timedOut: false; readonly outcome: SessionEndingOutcome }
+> {
+  if (timeoutMs === undefined || !Number.isFinite(timeoutMs) || timeoutMs <= 0) {
+    return { timedOut: false, outcome: await outcome }
+  }
+  const delayMs = Math.min(timeoutMs, MAX_TIMER_MS)
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    return await Promise.race([
+      outcome.then((settled) => ({ timedOut: false as const, outcome: settled })),
+      new Promise<{ readonly timedOut: true }>((resolve) => {
+        timer = setTimeout(() => {
+          resolve({ timedOut: true })
+        }, delayMs)
+        timer.unref?.()
+      }),
+    ])
+  } finally {
+    if (timer !== undefined) clearTimeout(timer)
+  }
+}
+
 /**
  * In-memory registry of active sessions. One instance is created per server and
  * threaded to every tool via the tool context.
@@ -316,12 +342,32 @@ export class SessionManager {
     id: SessionId,
     opts: { readonly force?: boolean; readonly timeoutMs?: number; readonly detach?: boolean } = {},
   ): Promise<StopResult> {
+    let lastOutcome: SessionEndingOutcome | undefined
     while (this.#ending.has(id)) {
+      const inflightMeta = this.#endingMeta.get(id)
       const inflight = this.#ending.get(id)
-      if (inflight !== undefined) await inflight
+      if (inflightMeta !== undefined) {
+        const joined = await awaitEndingOutcome(inflightMeta.outcome, opts.timeoutMs)
+        if (joined.timedOut) {
+          throw new StagewrightError(
+            'OPERATION_TIMEOUT',
+            `Timed out waiting for in-flight teardown of session "${id}".`,
+            { sessionId: id },
+          )
+        }
+        lastOutcome = joined.outcome
+      } else if (inflight !== undefined) {
+        await inflight
+      }
     }
     const managed = this.#sessions.get(id)
-    if (managed === undefined) return { escalated: false }
+    if (managed === undefined) {
+      if (lastOutcome !== undefined) {
+        if (!lastOutcome.ok) throw lastOutcome.error
+        return { escalated: lastOutcome.escalated === true }
+      }
+      return { escalated: false }
+    }
     const reason: SessionEndReason =
       opts.detach === true ? 'detach' : opts.force === true ? 'force_kill' : 'stop'
     const endingBudgetMs =
@@ -370,10 +416,10 @@ export class SessionManager {
     } finally {
       if (this.#sessions.get(id) === managed) this.#sessions.delete(id)
       if (this.#ending.get(id) === endingPromise) this.#ending.delete(id)
-      if (this.#endingMeta.get(id) === endingMeta) this.#endingMeta.delete(id)
       try {
         await this.#notifySessionEnd(id, reason)
       } finally {
+        if (this.#endingMeta.get(id) === endingMeta) this.#endingMeta.delete(id)
         resolveOutcome(finalOutcome)
         resolveEnding()
       }
@@ -426,12 +472,12 @@ export class SessionManager {
       throw err
     } finally {
       if (this.#ending.get(id) === endingPromise) this.#ending.delete(id)
-      if (this.#endingMeta.get(id) === endingMeta) this.#endingMeta.delete(id)
       try {
         if (detached) {
           await this.#notifySessionEnd(id, 'detach')
         }
       } finally {
+        if (this.#endingMeta.get(id) === endingMeta) this.#endingMeta.delete(id)
         resolveOutcome(finalOutcome)
         resolveEnding()
       }
@@ -543,10 +589,9 @@ export class SessionManager {
           }),
         ])
       } finally {
-        for (const { managed, endingPromise, endingMeta } of entries) {
+        for (const { managed, endingPromise } of entries) {
           if (this.#sessions.get(managed.id) === managed) this.#sessions.delete(managed.id)
           if (this.#ending.get(managed.id) === endingPromise) this.#ending.delete(managed.id)
-          if (this.#endingMeta.get(managed.id) === endingMeta) this.#endingMeta.delete(managed.id)
         }
         try {
           await Promise.all(
@@ -554,6 +599,9 @@ export class SessionManager {
           )
         } finally {
           for (const entry of entries) {
+            if (this.#endingMeta.get(entry.managed.id) === entry.endingMeta) {
+              this.#endingMeta.delete(entry.managed.id)
+            }
             entry.resolveOutcome(entry.outcome)
             entry.resolveEnding()
           }

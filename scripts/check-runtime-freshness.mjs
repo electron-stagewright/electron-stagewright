@@ -8,7 +8,9 @@ export const TRACKER_MARKER = '<!-- runtime-freshness-tracker -->'
 const SEMVER_RE = /^(\d+)\.(\d+)\.(\d+)$/
 const NODE_SEMVER_RE = /^v(\d+\.\d+\.\d+)$/
 const ISO_DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/
-const REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/
+const GITHUB_OWNER_RE = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?$/
+const GITHUB_REPO_NAME_RE = /^[A-Za-z0-9_.-]+$/
+const GITHUB_REPO_ID_ISSUES_PATH_RE = /^\/repositories\/\d+\/issues$/
 const MS_PER_DAY = 86_400_000
 const DEFAULT_TIMEOUT_MS = 15_000
 const DEFAULT_MAX_BYTES = 10 * 1024 * 1024
@@ -535,6 +537,17 @@ export async function fetchJsonBounded(
   return JSON.parse(text)
 }
 
+function isValidGithubRepo(repo) {
+  if (typeof repo !== 'string') return false
+  const parts = repo.split('/')
+  if (parts.length !== 2) return false
+  const [owner, name] = parts
+  if (owner === undefined || name === undefined) return false
+  if (!GITHUB_OWNER_RE.test(owner)) return false
+  if (!GITHUB_REPO_NAME_RE.test(name) || name === '.' || name === '..') return false
+  return new URL(`https://api.github.com/repos/${repo}/issues`).pathname === `/repos/${repo}/issues`
+}
+
 function parseNextLink(linkHeader, repo) {
   if (typeof linkHeader !== 'string' || linkHeader.length === 0) return null
   for (const part of linkHeader.split(',')) {
@@ -544,11 +557,8 @@ function parseNextLink(linkHeader, repo) {
     if (nextUrl.origin !== 'https://api.github.com') {
       throw new Error(`Refusing unexpected GitHub pagination origin: ${nextUrl.origin}`)
     }
-    const allowedPrefix = `/repos/${repo}/issues`
-    if (
-      !nextUrl.pathname.startsWith(allowedPrefix) &&
-      !nextUrl.pathname.startsWith('/repositories/')
-    ) {
+    const allowedPath = `/repos/${repo}/issues`
+    if (nextUrl.pathname !== allowedPath && !GITHUB_REPO_ID_ISSUES_PATH_RE.test(nextUrl.pathname)) {
       throw new Error(`Refusing unexpected GitHub pagination path: ${nextUrl.pathname}`)
     }
     return nextUrl.toString()
@@ -593,7 +603,7 @@ export async function upsertTrackingIssue({
   fetchImpl = fetch,
   timeoutMs = DEFAULT_TIMEOUT_MS,
 }) {
-  if (typeof repo !== 'string' || !REPO_RE.test(repo)) {
+  if (!isValidGithubRepo(repo)) {
     throw new Error(`Invalid GitHub repository "${String(repo)}"`)
   }
   if (typeof token !== 'string' || token.length === 0) {
@@ -601,7 +611,7 @@ export async function upsertTrackingIssue({
   }
 
   const baseUrl = `https://api.github.com/repos/${repo}/issues`
-  let nextUrl = `${baseUrl}?state=open&per_page=100`
+  let nextUrl = `${baseUrl}?state=open&creator=${encodeURIComponent(BOT_LOGIN)}&per_page=100`
   let existing = null
   let pages = 0
 
@@ -628,6 +638,12 @@ export async function upsertTrackingIssue({
     }
     if (existing !== null) break
     nextUrl = parseNextLink(headers?.get('link'), repo)
+  }
+
+  if (existing === null && nextUrl !== null) {
+    throw new Error(
+      `Exceeded maximum GitHub issue pagination limit (${MAX_GITHUB_PAGES} pages) without locating tracker issue`,
+    )
   }
 
   if (report.findings.length === 0) {

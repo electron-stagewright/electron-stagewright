@@ -645,4 +645,87 @@ describe('SessionManager.onSessionEnding', () => {
     await expect(closingMeta?.outcome).resolves.toEqual({ ok: false, error: closeErr })
     expect(manager.ending()).toEqual([])
   })
+
+  it('propagates failure, escalation, and timeoutMs to concurrent remove() callers', async () => {
+    const { manager, transport } = setup()
+    let rejectStop!: (err: Error) => void
+    transport.stop = async () =>
+      new Promise((_resolve, reject) => {
+        rejectStop = reject
+      })
+    manager.register(transport, new FakeSession({ id: 'err-1', ownsProcess: true }))
+
+    const first = manager.remove('err-1')
+    const second = manager.remove('err-1')
+    await vi.waitFor(() => {
+      expect(rejectStop).toBeTypeOf('function')
+    })
+    rejectStop(new Error('stop exploded'))
+    await expect(first).rejects.toThrow('stop exploded')
+    await expect(second).rejects.toThrow('stop exploded')
+
+    let resolveEsc!: () => void
+    transport.stop = async () => {
+      await new Promise<void>((resolve) => {
+        resolveEsc = resolve
+      })
+      return { escalated: true }
+    }
+    manager.register(transport, new FakeSession({ id: 'esc-1', ownsProcess: true }))
+    const escFirst = manager.remove('esc-1')
+    const escSecond = manager.remove('esc-1')
+    await vi.waitFor(() => {
+      expect(resolveEsc).toBeTypeOf('function')
+    })
+    resolveEsc()
+    await expect(escFirst).resolves.toEqual({ escalated: true })
+    await expect(escSecond).resolves.toEqual({ escalated: true })
+
+    let releaseHung!: () => void
+    transport.stop = async () => {
+      await new Promise<void>((resolve) => {
+        releaseHung = resolve
+      })
+      return { escalated: false }
+    }
+    manager.register(transport, new FakeSession({ id: 'hung-1', ownsProcess: true }))
+    const hungFirst = manager.remove('hung-1')
+    await vi.waitFor(() => {
+      expect(releaseHung).toBeTypeOf('function')
+    })
+    await expect(manager.remove('hung-1', { timeoutMs: 30 })).rejects.toMatchObject({
+      code: 'OPERATION_TIMEOUT',
+    })
+    releaseHung()
+    await hungFirst
+  })
+
+  it('retains ending() metadata until onSessionEnd settles without deadlocking re-entrant listeners', async () => {
+    const { manager, transport } = setup()
+    let releaseEnd!: () => void
+    let endingDuringEndHook = -1
+    let reentrantRemoveResolved = false
+
+    manager.onSessionEnd(async (event) => {
+      endingDuringEndHook = manager.ending().filter((entry) => entry.id === event.sessionId).length
+      await manager.remove(event.sessionId)
+      reentrantRemoveResolved = true
+      await new Promise<void>((resolve) => {
+        releaseEnd = resolve
+      })
+    })
+
+    manager.register(transport, new FakeSession({ id: 'end-hook-1', ownsProcess: true }))
+    const removePromise = manager.remove('end-hook-1')
+    await vi.waitFor(() => {
+      expect(releaseEnd).toBeTypeOf('function')
+    })
+    expect(endingDuringEndHook).toBe(1)
+    expect(reentrantRemoveResolved).toBe(true)
+    expect(manager.ending().map((entry) => entry.id)).toEqual(['end-hook-1'])
+
+    releaseEnd()
+    await removePromise
+    expect(manager.ending()).toEqual([])
+  })
 })

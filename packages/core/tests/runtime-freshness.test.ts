@@ -443,19 +443,28 @@ describe('upsertTrackingIssue', () => {
     now: '2027-01-02T00:00:00Z',
   })
 
-  it('validates repo format before making any network call', async () => {
+  it('validates repo format and rejects path traversal segments before making any network call', async () => {
     let called = false
-    await expect(
-      upsertTrackingIssue({
-        repo: 'owner/repo/extra?bad=1',
-        token: 'tok',
-        report: staleReport,
-        fetchImpl: async () => {
-          called = true
-          return new Response('[]')
-        },
-      }),
-    ).rejects.toThrow(/repo/i)
+    for (const badRepo of [
+      'owner/repo/extra?bad=1',
+      '../orgs',
+      'owner/..',
+      './repo',
+      'owner/.',
+      '.hidden/repo',
+    ]) {
+      await expect(
+        upsertTrackingIssue({
+          repo: badRepo,
+          token: 'tok',
+          report: staleReport,
+          fetchImpl: async () => {
+            called = true
+            return new Response('[]')
+          },
+        }),
+      ).rejects.toThrow(/repo/i)
+    }
     expect(called).toBe(false)
   })
 
@@ -493,8 +502,74 @@ describe('upsertTrackingIssue', () => {
       },
     })
     expect(res).toEqual({ action: 'created', issueNumber: 99 })
+    expect(calls[0]?.url).toContain('creator=github-actions%5Bbot%5D')
     expect(calls.every((c) => c.redirect === 'error')).toBe(true)
     expect(calls[1]?.method).toBe('POST')
+  })
+
+  it('rejects unexpected GitHub pagination paths and fails closed when MAX_GITHUB_PAGES is exceeded', async () => {
+    await expect(
+      upsertTrackingIssue({
+        repo: 'electron-stagewright/electron-stagewright',
+        token: 'tok',
+        report: staleReport,
+        fetchImpl: async () =>
+          new Response('[]', {
+            status: 200,
+            headers: {
+              link: '<https://api.github.com/repositories/12345/pulls?page=2>; rel="next"',
+            },
+          }),
+      }),
+    ).rejects.toThrow(/pagination path/i)
+
+    let postCalled = false
+    let page = 0
+    await expect(
+      upsertTrackingIssue({
+        repo: 'electron-stagewright/electron-stagewright',
+        token: 'tok',
+        report: staleReport,
+        fetchImpl: async (_url, init) => {
+          if ((init?.method ?? 'GET') !== 'GET') {
+            postCalled = true
+            return new Response(JSON.stringify({ number: 999 }), { status: 201 })
+          }
+          page += 1
+          return new Response(
+            JSON.stringify([
+              { number: page, body: 'unrelated', user: { login: 'github-actions[bot]' } },
+            ]),
+            {
+              status: 200,
+              headers: {
+                link: `<https://api.github.com/repos/electron-stagewright/electron-stagewright/issues?state=open&creator=github-actions%5Bbot%5D&per_page=100&page=${page + 1}>; rel="next"`,
+              },
+            },
+          )
+        },
+      }),
+    ).rejects.toThrow(/pagination limit/i)
+    expect(postCalled).toBe(false)
+    expect(page).toBe(10)
+
+    let cleanPage = 0
+    await expect(
+      upsertTrackingIssue({
+        repo: 'electron-stagewright/electron-stagewright',
+        token: 'tok',
+        report: cleanReport,
+        fetchImpl: async () => {
+          cleanPage += 1
+          return new Response('[]', {
+            status: 200,
+            headers: {
+              link: `<https://api.github.com/repos/electron-stagewright/electron-stagewright/issues?state=open&creator=github-actions%5Bbot%5D&per_page=100&page=${cleanPage + 1}>; rel="next"`,
+            },
+          })
+        },
+      }),
+    ).rejects.toThrow(/pagination limit/i)
   })
 
   it('paginates via Link rel="next" and updates an existing github-actions[bot] tracker on page 2', async () => {

@@ -425,6 +425,84 @@ describe('electron_stop', () => {
     expect(sessions.size).toBe(0)
     expect(transport.stopCount).toBe(1)
   })
+
+  it('propagates stop rejection to both concurrent electron_stop(all: true) callers after failed detach', async () => {
+    let failDetach!: (err: Error) => void
+    class ExplodingStopTransport extends FakeTransport {
+      override async stop(): Promise<StopResult> {
+        throw new Error('stop exploded')
+      }
+    }
+    const sessions = new SessionManager()
+    const transport = new ExplodingStopTransport()
+    const s1 = new FakeSession({ id: 's1', ownsProcess: true })
+    s1.detach = () =>
+      new Promise<void>((_resolve, reject) => {
+        failDetach = reject
+      })
+    sessions.register(transport, s1)
+    const dispatcher = new Dispatcher({ sessions })
+    dispatcher.register(stopTool)
+
+    const detachPromise = sessions.detach('s1').catch((err: unknown) => err)
+    await Promise.resolve()
+
+    const callA = dispatcher.dispatch('electron_stop', { all: true })
+    const callB = dispatcher.dispatch('electron_stop', { all: true })
+    await Promise.resolve()
+
+    failDetach(new Error('detach failed'))
+    await detachPromise
+
+    const [resA, resB] = (await Promise.all([callA, callB])) as [ErrorResponse, ErrorResponse]
+    expect(resA.ok).toBe(false)
+    expect(resB.ok).toBe(false)
+    expect(resA.details).toMatchObject({
+      failed: [{ session_id: 's1', code: 'INTERNAL_ERROR', error: 'stop exploded' }],
+    })
+    expect(resB.details).toMatchObject({
+      failed: [{ session_id: 's1', code: 'INTERNAL_ERROR', error: 'stop exploded' }],
+    })
+  })
+
+  it('waits for async onSessionEnd and reports stop failure when electron_stop(all: true) overlaps cleanup', async () => {
+    let releaseEndHook!: () => void
+    class FailingStopTransport extends FakeTransport {
+      override async stop(): Promise<StopResult> {
+        throw new Error('stop failed')
+      }
+    }
+    const sessions = new SessionManager()
+    sessions.onSessionEnd(
+      () =>
+        new Promise<void>((resolve) => {
+          releaseEndHook = resolve
+        }),
+    )
+    sessions.register(new FailingStopTransport(), new FakeSession({ id: 's1' }))
+    const dispatcher = new Dispatcher({ sessions })
+    dispatcher.register(stopTool)
+
+    const firstStop = sessions.remove('s1').catch((err: unknown) => err)
+    await Promise.resolve()
+    await Promise.resolve()
+
+    let settled = false
+    const allStopPromise = dispatcher.dispatch('electron_stop', { all: true }).then((res) => {
+      settled = true
+      return res
+    })
+    await Promise.resolve()
+    expect(settled).toBe(false)
+
+    releaseEndHook()
+    await firstStop
+    const res = (await allStopPromise) as ErrorResponse
+    expect(res.ok).toBe(false)
+    expect(res.details).toMatchObject({
+      failed: [{ session_id: 's1', code: 'INTERNAL_ERROR', error: 'stop failed' }],
+    })
+  })
 })
 
 describe('electron_detach all: true', () => {

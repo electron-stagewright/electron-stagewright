@@ -818,7 +818,11 @@ export async function runExecCommand(
                 (entry as Record<string, unknown>)['session_id'] === lastSessionId,
             ),
         )
-        if (closedLast) {
+        const evictedFromAll =
+          details?.['all'] === true &&
+          Array.isArray(details['remaining_sessions']) &&
+          !details['remaining_sessions'].includes(lastSessionId)
+        if (closedLast || evictedFromAll) {
           lastSessionId = undefined
         }
       }

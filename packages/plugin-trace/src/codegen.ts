@@ -967,7 +967,10 @@ function translateTool(
       return translateLaunchStep(step, args, ctx)
 
     case 'electron_stop': {
-      if (args['all'] === true && args['sessionId'] === undefined) {
+      if (args['all'] === true && args['sessionId'] !== undefined) {
+        return skipped('all: true cannot be combined with sessionId')
+      }
+      if (args['all'] === true) {
         const targets = ctx.allSessions.filter((session) => session.launched)
         if (targets.length === 0) return skipped('has no active launched session')
         const lines: string[] = []
