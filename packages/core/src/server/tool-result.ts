@@ -1,8 +1,10 @@
-import type { CallToolResult } from './mcp-sdk.js'
+import { STDIO_DEFAULT_MAX_BUFFER_SIZE, type CallToolResult } from './mcp-sdk.js'
 import { Ajv2020, type ValidateFunction } from 'ajv/dist/2020.js'
 import { z } from 'zod'
 
-import { makeError } from '../errors/envelope.js'
+import { getSessionId, makeError } from '../errors/envelope.js'
+import { isKnownErrorCode } from '../errors/registry.js'
+import { runWithSessionContext } from '../errors/session-context.js'
 import type { ArtifactStore } from '../resources/artifacts.js'
 import {
   describeResponseIssues,
@@ -14,6 +16,49 @@ import type { Logger } from './logger.js'
 
 const EMPTY_PAYLOAD_SCHEMA = z.object({})
 const MAX_STRUCTURED_CONTENT_CHARS = 50_000
+// Reserve 128 KiB for the JSON-RPC envelope, optional resource_link, and one stdio read chunk.
+const RESULT_RESPONSE_RESERVE_BYTES = 128 * 1024
+const MAX_COPIED_SESSION_ID_CHARS = 256
+
+/** Maximum UTF-8 wire bytes permitted for a tool result across `content[0].text` and `structuredContent`. */
+export const MAX_TOOL_RESULT_WIRE_BYTES =
+  STDIO_DEFAULT_MAX_BUFFER_SIZE - RESULT_RESPONSE_RESERVE_BYTES
+
+function readMetaSessionId(raw: unknown): string | undefined {
+  try {
+    if (typeof raw !== 'object' || raw === null) return undefined
+    const meta = (raw as { _meta?: unknown })._meta
+    if (typeof meta !== 'object' || meta === null) return undefined
+    const id = (meta as { session_id?: unknown }).session_id
+    return typeof id === 'string' && id.length > 0 && id.length <= MAX_COPIED_SESSION_ID_CHARS
+      ? id
+      : undefined
+  } catch {
+    return undefined
+  }
+}
+
+function resolveBoundedSessionId(preferred?: string): string | undefined {
+  if (preferred !== undefined) return preferred
+  const ambient = getSessionId()
+  return ambient !== undefined &&
+    ambient.length > 0 &&
+    ambient.length <= MAX_COPIED_SESSION_ID_CHARS
+    ? ambient
+    : undefined
+}
+
+function readOriginalErrorCode(raw: unknown): string | undefined {
+  try {
+    if (typeof raw !== 'object' || raw === null) return undefined
+    const record = raw as { ok?: unknown; code?: unknown }
+    if (record.ok !== false) return undefined
+    const code = record.code
+    return typeof code === 'string' && isKnownErrorCode(code) ? code : undefined
+  } catch {
+    return undefined
+  }
+}
 
 /** The retained wire text plus the fields MCP encoding reads, captured before observers run. */
 interface PreparedWire {
@@ -53,10 +98,52 @@ export class ToolResultCodec {
     schema: z.ZodObject | undefined,
     startedAt: number,
   ): ToolResult {
-    let result: ToolResult
     let text: string
     try {
       text = JSON.stringify(raw)
+    } catch {
+      this.#logger.warn('Tool result was not JSON-serialisable', { tool })
+      return this.#failure('Tool result was not JSON-serialisable.', startedAt)
+    }
+    if (typeof text !== 'string') {
+      this.#logger.warn('Tool result was not JSON-serialisable', { tool })
+      return this.#failure('Tool result was not JSON-serialisable.', startedAt)
+    }
+    const includeStructured = schema !== undefined || text.length <= MAX_STRUCTURED_CONTENT_CHARS
+    if (text.length > MAX_TOOL_RESULT_WIRE_BYTES) {
+      this.#logger.warn('Tool result exceeded MCP wire-size limit', {
+        tool,
+        max_bytes: MAX_TOOL_RESULT_WIRE_BYTES,
+      })
+      return this.#tooLarge(
+        undefined,
+        startedAt,
+        readMetaSessionId(raw),
+        readOriginalErrorCode(raw),
+      )
+    }
+    // Worst-case UTF-8 expansion: <= 6 bytes/UTF-16 unit for JSON.stringify(text) plus <= 3 for raw text.
+    const worstCaseBytes = (includeStructured ? 9 : 6) * text.length + 2
+    if (worstCaseBytes > MAX_TOOL_RESULT_WIRE_BYTES) {
+      const wireBytes =
+        Buffer.byteLength(JSON.stringify(text), 'utf8') +
+        (includeStructured ? Buffer.byteLength(text, 'utf8') : 0)
+      if (wireBytes > MAX_TOOL_RESULT_WIRE_BYTES) {
+        this.#logger.warn('Tool result exceeded MCP wire-size limit', {
+          tool,
+          bytes: wireBytes,
+          max_bytes: MAX_TOOL_RESULT_WIRE_BYTES,
+        })
+        return this.#tooLarge(
+          wireBytes,
+          startedAt,
+          readMetaSessionId(raw),
+          readOriginalErrorCode(raw),
+        )
+      }
+    }
+    let result: ToolResult
+    try {
       result = JSON.parse(text) as ToolResult
     } catch {
       this.#logger.warn('Tool result was not JSON-serialisable', { tool })
@@ -117,10 +204,49 @@ export class ToolResultCodec {
     return ajv
   }
 
-  #failure(message: string, startedAt: number): ToolResult {
-    const result = makeError('INTERNAL_ERROR', { message, startedAt, now: this.#now })
+  #boundedError(
+    preferredSessionId: string | undefined,
+    build: (sessionId: string | undefined) => ToolResult,
+  ): ToolResult {
+    const resolvedSessionId = resolveBoundedSessionId(preferredSessionId)
+    const result =
+      resolvedSessionId === undefined
+        ? runWithSessionContext(undefined, () => build(undefined))
+        : build(resolvedSessionId)
     this.#texts.set(result, preparedWire(result, JSON.stringify(result)))
     return result
+  }
+
+  #failure(message: string, startedAt: number): ToolResult {
+    return this.#boundedError(undefined, (sessionId) =>
+      makeError('INTERNAL_ERROR', {
+        message,
+        ...(sessionId !== undefined ? { session_id: sessionId } : {}),
+        startedAt,
+        now: this.#now,
+      }),
+    )
+  }
+
+  #tooLarge(
+    bytes: number | undefined,
+    startedAt: number,
+    sessionId: string | undefined,
+    originalCode: string | undefined,
+  ): ToolResult {
+    const details: Record<string, unknown> = {
+      max_bytes: MAX_TOOL_RESULT_WIRE_BYTES,
+      ...(bytes !== undefined ? { bytes } : {}),
+      ...(originalCode !== undefined ? { original_code: originalCode } : {}),
+    }
+    return this.#boundedError(sessionId, (resolvedSessionId) =>
+      makeError('RESULT_TOO_LARGE', {
+        details,
+        ...(resolvedSessionId !== undefined ? { session_id: resolvedSessionId } : {}),
+        startedAt,
+        now: this.#now,
+      }),
+    )
   }
 
   /** Keep legacy JSON text first; declared schemas always retain structuredContent. */

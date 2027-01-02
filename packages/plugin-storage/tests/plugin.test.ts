@@ -1179,3 +1179,34 @@ describe('storage plugin — IndexedDB (renderer-eval gated)', () => {
     }
   })
 })
+
+describe('storage plugin — wire-size cap', () => {
+  it('returns RESULT_TOO_LARGE for oversized storage_snapshot and storage_kv reads while keeping subsequent reads working', async () => {
+    const hugeValue = 'v'.repeat(11 * 1024 * 1024)
+    const session = webStorageSession({ local: { huge: hugeValue, small: 'ok' } })
+    session.storageOrigins = [
+      { origin: 'https://app.example.com', localStorage: [{ name: 'huge', value: hugeValue }] },
+    ]
+    const server = await open(session)
+    const sessionId = await launch(server)
+
+    const snap = await server.dispatcher.dispatch('storage_snapshot', { sessionId })
+    expect(snap).toMatchObject({ ok: false, code: 'RESULT_TOO_LARGE', retryable: false })
+
+    const kvHuge = await server.dispatcher.dispatch('storage_kv', {
+      sessionId,
+      scope: 'local',
+      action: 'get',
+      key: 'huge',
+    })
+    expect(kvHuge).toMatchObject({ ok: false, code: 'RESULT_TOO_LARGE', retryable: false })
+
+    const kvSmall = await server.dispatcher.dispatch('storage_kv', {
+      sessionId,
+      scope: 'local',
+      action: 'get',
+      key: 'small',
+    })
+    expect(kvSmall).toMatchObject({ ok: true, key: 'small', value: 'ok' })
+  })
+})

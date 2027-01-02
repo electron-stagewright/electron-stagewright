@@ -233,3 +233,20 @@ now derived from that buffer size (minus 128 KiB for the envelope and one read c
 expansion), 7,766,016 bytes. Text artifacts (JSONL, JSON, HTML) are also checked against their
 JSON-escaped size. Larger captures keep their local file and report `artifact_unavailable: too_large`.
 All other limits (32 MiB and 32 entries total, 15-minute TTL) are unchanged.
+
+## Status Update (2027-01-02) — `ToolResultCodec` enforces the MCP wire-size cap
+
+Tool responses travel on the same single-line JSON-RPC stdio transport whose `ReadBuffer` rejects
+lines above `STDIO_DEFAULT_MAX_BUFFER_SIZE` (10 MiB) and drops the connection. `ToolResultCodec.prepare()`
+now enforces `MAX_TOOL_RESULT_WIRE_BYTES` (`STDIO_DEFAULT_MAX_BUFFER_SIZE - 128 KiB`), counting the
+JSON-escaped `content[0].text` payload plus `structuredContent` whenever `toMcp()` will include it
+(always for tools declaring `outputSchema`, otherwise up to `50,000` characters).
+
+Enforcing the cap inside `prepare()` — before `commit?.(result)`, `ServerStatus.record()`, and
+dispatch observers — ensures oversized responses are replaced with `RESULT_TOO_LARGE` (`http: 413`,
+`retryable: false`), request-owned artifacts are released, observers never record multi-megabyte
+blobs, and direct `dispatcher.dispatch()` callers (including CLI `call`/`exec`) share the same
+bounded envelope contract as MCP clients. Because handlers have already run when `prepare()` checks
+the return value, the error hint explicitly warns callers that side effects stand and not to repeat
+mutating calls. Oversized fallback envelopes preserve bounded session attribution (`<= 256` chars)
+and any registered `original_code` from an oversized error envelope without copying unbounded fields.

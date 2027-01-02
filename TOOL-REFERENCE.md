@@ -458,7 +458,7 @@ Evaluate JavaScript in the focused renderer and return the returned/awaited valu
 
 **Read console logs**
 
-Read captured renderer console entries (newest last). Filters: type, match (regex), since (epoch ms), limit (default 200, max 1000). Returns: { ok, session_id, entries: [{ type, text, timestamp, windowId?, location? }], count, overflowed }. Errors: NOT_RUNNING, BAD_ARGUMENT.
+Read captured renderer console entries (newest last). Filters: type, match (regex), since (epoch ms), limit (default 200, max 1000). Caps: 8 KiB/text (truncated, text_chars), 2 KiB/location.url (url_truncated), 256 KiB total (omitted). Returns: { ok, session_id, entries: [{ type, text, timestamp, windowId?, location?, truncated?, text_chars? }], count, overflowed, omitted? }. Errors: NOT_RUNNING, BAD_ARGUMENT.
 
 - Operation: `logs`
 

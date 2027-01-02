@@ -475,3 +475,14 @@ it:
 It is separate from `BAD_ARGUMENT` because changing the arguments cannot add a grant: only the
 operator can, by restarting the server. Operating-system denials (`EACCES`, `EPERM`) keep their
 existing codes.
+
+## Status Update (2027-01-02) — added `RESULT_TOO_LARGE`
+
+`RESULT_TOO_LARGE` (http 413, `retryable: false`, no `defaultNextActions`) is returned by
+`ToolResultCodec.prepare()` when a tool's serialized wire payload would exceed the MCP stdio
+message size limit (`STDIO_DEFAULT_MAX_BUFFER_SIZE - 128 KiB`). Because size checking runs on the
+completed result after the handler returns, any side effects of a mutating tool have already run;
+the registry hint warns callers not to repeat mutating calls and to narrow read queries with
+filters, a smaller limit, or a smaller scope. `details` carries `max_bytes`, optional `bytes`
+(when measured on the exact path), and optional `original_code` (when an oversized error envelope
+carried a registered core or plugin error code).

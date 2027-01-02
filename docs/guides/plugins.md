@@ -255,8 +255,13 @@ becomes `INTERNAL_ERROR`.
 
 Results must be JSON-serialisable. The dispatcher validates the serialized representation before
 recording completion; circular values, `BigInt` and throwing serialization hooks return
-`INTERNAL_ERROR`. Additive JSON fields remain compatible. Dispatch observers receive completion
-records for diagnostics and must treat those records as read-only.
+`INTERNAL_ERROR`. Results whose encoded wire size (counting JSON-escaped `content[0].text` plus
+`structuredContent` when included — always included for tools with `outputSchema`) exceeds the
+shared MCP stdio limit (10 MiB minus a 128 KiB envelope reserve) return `RESULT_TOO_LARGE`
+(`http: 413`, `retryable: false`) instead of overflowing the transport buffer; any handler side
+effects have already run and request-owned artifacts are released. Additive JSON fields remain
+compatible. Dispatch observers receive completion records for diagnostics and must treat those
+records as read-only.
 The actual JSON must satisfy the advertised schema without coercion or field removal. Optional fields
 may be omitted even when they have a default annotation; required fields must be constructed by the
 handler. Explicitly allow nested additional fields with a loose object when those fields are part of
