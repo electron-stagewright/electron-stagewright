@@ -53,7 +53,7 @@
     "@types/pngjs": "^6.0.5"
   },
   "engines": {
-    "node": ">=26.15.0"
+    "node": ">=26.15.1"
   },
   "publishConfig": {
     "access": "public"
