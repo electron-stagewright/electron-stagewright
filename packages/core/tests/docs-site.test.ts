@@ -29,6 +29,7 @@ describe('mapDocToOutput', () => {
   it('maps the public docs to site-relative HTML paths', () => {
     expect(mapDocToOutput('README.md')).toBe('index.html')
     expect(mapDocToOutput('TOOL-REFERENCE.md')).toBe('tool-reference.html')
+    expect(mapDocToOutput('CHANGELOG.md')).toBe('changelog.html')
     expect(mapDocToOutput('docs/guides/concepts.md')).toBe('guides/concepts.html')
     expect(mapDocToOutput('docs/guides/README.md')).toBe('guides/index.html')
     expect(mapDocToOutput('docs/adr/005-snapshot-schema-v1.md')).toBe(
@@ -181,6 +182,7 @@ describe('buildDocsSite (full build against the real docs)', () => {
       'guides/compatibility.html',
       'adr/index.html',
       'tool-reference.html',
+      'changelog.html',
       'sitemap.xml',
       'llms.txt',
       'brand-mark.svg',
@@ -236,6 +238,13 @@ describe('buildDocsSite (full build against the real docs)', () => {
     expect(await readFile(path.join(outDir, 'sitemap.xml'), 'utf8')).toContain(
       '<loc>https://electron-stagewright.github.io/electron-stagewright/</loc>',
     )
+    expect(await readFile(path.join(outDir, 'sitemap.xml'), 'utf8')).toContain(
+      '<loc>https://electron-stagewright.github.io/electron-stagewright/changelog.html</loc>',
+    )
+    expect(home).toContain('href="changelog.html"')
+    const changelogPage = await readFile(path.join(outDir, 'changelog.html'), 'utf8')
+    expect(changelogPage).toContain('<code>@modelcontextprotocol/server</code>')
+    expect(changelogPage).toContain('class="active" aria-current="page">Changelog</a>')
     // No unresolved RELATIVE `.md` href survives (GitHub-blob `.md` URLs start with https and are ok).
     expect(home).not.toMatch(/href="(?!https?:\/\/)[^"]*\.md"/)
 

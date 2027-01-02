@@ -61,10 +61,13 @@ Follow this top to bottom. It publishes to npm by hand and to the MCP Registry f
 
 **Steps**
 
-1. **Bump versions.** Raise the `version` of each package being released. If `core` changes, also
-   bump `server.json` (repo root) to the same core version; `packages/core/package.json`'s `mcpName`,
-   `server.json`, and the npm `core` version must all match. Independent versioning applies — a
-   plugin-only change bumps just that plugin (see the `workspace:*` note below).
+1. **Bump versions and update `CHANGELOG.md`.** Raise the `version` of each package being released.
+   If `core` changes, also bump `server.json` (repo root) to the same core version;
+   `packages/core/package.json`'s `mcpName`, `server.json`, and the npm `core` version must all
+   match. Then update [CHANGELOG.md](../CHANGELOG.md) from a clean `main` checkout with
+   `pnpm changelog:update` (or pass `--to origin/main` if preparing on a branch). Independent
+   versioning applies — a plugin-only change bumps just that plugin (see the `workspace:*` note
+   below) and stays under `## [Unreleased]` until the next core tag.
 2. **Validate.** `pnpm install && pnpm verify && pnpm release:validate`. The last packs every tarball
    and asks npm to validate it without publishing.
 3. **Build.** `pnpm build` — `dist/` is the only published content, so it must be current.
@@ -74,8 +77,22 @@ Follow this top to bottom. It publishes to npm by hand and to the MCP Registry f
    private packages and any version already on npm. **A brand-new package publishes its first version
    here too — no special setup.** If a code expires mid-run (an `auth-and-writes` account needs a code
    per write), just re-run the same command with a new code; already-published versions are skipped.
-5. **Tag and cut the GitHub release.** `git tag vX.Y.Z && git push origin vX.Y.Z` matching the core
-   version, then `gh release create vX.Y.Z --generate-notes` (or the Actions/UI equivalent).
+5. **Tag and cut the GitHub release.** Tag the core version, generate categorized release notes from
+   Conventional Commits, and create the GitHub release:
+
+   ```bash
+   git tag vX.Y.Z && git push origin vX.Y.Z
+   notes_file=$(mktemp "${TMPDIR:-/tmp}/release-notes-vX.Y.Z.XXXXXX")
+   node scripts/generate-changelog.mjs --notes-only --version X.Y.Z --out "$notes_file"
+   gh release create vX.Y.Z --notes-file "$notes_file"
+   rm -f "$notes_file"
+   ```
+
+   For stdout preview or redirection, `pnpm --silent changelog:notes --version X.Y.Z` emits the same
+   notes. If you prefer GitHub's label-driven generator (`gh release create vX.Y.Z --generate-notes`
+   or the Releases UI), `.github/release.yml` groups labeled PRs and excludes PRs labeled
+   `ignore-for-release` (apply that label to release-prep PRs when using `--generate-notes`).
+
 6. **Publish to the MCP Registry.** Once the npm version is live, `gh workflow run mcp-registry.yml`,
    then follow it with `gh run watch <run-id>`. It authenticates from Actions via OIDC and publishes
    `server.json`. Only an in-org Actions run can publish the `io.github.electron-stagewright/*`
@@ -96,6 +113,27 @@ Follow this top to bottom. It publishes to npm by hand and to the MCP Registry f
 
 Manual publishes do **not** attach npm provenance (that comes only from the optional OIDC npm path
 below). That is the sole difference and does not affect use.
+
+## Changelog and release notes
+
+[CHANGELOG.md](../CHANGELOG.md) is generated from first-parent Conventional Commit history by
+`scripts/generate-changelog.mjs`:
+
+- `pnpm changelog:update` updates `CHANGELOG.md` for the pending core release version (reading
+  `packages/core/package.json` when no matching tag exists yet, or `Unreleased` otherwise) and clears
+  `## [Unreleased]` when promoting a concrete release.
+- `pnpm --silent changelog:notes --version X.Y.Z` (or `node scripts/generate-changelog.mjs --notes-only --out <file>`)
+  prints the exact Markdown body for a GitHub Release without editing `CHANGELOG.md`.
+- `node scripts/generate-changelog.mjs --all --write` rebuilds the full release history from all
+  reachable `vX.Y.Z` tags.
+- `.github/release.yml` configures GitHub's built-in `--generate-notes` fallback by PR label
+  (`breaking-change`, `feat`/`enhancement`, `fix`/`bug`, `perf`, `documentation`, `ci`/`dependencies`,
+  and an `Other Changes` catch-all) while excluding `ignore-for-release`, `duplicate`, `invalid`,
+  `wontfix`, and `triage`.
+
+The generator fails closed when no publishable commits exist in the selected range (pass
+`--allow-empty` only when intentionally emitting an empty section) and rejects any output containing
+internal planning shorthand or AI co-authorship trailers.
 
 ## Versioning and the `workspace:*` gotcha
 
