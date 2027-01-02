@@ -1,12 +1,19 @@
-import { execFile as execFileCb } from 'node:child_process'
+import { type ChildProcess, execFile as execFileCb } from 'node:child_process'
+import { EventEmitter } from 'node:events'
 import { cp, mkdtemp, readFile, rm, stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { promisify } from 'node:util'
 
-import { afterEach, describe, expect, it } from 'vite-plus/test'
+import { afterEach, describe, expect, it, vi } from 'vite-plus/test'
 
+import {
+  buildDevServerElectronArgs,
+  buildElectronChildEnv,
+  registerSignalCleanup,
+  stopChild,
+} from '../../../examples/electron-vite/scenario.js'
 import { parseExecScript } from '../src/cli-driver.js'
 import { detectAppEntry } from '../src/runtime/detect-app-entry.js'
 import { DEFAULT_TOOLS } from '../src/tools/index.js'
@@ -198,5 +205,259 @@ describe('build-tool starter fixtures (Electron Forge Vite & electron-vite)', ()
       'utf8',
     )
     expect(electronViteReadme).toContain('electron_attach')
+  })
+
+  it.each([
+    {
+      dir: 'electron-forge-vite',
+      mainRel: '.vite/build/main.js',
+      htmlRel: '.vite/renderer/main_window/index.html',
+      devUrlEnv: 'MAIN_WINDOW_VITE_DEV_SERVER_URL',
+      ipcChannel: 'forge:echo',
+    },
+    {
+      dir: 'electron-vite',
+      mainRel: 'out/main/index.js',
+      htmlRel: 'out/renderer/index.html',
+      devUrlEnv: 'ELECTRON_RENDERER_URL',
+      ipcChannel: 'app:ping',
+    },
+  ])(
+    '$dir main process enforces packaged-mode dev URL gate, rejects credentials, sets security defaults, pins navigation, and validates IPC senderFrame',
+    async ({ dir, mainRel, htmlRel, devUrlEnv, ipcChannel }) => {
+      const starterDir = path.join(EXAMPLES_DIR, dir)
+      const outRoot = await makeTempDir(`sw-starter-sec-${dir}-`)
+      await execFile(process.execPath, [path.join(starterDir, 'build.mjs'), '--out-dir', outRoot], {
+        cwd: starterDir,
+      })
+
+      const mainUrl = pathToFileURL(path.join(outRoot, mainRel)).href
+      const builtHtmlUrl = pathToFileURL(path.join(outRoot, htmlRel)).href
+
+      interface MainProbeResult {
+        readonly webPreferences: Record<string, unknown>
+        readonly loadedUrl: string | null
+        readonly loadedFile: string | null
+        readonly windowOpenAction: unknown
+        readonly navAllowedBlocked: boolean | null
+        readonly navEvilBlocked: boolean | null
+        readonly navOtherFileBlocked: boolean | null
+        readonly ipcAllowedOk: boolean
+        readonly ipcEvilRejected: boolean
+        readonly ipcMissingFrameRejected: boolean
+        readonly ipcCredsRejected: boolean
+      }
+
+      async function probeMain(opts: {
+        readonly isPackaged: boolean
+        readonly devUrlValue?: string
+        readonly allowedTestUrl: string
+      }): Promise<MainProbeResult> {
+        const script = `
+          import { registerHooks } from 'node:module'
+          const state = {
+            webPreferences: null,
+            loadedUrl: null,
+            loadedFile: null,
+            windowOpenHandler: null,
+            willNavigateHandler: null,
+            ipcHandler: null,
+          }
+          globalThis.__SW_MOCK_ELECTRON__ = {
+            app: {
+              isPackaged: ${JSON.stringify(opts.isPackaged)},
+              whenReady: () => Promise.resolve(),
+              on: () => {},
+              quit: () => {},
+            },
+            ipcMain: {
+              handle: (channel, fn) => {
+                if (channel === ${JSON.stringify(ipcChannel)}) state.ipcHandler = fn
+              },
+            },
+            BrowserWindow: class {
+              constructor(options) {
+                state.webPreferences = options.webPreferences ?? null
+                this.webContents = {
+                  setWindowOpenHandler: (fn) => { state.windowOpenHandler = fn },
+                  on: (event, fn) => { if (event === 'will-navigate') state.willNavigateHandler = fn },
+                }
+              }
+              loadURL(u) { state.loadedUrl = u; return Promise.resolve() }
+              loadFile(f) { state.loadedFile = f; return Promise.resolve() }
+            },
+          }
+          registerHooks({
+            resolve(specifier, context, nextResolve) {
+              if (specifier === 'electron') return { url: 'sw-mock://electron', shortCircuit: true }
+              return nextResolve(specifier, context)
+            },
+            load(url, context, nextLoad) {
+              if (url === 'sw-mock://electron') {
+                return {
+                  format: 'module',
+                  shortCircuit: true,
+                  source: 'export const { app, BrowserWindow, ipcMain } = globalThis.__SW_MOCK_ELECTRON__;',
+                }
+              }
+              return nextLoad(url, context)
+            },
+          })
+          await import(${JSON.stringify(mainUrl)})
+          await new Promise((r) => setImmediate(r))
+          function testNav(u) {
+            if (!state.willNavigateHandler) return null
+            let blocked = false
+            state.willNavigateHandler({ preventDefault() { blocked = true } }, u)
+            return blocked
+          }
+          async function testIpc(senderFrame) {
+            if (!state.ipcHandler) return 'missing'
+            try {
+              await state.ipcHandler({ senderFrame }, 'hello')
+              return 'ok'
+            } catch {
+              return 'rejected'
+            }
+          }
+          const out = {
+            webPreferences: state.webPreferences,
+            loadedUrl: state.loadedUrl,
+            loadedFile: state.loadedFile,
+            windowOpenAction: state.windowOpenHandler ? state.windowOpenHandler({ url: 'https://evil.example/' }) : null,
+            navAllowedBlocked: testNav(${JSON.stringify(opts.allowedTestUrl)}),
+            navEvilBlocked: testNav('https://evil.example/'),
+            navOtherFileBlocked: testNav('file:///etc/passwd'),
+            ipcAllowedOk: (await testIpc({ url: ${JSON.stringify(opts.allowedTestUrl)} })) === 'ok',
+            ipcEvilRejected: (await testIpc({ url: 'https://evil.example/' })) === 'rejected',
+            ipcMissingFrameRejected: (await testIpc(undefined)) === 'rejected',
+            ipcCredsRejected: (await testIpc({ url: 'http://user:pass@127.0.0.1:5173/' })) === 'rejected',
+          }
+          process.stdout.write(JSON.stringify(out))
+        `
+        const env: NodeJS.ProcessEnv = { ...process.env }
+        delete env[devUrlEnv]
+        if (opts.devUrlValue !== undefined) env[devUrlEnv] = opts.devUrlValue
+        const { stdout } = await execFile(process.execPath, ['--input-type=module', '-e', script], {
+          cwd: outRoot,
+          env,
+        })
+        return JSON.parse(stdout) as MainProbeResult
+      }
+
+      // 1. Packaged app must ignore dev-server URL and load the bundled file.
+      const packaged = await probeMain({
+        isPackaged: true,
+        devUrlValue: 'http://127.0.0.1:5173',
+        allowedTestUrl: builtHtmlUrl,
+      })
+      expect(packaged.loadedUrl).toBeNull()
+      expect(packaged.loadedFile).toContain(path.basename(htmlRel))
+      expect(packaged.webPreferences).toMatchObject({
+        contextIsolation: true,
+        sandbox: true,
+        nodeIntegration: false,
+        webSecurity: true,
+      })
+      expect(packaged.windowOpenAction).toEqual({ action: 'deny' })
+      expect(packaged.navAllowedBlocked).toBe(false)
+      expect(packaged.navEvilBlocked).toBe(true)
+      expect(packaged.navOtherFileBlocked).toBe(true)
+      expect(packaged.ipcAllowedOk).toBe(true)
+      expect(packaged.ipcEvilRejected).toBe(true)
+      expect(packaged.ipcMissingFrameRejected).toBe(true)
+
+      // 2. Embedded credentials in dev-server URL must be rejected even when unpackaged.
+      const withCreds = await probeMain({
+        isPackaged: false,
+        devUrlValue: 'http://user:pass@127.0.0.1:5173',
+        allowedTestUrl: builtHtmlUrl,
+      })
+      expect(withCreds.loadedUrl).toBeNull()
+      expect(withCreds.loadedFile).toContain(path.basename(htmlRel))
+
+      // 3. Unpackaged app with clean loopback dev URL loads it and pins navigation/IPC to its origin.
+      const devMode = await probeMain({
+        isPackaged: false,
+        devUrlValue: 'http://127.0.0.1:5173',
+        allowedTestUrl: 'http://127.0.0.1:5173/',
+      })
+      expect(devMode.loadedUrl).toBe('http://127.0.0.1:5173/')
+      expect(devMode.loadedFile).toBeNull()
+      expect(devMode.navAllowedBlocked).toBe(false)
+      expect(devMode.navEvilBlocked).toBe(true)
+      expect(devMode.navOtherFileBlocked).toBe(true)
+      expect(devMode.ipcAllowedOk).toBe(true)
+      expect(devMode.ipcEvilRejected).toBe(true)
+      expect(devMode.ipcCredsRejected).toBe(true)
+    },
+    30_000,
+  )
+
+  it('electron-vite scenario strips ELECTRON_RUN_AS_NODE, pins CDP to 127.0.0.1, bounds stopChild, and cleans up signal handlers', async () => {
+    // Finding 1: strip ELECTRON_RUN_AS_NODE (case-insensitively on Windows).
+    const posixEnv = buildElectronChildEnv(
+      { PATH: '/usr/bin', ELECTRON_RUN_AS_NODE: '1' },
+      'http://127.0.0.1:5173',
+      'darwin',
+    )
+    expect(posixEnv['ELECTRON_RUN_AS_NODE']).toBeUndefined()
+    expect(posixEnv['ELECTRON_RENDERER_URL']).toBe('http://127.0.0.1:5173')
+    expect(posixEnv['PATH']).toBe('/usr/bin')
+
+    const winEnv = buildElectronChildEnv(
+      { Path: 'C:\\Windows', electron_run_as_node: '1', Electron_Run_As_Node: 'true' },
+      'http://127.0.0.1:5173',
+      'win32',
+    )
+    expect(winEnv['electron_run_as_node']).toBeUndefined()
+    expect(winEnv['Electron_Run_As_Node']).toBeUndefined()
+    expect(winEnv['ELECTRON_RENDERER_URL']).toBe('http://127.0.0.1:5173')
+
+    // Finding 4: pin CDP bind address to loopback.
+    const args = buildDevServerElectronArgs('/app/out/main/index.js')
+    expect(args).toEqual([
+      '/app/out/main/index.js',
+      '--remote-debugging-address=127.0.0.1',
+      '--remote-debugging-port=0',
+    ])
+
+    // Finding 4: stopChild resolves boundedly when kill() returns false AND when exit is missed after SIGKILL.
+    const fakeChildDead = Object.assign(new EventEmitter(), {
+      pid: 999_999,
+      exitCode: null,
+      signalCode: null,
+      kill: vi.fn(() => false),
+    }) as unknown as ChildProcess
+    const killTreeFalse = vi.fn(() => false)
+    await expect(
+      stopChild(fakeChildDead, { graceMs: 20, killTimeoutMs: 20, killTree: killTreeFalse }),
+    ).resolves.toBeUndefined()
+    expect(killTreeFalse).toHaveBeenCalledWith(fakeChildDead, 'SIGTERM', expect.any(String))
+    expect(killTreeFalse).toHaveBeenCalledWith(fakeChildDead, 'SIGKILL', expect.any(String))
+
+    const fakeChildHung = Object.assign(new EventEmitter(), {
+      pid: 999_998,
+      exitCode: null,
+      signalCode: null,
+      kill: vi.fn(() => true),
+    }) as unknown as ChildProcess
+    const killTreeTrue = vi.fn(() => true)
+    await expect(
+      stopChild(fakeChildHung, { graceMs: 20, killTimeoutMs: 20, killTree: killTreeTrue }),
+    ).resolves.toBeUndefined()
+    expect(killTreeTrue).toHaveBeenCalledWith(fakeChildHung, 'SIGTERM', expect.any(String))
+    expect(killTreeTrue).toHaveBeenCalledWith(fakeChildHung, 'SIGKILL', expect.any(String))
+
+    // Finding 4: signal cleanup registers and removes SIGINT/SIGTERM listeners cleanly.
+    const beforeSigint = process.listenerCount('SIGINT')
+    const beforeSigterm = process.listenerCount('SIGTERM')
+    const cleanupSpy = vi.fn()
+    const unregister = registerSignalCleanup(cleanupSpy)
+    expect(process.listenerCount('SIGINT')).toBe(beforeSigint + 1)
+    expect(process.listenerCount('SIGTERM')).toBe(beforeSigterm + 1)
+    unregister()
+    expect(process.listenerCount('SIGINT')).toBe(beforeSigint)
+    expect(process.listenerCount('SIGTERM')).toBe(beforeSigterm)
   })
 })

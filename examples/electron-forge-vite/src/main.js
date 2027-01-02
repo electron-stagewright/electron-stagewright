@@ -1,8 +1,20 @@
 import { BrowserWindow, app, ipcMain } from 'electron'
-import { dirname, join } from 'node:path'
+import { realpathSync } from 'node:fs'
+import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const here = dirname(fileURLToPath(import.meta.url))
+const rendererFilePath = join(here, '../renderer/main_window/index.html')
+
+function normalizeFilePath(filePath) {
+  let normalized
+  try {
+    normalized = realpathSync(filePath)
+  } catch {
+    normalized = resolve(filePath)
+  }
+  return process.platform === 'win32' ? normalized.toLowerCase() : normalized
+}
 
 function resolveLoopbackDevUrl(raw) {
   if (typeof raw !== 'string' || raw.trim() === '') return undefined
@@ -10,7 +22,9 @@ function resolveLoopbackDevUrl(raw) {
     const parsed = new URL(raw)
     if (
       parsed.protocol === 'http:' &&
-      (parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost')
+      (parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost') &&
+      parsed.username === '' &&
+      parsed.password === ''
     ) {
       return parsed.toString()
     }
@@ -20,10 +34,35 @@ function resolveLoopbackDevUrl(raw) {
   return undefined
 }
 
-ipcMain.handle('forge:echo', (_event, message) => ({
-  echoed: String(message ?? '').trim(),
-  layout: 'electron-forge-vite',
-}))
+const devUrl = app.isPackaged
+  ? undefined
+  : resolveLoopbackDevUrl(process.env['MAIN_WINDOW_VITE_DEV_SERVER_URL'])
+const allowedDevOrigin = devUrl !== undefined ? new URL(devUrl).origin : undefined
+
+function isAllowedRendererUrl(rawUrl) {
+  if (typeof rawUrl !== 'string' || rawUrl === '') return false
+  try {
+    const parsed = new URL(rawUrl)
+    if (parsed.username !== '' || parsed.password !== '') return false
+    if (allowedDevOrigin !== undefined) {
+      return parsed.origin === allowedDevOrigin
+    }
+    if (parsed.protocol !== 'file:') return false
+    return normalizeFilePath(fileURLToPath(parsed)) === normalizeFilePath(rendererFilePath)
+  } catch {
+    return false
+  }
+}
+
+ipcMain.handle('forge:echo', (event, message) => {
+  if (!isAllowedRendererUrl(event.senderFrame?.url)) {
+    throw new Error('Rejected IPC call from untrusted renderer frame')
+  }
+  return {
+    echoed: String(message ?? '').trim(),
+    layout: 'electron-forge-vite',
+  }
+})
 
 void app.whenReady().then(() => {
   const win = new BrowserWindow({
@@ -33,15 +72,23 @@ void app.whenReady().then(() => {
     webPreferences: {
       contextIsolation: true,
       sandbox: true,
+      nodeIntegration: false,
+      webSecurity: true,
       preload: join(here, 'preload.cjs'),
     },
   })
 
-  const devUrl = resolveLoopbackDevUrl(process.env['MAIN_WINDOW_VITE_DEV_SERVER_URL'])
+  win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+  win.webContents.on('will-navigate', (event, navigationUrl) => {
+    if (!isAllowedRendererUrl(navigationUrl)) {
+      event.preventDefault()
+    }
+  })
+
   if (devUrl !== undefined) {
     void win.loadURL(devUrl)
   } else {
-    void win.loadFile(join(here, '../renderer/main_window/index.html'))
+    void win.loadFile(rendererFilePath)
   }
 })
 

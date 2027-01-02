@@ -4,7 +4,8 @@
  * @module
  */
 
-import { type ChildProcess, spawn } from 'node:child_process'
+import { type ChildProcess, spawn, spawnSync } from 'node:child_process'
+import { realpathSync } from 'node:fs'
 import { access } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import type { AddressInfo } from 'node:net'
@@ -30,6 +31,139 @@ interface Envelope {
   readonly error?: string
   readonly message?: string
   readonly [key: string]: unknown
+}
+
+/** Build a clean child env for direct Electron spawn (strips ELECTRON_RUN_AS_NODE). */
+export function buildElectronChildEnv(
+  baseEnv: NodeJS.ProcessEnv,
+  devUrl: string,
+  platform: NodeJS.Platform = process.platform,
+): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = {}
+  for (const [key, value] of Object.entries(baseEnv)) {
+    const isRunAsNode =
+      platform === 'win32'
+        ? key.toUpperCase() === 'ELECTRON_RUN_AS_NODE'
+        : key === 'ELECTRON_RUN_AS_NODE'
+    if (isRunAsNode) continue
+    env[key] = value
+  }
+  env['ELECTRON_RENDERER_URL'] = devUrl
+  return env
+}
+
+/** Launch arguments for Electron dev-server attach, pinning CDP to loopback. */
+export function buildDevServerElectronArgs(mainPath: string): readonly string[] {
+  return [mainPath, '--remote-debugging-address=127.0.0.1', '--remote-debugging-port=0']
+}
+
+/** Terminate an Electron child process tree cleanly on POSIX (process group) and Windows. */
+export function killProcessTree(
+  child: ChildProcess,
+  signal: NodeJS.Signals,
+  platform: NodeJS.Platform = process.platform,
+): boolean {
+  if (child.exitCode !== null || child.signalCode !== null) return false
+  if (platform === 'win32') {
+    if (signal === 'SIGKILL' && child.pid !== undefined) {
+      const res = spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], {
+        stdio: 'ignore',
+      })
+      if (res.status === 0) return true
+    }
+    try {
+      return child.kill(signal)
+    } catch {
+      return false
+    }
+  }
+  if (child.pid !== undefined) {
+    try {
+      process.kill(-child.pid, signal)
+      return true
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === 'ESRCH') return false
+    }
+  }
+  try {
+    return child.kill(signal)
+  } catch {
+    return false
+  }
+}
+
+export interface StopChildOptions {
+  readonly graceMs?: number
+  readonly killTimeoutMs?: number
+  readonly platform?: NodeJS.Platform
+  readonly killTree?: (
+    child: ChildProcess,
+    signal: NodeJS.Signals,
+    platform: NodeJS.Platform,
+  ) => boolean
+}
+
+/** Stop an Electron child process tree with bounded grace and post-SIGKILL fallback timers. */
+export async function stopChild(child: ChildProcess, opts: StopChildOptions = {}): Promise<void> {
+  if (child.exitCode !== null || child.signalCode !== null) return
+  const graceMs = opts.graceMs ?? 3_000
+  const killTimeoutMs = opts.killTimeoutMs ?? 1_000
+  const platform = opts.platform ?? process.platform
+  const killTree = opts.killTree ?? killProcessTree
+
+  await new Promise<void>((resolveStop) => {
+    let settled = false
+    let graceTimer: ReturnType<typeof setTimeout> | undefined
+    let killTimer: ReturnType<typeof setTimeout> | undefined
+
+    const finish = (): void => {
+      if (settled) return
+      settled = true
+      if (graceTimer !== undefined) clearTimeout(graceTimer)
+      if (killTimer !== undefined) clearTimeout(killTimer)
+      child.off('exit', finish)
+      child.off('close', finish)
+      resolveStop()
+    }
+
+    const escalate = (): void => {
+      if (settled) return
+      const killed = killTree(child, 'SIGKILL', platform)
+      if (!killed) {
+        finish()
+        return
+      }
+      killTimer = setTimeout(finish, killTimeoutMs)
+    }
+
+    child.once('exit', finish)
+    child.once('close', finish)
+
+    const signaled = killTree(child, 'SIGTERM', platform)
+    if (!signaled) {
+      escalate()
+      return
+    }
+    graceTimer = setTimeout(escalate, graceMs)
+  })
+}
+
+/** Register SIGINT/SIGTERM cleanup handlers and return an unregister callback. */
+export function registerSignalCleanup(onCleanup: (signal: NodeJS.Signals) => void): () => void {
+  let triggered = false
+  const handle = (signal: NodeJS.Signals): void => {
+    if (triggered) return
+    triggered = true
+    onCleanup(signal)
+  }
+  const onSigint = (): void => handle('SIGINT')
+  const onSigterm = (): void => handle('SIGTERM')
+  process.on('SIGINT', onSigint)
+  process.on('SIGTERM', onSigterm)
+  return () => {
+    process.off('SIGINT', onSigint)
+    process.off('SIGTERM', onSigterm)
+  }
 }
 
 async function call(
@@ -104,20 +238,6 @@ function waitForCdpUrl(child: ChildProcess, timeoutMs = 15_000): Promise<string>
   })
 }
 
-async function stopChild(child: ChildProcess): Promise<void> {
-  if (child.exitCode !== null || child.signalCode !== null) return
-  await new Promise<void>((resolveStop) => {
-    const forceTimer = setTimeout(() => {
-      child.kill('SIGKILL')
-    }, 3_000)
-    child.once('exit', () => {
-      clearTimeout(forceTimer)
-      resolveStop()
-    })
-    child.kill('SIGTERM')
-  })
-}
-
 async function runBuildThenLaunch(client: Client): Promise<void> {
   let sessionId: string | undefined
   try {
@@ -176,6 +296,16 @@ async function runAttachToDevServer(client: Client): Promise<void> {
   let child: ChildProcess | undefined
   let sessionId: string | undefined
 
+  const unregisterSignals = registerSignalCleanup((signal) => {
+    process.exitCode = signal === 'SIGINT' ? 130 : 143
+    if (child !== undefined) {
+      killProcessTree(child, 'SIGKILL')
+    }
+    if (viteServer !== undefined) {
+      void viteServer.close().catch(() => undefined)
+    }
+  })
+
   try {
     viteServer = await createViteServer({
       configFile: false,
@@ -192,9 +322,10 @@ async function runAttachToDevServer(client: Client): Promise<void> {
     log(`[dev-server-attach] Vite renderer listening at ${devUrl}.`)
 
     const electronBin = resolveElectronBinary()
-    child = spawn(electronBin, [BUILT_MAIN, '--remote-debugging-port=0'], {
+    child = spawn(electronBin, [...buildDevServerElectronArgs(BUILT_MAIN)], {
       cwd: HERE,
-      env: { ...process.env, ELECTRON_RENDERER_URL: devUrl },
+      detached: process.platform !== 'win32',
+      env: buildElectronChildEnv(process.env, devUrl),
       stdio: ['ignore', 'ignore', 'pipe'],
     })
 
@@ -207,12 +338,27 @@ async function runAttachToDevServer(client: Client): Promise<void> {
     })
     sessionId = attached['session_id'] as string
 
-    await call(client, 'electron_wait_for_selector', {
-      sessionId,
-      selector: '#ping',
-      state: 'visible',
-      timeoutMs: 15_000,
-    })
+    // CDP attach can land mid-navigation from about:blank to the Vite dev URL.
+    let selectorReady = false
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      try {
+        await call(client, 'electron_wait_for_selector', {
+          sessionId,
+          selector: '#ping',
+          state: 'visible',
+          timeoutMs: 15_000,
+        })
+        selectorReady = true
+        break
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err)
+        const isNavRace =
+          msg.includes('RENDERER_NAVIGATED') || msg.includes('Execution context was destroyed')
+        if (!isNavRace || attempt === 4) throw err
+        await new Promise((r) => setTimeout(r, 150))
+      }
+    }
+    if (!selectorReady) throw new Error('Timed out waiting for #ping after dev-server attach')
 
     await call(client, 'electron_type', {
       sessionId,
@@ -236,14 +382,21 @@ async function runAttachToDevServer(client: Client): Promise<void> {
     })
     log('[dev-server-attach] Verified live Vite dev-server attach + preload IPC.')
   } finally {
-    if (sessionId !== undefined) {
-      await call(client, 'electron_detach', { sessionId }).catch(() => undefined)
-    }
-    if (child !== undefined) {
-      await stopChild(child).catch(() => undefined)
-    }
-    if (viteServer !== undefined) {
-      await viteServer.close().catch(() => undefined)
+    unregisterSignals()
+    try {
+      if (sessionId !== undefined) {
+        await call(client, 'electron_detach', { sessionId }).catch(() => undefined)
+      }
+    } finally {
+      try {
+        if (child !== undefined) {
+          await stopChild(child).catch(() => undefined)
+        }
+      } finally {
+        if (viteServer !== undefined) {
+          await viteServer.close().catch(() => undefined)
+        }
+      }
     }
   }
 }
@@ -273,7 +426,19 @@ async function main(): Promise<void> {
   }
 }
 
-main().catch((err: unknown) => {
-  log(`Scenario FAILED: ${err instanceof Error ? err.message : String(err)}`)
-  process.exitCode = 1
-})
+function isDirectExecution(): boolean {
+  const entry = process.argv[1]
+  if (entry === undefined) return false
+  try {
+    return realpathSync(entry) === realpathSync(fileURLToPath(import.meta.url))
+  } catch {
+    return path.resolve(entry) === fileURLToPath(import.meta.url)
+  }
+}
+
+if (isDirectExecution()) {
+  main().catch((err: unknown) => {
+    log(`Scenario FAILED: ${err instanceof Error ? err.message : String(err)}`)
+    process.exitCode = 1
+  })
+}
