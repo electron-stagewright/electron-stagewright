@@ -32,6 +32,8 @@ import type {
   DialogPolicy,
   ITransport,
   InteractionOptions,
+  KeyPressOptions,
+  KeyPressOutcome,
   LaunchOptions,
   MenuInvokeResult,
   NativeMenu,
@@ -661,7 +663,7 @@ export class FakeSession implements TransportSession {
     this.interactions.push({ method: 'hover', args: [selector, opts] })
   }
 
-  async press(key: string, opts?: PressOptions): Promise<void> {
+  async press(key: string, opts?: KeyPressOptions): Promise<void | KeyPressOutcome> {
     this.#failIfConfigured()
     this.interactions.push({ method: 'press', args: [key, opts] })
   }

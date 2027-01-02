@@ -31,6 +31,8 @@ export type {
   InteractionOptions,
   ClickOptions,
   PressOptions,
+  KeyPressOptions,
+  KeyPressOutcome,
   TypeOutcome,
   ScrollOptions,
   IpcChannel,

@@ -16,9 +16,22 @@ import process from 'node:process'
 import { z } from 'zod'
 
 import { TARGET_RESOLVER_FN } from '../../snapshot/resolve-target.js'
-import { makeError } from '../../errors/envelope.js'
+import { makeError, makeSuccess } from '../../errors/envelope.js'
 import { StagewrightError } from '../../errors/registry.js'
-import type { PressOptions, TransportSession, TypeOutcome } from '../../transports/index.js'
+import {
+  assertCapability,
+  type KeyPressOutcome,
+  type NativeMenu,
+  type PressOptions,
+  type TransportSession,
+  type TypeOutcome,
+} from '../../transports/index.js'
+import {
+  EDITING_MENU_ROLES,
+  findMenuAcceleratorMatch,
+  isShortcutCandidate,
+  stripMenuMnemonic,
+} from '../../transports/key-accelerator.js'
 import { isPageClockHeld } from '../../transports/page-clock.js'
 import { loadInjectedWalker, runProbe } from '../snapshot/inject.js'
 import { type AnyToolDefinition, type ToolContext, defineTool } from '../types.js'
@@ -51,6 +64,30 @@ function pressOptionsFor(args: {
 export interface KeyboardToolDeps {
   /** Loader for the bundled walker/probe IIFE. Defaults to reading the built artifact. */
   readonly loadBundle?: () => string
+  /** Host platform override for accelerator matching (defaults to `process.platform`). */
+  readonly platform?: NodeJS.Platform
+}
+
+/** Max time to wait for the pre-press application menu read used for page-mode hints. */
+const MENU_HINT_TIMEOUT_MS = 250
+
+async function readMenuBounded(
+  session: TransportSession,
+  timeoutMs: number = MENU_HINT_TIMEOUT_MS,
+): Promise<NativeMenu | null> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    return await Promise.race([
+      session.getApplicationMenu().catch(() => null),
+      new Promise<null>((resolve) => {
+        timer = setTimeout(() => resolve(null), timeoutMs)
+      }),
+    ])
+  } catch {
+    return null
+  } finally {
+    if (timer !== undefined) clearTimeout(timer)
+  }
 }
 
 /** Where the keys go: the target when one is given, otherwise the focused element. */
@@ -392,16 +429,18 @@ export const typeIntoEditorTool: AnyToolDefinition = defineTool({
 /** Build `electron_key` — press a single key/chord or an ordered sequence of keys. */
 export function makeKeyTool(deps: KeyboardToolDeps = {}): AnyToolDefinition {
   const loadBundle = deps.loadBundle ?? loadInjectedWalker
+  const platform = deps.platform ?? process.platform
   return defineTool({
     name: 'electron_key',
     title: 'Press a key, chord, or sequence',
     description: [
       "Press one key/chord (`key`, e.g. 'Enter', 'Control+A') or an ordered list (`keys`, e.g.",
-      "['Control+A', 'Delete']). Focuses ref/selector first when given; otherwise presses against the",
-      'active element. Options: force, timeoutMs, waitForFocusMs, requireEditable (checked before first key).',
-      'Returns: { ok, session_id, key?, keys?, focused }.',
-      'Errors: SELECTOR_NO_MATCH / REF_NOT_FOUND (similar_refs), ELEMENT_NOT_VISIBLE (retryable),',
-      'NO_FOCUSED_EDITABLE, NOT_RUNNING, BAD_ARGUMENT (key+keys both/neither or ref+selector both).',
+      "['Control+A', 'Delete']). Use target: 'window' for native menu shortcuts (accepts CmdOrCtrl);",
+      'otherwise targets ref/selector or the active page element.',
+      'Options: target, force, timeoutMs, waitForFocusMs, requireEditable.',
+      'Returns: { ok, session_id, key?, keys?, focused?, target?, menu_item?, menu_items?, note? }.',
+      'Errors: SELECTOR_NO_MATCH / REF_NOT_FOUND, ELEMENT_NOT_VISIBLE, NO_FOCUSED_EDITABLE,',
+      'TRANSPORT_UNSUPPORTED, WAIT_TIMEOUT, NOT_RUNNING, BAD_ARGUMENT.',
     ].join(' '),
     inputSchema: z.object({
       ref: refField,
@@ -419,6 +458,12 @@ export function makeKeyTool(deps: KeyboardToolDeps = {}): AnyToolDefinition {
         .max(MAX_KEY_SEQUENCE)
         .optional()
         .describe('Ordered keys/chords to press. Mutually exclusive with key.'),
+      target: z
+        .enum(['page', 'window'])
+        .optional()
+        .describe(
+          "Dispatch target: 'page' (default, renderer) or 'window' (native menu shortcuts; accepts CmdOrCtrl).",
+        ),
       force: forceField,
       timeoutMs: timeoutField,
       ...focusOptionFields,
@@ -434,27 +479,113 @@ export function makeKeyTool(deps: KeyboardToolDeps = {}): AnyToolDefinition {
           ...(args.sessionId !== undefined ? { session_id: args.sessionId } : {}),
         })
       }
-      return runInteraction(ctx, args, async (session) => {
+      if (args.target === 'window') {
+        if (
+          args.ref !== undefined ||
+          args.selector !== undefined ||
+          args.force !== undefined ||
+          args.waitForFocusMs !== undefined ||
+          args.requireEditable !== undefined
+        ) {
+          return makeError('BAD_ARGUMENT', {
+            message:
+              'target "window" cannot be combined with ref, selector, force, waitForFocusMs, or requireEditable.',
+            startedAt: ctx.startedAt,
+            now: ctx.now,
+            ...(args.sessionId !== undefined ? { session_id: args.sessionId } : {}),
+          })
+        }
+        const managed = ctx.sessions.resolve(args.sessionId)
+        const meta = { startedAt: ctx.startedAt, now: ctx.now, session_id: managed.id }
+        assertCapability(managed.transport, 'supportsInteraction')
+        assertCapability(managed.transport, 'canAccessNativeUI')
+        if (args.key !== undefined) {
+          ctx.signal?.throwIfAborted()
+          const outcome = await managed.session.press(args.key, { target: 'window' })
+          const menuItem = outcome?.menuItem ?? null
+          return makeSuccess(
+            {
+              session_id: managed.id,
+              key: args.key,
+              target: 'window' as const,
+              menu_item: menuItem,
+              ...(menuItem === null
+                ? {
+                    note: 'Dispatched to the window, but no enabled application menu accelerator matched this key.',
+                  }
+                : {}),
+            },
+            meta,
+          )
+        }
+        const keys = args.keys as readonly string[]
+        const menuItems: Array<KeyPressOutcome['menuItem']> = []
+        for (const key of keys) {
+          ctx.signal?.throwIfAborted()
+          const outcome = await managed.session.press(key, { target: 'window' })
+          menuItems.push(outcome?.menuItem ?? null)
+        }
+        const anyMatched = menuItems.some((item) => item !== null)
+        return makeSuccess(
+          {
+            session_id: managed.id,
+            keys,
+            target: 'window' as const,
+            menu_items: menuItems,
+            ...(!anyMatched
+              ? {
+                  note: 'Dispatched to the window, but no enabled application menu accelerator matched these keys.',
+                }
+              : {}),
+          },
+          meta,
+        )
+      }
+
+      return runInteraction(ctx, args, async (session, _meta, transport) => {
+        const requestedKeys = args.key !== undefined ? [args.key] : (args.keys as readonly string[])
+        const menu =
+          transport.capabilities.canAccessNativeUI && requestedKeys.some(isShortcutCandidate)
+            ? await readMenuBounded(session)
+            : null
         const opts = pressOptionsFor(args)
         const focused = await resolveKeyFocus(ctx, session, loadBundle(), opts.selector, args)
         if (args.key !== undefined) {
           ctx.signal?.throwIfAborted()
           await session.press(args.key, opts)
-          return { key: args.key, focused }
+        } else {
+          const keys = args.keys as readonly string[]
+          // When forcing focus on an offscreen selector, focus once on the first key so
+          // transient popups opened mid-sequence keep focus, while preserving timeoutMs.
+          const focusOncePerSequence = opts.selector !== undefined && opts.force === true
+          const followUpOpts: PressOptions =
+            opts.timeoutMs !== undefined ? { timeoutMs: opts.timeoutMs } : {}
+          let pressed = 0
+          for (const key of keys) {
+            ctx.signal?.throwIfAborted()
+            await session.press(key, focusOncePerSequence && pressed > 0 ? followUpOpts : opts)
+            pressed += 1
+          }
         }
-        const keys = args.keys as readonly string[]
-        // When forcing focus on an offscreen selector, focus once on the first key so
-        // transient popups opened mid-sequence keep focus, while preserving timeoutMs.
-        const focusOncePerSequence = opts.selector !== undefined && opts.force === true
-        const followUpOpts: PressOptions =
-          opts.timeoutMs !== undefined ? { timeoutMs: opts.timeoutMs } : {}
-        let pressed = 0
-        for (const key of keys) {
-          ctx.signal?.throwIfAborted()
-          await session.press(key, focusOncePerSequence && pressed > 0 ? followUpOpts : opts)
-          pressed += 1
+        let note: string | undefined
+        if (menu !== null) {
+          for (const key of requestedKeys) {
+            const matched = findMenuAcceleratorMatch(menu, key, platform)
+            if (matched === null) continue
+            const isEditingRole =
+              matched.role !== undefined && EDITING_MENU_ROLES.has(matched.role.toLowerCase())
+            if (focused?.editable === true && isEditingRole) continue
+            const label = stripMenuMnemonic(matched.label) || matched.role || key
+            const accel = matched.accelerator !== undefined ? ` (${matched.accelerator})` : ''
+            note = `"${key}" matches application menu item "${label}"${accel}, which page-targeted keys do not trigger; retry with target: "window".`
+            break
+          }
         }
-        return { keys, focused }
+        return {
+          ...(args.key !== undefined ? { key: args.key } : { keys: args.keys }),
+          focused,
+          ...(note !== undefined ? { note } : {}),
+        }
       })
     },
   })

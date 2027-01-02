@@ -71,6 +71,7 @@ import {
   readApplicationMenu,
   readCapturedNotifications,
   readNativeTrays,
+  sendWindowKey,
   startNativeNotificationCapture,
   stopNativeNotificationCapture,
 } from './pw-native-ui.js'
@@ -95,6 +96,8 @@ import type {
   FileDialogState,
   InteractionOptions,
   IpcChannel,
+  KeyPressOptions,
+  KeyPressOutcome,
   MenuInvokeResult,
   NativeMenu,
   NativeNotification,
@@ -155,6 +158,8 @@ export class PlaywrightSession implements TransportSession {
   private readonly instrumented: boolean
   /** Temp dir holding the launch shim, removed on dispose; undefined when not instrumented. */
   private readonly shimDir: string | undefined
+  /** Platform for window-level key dispatch (defaults to `process.platform`; injectable in tests). */
+  private readonly platform: NodeJS.Platform | undefined
   readonly launchSwitches?: readonly string[]
 
   /** Max console entries retained; older ones are dropped and counted in `#consoleOverflow`. */
@@ -210,6 +215,7 @@ export class PlaywrightSession implements TransportSession {
       readonly instrumented: boolean
       readonly shimDir?: string
       readonly launchSwitches?: readonly string[]
+      readonly platform?: NodeJS.Platform
     },
     private readonly killTree: KillProcessTree = killProcessTree,
   ) {
@@ -217,6 +223,7 @@ export class PlaywrightSession implements TransportSession {
     this.app = app
     this.instrumented = instrumentation?.instrumented ?? false
     this.shimDir = instrumentation?.shimDir
+    this.platform = instrumentation?.platform
     if (instrumentation?.launchSwitches !== undefined) {
       this.launchSwitches = instrumentation.launchSwitches
     }
@@ -994,29 +1001,33 @@ export class PlaywrightSession implements TransportSession {
     }
   }
 
+  private async targetIdForPage(page: PWPage): Promise<string | undefined> {
+    const context = page.context()
+    if (context.newCDPSession === undefined) return undefined
+    const cdp = await context.newCDPSession(page)
+    try {
+      const info = await cdp.send<{ readonly targetInfo?: { readonly targetId?: unknown } }>(
+        'Target.getTargetInfo',
+      )
+      return typeof info.targetInfo?.targetId === 'string' ? info.targetInfo.targetId : undefined
+    } finally {
+      await cdp.detach().catch(() => undefined)
+    }
+  }
+
   async setWindowSize(target: WindowRef, request: WindowSizeRequest): Promise<WindowSizeResult> {
     const app = this.requireRunning()
     const page = await this.resolveWindow(app, target)
-    const context = page.context()
-    if (context.newCDPSession === undefined) {
+    if (page.context().newCDPSession === undefined) {
       throw new StagewrightError(
         'TRANSPORT_UNSUPPORTED',
         'This Playwright build cannot open a CDP session to find the native window.',
         { transport: TRANSPORT_ID, capability: 'setWindowSize' },
       )
     }
-    const cdp = await context.newCDPSession(page)
-    let targetId: unknown
-    try {
-      const info = await cdp.send<{ readonly targetInfo?: { readonly targetId?: unknown } }>(
-        'Target.getTargetInfo',
-      )
-      targetId = info.targetInfo?.targetId
-    } finally {
-      await cdp.detach().catch(() => undefined)
-    }
+    const targetId = await this.targetIdForPage(page)
     const result =
-      typeof targetId === 'string'
+      targetId !== undefined
         ? await this.evaluate<WindowSizeResult | null>('main', RESIZE_BY_TARGET_BODY, {
             targetId,
             request,
@@ -1353,8 +1364,12 @@ export class PlaywrightSession implements TransportSession {
     await (await this.activeRenderer('interaction')).target.hover(selector, toActionOptions(opts))
   }
 
-  async press(key: string, opts: PressOptions = {}): Promise<void> {
+  async press(key: string, opts: KeyPressOptions = {}): Promise<void | KeyPressOutcome> {
     const { target, rootPage } = await this.activeRenderer('interaction')
+    if (opts.target === 'window') {
+      const targetId = await this.targetIdForPage(rootPage)
+      return await sendWindowKey(this.requireRunning(), targetId, key, this.platform)
+    }
     if (opts.selector === undefined) {
       if (target !== rootPage) await target.evaluate(() => window.focus())
       await rootPage.keyboard.press(key)

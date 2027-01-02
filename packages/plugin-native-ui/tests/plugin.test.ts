@@ -159,6 +159,135 @@ describe('native-ui plugin', () => {
     ).toMatchObject({ ok: true, found: false })
   })
 
+  it('prefers visible items over hidden duplicates, falls back to hidden paths, strips mnemonics, and matches roles case-insensitively', async () => {
+    const session = new FakeSession()
+    session.applicationMenu = {
+      items: [
+        {
+          label: '&File',
+          type: 'submenu',
+          enabled: true,
+          visible: true,
+          submenu: [
+            {
+              label: 'Preferences',
+              id: 'hidden-pref',
+              type: 'normal',
+              enabled: true,
+              visible: false,
+            },
+            {
+              label: 'Preferences',
+              id: 'visible-pref',
+              type: 'normal',
+              enabled: true,
+              visible: true,
+            },
+            {
+              label: 'Hidden Only',
+              id: 'hidden-only',
+              type: 'normal',
+              enabled: true,
+              visible: false,
+            },
+            {
+              label: 'Copy && Paste',
+              type: 'normal',
+              enabled: true,
+              visible: true,
+            },
+            {
+              label: 'Zoom In',
+              role: 'zoomin',
+              type: 'normal',
+              enabled: true,
+              visible: true,
+            },
+            {
+              label: '&Save',
+              type: 'normal',
+              enabled: true,
+              visible: true,
+            },
+          ],
+        },
+        {
+          label: '&File',
+          type: 'submenu',
+          enabled: true,
+          visible: false,
+          submenu: [
+            {
+              label: 'Secret',
+              id: 'hidden-subtree-secret',
+              type: 'normal',
+              enabled: true,
+              visible: false,
+            },
+          ],
+        },
+      ],
+    }
+    const server = await open(session)
+    const sessionId = await launch(server)
+
+    // Visible duplicate wins over earlier hidden duplicate.
+    expect(
+      await server.dispatcher.dispatch('native_menu', {
+        sessionId,
+        action: 'item',
+        path: ['File', 'Preferences'],
+      }),
+    ).toMatchObject({ ok: true, found: true, item: { id: 'visible-pref', visible: true } })
+
+    // Hidden-only leaf remains inspectable via action="item".
+    expect(
+      await server.dispatcher.dispatch('native_menu', {
+        sessionId,
+        action: 'item',
+        path: ['File', 'Hidden Only'],
+      }),
+    ).toMatchObject({ ok: true, found: true, item: { id: 'hidden-only', visible: false } })
+
+    // Hidden leaf inside a hidden submenu alongside a visible sibling submenu still resolves.
+    expect(
+      await server.dispatcher.dispatch('native_menu', {
+        sessionId,
+        action: 'item',
+        path: ['File', 'Secret'],
+      }),
+    ).toMatchObject({
+      ok: true,
+      found: true,
+      item: { id: 'hidden-subtree-secret', visible: false },
+    })
+
+    // Mnemonic & stripping and && unescaping work cleanly.
+    expect(
+      await server.dispatcher.dispatch('native_menu', {
+        sessionId,
+        action: 'item',
+        path: ['File', 'Save'],
+      }),
+    ).toMatchObject({ ok: true, found: true, item: { label: '&Save' } })
+    expect(
+      await server.dispatcher.dispatch('native_menu', {
+        sessionId,
+        action: 'item',
+        path: ['File', 'Copy & Paste'],
+      }),
+    ).toMatchObject({ ok: true, found: true, item: { label: 'Copy && Paste' } })
+
+    // Case-insensitive role match ('zoomIn' -> 'zoomin').
+    expect(
+      await server.dispatcher.dispatch('native_menu', {
+        sessionId,
+        action: 'item',
+        path: ['File', 'zoomIn'],
+      }),
+    ).toMatchObject({ ok: true, found: true, item: { role: 'zoomin' } })
+  })
+
   it('rejects missing, empty, or mismatched menu arguments with BAD_ARGUMENT', async () => {
     const session = new FakeSession()
     session.applicationMenu = SAMPLE_MENU

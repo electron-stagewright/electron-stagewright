@@ -11,6 +11,20 @@
     </p>
     <!-- File > Mark's click handler writes INVOKED here, so the smoke can prove the handler ran. -->
     <pre id="invoked"></pre>
+    <!-- File > Save accelerator writes SAVED here; Preferences writes VISIBLE_PREF / HIDDEN_PREF. -->
+    <pre id="shortcut-saved"></pre>
+    <pre id="pref-clicked"></pre>
+    <button
+      id="read-zoom"
+      onclick="
+        fixtureFiles
+          .zoomLevel()
+          .then((z) => (document.getElementById('zoom-level').textContent = String(z)))
+      "
+    >
+      Read zoom
+    </button>
+    <pre id="zoom-level"></pre>
     <!-- The tray's click handler writes TRAY_CLICKED here, so the smoke can prove native_tray_invoke fired. -->
     <pre id="tray-clicked"></pre>
     <!-- File dialogs answered by native_file_dialog_arm; each shows the path or CANCELLED. -->

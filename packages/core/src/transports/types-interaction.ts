@@ -35,6 +35,22 @@ export interface PressOptions {
   readonly timeoutMs?: number
 }
 
+/** Options for {@link TransportSession.press} (extends {@link PressOptions} with dispatch target). */
+export interface KeyPressOptions extends PressOptions {
+  /** `'page'` (default) sends to the renderer; `'window'` dispatches native menu shortcuts. */
+  readonly target?: 'page' | 'window'
+}
+
+/** Outcome returned by {@link TransportSession.press} when `target: 'window'`. */
+export interface KeyPressOutcome {
+  /** The matched enabled application menu item, or `null` when no menu accelerator matched. */
+  readonly menuItem: {
+    readonly label: string
+    readonly role?: string
+    readonly accelerator?: string
+  } | null
+}
+
 /** Returned by a fill or type whose effect cannot be checked because the page clock is held. */
 export interface TypeOutcome {
   readonly effectVerified: false
@@ -193,7 +209,8 @@ export interface NativeMenu {
  * - `not_found` — the path did not resolve to an item (or the app has no application menu).
  * - `disabled` — the item resolved but is disabled; a user could not click it, so it is refused.
  * - `role` — a built-in role item (e.g. `quit`, `reload`); Electron wires the role internally and
- *   exposes no callable handler, so it cannot be invoked programmatically — press its accelerator instead.
+ *   exposes no callable handler, so it cannot be invoked programmatically — press its accelerator with
+ *   `electron_key` (`target: "window"`) instead.
  * - `submenu` — the item is a submenu parent (descend into it, do not invoke it).
  * - `separator` — the item is a separator (not actionable).
  * - `no_handler` — the item is enabled and none of the above, but carries no app-defined `click` handler.

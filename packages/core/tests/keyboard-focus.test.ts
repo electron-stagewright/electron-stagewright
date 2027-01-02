@@ -219,3 +219,227 @@ describe('requireEditable', () => {
     ).resolves.toMatchObject({ ok: true })
   })
 })
+
+describe('electron_key window target and menu-accelerator hints', () => {
+  function setupKeyTool(
+    opts: {
+      evaluate?: FakeEvaluate
+      platform?: NodeJS.Platform
+      canAccessNativeUI?: boolean
+    } = {},
+  ) {
+    const sessions = new SessionManager()
+    const session = new FakeSession({
+      id: 'sess',
+      evaluate: opts.evaluate ?? focusSequence([BUTTON]).evaluate,
+    })
+    const transport = new FakeTransport({
+      capabilities: {
+        canLaunch: true,
+        canAttach: false,
+        canInject: false,
+        canIntercept: true,
+        canControlClock: true,
+        canAccessStorage: true,
+        canAccessNativeUI: opts.canAccessNativeUI ?? true,
+        supportsMainEval: true,
+        supportsRendererEval: true,
+        supportsInteraction: true,
+        supportsSurfaceTargeting: true,
+        supportsPinnedEvaluate: true,
+      },
+    })
+    sessions.register(transport, session)
+    const dispatcher = new Dispatcher({ sessions, snapshots: new SnapshotStore() })
+    dispatcher.registerAll([
+      makeKeyTool({ ...deps, ...(opts.platform !== undefined ? { platform: opts.platform } : {}) }),
+    ])
+    return { dispatcher, session }
+  }
+
+  it('dispatches target="window" and returns menu_item when matched', async () => {
+    const { dispatcher, session } = setupKeyTool({ platform: 'darwin' })
+    const pressSpy = vi.spyOn(session, 'press').mockResolvedValue({
+      menuItem: { label: 'Save', accelerator: 'CmdOrCtrl+S' },
+    } as never)
+
+    const res = await dispatcher.dispatch('electron_key', {
+      key: 'CmdOrCtrl+S',
+      target: 'window',
+    })
+    expect(res).toMatchObject({
+      ok: true,
+      key: 'CmdOrCtrl+S',
+      target: 'window',
+      menu_item: { label: 'Save', accelerator: 'CmdOrCtrl+S' },
+    })
+    expect(res).not.toHaveProperty('note')
+    expect(pressSpy).toHaveBeenCalledWith('CmdOrCtrl+S', { target: 'window' })
+  })
+
+  it('reports menu_item null and an actionable note when no menu accelerator matched in window mode', async () => {
+    const { dispatcher, session } = setupKeyTool({ platform: 'linux' })
+    vi.spyOn(session, 'press').mockResolvedValue({ menuItem: null } as never)
+
+    const res = (await dispatcher.dispatch('electron_key', {
+      key: 'CmdOrCtrl+J',
+      target: 'window',
+    })) as SuccessResponse & { menu_item: unknown; note?: string }
+    expect(res).toMatchObject({
+      ok: true,
+      key: 'CmdOrCtrl+J',
+      target: 'window',
+      menu_item: null,
+    })
+    expect(res.note).toMatch(/no enabled application menu accelerator/i)
+  })
+
+  it('returns menu_items array for keys sequences in window mode', async () => {
+    const { dispatcher, session } = setupKeyTool({ platform: 'darwin' })
+    vi.spyOn(session, 'press')
+      .mockResolvedValueOnce({ menuItem: { label: 'Save', accelerator: 'CmdOrCtrl+S' } } as never)
+      .mockResolvedValueOnce({ menuItem: null } as never)
+
+    const res = await dispatcher.dispatch('electron_key', {
+      keys: ['CmdOrCtrl+S', 'Escape'],
+      target: 'window',
+    })
+    expect(res).toMatchObject({
+      ok: true,
+      keys: ['CmdOrCtrl+S', 'Escape'],
+      target: 'window',
+      menu_items: [{ label: 'Save', accelerator: 'CmdOrCtrl+S' }, null],
+    })
+  })
+
+  it('rejects incompatible page-only options combined with target="window"', async () => {
+    const { dispatcher } = setupKeyTool()
+    for (const extra of [
+      { ref: 1 },
+      { selector: '#btn' },
+      { force: true },
+      { waitForFocusMs: 100 },
+      { requireEditable: true },
+    ]) {
+      await expect(
+        dispatcher.dispatch('electron_key', {
+          key: 'CmdOrCtrl+S',
+          target: 'window',
+          ...extra,
+        }),
+      ).resolves.toMatchObject({ ok: false, code: 'BAD_ARGUMENT' })
+    }
+  })
+
+  it('rejects target="window" with TRANSPORT_UNSUPPORTED without DOM diagnosis when canAccessNativeUI is false', async () => {
+    const evaluate = vi.fn(async () => ({ found: false }))
+    const { dispatcher } = setupKeyTool({ evaluate, canAccessNativeUI: false })
+    const res = (await dispatcher.dispatch('electron_key', {
+      key: 'CmdOrCtrl+S',
+      target: 'window',
+    })) as ErrorResponse
+    expect(res).toMatchObject({ ok: false, code: 'TRANSPORT_UNSUPPORTED' })
+    expect(res.details).not.toHaveProperty('similar_refs')
+    expect(evaluate).not.toHaveBeenCalled()
+  })
+
+  it('attaches a page-mode hint note when a shortcut matches an application menu item', async () => {
+    const { dispatcher, session } = setupKeyTool({ platform: 'darwin' })
+    session.applicationMenu = {
+      items: [
+        {
+          label: '&File',
+          type: 'submenu',
+          enabled: true,
+          visible: true,
+          submenu: [
+            {
+              label: '&Save',
+              type: 'normal',
+              enabled: true,
+              visible: true,
+              accelerator: 'CmdOrCtrl+S',
+            },
+            {
+              label: 'Zoom In',
+              role: 'zoomin',
+              type: 'normal',
+              enabled: true,
+              visible: true,
+              accelerator: 'CommandOrControl+Plus',
+            },
+          ],
+        },
+      ],
+    }
+
+    const saveRes = (await dispatcher.dispatch('electron_key', {
+      key: 'ControlOrMeta+S',
+    })) as SuccessResponse & { note?: string }
+    expect(saveRes.ok).toBe(true)
+    expect(saveRes.note).toContain('Save')
+    expect(saveRes.note).toContain('target: "window"')
+
+    const zoomRes = (await dispatcher.dispatch('electron_key', {
+      keys: ['ArrowDown', 'ControlOrMeta++'],
+    })) as SuccessResponse & { note?: string }
+    expect(zoomRes.ok).toBe(true)
+    expect(zoomRes.note).toContain('Zoom In')
+  })
+
+  it('suppresses the page-mode hint for editing roles when focus is editable', async () => {
+    const { dispatcher, session } = setupKeyTool({
+      evaluate: focusSequence([INPUT]).evaluate,
+      platform: 'linux',
+    })
+    session.applicationMenu = {
+      items: [
+        {
+          label: 'Edit',
+          type: 'submenu',
+          enabled: true,
+          visible: true,
+          submenu: [
+            {
+              label: 'Copy',
+              role: 'copy',
+              type: 'normal',
+              enabled: true,
+              visible: true,
+              accelerator: 'CmdOrCtrl+C',
+            },
+          ],
+        },
+      ],
+    }
+    const res = (await dispatcher.dispatch('electron_key', {
+      key: 'Control+C',
+    })) as SuccessResponse & { note?: string }
+    expect(res.ok).toBe(true)
+    expect(res.note).toBeUndefined()
+  })
+
+  it('skips getApplicationMenu for plain typing keys in page mode', async () => {
+    const { dispatcher, session } = setupKeyTool({ platform: 'darwin' })
+    const menuSpy = vi.spyOn(session, 'getApplicationMenu')
+    await dispatcher.dispatch('electron_key', { key: 'Enter' })
+    await dispatcher.dispatch('electron_key', { keys: ['a', 'Shift+A'] })
+    expect(menuSpy).not.toHaveBeenCalled()
+  })
+
+  it('completes promptly when getApplicationMenu hangs in page mode', async () => {
+    vi.useFakeTimers()
+    try {
+      const { dispatcher, session } = setupKeyTool({ platform: 'darwin' })
+      vi.spyOn(session, 'getApplicationMenu').mockReturnValue(new Promise(() => {}))
+      const pending = dispatcher.dispatch('electron_key', { key: 'Meta+S' })
+      await vi.advanceTimersByTimeAsync(300)
+      const res = (await pending) as SuccessResponse & { note?: string }
+      expect(res.ok).toBe(true)
+      expect(res.note).toBeUndefined()
+      expect(session.interactions.map((i) => i.method)).toEqual(['press'])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+})

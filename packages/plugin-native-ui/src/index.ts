@@ -42,6 +42,7 @@ import {
   createSessionCleanup,
   requireTransportCapability,
   sessionIdField,
+  stripMenuMnemonic,
 } from '@electron-stagewright/core/plugin-sdk'
 import { posix, win32 } from 'node:path'
 
@@ -114,22 +115,42 @@ export function createNativeUiPlugin(): StagewrightPlugin {
     },
   )
 
-  /** A path segment matches an item by its visible label OR its built-in role (so role-only items resolve). */
-  function itemMatches(item: NativeMenuItem, segment: string): boolean {
-    return item.label === segment || item.role === segment
+  /** Walk a label/role path through the menu tree; prefer visible paths first, then fall back to all items. */
+  function walkPath(
+    items: readonly NativeMenuItem[],
+    path: readonly string[],
+    index: number,
+    visibleOnly: boolean,
+  ): NativeMenuItem | null {
+    const segment = path[index]
+    if (segment === undefined) return null
+    const pool = visibleOnly ? items.filter((i) => i.visible !== false) : items
+    const segLower = segment.toLowerCase()
+    const exact: NativeMenuItem[] = []
+    const fuzzy: NativeMenuItem[] = []
+    for (const item of pool) {
+      if (item.label === segment || item.role === segment) {
+        exact.push(item)
+      } else if (
+        stripMenuMnemonic(item.label) === segment ||
+        (item.role !== undefined && item.role.toLowerCase() === segLower)
+      ) {
+        fuzzy.push(item)
+      }
+    }
+    const ordered = [...exact, ...fuzzy]
+    if (index === path.length - 1) return ordered[0] ?? null
+    for (const candidate of ordered) {
+      if (candidate.submenu === undefined) continue
+      const found = walkPath(candidate.submenu, path, index + 1, visibleOnly)
+      if (found !== null) return found
+    }
+    return null
   }
 
-  /** Walk a label/role path through the menu tree; return the matched item, or null when it does not resolve. */
   function findByPath(menu: NativeMenu | null, path: readonly string[]): NativeMenuItem | null {
     if (menu === null || path.length === 0) return null
-    let items: readonly NativeMenuItem[] = menu.items
-    let match: NativeMenuItem | null = null
-    for (const segment of path) {
-      match = items.find((i) => itemMatches(i, segment)) ?? null
-      if (match === null) return null
-      items = match.submenu ?? []
-    }
-    return match
+    return walkPath(menu.items, path, 0, true) ?? walkPath(menu.items, path, 0, false)
   }
 
   const sessionField = sessionIdField

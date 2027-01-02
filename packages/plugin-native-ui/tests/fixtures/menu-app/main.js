@@ -24,7 +24,7 @@ const fixtureDir = dirname(fileURLToPath(import.meta.url))
 
 const template = [
   {
-    label: 'File',
+    label: '&File',
     submenu: [
       {
         // The smoke invokes this by path; the click writes a sentinel into the page so the side effect
@@ -35,6 +35,42 @@ const template = [
           if (win) {
             void win.webContents.executeJavaScript(
               "document.getElementById('invoked').textContent = 'INVOKED'",
+            )
+          }
+        },
+      },
+      {
+        label: '&Save',
+        accelerator: 'CmdOrCtrl+S',
+        click: (_item, win) => {
+          win ??= BrowserWindow.getFocusedWindow()
+          if (win) {
+            void win.webContents.executeJavaScript(
+              "document.getElementById('shortcut-saved').textContent = 'SAVED'",
+            )
+          }
+        },
+      },
+      {
+        label: 'Preferences',
+        visible: false,
+        click: (_item, win) => {
+          win ??= BrowserWindow.getFocusedWindow()
+          if (win) {
+            void win.webContents.executeJavaScript(
+              "document.getElementById('pref-clicked').textContent = 'HIDDEN_PREF'",
+            )
+          }
+        },
+      },
+      {
+        label: 'Preferences',
+        visible: true,
+        click: (_item, win) => {
+          win ??= BrowserWindow.getFocusedWindow()
+          if (win) {
+            void win.webContents.executeJavaScript(
+              "document.getElementById('pref-clicked').textContent = 'VISIBLE_PREF'",
             )
           }
         },
@@ -58,6 +94,7 @@ const template = [
       { label: 'Dark Mode', type: 'checkbox', checked: true, accelerator: 'CmdOrCtrl+D' },
       { type: 'separator' },
       { label: 'Frozen', enabled: false },
+      { role: 'zoomIn' },
       { role: 'reload' },
     ],
   },
@@ -90,6 +127,7 @@ ipcMain.handle('fixture:save-file', (_event, content) => {
   writeFileSync(target, content)
   return target
 })
+ipcMain.handle('fixture:zoom-level', () => (mainWindow ? mainWindow.webContents.getZoomLevel() : 0))
 
 void app.whenReady().then(() => {
   // A startup notification fires at t=0 — before any agent could arm capture. Launch-time instrumentation

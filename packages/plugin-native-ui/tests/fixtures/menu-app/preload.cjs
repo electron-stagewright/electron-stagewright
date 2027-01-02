@@ -4,4 +4,5 @@ const { contextBridge, ipcRenderer } = require('electron')
 contextBridge.exposeInMainWorld('fixtureFiles', {
   open: () => ipcRenderer.invoke('fixture:open-file'),
   save: (content) => ipcRenderer.invoke('fixture:save-file', content),
+  zoomLevel: () => ipcRenderer.invoke('fixture:zoom-level'),
 })

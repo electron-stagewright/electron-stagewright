@@ -219,6 +219,93 @@ describe('native-ui plugin smoke (real Electron)', () => {
         }),
       ).toMatchObject({ ok: true, hooked: 'launch' })
 
+      // Mnemonic matching ('File' -> '&File') and visible preference over hidden duplicate Preferences.
+      const visiblePref = (await server.dispatcher.dispatch('native_menu', {
+        sessionId,
+        action: 'item',
+        path: ['File', 'Preferences'],
+      })) as unknown as ItemEnvelope
+      expect(visiblePref.found).toBe(true)
+      expect(visiblePref.item?.visible).toBe(true)
+      const prefInvoke = (await server.dispatcher.dispatch('native_menu', {
+        sessionId,
+        action: 'invoke',
+        path: ['File', 'Preferences'],
+      })) as unknown as InvokeEnvelope
+      expect(prefInvoke.invoked).toBe(true)
+      expect(
+        await server.dispatcher.dispatch('electron_expect_text', {
+          sessionId,
+          selector: '#pref-clicked',
+          contains: 'VISIBLE_PREF',
+        }),
+      ).toMatchObject({ ok: true })
+
+      // Page-mode shortcut emits an actionable note and does not trigger the native Save handler.
+      const pageSave = (await server.dispatcher.dispatch('electron_key', {
+        sessionId,
+        key: 'ControlOrMeta+S',
+      })) as { ok: boolean; note?: string }
+      expect(pageSave.ok).toBe(true)
+      expect(pageSave.note).toContain('Save')
+      expect(pageSave.note).toContain('target: "window"')
+      const pageZoom = (await server.dispatcher.dispatch('electron_key', {
+        sessionId,
+        key: 'ControlOrMeta++',
+      })) as { ok: boolean; note?: string }
+      expect(pageZoom.ok).toBe(true)
+      expect(pageZoom.note).toContain('target: "window"')
+      expect(
+        await server.dispatcher.dispatch('electron_expect_text', {
+          sessionId,
+          selector: '#shortcut-saved',
+          equals: '',
+        }),
+      ).toMatchObject({ ok: true })
+
+      // Window-mode CmdOrCtrl+S triggers the native Save shortcut and reports menu_item.
+      const winSave = (await server.dispatcher.dispatch('electron_key', {
+        sessionId,
+        key: 'CmdOrCtrl+S',
+        target: 'window',
+      })) as {
+        ok: boolean
+        target?: string
+        menu_item?: { label: string; accelerator?: string } | null
+      }
+      expect(winSave).toMatchObject({
+        ok: true,
+        target: 'window',
+        menu_item: { label: 'Save', accelerator: 'CmdOrCtrl+S' },
+      })
+      expect(
+        await server.dispatcher.dispatch('electron_expect_text', {
+          sessionId,
+          selector: '#shortcut-saved',
+          contains: 'SAVED',
+        }),
+      ).toMatchObject({ ok: true })
+
+      // Window-mode CmdOrCtrl+Plus triggers the built-in zoomIn role and changes webContents zoom.
+      const winZoom = (await server.dispatcher.dispatch('electron_key', {
+        sessionId,
+        key: 'CmdOrCtrl+Plus',
+        target: 'window',
+      })) as { ok: boolean; target?: string; menu_item?: { role?: string } | null }
+      expect(winZoom).toMatchObject({
+        ok: true,
+        target: 'window',
+        menu_item: { role: 'zoomin' },
+      })
+      await server.dispatcher.dispatch('electron_click', { sessionId, selector: '#read-zoom' })
+      expect(
+        await server.dispatcher.dispatch('electron_expect_text', {
+          sessionId,
+          selector: '#zoom-level',
+          contains: '0.5',
+        }),
+      ).toMatchObject({ ok: true })
+
       expect((await server.dispatcher.dispatch('electron_stop', { sessionId })).ok).toBe(true)
     },
     60_000,

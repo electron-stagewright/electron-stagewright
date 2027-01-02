@@ -1078,10 +1078,20 @@ function translateTool(
     case 'electron_key': {
       const session = resolveLaunchedSession(args, ctx)
       if (session === undefined) return skipped('has no active launched session')
+      const keyTarget = args['target']
+      if (keyTarget === 'window') {
+        return skipped(
+          'target "window" dispatches native Electron menu shortcuts outside page.keyboard',
+        )
+      }
+      if (keyTarget !== undefined && keyTarget !== 'page') {
+        return skipped('has an invalid target argument')
+      }
       const hasTargetArg = args['selector'] !== undefined || args['ref'] !== undefined
       const loc = resolveLocator(session.page, args, ctx)
       if (hasTargetArg && loc === undefined) return skipped('has an invalid target locator')
       const handled = new Set<string>(['sessionId', 'selector', 'ref', 'key', 'keys'])
+      if (keyTarget === 'page') handled.add('target')
       const lines: string[] = []
       if (loc !== undefined) {
         const opts = takeActionOptions(args, ctx, handled, false)

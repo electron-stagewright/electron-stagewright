@@ -226,6 +226,7 @@ export class PlaywrightElectronTransport implements ITransport {
         instrumented: shimDir !== undefined,
         ...(shimDir !== undefined ? { shimDir } : {}),
         launchSwitches: playwrightLaunchSwitches(opts, this.platform),
+        platform: this.platform,
       },
       this.killTree,
     )
