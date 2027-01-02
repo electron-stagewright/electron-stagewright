@@ -28,13 +28,8 @@ export {
   getTextTool,
   getValueTool,
 } from './value.js'
-export { getStateTool, makeGetStateTool, type ReadProbeDeps } from './state.js'
-export {
-  elementsListTool,
-  focusedElementTool,
-  makeElementsListTool,
-  makeFocusedElementTool,
-} from './query.js'
+export { getStateTool } from './state.js'
+export { elementsListTool, focusedElementTool } from './query.js'
 
 /** The read tools registered with the dispatcher by default. */
 export const READ_TOOLS: readonly AnyToolDefinition[] = [

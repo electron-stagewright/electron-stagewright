@@ -12,6 +12,7 @@ import {
   BENCH_APP_MAIN,
   benchmarkChildEnvironment,
   call,
+  expectOk,
   rawCall,
   stagewrightAdapter,
   STAGEWRIGHT_COMPARISON_TARGET,
@@ -31,7 +32,7 @@ const ELECTRON_DRIVER_ENTRY = fileURLToPath(import.meta.resolve('electron-driver
  * The target is launched through the installed, lockfile-pinned entry rather than npx. The source
  * commit and tarball hashes were read from the 0.3.1 npm metadata when this adapter was added.
  */
-export const ELECTRON_DRIVER_TARGET: ServerTarget = {
+const ELECTRON_DRIVER_TARGET: ServerTarget = {
   name: 'electron-driver',
   command: process.execPath,
   args: [ELECTRON_DRIVER_ENTRY],
@@ -49,14 +50,6 @@ export const ELECTRON_DRIVER_TARGET: ServerTarget = {
         'sha512-X37McAhW+b73oiKPpKpnDPJGoB+Pe/+ySQ25KUs4sHN0Y6cId5LLCqRBBgRHF1A3BSI/nMIs8cZW3TrFMgB9tw==',
     },
   },
-}
-
-/** Assert a tool call succeeded; throw (failing the task) with its code/error otherwise. */
-function expectOk(env: Envelope, step: string): Envelope {
-  if (!env.ok) {
-    throw new Error(`${step} failed: ${env.code ?? 'UNKNOWN'} — ${env.error ?? env.message ?? ''}`)
-  }
-  return env
 }
 
 /** Comparisons only register tasks with a concrete shared oracle. */
@@ -78,21 +71,18 @@ function expectOracleText(env: Envelope, task: ComparableTask, step: string): vo
 }
 
 /** Type a name, submit, and prove the greeting through a single exact-text oracle. */
-export const GREETING_TASK: ComparableTask = {
+const GREETING_TASK: ComparableTask = {
   name: 'verify-greeting',
   description: 'Type a name, submit the form, and prove the exact greeting appears.',
   oracle: { selector: '#status', expectedText: `Hello, ${NAME}!` },
 }
 
 /** Click a deferred-load button and prove the rendered details through the same kind of oracle. */
-export const LOAD_DETAILS_TASK: ComparableTask = {
+const LOAD_DETAILS_TASK: ComparableTask = {
   name: 'load-details',
   description: 'Click the deferred-load button and prove the exact loaded details appear.',
   oracle: { selector: '#late', expectedText: 'Details loaded' },
 }
-
-/** Every fair shared task the comparison runs (more than one, so it is not a single data point). */
-export const SHARED_TASKS: readonly ComparableTask[] = [GREETING_TASK, LOAD_DETAILS_TASK]
 
 /** The greeting task expressed via Stagewright's primitive tools plus the shared oracle. */
 async function stagewrightGreeting(driver: Driver): Promise<void> {

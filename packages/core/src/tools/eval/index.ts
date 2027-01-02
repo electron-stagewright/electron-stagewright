@@ -11,7 +11,6 @@ import type { AnyToolDefinition } from '../types.js'
 import { evalMainTool, evalRendererTool } from './eval.js'
 
 export { evalMainTool, evalRendererTool } from './eval.js'
-export { classifyEvalError } from './diagnose.js'
 
 /**
  * The eval tools registered with the dispatcher by default. They are part of
