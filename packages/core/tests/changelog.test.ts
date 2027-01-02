@@ -121,6 +121,11 @@ describe('parseChangelogArguments', () => {
     expect(() => parseChangelogArguments(['--version', '0.1.0; rm -rf /'])).toThrow(
       /invalid version/i,
     )
+    expect(() => parseChangelogArguments(['--file', ''])).toThrow(/invalid file path/i)
+    expect(() => parseChangelogArguments(['--file', '-x'])).toThrow(/invalid file path/i)
+    expect(() => parseChangelogArguments(['--out', ''])).toThrow(/invalid file path/i)
+    expect(() => parseChangelogArguments(['--out', '-x'])).toThrow(/invalid file path/i)
+    expect(() => parseChangelogArguments(['--out', 'bad\0path'])).toThrow(/invalid file path/i)
   })
 })
 
@@ -141,11 +146,15 @@ describe('compareSemverTags', () => {
 describe('sanitizePublicText, escapeMarkdownTitle, and assertPublicPolicyClean', () => {
   it('strips internal planning shorthand and AI trailers while keeping ADR and technical prose', () => {
     expect(sanitizePublicText('ES-123: fix launch race (RL-009) [H-042]')).toBe('fix launch race')
+    expect(sanitizePublicText('es-123: ship week 4 fix (Generated with Claude)')).toBe('ship fix')
     expect(sanitizePublicText('[TIK-42] Hito 2 Sprint 4 lands in week 5 by Q3: harden IPC')).toBe(
       'harden IPC',
     )
     expect(sanitizePublicText('implement ADR-015 with retry iteration 2 on ES2023')).toBe(
       'implement ADR-015 with retry iteration 2 on ES2023',
+    )
+    expect(sanitizePublicText('validate schema generated with zod')).toBe(
+      'validate schema generated with zod',
     )
     expect(
       sanitizePublicText('add test\n\nCo-Authored-By: Claude Opus <noreply@example.com>'),
@@ -173,16 +182,46 @@ describe('sanitizePublicText, escapeMarkdownTitle, and assertPublicPolicyClean',
     expect(html).not.toMatch(/<webview\b/i)
     expect(html).not.toMatch(/<a\b/i)
     expect(html).toContain('<code>@modelcontextprotocol/server</code>')
+
+    // Unbalanced backtick runs must not bypass HTML or javascript: link escaping
+    const unbalancedScript = escapeMarkdownTitle('``<script>alert(1)</script>`')
+    const unbalancedLink = escapeMarkdownTitle('``[x](javascript:alert(1))`')
+    const scriptHtml = await marked.parse(`- ${unbalancedScript}`)
+    const linkHtml = await marked.parse(`- ${unbalancedLink}`)
+    expect(scriptHtml).not.toMatch(/<script\b/i)
+    expect(linkHtml).not.toMatch(/<a\b/i)
+
+    // Balanced multi-backtick code spans remain code spans
+    const balancedDouble = escapeMarkdownTitle('use ``code with ` inside`` safely')
+    const balancedHtml = await marked.parse(`- ${balancedDouble}`)
+    expect(balancedHtml).toContain('<code>code with ` inside</code>')
+  })
+
+  it('handles 64K whitespace and bracket inputs in linear time without backtracking', () => {
+    const spaces = ' '.repeat(65_536)
+    const start = performance.now()
+    expect(sanitizePublicText(spaces)).toBe('')
+    expect(sanitizePublicText(`(${spaces}`)).toBe('(')
+    expect(sanitizePublicText(`[${spaces}`)).toBe('[')
+    expect(escapeMarkdownTitle(`${spaces}\n${spaces}`)).toBe(' ')
+    expect(
+      parseCommitRecord({ hash: 'abc1234', subject: `feat: ${spaces}x`, body: '' })?.description,
+    ).toBe('x')
+    expect(performance.now() - start).toBeLessThan(500)
   })
 
   it('fails closed when forbidden policy tokens or AI trailers remain', () => {
     expect(() => assertPublicPolicyClean('Clean changelog referencing ADR-015.')).not.toThrow()
+    expect(() => assertPublicPolicyClean('validate schema generated with zod')).not.toThrow()
     expect(() => assertPublicPolicyClean('Mentions ES-200 internal tag')).toThrow(/policy/i)
+    expect(() => assertPublicPolicyClean('Mentions es-123 internal tag')).toThrow(/policy/i)
+    expect(() => assertPublicPolicyClean('Ships in week 4')).toThrow(/policy/i)
     expect(() => assertPublicPolicyClean('Mentions Hito 3')).toThrow(/policy/i)
     expect(() => assertPublicPolicyClean('Co-Authored-By: Bot <bot@example.com>')).toThrow(
       /policy/i,
     )
     expect(() => assertPublicPolicyClean('Generated with Claude Code')).toThrow(/policy/i)
+    expect(() => assertPublicPolicyClean('note (Generated with Claude)')).toThrow(/policy/i)
   })
 })
 
@@ -214,6 +253,21 @@ describe('parseCommitRecord', () => {
       description: 'drop electron peer',
       breaking: false,
     })
+
+    const strippedScope = parseCommitRecord({
+      hash: 'def5678',
+      subject: 'feat(ES-123): add feature',
+      body: '',
+    })
+    expect(strippedScope?.scope).toBeUndefined()
+    expect(strippedScope?.description).toBe('add feature')
+
+    const partialScope = parseCommitRecord({
+      hash: 'def5679',
+      subject: 'feat(es-123, core): add another feature',
+      body: '',
+    })
+    expect(partialScope?.scope).toBe('core')
   })
 
   it('strips AI trailers before parsing BREAKING CHANGE footers and detects !:', () => {
@@ -338,6 +392,30 @@ describe('categorizeCommits and renderReleaseSection', () => {
     expect(rendered).not.toContain('centinela.yml')
     expect(rendered.indexOf('### Breaking Changes')).toBeLessThan(rendered.indexOf('### Features'))
     expect(rendered.indexOf('### Features')).toBeLessThan(rendered.indexOf('### CI & Tooling'))
+
+    // Distinct breakingNote is sanitized, escaped, and rendered; duplicate note is omitted
+    const breakingDistinct = parseCommitRecord({
+      hash: 'aaa1111',
+      subject: 'feat(core): new handshake (#64)',
+      body: 'BREAKING CHANGE: requires @modelcontextprotocol/server v2 <strict>',
+    })
+    const breakingSame = parseCommitRecord({
+      hash: 'aaa2222',
+      subject: 'feat(core): drop legacy flag (#65)',
+      body: 'BREAKING CHANGE: drop legacy flag',
+    })
+    const breakingRendered = renderReleaseSection({
+      version: '0.14.0',
+      date: '2027-01-10',
+      categories: categorizeCommits(
+        [breakingDistinct, breakingSame].filter((e): e is NonNullable<typeof e> => e !== null),
+      ),
+    })
+    expect(breakingRendered).toContain(
+      'new handshake — requires `@modelcontextprotocol/server` v2 &lt;strict&gt; ([#64]',
+    )
+    expect(breakingRendered).toContain('drop legacy flag ([#65]')
+    expect(breakingRendered).not.toContain('drop legacy flag — drop legacy flag')
   })
 })
 
@@ -392,6 +470,30 @@ describe('updateChangelogContent', () => {
       latestTag: 'v0.14.0',
     })
     expect(promotedAgain).toBe(promoted)
+
+    // Updating an older historical version preserves Unreleased body, SemVer-max link, and SemVer order
+    const withPending = updateChangelogContent(promoted, {
+      version: 'Unreleased',
+      sectionMarkdown: '## [Unreleased]\n\n### Features\n\n- **core**: pending next work',
+      latestTag: 'v0.14.0',
+    })
+    const withBackfilledOlder = updateChangelogContent(withPending, {
+      version: '0.12.0',
+      date: '2026-12-15',
+      sectionMarkdown: '## [0.12.0] - 2026-12-15\n\n### Features\n\n- **core**: older feature',
+      previousTag: 'v0.11.0',
+      latestTag: 'v0.14.0',
+    })
+    expect(withBackfilledOlder).toContain('pending next work')
+    expect(withBackfilledOlder).toContain(
+      '[Unreleased]: https://github.com/electron-stagewright/electron-stagewright/compare/v0.14.0...HEAD',
+    )
+    expect(withBackfilledOlder.indexOf('## [0.14.0]')).toBeLessThan(
+      withBackfilledOlder.indexOf('## [0.13.0]'),
+    )
+    expect(withBackfilledOlder.indexOf('## [0.13.0]')).toBeLessThan(
+      withBackfilledOlder.indexOf('## [0.12.0]'),
+    )
   })
 })
 
@@ -506,7 +608,7 @@ describe('generateChangelogFromGit (temp-repo integration)', () => {
     expect(outUtc).toContain('## [0.2.0] - 2026-07-03')
     expect(outUtc).toContain('preflight launch diagnostics ([#63]')
     expect(outUtc).toContain('### Breaking Changes')
-    expect(outUtc).toContain('new handshake ([#64]')
+    expect(outUtc).toContain('new handshake — requires v2 handshake ([#64]')
     expect(outUtc).not.toMatch(/Co-Authored-By/i)
 
     // Double-run --all --write must be byte-identical
@@ -609,6 +711,97 @@ describe('generateChangelogFromGit (temp-repo integration)', () => {
       /--to origin\/main/i,
     )
   })
+
+  it('resolves root tag, explicit --to tag, and ignores unreachable side-branch tags', async () => {
+    const repo = await createFixtureRepo()
+
+    // Create an unmerged side-branch tag v0.1.5 off v0.1.0
+    git(repo, ['checkout', '-b', 'side/unmerged', 'v0.1.0'])
+    await writeFile(path.join(repo, 'side-tag.txt'), 'side\n')
+    git(repo, ['add', 'side-tag.txt'])
+    git(repo, ['commit', '-m', 'feat(core): side branch feature'], {
+      GIT_AUTHOR_DATE: '2026-06-28T10:00:00Z',
+      GIT_COMMITTER_DATE: '2026-06-28T10:00:00Z',
+    })
+    git(repo, ['tag', 'v0.1.5'])
+    git(repo, ['checkout', 'main'])
+
+    // --notes-only --version 0.2.0 must resolve v0.1.0..v0.2.0 (ignoring unreachable v0.1.5)
+    const v2Notes = generateChangelogFromGit({
+      cwd: repo,
+      notesOnly: true,
+      version: '0.2.0',
+    })
+    expect(v2Notes.from).toBe('v0.1.0')
+    expect(v2Notes.to).toBe('v0.2.0')
+
+    // Explicit --to v0.2.0 with --version 0.2.0 also resolves v0.1.0..v0.2.0
+    const v2ExplicitTo = generateChangelogFromGit({
+      cwd: repo,
+      notesOnly: true,
+      version: '0.2.0',
+      to: 'v0.2.0',
+    })
+    expect(v2ExplicitTo.from).toBe('v0.1.0')
+    expect(v2ExplicitTo.to).toBe('v0.2.0')
+    expect(v2ExplicitTo.markdown).toBe(v2Notes.markdown)
+
+    // Root tag --version 0.1.0 resolves <root>..v0.1.0 (not v0.2.0..v0.1.0)
+    const rootNotes = generateChangelogFromGit({
+      cwd: repo,
+      notesOnly: true,
+      version: '0.1.0',
+    })
+    expect(rootNotes.from).toBeUndefined()
+    expect(rootNotes.to).toBe('v0.1.0')
+    expect(rootNotes.markdown).toContain('initial commit')
+
+    // Single-tag repo at v0.1.0 with --notes-only (no --version) also resolves <root>..v0.1.0
+    git(repo, ['checkout', 'v0.1.0'])
+    const headRootNotes = generateChangelogFromGit({
+      cwd: repo,
+      notesOnly: true,
+    })
+    expect(headRootNotes.version).toBe('0.1.0')
+    expect(headRootNotes.from).toBeUndefined()
+    expect(headRootNotes.to).toBe('v0.1.0')
+  })
+
+  it('refuses writing through symlinks and preserves Unreleased when writing an older version', async () => {
+    const repo = await createFixtureRepo()
+    const victimPath = path.join(repo, 'victim.txt')
+    const linkPath = path.join(repo, 'out-link.md')
+    await writeFile(victimPath, 'untouched\n')
+    let symlinkCreated = false
+    try {
+      await symlink(victimPath, linkPath)
+      symlinkCreated = true
+    } catch (error) {
+      if (!(process.platform === 'win32' && (error as NodeJS.ErrnoException).code === 'EPERM')) {
+        throw error
+      }
+    }
+    if (symlinkCreated) {
+      expect(() =>
+        generateChangelogFromGit({ cwd: repo, notesOnly: true, version: '0.2.0', out: linkPath }),
+      ).toThrow(/symlink/i)
+      expect(await readFile(victimPath, 'utf8')).toBe('untouched\n')
+    }
+
+    // Backfill changelog, add an Unreleased item, then rewrite older version 0.1.0
+    generateChangelogFromGit({ cwd: repo, all: true, write: true })
+    const initial = await readFile(path.join(repo, 'CHANGELOG.md'), 'utf8')
+    const withPending = initial.replace(
+      '## [Unreleased]',
+      '## [Unreleased]\n\n### Features\n\n- **core**: pending work',
+    )
+    await writeFile(path.join(repo, 'CHANGELOG.md'), withPending)
+
+    generateChangelogFromGit({ cwd: repo, version: '0.1.0', write: true })
+    const afterOlderWrite = await readFile(path.join(repo, 'CHANGELOG.md'), 'utf8')
+    expect(afterOlderWrite).toContain('pending work')
+    expect(afterOlderWrite).toContain('/compare/v0.2.0...HEAD')
+  })
 })
 
 describe('repository release config and root CHANGELOG.md', () => {
@@ -633,7 +826,7 @@ describe('repository release config and root CHANGELOG.md', () => {
     expect(raw).toMatch(/Other Changes[\s\S]*labels:\s*\n\s*-\s*["']\*["']/)
   })
 
-  it('ships a policy-clean root CHANGELOG.md covering Unreleased through v0.1.0', async () => {
+  it('ships a policy-clean root CHANGELOG.md covering Unreleased through v0.1.0 and uses mktemp in RELEASING.md', async () => {
     const changelog = await readFile(path.join(REPO_ROOT, 'CHANGELOG.md'), 'utf8')
     expect(() => assertPublicPolicyClean(changelog)).not.toThrow()
     expect(changelog).toContain('## [Unreleased]')
@@ -641,5 +834,9 @@ describe('repository release config and root CHANGELOG.md', () => {
     expect(changelog).toContain('## [0.1.0] - 2026-06-22')
     expect(changelog).toContain('`@modelcontextprotocol/server`')
     expect(changelog).not.toMatch(/Co-Authored-By/i)
+
+    const releasing = await readFile(path.join(REPO_ROOT, '.github', 'RELEASING.md'), 'utf8')
+    expect(releasing).toContain('mktemp')
+    expect(releasing).not.toContain('/tmp/release-notes-vX.Y.Z.md')
   })
 })

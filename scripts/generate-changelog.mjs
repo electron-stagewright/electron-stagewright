@@ -1,5 +1,15 @@
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
+import { randomBytes } from 'node:crypto'
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  unlinkSync,
+  writeFileSync,
+} from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -22,10 +32,12 @@ const CONVENTIONAL_RE = /^([A-Za-z]+)(?:\(([^()]+)\))?(!)?:\s*(.+)$/
 const PR_MERGE_RE = /^Merge pull request #(\d+)\b/
 const MAIN_SYNC_MERGE_RE = /^Merge (?:remote-tracking )?branch '(?:origin\/)?main' into /i
 const BARE_MERGE_RE = /^Merge (?:remote-tracking )?branch\b|^Merge tag\b/i
-const TRAILING_PR_RE = /\s+\(#(\d+)\)\s*$/
 const BREAKING_FOOTER_RE = /^BREAKING[ -]CHANGE\s*:\s*(.*)$/
 const GIT_TRAILER_RE = /^[A-Za-z][A-Za-z0-9-]*\s*:/
 const AI_TRAILER_LINE_RE = /^\s*(?:Co-Authored-By\s*:|(?:🤖\s*)?Generated\s+with\b)/i
+const INLINE_CO_AUTHOR_RE = /Co-Authored-By\s*:[^\n]*/gi
+const INLINE_AI_TOOL_RE =
+  /(?:🤖\s*)?Generated\s+with\s+(?:Claude|GPT|OpenAI|Gemini|Copilot|Codex|Antigravity|Cursor|Windsurf|AI)\b[^\n)\].,;!?]*/gi
 const NOISE_TYPES = new Set(['test', 'refactor', 'style'])
 const TYPE_TO_CATEGORY = new Map([
   ['feat', 'Features'],
@@ -40,21 +52,25 @@ const TYPE_TO_CATEGORY = new Map([
 ])
 
 const FORBIDDEN_POLICY_PATTERNS = [
-  /\b(?:ES|RL|TIK|H)-\d+\b/g,
+  /\b(?:ES|RL|TIK|H)-\d+\b/gi,
   /\bHito\s+\d+\b/gi,
   /\bSprint\s+\d+\b/gi,
-  /\blands\s+in\s+week\s+\d+\b/gi,
+  /\b(?:lands\s+in\s+)?week\s+\d+\b/gi,
   /\bby\s+Q[1-4](?:\s+\d{4})?\b/gi,
 ]
 
 const POLICY_CHECK_PATTERNS = [
-  { label: 'internal ticket ID', re: /\b(?:ES|RL|TIK|H)-\d+\b/ },
+  { label: 'internal ticket ID', re: /\b(?:ES|RL|TIK|H)-\d+\b/i },
   { label: 'internal milestone label', re: /\bHito\s+\d+\b/i },
   { label: 'internal sprint label', re: /\bSprint\s+\d+\b/i },
-  { label: 'internal week reference', re: /\blands\s+in\s+week\s+\d+\b/i },
+  { label: 'internal week reference', re: /\bweek\s+\d+\b/i },
   { label: 'internal quarter target', re: /\bby\s+Q[1-4]\b/i },
   { label: 'AI co-authorship trailer', re: /Co-Authored-By\s*:/i },
-  { label: 'AI attribution line', re: /(?:^|\s)(?:🤖\s*)?Generated\s+with\b/im },
+  { label: 'AI attribution line', re: /^\s*(?:🤖\s*)?Generated\s+with\b/im },
+  {
+    label: 'AI tool attribution',
+    re: /(?:🤖\s*)?Generated\s+with\s+(?:Claude|GPT|OpenAI|Gemini|Copilot|Codex|Antigravity|Cursor|Windsurf|AI)\b/i,
+  },
 ]
 
 const RECORD_SEP = '\u001e'
@@ -97,6 +113,47 @@ function validateDate(date) {
     throw new Error(`Invalid date: ${date} (expected YYYY-MM-DD)`)
   }
   return date
+}
+
+function validateFilePath(value, flagName) {
+  if (
+    typeof value !== 'string' ||
+    value.length === 0 ||
+    value.startsWith('-') ||
+    hasControlChar(value)
+  ) {
+    throw new Error(`Invalid file path for ${flagName}: ${String(value)}`)
+  }
+  return value
+}
+
+function writeFileAtomicallyNoSymlink(targetPath, content) {
+  try {
+    const stat = lstatSync(targetPath)
+    if (stat.isSymbolicLink()) {
+      throw new Error(`Refusing to write to symlink: ${targetPath}`)
+    }
+  } catch (error) {
+    if (error?.code !== 'ENOENT') throw error
+  }
+
+  const dir = path.dirname(targetPath)
+  mkdirSync(dir, { recursive: true })
+  const tmpPath = path.join(
+    dir,
+    `.${path.basename(targetPath)}.tmp-${process.pid}-${randomBytes(6).toString('hex')}`,
+  )
+  try {
+    writeFileSync(tmpPath, content, { encoding: 'utf8', flag: 'wx', mode: 0o644 })
+    renameSync(tmpPath, targetPath)
+  } catch (error) {
+    try {
+      unlinkSync(tmpPath)
+    } catch {
+      // Best-effort cleanup of temp file
+    }
+    throw error
+  }
 }
 
 function normalizeRepoUrl(url) {
@@ -151,15 +208,12 @@ export function parseChangelogArguments(argv) {
       if (value === undefined) {
         throw new Error(`${arg} requires a value`)
       }
-      if ((arg === '--file' || arg === '--out') && value.startsWith('--')) {
-        throw new Error(`${arg} requires a file path, got flag: ${value}`)
-      }
       if (arg === '--version') options.version = validateVersion(value)
       else if (arg === '--date') options.date = validateDate(value)
       else if (arg === '--from') options.from = validateGitRef(value, '--from')
       else if (arg === '--to') options.to = validateGitRef(value, '--to')
-      else if (arg === '--file') options.file = value
-      else if (arg === '--out') options.out = value
+      else if (arg === '--file') options.file = validateFilePath(value, '--file')
+      else if (arg === '--out') options.out = validateFilePath(value, '--out')
       else if (arg === '--repo-url') options.repoUrl = normalizeRepoUrl(value)
       index += 1
     } else {
@@ -234,47 +288,100 @@ function stripAiTrailers(text) {
 /** Strip internal planning tokens and AI attribution trailers from public text. */
 export function sanitizePublicText(text) {
   let cleaned = stripAiTrailers(text)
+    .replace(INLINE_CO_AUTHOR_RE, '')
+    .replace(INLINE_AI_TOOL_RE, '')
   for (const pattern of FORBIDDEN_POLICY_PATTERNS) {
     cleaned = cleaned.replace(pattern, '')
   }
-  // Remove orphaned empty brackets/parens and clean up punctuation left behind by stripped tokens.
+  // Collapse whitespace before orphaned-bracket/punctuation cleanup to guarantee linear time.
   cleaned = cleaned
-    .replace(/\(\s*[,;:\-–—\s]*\)/g, '')
-    .replace(/\[\s*[,;:\-–—\s]*\]/g, '')
-    .replace(/\s+([,.;:!?])/g, '$1')
     .replace(/[ \t]{2,}/g, ' ')
     .replace(/\n{3,}/g, '\n\n')
+    .replace(/\([,;:\-–—\s]*\)/g, '')
+    .replace(/\[[,;:\-–—\s]*\]/g, '')
+    .replace(/[ \t]{2,}/g, ' ')
+    .replace(/ ([.,;:!?])/g, '$1')
     .trim()
-    .replace(/^[:;,\-–—]+\s*/, '')
-    .replace(/\s*[:;,\-–—]+$/, '')
-    .trim()
+  cleaned = cleaned.replace(/^[:;,\-–—]+/, '').trimStart()
+  cleaned = cleaned.replace(/[:;,\-–—]+$/, '').trimEnd()
   return cleaned
 }
 
-/**
- * Escape raw HTML and Markdown link/emphasis syntax outside inline code spans, and wrap bare
- * scoped npm package tokens (`@scope/pkg`) in backticks so GitHub does not treat them as mentions.
- */
+function escapePlainSegment(segment) {
+  const escaped = segment
+    .replace(/\\/g, '\\\\')
+    .replace(/`/g, '\\`')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/\[/g, '\\[')
+    .replace(/\]/g, '\\]')
+    .replace(/\*/g, '\\*')
+  return escaped.replace(
+    /(?<![A-Za-z0-9_/`:/])(@[a-z0-9][a-z0-9._-]*\/[a-z0-9][a-z0-9._-]*[a-z0-9])(?![A-Za-z0-9_/`-])/g,
+    '`$1`',
+  )
+}
+
+/** Escape HTML/Markdown outside balanced code spans and backtick bare `@scope/pkg` tokens. */
 export function escapeMarkdownTitle(title) {
-  return title
-    .replace(/\r\n/g, '\n')
-    .replace(/\s*\n\s*/g, ' ')
-    .split(/(`[^`]+`)/g)
-    .map((segment, index) => {
-      if (index % 2 === 1) return segment
-      const escaped = segment
-        .replace(/\\/g, '\\\\')
-        .replace(/</g, '&lt;')
-        .replace(/>/g, '&gt;')
-        .replace(/\[/g, '\\[')
-        .replace(/\]/g, '\\]')
-        .replace(/\*/g, '\\*')
-      return escaped.replace(
-        /(?<![A-Za-z0-9_/`:/])(@[a-z0-9][a-z0-9._-]*\/[a-z0-9][a-z0-9._-]*[a-z0-9])(?![A-Za-z0-9_/`-])/g,
-        '`$1`',
-      )
-    })
-    .join('')
+  const normalized = title.replace(/[ \t]*\r?\n[ \t]*/g, ' ')
+  // Pre-index all backtick runs in O(n) so matching opening/closing runs stays linear time.
+  const runsByLength = new Map()
+  const runEnds = new Map()
+  for (let i = 0; i < normalized.length;) {
+    if (normalized[i] !== '`') {
+      i += 1
+      continue
+    }
+    let end = i
+    while (end < normalized.length && normalized[end] === '`') end += 1
+    const len = end - i
+    let list = runsByLength.get(len)
+    if (list === undefined) {
+      list = []
+      runsByLength.set(len, list)
+    }
+    list.push(i)
+    runEnds.set(i, end)
+    i = end
+  }
+
+  const cursors = new Map()
+  const parts = []
+  let plainStart = 0
+  let i = 0
+  while (i < normalized.length) {
+    if (normalized[i] !== '`') {
+      i += 1
+      continue
+    }
+    const runEnd = runEnds.get(i)
+    const runLen = runEnd - i
+    const list = runsByLength.get(runLen)
+    let cursor = cursors.get(runLen) ?? 0
+    while (cursor < list.length && list[cursor] < runEnd) {
+      cursor += 1
+    }
+    cursors.set(runLen, cursor)
+    if (cursor < list.length) {
+      const closeStart = list[cursor]
+      const closeEnd = runEnds.get(closeStart)
+      if (plainStart < i) {
+        parts.push(escapePlainSegment(normalized.slice(plainStart, i)))
+      }
+      parts.push(normalized.slice(i, closeEnd))
+      cursors.set(runLen, cursor + 1)
+      i = closeEnd
+      plainStart = closeEnd
+    } else {
+      // Unbalanced backtick run: keep in plain text so every backtick is escaped.
+      i = runEnd
+    }
+  }
+  if (plainStart < normalized.length) {
+    parts.push(escapePlainSegment(normalized.slice(plainStart)))
+  }
+  return parts.join('')
 }
 
 /** Fail closed if any internal planning token or AI attribution trailer remains in public output. */
@@ -312,7 +419,7 @@ function normalizeScope(rawScope) {
   if (rawScope === undefined) return undefined
   const parts = rawScope
     .split(',')
-    .map((part) => part.trim())
+    .map((part) => sanitizePublicText(part))
     .filter(Boolean)
   return parts.length > 0 ? parts.join(', ') : undefined
 }
@@ -352,10 +459,10 @@ function parseTitle(rawTitle) {
   const trimmed = rawTitle.trim()
   let prNumber
   let titleWithoutPr = trimmed
-  const prMatch = TRAILING_PR_RE.exec(trimmed)
-  if (prMatch !== null) {
+  const prMatch = /\(#(\d+)\)$/.exec(trimmed)
+  if (prMatch !== null && prMatch.index > 0 && /\s/.test(trimmed[prMatch.index - 1])) {
     prNumber = Number(prMatch[1])
-    titleWithoutPr = trimmed.slice(0, prMatch.index).trim()
+    titleWithoutPr = trimmed.slice(0, prMatch.index).trimEnd()
   }
 
   const conv = CONVENTIONAL_RE.exec(titleWithoutPr)
@@ -561,6 +668,16 @@ export function categorizeCommits(entries, options = {}) {
 function formatEntryBullet(entry, repoUrl) {
   const scopePrefix = entry.scope ? `**${escapeMarkdownTitle(entry.scope)}**: ` : ''
   const title = escapeMarkdownTitle(entry.description)
+  let noteSuffix = ''
+  if (entry.breaking && entry.breakingNote) {
+    const sanitizedNote = sanitizePublicText(entry.breakingNote)
+    if (
+      sanitizedNote.length > 0 &&
+      sanitizedNote.toLowerCase() !== entry.description.trim().toLowerCase()
+    ) {
+      noteSuffix = ` — ${escapeMarkdownTitle(sanitizedNote)}`
+    }
+  }
   let refLink = ''
   if (entry.prNumber !== undefined) {
     refLink = ` ([#${entry.prNumber}](${repoUrl}/pull/${entry.prNumber}))`
@@ -568,7 +685,7 @@ function formatEntryBullet(entry, repoUrl) {
     const shortHash = entry.hash.slice(0, 7)
     refLink = ` ([${shortHash}](${repoUrl}/commit/${entry.hash}))`
   }
-  return `- ${scopePrefix}${title}${refLink}`
+  return `- ${scopePrefix}${title}${noteSuffix}${refLink}`
 }
 
 /** Render one release section (`## [X.Y.Z] - YYYY-MM-DD` or `## [Unreleased]`). */
@@ -662,6 +779,12 @@ function splitChangelogDocument(content) {
   return { header, sections, links }
 }
 
+function maxSemverTag(a, b) {
+  if (!a) return b
+  if (!b) return a
+  return compareSemverTags(a, b) >= 0 ? a : b
+}
+
 /** Insert or replace a release section in `CHANGELOG.md` content idempotently. */
 export function updateChangelogContent(existing, options) {
   const { version, sectionMarkdown, previousTag, latestTag, repoUrl = DEFAULT_REPO_URL } = options
@@ -680,29 +803,52 @@ export function updateChangelogContent(existing, options) {
       links.set('Unreleased', `${normalizedUrl}/compare/${latestTag}...HEAD`)
     }
   } else {
-    // Ensure Unreleased exists at top with an empty body so entries never duplicate across releases.
+    const currentTag = `v${version}`
+    let existingMaxTag
+    for (const section of sections) {
+      if (section.version === 'Unreleased') continue
+      const candidate = `v${section.version}`
+      if (SEMVER_TAG_RE.test(candidate)) {
+        existingMaxTag = maxSemverTag(existingMaxTag, candidate)
+      }
+    }
+
+    const effectiveLatestTag = maxSemverTag(latestTag, maxSemverTag(existingMaxTag, currentTag))
+    const isPromotingLatest =
+      (existingMaxTag === undefined || compareSemverTags(currentTag, existingMaxTag) >= 0) &&
+      (latestTag === undefined || compareSemverTags(currentTag, latestTag) >= 0)
+
     const unreleasedIdx = sections.findIndex((s) => s.version === 'Unreleased')
-    if (unreleasedIdx >= 0) {
-      sections[unreleasedIdx] = { version: 'Unreleased', markdown: '## [Unreleased]' }
-    } else {
+    if (unreleasedIdx < 0) {
       sections.unshift({ version: 'Unreleased', markdown: '## [Unreleased]' })
+    } else if (isPromotingLatest) {
+      // Clear Unreleased body only when promoting the latest release so historical backfills keep pending notes.
+      sections[unreleasedIdx] = { version: 'Unreleased', markdown: '## [Unreleased]' }
     }
 
     const versionIdx = sections.findIndex((s) => s.version === version)
     if (versionIdx >= 0) {
       sections[versionIdx] = { version, markdown: trimmedSection }
     } else {
-      sections.splice(1, 0, { version, markdown: trimmedSection })
+      // Insert in SemVer-descending order after Unreleased.
+      let insertAt = sections.length
+      for (let i = 0; i < sections.length; i += 1) {
+        if (sections[i].version === 'Unreleased') continue
+        const otherTag = `v${sections[i].version}`
+        if (!SEMVER_TAG_RE.test(otherTag) || compareSemverTags(currentTag, otherTag) > 0) {
+          insertAt = i
+          break
+        }
+      }
+      sections.splice(insertAt, 0, { version, markdown: trimmedSection })
     }
 
-    const currentTag = `v${version}`
     if (previousTag) {
       links.set(version, `${normalizedUrl}/compare/${previousTag}...${currentTag}`)
     } else {
       links.set(version, `${normalizedUrl}/releases/tag/${currentTag}`)
     }
-    const compareBase = latestTag ?? currentTag
-    links.set('Unreleased', `${normalizedUrl}/compare/${compareBase}...HEAD`)
+    links.set('Unreleased', `${normalizedUrl}/compare/${effectiveLatestTag}...HEAD`)
   }
 
   const orderedLinkLines = []
@@ -753,6 +899,7 @@ function runGit(cwd, args) {
     encoding: 'utf8',
     env: cleanGitEnv(),
     maxBuffer: 64 * 1024 * 1024,
+    timeout: 30_000,
   }).replace(/\r\n/g, '\n')
 }
 
@@ -906,8 +1053,12 @@ export function generateChangelogFromGit(rawOptions = {}) {
   const versionOpt =
     rawOptions.version !== undefined ? validateVersion(rawOptions.version) : undefined
   const dateOpt = rawOptions.date !== undefined ? validateDate(rawOptions.date) : undefined
-  const filePath = path.resolve(cwd, rawOptions.file ?? 'CHANGELOG.md')
-  const outPath = rawOptions.out !== undefined ? path.resolve(cwd, rawOptions.out) : undefined
+  const fileArg = validateFilePath(rawOptions.file ?? 'CHANGELOG.md', '--file')
+  const filePath = path.resolve(cwd, fileArg)
+  const outPath =
+    rawOptions.out !== undefined
+      ? path.resolve(cwd, validateFilePath(rawOptions.out, '--out'))
+      : undefined
   const warnings = []
 
   const allTags = listSemverTags(cwd)
@@ -976,12 +1127,10 @@ export function generateChangelogFromGit(rawOptions = {}) {
     assertPublicPolicyClean(markdown)
 
     if (rawOptions.write === true) {
-      mkdirSync(path.dirname(filePath), { recursive: true })
-      writeFileSync(filePath, markdown, 'utf8')
+      writeFileAtomicallyNoSymlink(filePath, markdown)
     }
     if (outPath !== undefined) {
-      mkdirSync(path.dirname(outPath), { recursive: true })
-      writeFileSync(outPath, markdown, 'utf8')
+      writeFileAtomicallyNoSymlink(outPath, markdown)
     }
 
     return {
@@ -1006,13 +1155,20 @@ export function generateChangelogFromGit(rawOptions = {}) {
   let resolvedFrom = fromOpt
   let resolvedTo = toRef
   let resolvedDate = dateOpt
+  let rangeResolved = false
 
   if (resolvedVersion !== undefined && resolvedVersion !== 'Unreleased') {
     const matchingTag = tagMap.get(`v${resolvedVersion}`)
-    if (matchingTag !== undefined && fromOpt === undefined && rawOptions.to === undefined) {
-      const idx = allTags.findIndex((t) => t.name === matchingTag.name)
-      resolvedFrom = idx > 0 ? allTags[idx - 1].name : undefined
+    if (
+      matchingTag !== undefined &&
+      fromOpt === undefined &&
+      (rawOptions.to === undefined || rawOptions.to === matchingTag.name)
+    ) {
+      const tagReachable = listReachableSemverTags(cwd, matchingTag.name, allTags)
+      const idx = tagReachable.findIndex((t) => t.name === matchingTag.name)
+      resolvedFrom = idx > 0 ? tagReachable[idx - 1].name : undefined
       resolvedTo = matchingTag.name
+      rangeResolved = true
       if (resolvedDate === undefined) resolvedDate = matchingTag.date
     }
   } else if (
@@ -1020,12 +1176,13 @@ export function generateChangelogFromGit(rawOptions = {}) {
     rawOptions.notesOnly === true &&
     headTag !== undefined &&
     fromOpt === undefined &&
-    rawOptions.to === undefined
+    (rawOptions.to === undefined || rawOptions.to === headTag.name)
   ) {
     resolvedVersion = headTag.name.slice(1)
     const idx = reachableTags.findIndex((t) => t.name === headTag.name)
     resolvedFrom = idx > 0 ? reachableTags[idx - 1].name : undefined
     resolvedTo = headTag.name
+    rangeResolved = true
     if (resolvedDate === undefined) resolvedDate = headTag.date
   } else if (resolvedVersion === undefined) {
     const coreVersion = readCorePackageVersion(cwd)
@@ -1036,7 +1193,7 @@ export function generateChangelogFromGit(rawOptions = {}) {
     }
   }
 
-  if (resolvedFrom === undefined && latestReachableTag !== undefined) {
+  if (!rangeResolved && resolvedFrom === undefined && latestReachableTag !== undefined) {
     resolvedFrom = latestReachableTag.name
   }
 
@@ -1067,7 +1224,9 @@ export function generateChangelogFromGit(rawOptions = {}) {
   if (rawOptions.notesOnly !== true) {
     const existing = existsSync(filePath) ? readFileSync(filePath, 'utf8') : ''
     const nextLatestTag =
-      resolvedVersion !== 'Unreleased' ? `v${resolvedVersion}` : latestReachableTag?.name
+      resolvedVersion !== 'Unreleased'
+        ? maxSemverTag(`v${resolvedVersion}`, latestReachableTag?.name)
+        : latestReachableTag?.name
     outputMarkdown = updateChangelogContent(existing, {
       version: resolvedVersion,
       date: resolvedDate,
@@ -1079,12 +1238,10 @@ export function generateChangelogFromGit(rawOptions = {}) {
   }
 
   if (rawOptions.write === true) {
-    mkdirSync(path.dirname(filePath), { recursive: true })
-    writeFileSync(filePath, outputMarkdown, 'utf8')
+    writeFileAtomicallyNoSymlink(filePath, outputMarkdown)
   }
   if (outPath !== undefined) {
-    mkdirSync(path.dirname(outPath), { recursive: true })
-    writeFileSync(outPath, outputMarkdown, 'utf8')
+    writeFileAtomicallyNoSymlink(outPath, outputMarkdown)
   }
 
   return {

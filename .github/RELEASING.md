@@ -82,8 +82,10 @@ Follow this top to bottom. It publishes to npm by hand and to the MCP Registry f
 
    ```bash
    git tag vX.Y.Z && git push origin vX.Y.Z
-   node scripts/generate-changelog.mjs --notes-only --version X.Y.Z --out /tmp/release-notes-vX.Y.Z.md
-   gh release create vX.Y.Z --notes-file /tmp/release-notes-vX.Y.Z.md
+   notes_file=$(mktemp "${TMPDIR:-/tmp}/release-notes-vX.Y.Z.XXXXXX.md")
+   node scripts/generate-changelog.mjs --notes-only --version X.Y.Z --out "$notes_file"
+   gh release create vX.Y.Z --notes-file "$notes_file"
+   rm -f "$notes_file"
    ```
 
    For stdout preview or redirection, `pnpm --silent changelog:notes --version X.Y.Z` emits the same

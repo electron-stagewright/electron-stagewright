@@ -10,7 +10,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Breaking Changes
 
-- **core**: migrate MCP SDK from v1 to `@modelcontextprotocol/server` and client v2 ([#215](https://github.com/electron-stagewright/electron-stagewright/pull/215))
+- **core**: migrate MCP SDK from v1 to `@modelcontextprotocol/server` and client v2 — StagewrightServer.mcp and Dispatcher.bindToMcpServer now use `@modelcontextprotocol/server` v2 McpServer; embedders passing v1 transports or request handlers must migrate to v2. Missing artifact reads now throw ResourceNotFoundError, which the v2 wire codec encodes as -32602 (InvalidParams) with data.uri instead of legacy -32002. PLUGIN_API_VERSION remains 1.5.0. ([#215](https://github.com/electron-stagewright/electron-stagewright/pull/215))
 
 ### Features
 
@@ -58,7 +58,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Breaking Changes
 
 - **plugins**: consolidate storage, clock, native-ui, and trace tool surfaces ([#170](https://github.com/electron-stagewright/electron-stagewright/pull/170))
-- **core**: consolidate redundant core tools and default to enriched essential profile ([#169](https://github.com/electron-stagewright/electron-stagewright/pull/169))
+- **core**: consolidate redundant core tools and default to enriched essential profile — Seven redundant core tools were removed (with dispatcher migration hints), `electron_switch_window` uses `windowId`/`windowIndex`, `electron_expect_url` uses `regex`, and the default `--tool-profile` is now `essential` (pass `--tool-profile full` for the complete core catalog). ([#169](https://github.com/electron-stagewright/electron-stagewright/pull/169))
 
 ### Features
 
