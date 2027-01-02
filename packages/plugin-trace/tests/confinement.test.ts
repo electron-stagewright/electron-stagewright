@@ -12,7 +12,7 @@ import { afterEach, describe, expect, it } from 'vite-plus/test'
 import { z } from 'zod'
 
 import tracePlugin, { Recorder, readTrace } from '../src/index.js'
-import { writeFileSafely } from '../src/safe-write.js'
+import { verifySafeParentDir, writeFileSafely } from '../src/safe-write.js'
 
 const DIR_LINK_TYPE = process.platform === 'win32' ? 'junction' : 'dir'
 
@@ -463,6 +463,68 @@ describe('trace_view and writeFileSafely symlink hardening', () => {
 
     expect(await readFile(victim, 'utf8')).toBe('ORIGINAL')
   })
+
+  it('rejects unconfined writes and verification through a symlink ancestor above an existing subdir', async () => {
+    const base = await makeTempDir('sw-unconfined-anc-')
+    const outside = path.join(base, 'outside')
+    const existingSub = path.join(outside, 'existing-sub')
+    await mkdir(existingSub, { recursive: true })
+    const symDir = path.join(base, 'sym-dir')
+    await symlink(outside, symDir, DIR_LINK_TYPE)
+
+    await expect(
+      writeFileSafely(path.join(symDir, 'existing-sub', 'new-child', 'pwned.html'), 'x'),
+    ).rejects.toThrow(/symlink/i)
+    expect(await exists(path.join(existingSub, 'new-child'))).toBe(false)
+    await expect(
+      verifySafeParentDir(path.join(symDir, 'existing-sub', 'pwned.html')),
+    ).rejects.toThrow(/symlink/i)
+  })
+
+  it('rejects symlink detours resolving back to confinedRoot (internal up-link and external evil-parent)', async () => {
+    const base = await makeTempDir('sw-detour-root-')
+    const realRoot = path.join(base, 'real-root')
+    const linkRoot = path.join(base, 'link-root')
+    await mkdir(realRoot)
+    await symlink(realRoot, linkRoot, DIR_LINK_TYPE)
+
+    const upLink = path.join(realRoot, 'up')
+    await symlink(base, upLink, DIR_LINK_TYPE)
+    await expect(
+      writeFileSafely(path.join(upLink, 'real-root', 'via-up.ts'), 'x', {
+        confinedRoot: realRoot,
+      }),
+    ).rejects.toThrow(/symlink/i)
+
+    const evilParent = path.join(base, 'evil-parent')
+    await symlink(base, evilParent, DIR_LINK_TYPE)
+    await expect(
+      writeFileSafely(path.join(evilParent, 'real-root', 'via-evil-parent.ts'), 'x', {
+        confinedRoot: realRoot,
+      }),
+    ).rejects.toThrow(/symlink/i)
+    await expect(
+      writeFileSafely(path.join(evilParent, 'link-root', 'via-evil-parent.ts'), 'x', {
+        confinedRoot: linkRoot,
+      }),
+    ).rejects.toThrow(/symlink/i)
+  })
+
+  it('rejects targetPath equal to confinedRoot without creating its parent directory', async () => {
+    const base = await makeTempDir('sw-target-eq-root-')
+    const realRoot = path.join(base, 'real-root')
+    await mkdir(realRoot)
+
+    await expect(writeFileSafely(realRoot, 'x', { confinedRoot: realRoot })).rejects.toThrow(
+      /confined root/i,
+    )
+    const missingParent = path.join(base, 'missing-parent')
+    const missingRoot = path.join(missingParent, 'missing-root')
+    await expect(writeFileSafely(missingRoot, 'x', { confinedRoot: missingRoot })).rejects.toThrow(
+      /confined root/i,
+    )
+    expect(await exists(missingParent)).toBe(false)
+  })
 })
 
 describe('Recorder symlink, TOCTOU, and unrecoverable partial hardening', () => {
@@ -547,11 +609,58 @@ describe('Recorder symlink, TOCTOU, and unrecoverable partial hardening', () => 
     })
     await rec2.start()
     // Replace subDir with a symlink to outside (even containing a dummy partial file)
+    const decoyPartial = path.join(outside, 'trace.jsonl.partial')
     await rm(subDir, { recursive: true, force: true })
     await symlink(outside, subDir, DIR_LINK_TYPE)
-    await writeFile(path.join(outside, 'trace.jsonl.partial'), '{"kind":"header"}\n', 'utf8')
+    await writeFile(decoyPartial, '{"kind":"header"}\n', 'utf8')
     await expect(rec2.stop()).rejects.toThrow(/symlink/i)
+    expect(rec2.unrecoverable).toBe(true)
+    expect(await readFile(decoyPartial, 'utf8')).toBe('{"kind":"header"}\n')
     expect(await exists(path.join(outside, 'trace.jsonl'))).toBe(false)
+
+    // Case 3: parent dir swapped mid-recording before a buffered record() drain and trace_stop
+    const subDir3 = path.join(base, 'swap-dir-live')
+    await mkdir(subDir3)
+    const target3 = path.join(subDir3, 'live.jsonl')
+    const decoyLivePartial = path.join(outside, 'live.jsonl.partial')
+    const server = await createServer({ tools: [echoTool], plugins: [tracePlugin] })
+    try {
+      expect(await server.dispatcher.dispatch('trace_start', { path: target3 })).toMatchObject({
+        ok: true,
+        path: target3,
+      })
+      await rm(subDir3, { recursive: true, force: true })
+      await symlink(outside, subDir3, DIR_LINK_TYPE)
+      await writeFile(decoyLivePartial, '{"kind":"header"}\n', 'utf8')
+
+      // Buffered dispatch must NOT append into decoy partial across the swapped symlink
+      await server.dispatcher.dispatch('demo_echo', { value: 'must-not-leak' })
+      const stopRes = (await server.dispatcher.dispatch('trace_stop', {})) as Record<
+        string,
+        unknown
+      >
+      expect(stopRes).toMatchObject({
+        ok: false,
+        code: 'trace.ARTIFACT_WRITE_FAILED',
+        details: {
+          path: target3,
+          partial_path: `${target3}.partial`,
+          recording_ended: true,
+        },
+      })
+      expect(await readFile(decoyLivePartial, 'utf8')).toBe('{"kind":"header"}\n')
+      expect(await exists(path.join(outside, 'live.jsonl'))).toBe(false)
+
+      // Active recording was released so a fresh trace_start succeeds immediately
+      const freshTrace = path.join(base, 'after-swap.jsonl')
+      expect(await server.dispatcher.dispatch('trace_start', { path: freshTrace })).toMatchObject({
+        ok: true,
+        path: freshTrace,
+      })
+      expect(await server.dispatcher.dispatch('trace_stop', {})).toMatchObject({ ok: true })
+    } finally {
+      await server.close()
+    }
   })
 
   it('releases active state and budget guard when .partial is deleted mid-recording or before retry', async () => {
@@ -644,5 +753,27 @@ describe('Recorder symlink, TOCTOU, and unrecoverable partial hardening', () => 
     } finally {
       await server.close()
     }
+
+    // Case 3: failed background drain before stop() must reject immediately instead of spinning in #flush()
+    const trace5 = path.join(base, 'drain-fail-before-stop.jsonl')
+    const rec5 = new Recorder({
+      path: trace5,
+      maxRecords: 10,
+      redact: [],
+      coreVersion: '0.0.0',
+      startedAt: 1,
+    })
+    await rec5.start()
+    await rm(`${trace5}.partial`)
+    rec5.record({
+      tool: 'demo_echo',
+      args: { value: 'after-delete' },
+      result: { ok: true, echo: 'after-delete', _meta: { estimated_tokens: 5, elapsed_ms: 1 } },
+      startedAt: 2,
+      finishedAt: 3,
+    })
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    await expect(rec5.stop()).rejects.toThrow(/ENOENT/i)
+    expect(rec5.unrecoverable).toBe(true)
   })
 })

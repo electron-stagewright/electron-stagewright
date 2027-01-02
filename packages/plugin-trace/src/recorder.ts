@@ -480,9 +480,28 @@ export class Recorder {
     }
   }
 
-  async #finish(): Promise<TraceSummary> {
+  async #assertSafeParentForPartial(): Promise<void> {
     const safeOpts =
       this.#confinedRoot !== undefined ? { confinedRoot: this.#confinedRoot } : undefined
+    try {
+      await verifySafeParentDir(this.path, safeOpts)
+      if (
+        this.#confinedRoot !== undefined &&
+        (!isWithinRoot(this.#confinedRoot, this.path) ||
+          !isWithinRoot(this.#confinedRoot, this.partialPath))
+      ) {
+        throw new Error(
+          `Refusing to write trace outside confined root (${this.#confinedRoot}): ${this.path}`,
+        )
+      }
+    } catch (err) {
+      this.#unrecoverable = true
+      throw err
+    }
+  }
+
+  async #finish(): Promise<TraceSummary> {
+    await this.#assertSafeParentForPartial()
     await this.#flush()
     if (this.#footer === undefined) {
       const footer: TraceFooterRecord = {
@@ -494,6 +513,7 @@ export class Recorder {
       }
       const line = `${JSON.stringify(footer)}\n`
       try {
+        await this.#assertSafeParentForPartial()
         await appendFileNoFollow(this.partialPath, line)
       } catch (err) {
         this.#unrecoverable = true
@@ -503,6 +523,7 @@ export class Recorder {
       this.#footer = footer
     }
     if (this.#fsync) {
+      await this.#assertSafeParentForPartial()
       await this.#assertPartialRegularFile()
       // Windows rejects fsync on a read-only handle (EPERM); the recorder owns this partial file,
       // so a writable handle is both valid and required for the durability barrier on every OS.
@@ -522,17 +543,8 @@ export class Recorder {
       }
     }
     await this.#assertPartialRegularFile()
-    await verifySafeParentDir(this.path, safeOpts)
+    await this.#assertSafeParentForPartial()
     await assertSafeWriteTarget(this.path)
-    if (
-      this.#confinedRoot !== undefined &&
-      (!isWithinRoot(this.#confinedRoot, this.path) ||
-        !isWithinRoot(this.#confinedRoot, this.partialPath))
-    ) {
-      throw new Error(
-        `Refusing to publish trace outside confined root (${this.#confinedRoot}): ${this.path}`,
-      )
-    }
     try {
       await rename(this.partialPath, this.path)
     } catch (err) {
@@ -554,6 +566,7 @@ export class Recorder {
     while (this.#pendingIndex < this.#pending.length || this.#drain !== undefined) {
       const draining = this.#drain
       if (draining === undefined) {
+        if (this.#writeError !== undefined) throw this.#writeError
         this.#ensureDrain()
         continue
       }
@@ -579,6 +592,7 @@ export class Recorder {
     while (this.#pendingIndex < this.#pending.length) {
       const nextIndex = this.#pending.length
       const batch = this.#pending.slice(this.#pendingIndex, nextIndex).join('')
+      await this.#assertSafeParentForPartial()
       await appendFileNoFollow(this.partialPath, batch)
       this.#pendingIndex = nextIndex
       // Avoid a long-lived backing array after a large trace while preserving O(1) queue progress.

@@ -21,8 +21,6 @@ export interface SafeWriteOptions {
   readonly confinedRoot?: string
 }
 
-const CASE_INSENSITIVE_FS = process.platform === 'darwin' || process.platform === 'win32'
-
 function isNodeError(err: unknown, code: string): boolean {
   return (
     err !== null &&
@@ -32,18 +30,14 @@ function isNodeError(err: unknown, code: string): boolean {
   )
 }
 
-function isSameRootEntry(probe: string, resolvedRoot: string): boolean {
-  if (probe === resolvedRoot) return true
-  const probeParent = canonicalizeForConfinement(path.dirname(probe))
-  const rootParent = canonicalizeForConfinement(path.dirname(resolvedRoot))
-  if (probeParent === undefined || rootParent === undefined || probeParent !== rootParent) {
+async function isSameLstatIdentity(a: string, b: string): Promise<boolean> {
+  try {
+    const [stA, stB] = await Promise.all([lstat(a, { bigint: true }), lstat(b, { bigint: true })])
+    return stA.ino !== 0n && stA.dev === stB.dev && stA.ino === stB.ino
+  } catch (err) {
+    if (isNodeError(err, 'ERR_ACCESS_DENIED')) throw err
     return false
   }
-  const probeBase = path.basename(probe)
-  const rootBase = path.basename(resolvedRoot)
-  return CASE_INSENSITIVE_FS
-    ? probeBase.toLowerCase() === rootBase.toLowerCase()
-    : probeBase === rootBase
 }
 
 async function isTrustedSymlinkDir(
@@ -51,7 +45,12 @@ async function isTrustedSymlinkDir(
   st: Stats,
   resolvedRoot?: string,
 ): Promise<boolean> {
-  if (resolvedRoot !== undefined && isSameRootEntry(probe, resolvedRoot)) {
+  if (
+    resolvedRoot !== undefined &&
+    (probe === resolvedRoot ||
+      ((await isSameLstatIdentity(probe, resolvedRoot)) &&
+        (await isSameLstatIdentity(path.dirname(probe), path.dirname(resolvedRoot)))))
+  ) {
     try {
       return (await stat(probe)).isDirectory()
     } catch (err) {
@@ -83,8 +82,11 @@ async function checkConfinedAncestors(
 ): Promise<void> {
   let probe = dir
   for (;;) {
-    const atConfinedRoot =
-      isSameRootEntry(probe, resolvedRoot) || (canonRoot !== undefined && probe === canonRoot)
+    // Only stop early on an exact lexical match to the operator root (or its canonical path);
+    // aliases like case-varied or `/private`-prefixed paths keep walking up so untrusted
+    // symlinks in any ancestor (e.g. `real-root/up/real-root` or `evil-parent/real-root`) fail.
+    const atExactConfinedRoot =
+      probe === resolvedRoot || (canonRoot !== undefined && probe === canonRoot)
     try {
       const st = await lstat(probe)
       if (st.isSymbolicLink()) {
@@ -93,19 +95,41 @@ async function checkConfinedAncestors(
         }
       } else if (!st.isDirectory()) {
         throw new Error(`Refusing to write inside non-directory path: ${probe}`)
-      } else if (
-        !atConfinedRoot &&
-        canonRoot !== undefined &&
-        canonicalizeForConfinement(probe) === canonRoot
-      ) {
-        break
       }
     } catch (err) {
       if (!isNodeError(err, 'ENOENT')) throw err
       if (!allowMissing) throw err
-      if (atConfinedRoot) break
+      if (atExactConfinedRoot) break
     }
-    if (atConfinedRoot) break
+    if (atExactConfinedRoot) break
+    const parent = path.dirname(probe)
+    if (parent === probe) break
+    probe = parent
+  }
+}
+
+async function checkUnconfinedAncestors(dir: string, allowMissing: boolean): Promise<void> {
+  let probe = dir
+  for (;;) {
+    try {
+      const st = await lstat(probe)
+      if (st.isSymbolicLink()) {
+        if (!(await isTrustedSymlinkDir(probe, st))) {
+          throw new Error(`Refusing to write inside symlinked directory: ${probe}`)
+        }
+      } else if (!st.isDirectory()) {
+        throw new Error(`Refusing to write inside non-directory path: ${probe}`)
+      }
+    } catch (err) {
+      if (isNodeError(err, 'ENOENT')) {
+        if (!allowMissing) throw err
+      } else if (isNodeError(err, 'ERR_ACCESS_DENIED') && probe !== dir) {
+        // Under `node --permission`, ancestors above the granted subtree are unreadable.
+        break
+      } else {
+        throw err
+      }
+    }
     const parent = path.dirname(probe)
     if (parent === probe) break
     probe = parent
@@ -156,14 +180,7 @@ export async function verifySafeParentDir(
     return
   }
 
-  const st = await lstat(dir)
-  if (st.isSymbolicLink()) {
-    if (!(await isTrustedSymlinkDir(dir, st, resolvedRoot))) {
-      throw new Error(`Refusing to write inside symlinked directory: ${dir}`)
-    }
-  } else if (!st.isDirectory()) {
-    throw new Error(`Refusing to write inside non-directory path: ${dir}`)
-  }
+  await checkUnconfinedAncestors(dir, false)
 }
 
 /**
@@ -183,31 +200,13 @@ export async function ensureSafeParentDir(
   const resolvedRoot = confinedRoot !== undefined ? path.resolve(confinedRoot) : undefined
 
   if (confinedRoot !== undefined && resolvedRoot !== undefined) {
-    if (!isWithinRoot(confinedRoot, resolved)) {
+    if (!isWithinRoot(confinedRoot, resolved) || !isWithinRoot(confinedRoot, dir)) {
       throw new Error(`Refusing to write outside confined root (${confinedRoot}): ${targetPath}`)
     }
     const canonRoot = canonicalizeForConfinement(confinedRoot)
     await checkConfinedAncestors(dir, resolvedRoot, canonRoot, true)
   } else {
-    let probe = dir
-    for (;;) {
-      try {
-        const st = await lstat(probe)
-        if (st.isSymbolicLink()) {
-          if (!(await isTrustedSymlinkDir(probe, st))) {
-            throw new Error(`Refusing to write inside symlinked directory: ${probe}`)
-          }
-        } else if (!st.isDirectory()) {
-          throw new Error(`Refusing to write inside non-directory path: ${probe}`)
-        }
-        break
-      } catch (err) {
-        if (!isNodeError(err, 'ENOENT')) throw err
-        const parent = path.dirname(probe)
-        if (parent === probe) break
-        probe = parent
-      }
-    }
+    await checkUnconfinedAncestors(dir, true)
   }
 
   await mkdir(dir, { recursive: true })
