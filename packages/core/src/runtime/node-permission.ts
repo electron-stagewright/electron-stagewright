@@ -4,6 +4,7 @@
  * @module
  */
 
+import { realpathSync } from 'node:fs'
 import { join } from 'node:path'
 
 import { StagewrightError } from '../errors/registry.js'
@@ -87,17 +88,27 @@ function enforcedPermission(): Pick<NodeJS.ProcessPermission, 'has'> | undefined
   return AUDIT_ONLY ? undefined : process.permission
 }
 
+/** The real path of `directory`, which a grant must cover, or `directory` when it cannot be resolved. */
+export function grantPath(directory: string): string {
+  try {
+    return realpathSync.native(directory)
+  } catch {
+    return directory
+  }
+}
+
 /**
- * Whether the server's grants cover `directory` and what is inside it. Asks the model because
- * `access(W_OK)` succeeds without a write grant, and a grant can cover the folder but not its files.
+ * Whether the server's grants cover `directory` and what is inside it, by the given path and by the
+ * real one that confinement resolves to. Asks the model because `access(W_OK)` succeeds without a
+ * write grant, and a grant can cover the folder but not its files.
  */
 export function hasDirectoryGrant(directory: string, writable: boolean): boolean {
   const permission = enforcedPermission()
   if (permission === undefined) return true
   const scopes = writable ? ['fs.read', 'fs.write'] : ['fs.read']
-  return [directory, join(directory, 'file')].every((path) =>
-    scopes.every((scope) => permission.has(scope, path)),
-  )
+  return [directory, grantPath(directory)]
+    .flatMap((folder) => [folder, join(folder, 'file')])
+    .every((path) => scopes.every((scope) => permission.has(scope, path)))
 }
 
 /**

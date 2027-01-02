@@ -15,7 +15,7 @@ import { lstatSync, readlinkSync, realpathSync } from 'node:fs'
 import { dirname, isAbsolute, join, parse, relative, resolve, sep } from 'node:path'
 
 import { StagewrightError } from '../errors/registry.js'
-import { isNodePermissionDenied } from '../runtime/node-permission.js'
+import { grantPath, hasDirectoryGrant, isNodePermissionDenied } from '../runtime/node-permission.js'
 
 const MAX_SYMLINK_HOPS = 40
 
@@ -164,6 +164,20 @@ export function resolveWithinRoots(
 }
 
 /**
+ * For a refused `candidate`: throw `HOST_PERMISSION_DENIED` when it was refused because the server may
+ * not read `root`, which only the operator can fix. Returns when the path itself is at fault.
+ */
+export function assertRootGranted(root: string, candidate: string): void {
+  if (!isLexicallyWithinRoot(root, candidate) || hasDirectoryGrant(root, false)) return
+  const resource = grantPath(root)
+  throw new StagewrightError(
+    'HOST_PERMISSION_DENIED',
+    `"${candidate}" cannot be checked: the server's Node permission grants do not cover ${resource}.`,
+    { permission: 'FileSystemRead', resource, missing_flags: [`--allow-fs-read=${resource}`] },
+  )
+}
+
+/**
  * Throw `BAD_ARGUMENT` when any of `paths` escapes the configured `--app-root`.
  * A no-op when `appRoot` is `undefined` (no confinement configured).
  */
@@ -174,6 +188,7 @@ export function assertPathsWithinAppRoot(
   if (appRoot === undefined) return
   for (const candidate of paths) {
     if (!isWithinRoot(appRoot, candidate)) {
+      assertRootGranted(appRoot, candidate)
       throw new StagewrightError(
         'BAD_ARGUMENT',
         `File path must resolve within the configured --app-root (${appRoot}); "${candidate}" is outside it.`,

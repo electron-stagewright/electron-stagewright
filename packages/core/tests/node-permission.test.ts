@@ -107,12 +107,14 @@ describe('tools with missing Node grants', () => {
       sessions: new SessionManager(),
       transports: new TransportRegistry({ transports: [transport] }),
     })
-    dispatcher.registerAll([
+    const tools = [
       makeLaunchTool({ fileExists: () => true }),
       attachTool,
       injectTool,
       makeDiscoverTool({ discover }),
-    ])
+    ]
+    dispatcher.registerAll(tools)
+    for (const { description } of tools) expect(description).toContain('HOST_PERMISSION_DENIED')
     stubPermission(grant('child'))
 
     for (const [tool, args] of [

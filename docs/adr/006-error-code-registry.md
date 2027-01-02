@@ -458,12 +458,16 @@ same date.
 ## Status Update (2026-12-24) — added `HOST_PERMISSION_DENIED`
 
 `HOST_PERMISSION_DENIED` (http 403, `retryable: false`) is returned when the server runs under
-Node's permission model (`node --permission`) and Node refuses an operation. Two sources produce it:
+Node's permission model (`node --permission`) and Node refuses an operation. Three sources produce
+it:
 
 - the dispatcher maps a thrown `ERR_ACCESS_DENIED`, which previously surfaced as `INTERNAL_ERROR`.
   `details` carries Node's `permission` and `resource`, plus `missing_flags` when a whole capability
   is absent. A refused path is not offered as a grant, because the caller may have chosen it; the
   exception is a file Playwright needs to load;
+- a tool whose path was refused because the grants do not cover the configured `--app-root` or
+  `--screenshot-dir`, which previously surfaced as `BAD_ARGUMENT`. `details.missing_flags` names the
+  real folder. The path is still refused, and one outside those folders keeps `BAD_ARGUMENT`;
 - `electron_launch`, `electron_attach`, `electron_inject` and `electron_discover_running` check the
   child-process and network grants they need before starting. `details.missing_flags` lists the
   absent flags.

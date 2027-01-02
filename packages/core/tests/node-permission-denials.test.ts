@@ -4,7 +4,7 @@
  */
 
 import type * as NodeFs from 'node:fs'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, realpath, rm, symlink } from 'node:fs/promises'
 import type * as NodeFsPromises from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
@@ -174,7 +174,10 @@ it('does not treat an unreadable project as an empty or absent one', async () =>
   await expect(inventoryNativeAddons(DENIED)).rejects.toEqual(isDenial)
   await expect(
     resolveDemoMain({ loadManifest: async () => Promise.reject(readDenial) }),
-  ).rejects.toEqual(isDenial)
+  ).rejects.toMatchObject({
+    code: 'HOST_PERMISSION_DENIED',
+    message: expect.stringContaining(path.join(DENIED, 'file')),
+  })
 })
 
 it.each([
@@ -220,6 +223,22 @@ describe('init', () => {
     expect(error).toMatchObject({ message: expect.stringContaining(DENIED) })
     expect(error).toMatchObject({ message: expect.stringContaining('--allow-fs-read') })
     expect(cliFailureExitCode(error)).toBe(2)
+  })
+
+  it('still reports when it may not inspect Electron, and names the refused path', async () => {
+    const doctor = { ok: true, checks: [], runtime: { server: { core: '0.0.0', node: 'v26' } } }
+    const report = await runInit(
+      { ...options, appRoot: path.resolve('.') },
+      {
+        inspectDefaultElectron: async () => Promise.reject(readDenial),
+        runDoctorChecks: async () => doctor,
+      },
+    )
+    expect(report).toMatchObject({
+      doctor,
+      electronProvision: 'skipped',
+      electronProvisionMessage: expect.stringContaining(path.join(DENIED, 'file')),
+    })
   })
 
   it('keeps the installer restricted, then lets doctor start Electron', async () => {
@@ -296,6 +315,39 @@ describe('electron_doctor', () => {
       const { checks } = await run({}, { screenshotDir: folder })
       expect(checks.find(({ id }) => id === 'screenshot_dir')).toMatchObject({ status })
     })
+  })
+
+  it('names the real folder to grant when the granted one is a link', async () => {
+    const base = await realpath(await mkdtemp(path.join(tmpdir(), 'sw-doctor-')))
+    try {
+      const link = path.join(base, 'link')
+      await symlink(base, link, 'dir')
+      stubPermission((_, target) => target === undefined || target.startsWith(link))
+      const { checks } = await run({}, { appRoot: link })
+      const check = checks.find(({ id }) => id === 'app_root')
+      expect(check).toMatchObject({ status: 'fail', code: 'HOST_PERMISSION_DENIED' })
+      expect(check?.hint).toContain(`--allow-fs-read for ${base}.`)
+    } finally {
+      await rm(base, { recursive: true, force: true })
+    }
+  })
+
+  it('does not blame the Electron binary when it may not start it', async () => {
+    const { checks } = await run(
+      {
+        resolveProjectElectron: async () => ({
+          ok: true,
+          electron: { executablePath: '/app/electron', packageJsonPath: '/app/package.json' },
+        }),
+        probeElectronRuntime: async () => {
+          throw denial('ChildProcess', '--allow-child-process', 'electron')
+        },
+      },
+      { appRoot: path.resolve('.') },
+    )
+    expect(checks.find(({ id }) => id === 'project_runtime')?.hint).toContain(
+      '--allow-child-process',
+    )
   })
 
   it('asks for a grant, not an install, when a package may not be read', async () => {

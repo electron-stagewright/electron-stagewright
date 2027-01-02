@@ -676,7 +676,16 @@ export async function runInit(options: InitOptions, deps: InitDeps = {}): Promis
   const env = deps.env ?? process.env
   const home = deps.homeDir ?? homedir()
   const writeStderr = deps.writeStderr ?? ((chunk: string) => process.stderr.write(chunk))
-  const inspectDefault = deps.inspectDefaultElectron ?? inspectDefaultElectron
+  // A refused read is reported like a missing package, so doctor and the config snippet still run.
+  const inspectDefault = async () => {
+    try {
+      return await (deps.inspectDefaultElectron ?? inspectDefaultElectron)()
+    } catch (err) {
+      if (!isNodePermissionDenied(err)) throw err
+      const { message } = hostPermissionDenied(err, { operation: 'Could not inspect Electron' })
+      return { ok: false, reason: 'denied', message } as const
+    }
+  }
 
   let rootStats
   try {

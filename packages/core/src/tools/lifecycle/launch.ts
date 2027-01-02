@@ -44,7 +44,7 @@ import {
   type TransportSession,
   type WindowDescriptor,
 } from '../../transports/index.js'
-import { isWithinRoot } from '../app-root.js'
+import { assertRootGranted, isWithinRoot } from '../app-root.js'
 import { buildExpectUrlBody } from '../expect/body.js'
 import { type AnyToolDefinition, defineTool } from '../types.js'
 import { buildWaitForSelectorBody } from '../wait/body.js'
@@ -150,7 +150,7 @@ const DESCRIPTION = [
   'Returns: { ok, session_id, transport, windows, renderer_ready, runtime_source, runtime_fallback?, detected_main?, detected_entry_source?, launch_mode, capabilities }.',
   'Errors: ALREADY_RUNNING, ABSOLUTE_PATH_REQUIRED, FILE_NOT_FOUND, BAD_ARGUMENT (missing entry, outside --app-root,',
   'denied launch arg/env, invalid selector, or instrumentNative without main), FUSES_BLOCK_LAUNCH, ELECTRON_RUNTIME_MISSING,',
-  'SINGLE_INSTANCE_LOCK, LAUNCH_FAILED, LAUNCH_TIMEOUT (retryable), WAIT_TIMEOUT (retryable; session remains live), TRANSPORT_UNSUPPORTED.',
+  'SINGLE_INSTANCE_LOCK, LAUNCH_FAILED, LAUNCH_TIMEOUT (retryable), WAIT_TIMEOUT (retryable; session remains live), TRANSPORT_UNSUPPORTED, HOST_PERMISSION_DENIED.',
 ].join(' ')
 
 /** Dependency seams for {@link makeLaunchTool} — injected by tests. */
@@ -400,6 +400,7 @@ export function makeLaunchTool(deps: LaunchToolDeps = {}): AnyToolDefinition {
                 !isAbsolute(dirValue) ||
                 !isWithinRoot(ctx.appRoot, dirValue)
               ) {
+                if (isAbsolute(dirValue)) assertRootGranted(ctx.appRoot, dirValue)
                 return makeError('BAD_ARGUMENT', {
                   ...meta,
                   message: `--user-data-dir must be an absolute path within the configured --app-root (${ctx.appRoot}); "${dirValue}" is not allowed.`,
@@ -427,6 +428,7 @@ export function makeLaunchTool(deps: LaunchToolDeps = {}): AnyToolDefinition {
                 ? resolvedProjectRoot
                 : ctx.appRoot
             if (value !== undefined && !isWithinRoot(boundary, value)) {
+              assertRootGranted(boundary, value)
               return makeError('BAD_ARGUMENT', {
                 ...meta,
                 message: `${label} must resolve within the configured --app-root (${ctx.appRoot}); "${value}" is outside it.`,

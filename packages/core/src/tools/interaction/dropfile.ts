@@ -184,7 +184,8 @@ export const dropFileTool: AnyToolDefinition = defineTool({
     'need an app-specific IPC convention this tool does not simulate. Options: mimeType, timeoutMs.',
     'Returns: { ok, session_id, target, files, default_prevented }.',
     'Errors: ABSOLUTE_PATH_REQUIRED, FILE_NOT_FOUND, BAD_ARGUMENT (too many/large files, or',
-    'ref+selector both), SELECTOR_NO_MATCH / REF_NOT_FOUND (carries similar_refs), NOT_RUNNING.',
+    'ref+selector both), SELECTOR_NO_MATCH / REF_NOT_FOUND (carries similar_refs), NOT_RUNNING,',
+    'HOST_PERMISSION_DENIED.',
   ].join(' '),
   inputSchema: z.object({
     ref: refField,

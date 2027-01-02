@@ -17,6 +17,7 @@ import {
 } from './runtime/default-electron.js'
 import {
   assertNodePermissions,
+  grantPath,
   hasDirectoryGrant,
   isNodePermissionDenied,
 } from './runtime/node-permission.js'
@@ -531,7 +532,7 @@ async function directoryCheck(
       message: `${id === 'app_root' ? 'App root' : 'Screenshot directory'} is not covered by the server's Node permission grants: ${path}`,
       hint: `Create the folder if needed, then restart the server with ${
         requireWritable ? '--allow-fs-read and --allow-fs-write' : '--allow-fs-read'
-      } for it.`,
+      } for ${grantPath(path)}.`,
     }
   }
   return {
@@ -568,7 +569,7 @@ function projectRuntimeCheck(
   server: ServerRuntimeDetails,
   project: ProjectRuntimeDetails | undefined,
   resolution: ProjectElectronResolution | undefined,
-  probeError: string | undefined,
+  probeError: unknown,
 ): DoctorCheck {
   if (appRoot === undefined) {
     return {
@@ -592,8 +593,10 @@ function projectRuntimeCheck(
     return {
       id: 'project_runtime',
       status: 'warn',
-      message: `Resolved project Electron but its fixed runtime probe failed: ${probeError}`,
-      hint: 'Check that the app-root Electron binary is executable, then retry doctor.',
+      message: `Resolved project Electron but its fixed runtime probe failed: ${failureMessage(probeError)}`,
+      hint: isNodePermissionDenied(probeError)
+        ? 'The server may not start the app-root Electron. Restart it with --allow-child-process to run this probe.'
+        : 'Check that the app-root Electron binary is executable, then retry doctor.',
     }
   }
   const targetModules = project?.target?.nodeModuleVersion
@@ -755,7 +758,7 @@ async function inspectProjectRuntime(
       ...(nativeAddonInventoryError !== undefined ? { nativeAddonInventoryError } : {}),
     }
     return {
-      check: projectRuntimeCheck(appRoot, server, details, resolution, failureMessage(cause)),
+      check: projectRuntimeCheck(appRoot, server, details, resolution, cause),
       details,
     }
   }

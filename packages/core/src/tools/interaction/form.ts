@@ -150,7 +150,7 @@ export const setFilesTool: AnyToolDefinition = defineTool({
     'Options: timeoutMs. Returns: { ok, session_id, target, files }.',
     'Errors: ABSOLUTE_PATH_REQUIRED (relative path; not retryable), FILE_NOT_FOUND (missing path),',
     'BAD_ARGUMENT (too many/large files, or ref+selector both), SELECTOR_NO_MATCH / REF_NOT_FOUND',
-    '(carries similar_refs), NOT_RUNNING.',
+    '(carries similar_refs), NOT_RUNNING, HOST_PERMISSION_DENIED.',
   ].join(' '),
   inputSchema: z.object({
     ref: refField,

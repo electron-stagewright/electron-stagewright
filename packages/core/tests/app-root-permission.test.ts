@@ -10,7 +10,13 @@ import path from 'node:path'
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test'
 
+import { Dispatcher } from '../src/server/dispatcher.js'
+import { SessionManager } from '../src/server/session-manager.js'
 import { canonicalizeForConfinement, isWithinRoot } from '../src/tools/app-root.js'
+import { setFilesTool } from '../src/tools/interaction/form.js'
+import { makeLaunchTool } from '../src/tools/lifecycle/launch.js'
+import { makeScreenshotTool } from '../src/tools/observe/screenshot.js'
+import { FakeSession, FakeTransport } from './helpers/fake-transport.js'
 
 const gate = vi.hoisted(() => ({
   granted: undefined as string[] | undefined,
@@ -131,6 +137,48 @@ describe('app-root confinement under the Node permission model', () => {
     for (const folder of [path.parse(root).root, base]) {
       gate.eacces = folder
       expect(canonicalizeForConfinement(path.join(root, 'src', 'main.js'))).toBeUndefined()
+    }
+  })
+
+  it('blames the grants for an unreadable root, and the path for an escape', async () => {
+    const sessions = new SessionManager()
+    sessions.register(new FakeTransport(), new FakeSession({ id: 'sess' }))
+    const dispatcher = new Dispatcher({ sessions, appRoot: root })
+    dispatcher.registerAll([
+      makeLaunchTool({ fileExists: () => true }),
+      setFilesTool,
+      makeScreenshotTool(),
+    ])
+    const permission = Object.getOwnPropertyDescriptor(process, 'permission')
+    const has = (_: string, target?: string) => target === undefined || gate.granted?.[0] === root
+    Object.defineProperty(process, 'permission', { value: { has }, configurable: true })
+    const src = path.join(root, 'src')
+    const ungranted = {
+      code: 'HOST_PERMISSION_DENIED',
+      details: { missing_flags: [`--allow-fs-read=${root}`] },
+    }
+    try {
+      for (const [granted, file, expected] of [
+        [src, path.join(src, 'main.js'), ungranted],
+        [src, path.join(base, 'outside', 'secret.txt'), { code: 'BAD_ARGUMENT' }],
+        [root, path.join(root, 'escape', 'secret.txt'), { code: 'BAD_ARGUMENT' }],
+      ] as const) {
+        gate.granted = [granted]
+        for (const [tool, args] of [
+          ['electron_launch', { main: file, allowMultiple: true }],
+          [
+            'electron_launch',
+            { main: file, args: [`--user-data-dir=${file}`], allowMultiple: true },
+          ],
+          ['electron_set_files', { selector: '#file', paths: [file] }],
+          ['electron_screenshot', { path: file }],
+        ] as const) {
+          expect(await dispatcher.dispatch(tool, args), tool).toMatchObject(expected)
+        }
+      }
+    } finally {
+      if (permission === undefined) Reflect.deleteProperty(process, 'permission')
+      else Object.defineProperty(process, 'permission', permission)
     }
   })
 })

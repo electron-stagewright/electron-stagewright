@@ -23,7 +23,7 @@ import type {
   WindowRef,
 } from '../../transports/index.js'
 import { artifactOutputFields } from '../output-schema.js'
-import { resolveWithinRoots } from '../app-root.js'
+import { assertRootGranted, resolveWithinRoots } from '../app-root.js'
 import { refField, selectorField, sessionIdField } from '../schema.js'
 import { loadInjectedWalker, runProbe } from '../snapshot/inject.js'
 import {
@@ -174,7 +174,7 @@ const DESCRIPTION = [
   'Output: absolute path, absolute dir, server --screenshot-dir, or OS temp dir; supports format (png|jpeg),',
   'quality, settleMs, and waitForFrame (default true). May attach portable artifact + MCP resource_link.',
   'Returns: { ok, session_id, path, bytes, format, width?, height?, content_sha256, same_as_previous, overwrote, frame_waited }.',
-  'Errors: ABSOLUTE_PATH_REQUIRED, REF_NOT_FOUND, SELECTOR_NO_MATCH, SURFACE_UNSUPPORTED, NOT_RUNNING, BAD_ARGUMENT, RENDERER_NAVIGATED.',
+  'Errors: ABSOLUTE_PATH_REQUIRED, REF_NOT_FOUND, SELECTOR_NO_MATCH, SURFACE_UNSUPPORTED, NOT_RUNNING, BAD_ARGUMENT, RENDERER_NAVIGATED, HOST_PERMISSION_DENIED.',
 ].join(' ')
 
 /** Build the `electron_screenshot` tool. */
@@ -294,6 +294,7 @@ export function makeScreenshotTool(deps: ScreenshotToolDeps = {}): AnyToolDefini
         if (explicitTarget !== undefined) {
           confinedExplicitTarget = resolveWithinRoots(allowedRoots, explicitTarget)
           if (confinedExplicitTarget === undefined) {
+            for (const root of allowedRoots) assertRootGranted(root, explicitTarget)
             const label = args.path !== undefined ? 'path' : 'dir'
             return makeError('BAD_ARGUMENT', {
               ...meta,

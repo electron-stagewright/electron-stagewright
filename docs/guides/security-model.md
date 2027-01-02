@@ -290,14 +290,15 @@ When you choose the grants:
 
 An operation refused in a core tool returns `HOST_PERMISSION_DENIED`; a plugin can report it under
 its own error code. `details.missing_flags` names the flags to add when the server lacks a whole
-capability, such as `--allow-net`, or a file that Playwright needs to load. For any other refused
-path, `details.permission` and `details.resource` say what Node blocked: use a path inside the
-grants, or add a grant only if you expected that path. If a refused launch names no `resource`,
-check `TMPDIR`: Playwright writes its working files there. A denial inside the transport can also
-arrive as `LAUNCH_FAILED` with the flag in its message. `electron_doctor` adds a `node_permission`
-check when the network or child-process grant is absent, and fails `app_root` or `screenshot_dir`
-when the grants do not cover that folder. A `runtime_fallback` note about a denied read above the
-app root is harmless.
+capability, such as `--allow-net`, a file that Playwright needs to load, or the configured
+`--app-root` or `--screenshot-dir`. If that folder is already granted, check the two rules above
+about real paths and sibling folders. For any other refused path, `details.permission` and
+`details.resource` say what Node blocked: use a path inside the grants, or add a grant only if you
+expected that path. If a refused launch names no `resource`, check `TMPDIR`: Playwright writes its
+working files there. A denial inside the transport can also arrive as `LAUNCH_FAILED` with the flag
+in its message. `electron_doctor` adds a `node_permission` check when the network or child-process
+grant is absent, and fails `app_root` or `screenshot_dir` when the grants do not cover that folder.
+A `runtime_fallback` note about a denied read above the app root is harmless.
 
 ## Generated evidence resources
 
