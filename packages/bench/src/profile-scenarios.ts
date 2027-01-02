@@ -6,17 +6,10 @@
  * @module
  */
 
-import { call, findRef, type Driver, type Envelope, type Scenario } from './harness.js'
+import { call, expectOk, findRef, type Driver, type Envelope, type Scenario } from './harness.js'
 
 const NAME = 'Ada Lovelace'
 const GREETING = `Hello, ${NAME}!`
-
-function expectOk(envelope: Envelope, step: string): Envelope {
-  if (!envelope.ok) {
-    throw new Error(`${step} failed: ${envelope.code ?? 'UNKNOWN'} — ${envelope.error ?? ''}`)
-  }
-  return envelope
-}
 
 function expectText(envelope: Envelope, expected: string, step: string): void {
   expectOk(envelope, step)

@@ -145,6 +145,16 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
 
+/** Assert a benchmark tool call succeeded, preserving the envelope for downstream reads. */
+export function expectOk(envelope: Envelope, step: string): Envelope {
+  if (!envelope.ok) {
+    throw new Error(
+      `${step} failed: ${envelope.code ?? 'UNKNOWN'} — ${envelope.error ?? envelope.message ?? ''}`,
+    )
+  }
+  return envelope
+}
+
 /** Measure and bound one observable phase without changing the task-level benchmark metrics. */
 export async function measureBenchmarkPhase<T>(
   diagnostics: BenchmarkDiagnosticsRecorder,

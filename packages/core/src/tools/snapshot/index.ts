@@ -10,9 +10,8 @@ import type { AnyToolDefinition } from '../types.js'
 import { findTool } from './find.js'
 import { snapshotTool } from './snapshot.js'
 
-export { snapshotTool, makeSnapshotTool, type SnapshotToolDeps } from './snapshot.js'
-export { findTool, makeFindTool, type FindToolDeps } from './find.js'
-export { loadInjectedWalker, runWalk, runProbe } from './inject.js'
+export { snapshotTool } from './snapshot.js'
+export { findTool } from './find.js'
 
 /** The snapshot tools registered with the dispatcher by default. */
 export const SNAPSHOT_TOOLS: readonly AnyToolDefinition[] = [snapshotTool, findTool]
