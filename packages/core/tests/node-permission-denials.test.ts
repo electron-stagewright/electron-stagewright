@@ -14,7 +14,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test'
 import { cliFailureExitCode } from '../src/cli.js'
 import { resolveDemoMain } from '../src/demo.js'
 import { runDoctorChecks } from '../src/doctor.js'
-import { runInit } from '../src/init.js'
+import { buildElectronInstallerEnv, runInit } from '../src/init.js'
 import { inspectDefaultElectron } from '../src/runtime/default-electron.js'
 import { detectAppEntry } from '../src/runtime/detect-app-entry.js'
 import { hostPermissionDenied } from '../src/runtime/node-permission.js'
@@ -201,10 +201,13 @@ function stubPermission(has: (scope: string, target?: string) => boolean): void 
 }
 const originalPermission = Object.getOwnPropertyDescriptor(process, 'permission')
 const originalExecArgv = [...process.execArgv]
+const originalNodeOptions = process.env['NODE_OPTIONS']
 afterEach(() => {
   process.execArgv.splice(0, process.execArgv.length, ...originalExecArgv)
   if (originalPermission === undefined) Reflect.deleteProperty(process, 'permission')
   else Object.defineProperty(process, 'permission', originalPermission)
+  if (originalNodeOptions === undefined) delete process.env['NODE_OPTIONS']
+  else process.env['NODE_OPTIONS'] = originalNodeOptions
 })
 
 describe('init', () => {
@@ -264,6 +267,96 @@ describe('init', () => {
       },
     )
     expect(seen).toEqual({ installer: ['--permission', '--allow-net'], doctor: [] })
+  })
+
+  it('builds installer env without mutating input and handles CLI vs NODE_OPTIONS permissions', () => {
+    const input: NodeJS.ProcessEnv = {
+      NODE_OPTIONS: '--max-old-space-size=256 --permission --allow-fs-read=* --allow-env=FOO',
+      KEEP: '1',
+    }
+    const cliEnforced = buildElectronInstallerEnv(input, {
+      platform: 'linux',
+      execArgv: ['--permission', '--allow-net'],
+      supportsAllowEnv: false,
+    })
+    expect(cliEnforced).not.toBe(input)
+    expect(input['NODE_OPTIONS']).toBe(
+      '--max-old-space-size=256 --permission --allow-fs-read=* --allow-env=FOO',
+    )
+    expect(cliEnforced['NODE_OPTIONS']).toBe('--max-old-space-size=256')
+    expect(cliEnforced['KEEP']).toBe('1')
+
+    for (const execArgv of [['--allow-child-process'], ['--no-permission-audit']]) {
+      const inherited = buildElectronInstallerEnv(
+        { NODE_OPTIONS: '--permission --allow-fs-read=*' },
+        { platform: 'linux', execArgv, supportsAllowEnv: false },
+      )
+      expect(inherited['NODE_OPTIONS']).toBe('--permission --allow-fs-read=*')
+    }
+
+    const strippedAllowEnv = buildElectronInstallerEnv(
+      { NODE_OPTIONS: '--permission --allow-fs-read=* --allow-env=' },
+      { platform: 'linux', execArgv: [], supportsAllowEnv: false },
+    )
+    expect(strippedAllowEnv['NODE_OPTIONS']).toBe('--permission --allow-fs-read=*')
+
+    const keptAllowEnv = buildElectronInstallerEnv(
+      { NODE_OPTIONS: '--permission --allow-fs-read=* --allow-env=FOO' },
+      { platform: 'linux', execArgv: [], supportsAllowEnv: true },
+    )
+    expect(keptAllowEnv['NODE_OPTIONS']).toBe('--permission --allow-fs-read=* --allow-env=FOO')
+
+    // Under CLI --permission, drop NODE_OPTIONS that starts with a non-option token so Node's
+    // appended permission flags cannot be bypassed (including Windows mixed-case keys).
+    for (const raw of ['foo', '-', '--permission foo', '--permission --allow-fs-read "" /tmp']) {
+      const cleaned = buildElectronInstallerEnv(
+        { NODE_OPTIONS: raw },
+        { platform: 'linux', execArgv: ['--permission', '--allow-net'] },
+      )
+      expect('NODE_OPTIONS' in cleaned, raw).toBe(false)
+    }
+
+    const winCleaned = buildElectronInstallerEnv(
+      { node_options: 'foo --max-old-space-size=256', NODE_OPTIONS: '--max-old-space-size=512' },
+      { platform: 'win32', execArgv: ['--permission', '--allow-net'] },
+    )
+    expect('node_options' in winCleaned).toBe(false)
+    expect(winCleaned['NODE_OPTIONS']).toBe('--max-old-space-size=512')
+  })
+
+  it('warns on stderr before provisioning and scrubs NODE_OPTIONS before doctor', async () => {
+    const env: NodeJS.ProcessEnv = {
+      NODE_OPTIONS: '--max-old-space-size=256 --permission --allow-net --allow-env=',
+    }
+    const stderrChunks: string[] = []
+    let envAtProvision: string | undefined
+    let envAtDoctor: string | undefined
+    await runInit(
+      { ...options, appRoot: path.resolve('.') },
+      {
+        platform: 'linux',
+        env,
+        inspectDefaultElectron: async () => ({
+          ok: false,
+          reason: 'binary_missing',
+          message: 'binary missing',
+        }),
+        installElectronBinary: async () => {
+          envAtProvision = env['NODE_OPTIONS']
+        },
+        runDoctorChecks: async () => {
+          envAtDoctor = env['NODE_OPTIONS']
+          return { ok: true, checks: [], runtime: { server: { core: '0.0.0', node: 'v26.15.0' } } }
+        },
+        writeStderr: (chunk) => {
+          stderrChunks.push(chunk)
+        },
+      },
+    )
+    expect(stderrChunks[0]).toMatch(/^warning: .*--permission, --allow-net, --allow-env/)
+    expect(stderrChunks.some((chunk) => chunk.includes('Provisioning Electron binary'))).toBe(true)
+    expect(envAtProvision).toBe('--max-old-space-size=256 --permission --allow-net --allow-env=')
+    expect(envAtDoctor).toBe('--max-old-space-size=256')
   })
 })
 
@@ -372,10 +465,51 @@ describe('electron_doctor', () => {
   })
 
   it('adds no check when nothing is withheld', async () => {
-    const hasCheck = async () => (await run()).checks.some(({ id }) => id === 'node_permission')
+    const hasCheck = async () =>
+      (await run()).checks.some(
+        ({ id }) => id === 'node_permission' || id === 'node_options_permission',
+      )
     expect(await hasCheck()).toBe(false)
     grant('child', 'net')
     expect(await hasCheck()).toBe(false)
+    const benign = await run({ env: { NODE_OPTIONS: '--max-old-space-size=512' } })
+    expect(
+      benign.checks.some(({ id }) => id === 'node_permission' || id === 'node_options_permission'),
+    ).toBe(false)
+  })
+
+  it('reports node_options_permission warning for NODE_OPTIONS permission flags on POSIX and win32', async () => {
+    const posix = await run({ env: { NODE_OPTIONS: '--permission --allow-fs-read=*' } })
+    expect(posix.ok).toBe(true)
+    expect(posix.checks.find(({ id }) => id === 'node_options_permission')).toMatchObject({
+      id: 'node_options_permission',
+      status: 'warn',
+      details: { node_options_flags: ['--permission', '--allow-fs-read'] },
+    })
+
+    const win = await run({ platform: 'win32', env: { node_options: '--allow-env=' } })
+    expect(win.ok).toBe(true)
+    expect(win.checks.find(({ id }) => id === 'node_options_permission')).toMatchObject({
+      id: 'node_options_permission',
+      status: 'warn',
+      details: { node_options_flags: ['--allow-env'] },
+    })
+  })
+
+  it('keeps node_permission and node_options_permission as distinct checks when both apply', async () => {
+    grant('child')
+    const report = await run({ env: { NODE_OPTIONS: '--permission --allow-fs-read=*' } })
+    expect(report.ok).toBe(false)
+    expect(report.checks.find(({ id }) => id === 'node_permission')).toMatchObject({
+      id: 'node_permission',
+      status: 'fail',
+      details: { missing_flags: ['--allow-net'] },
+    })
+    expect(report.checks.find(({ id }) => id === 'node_options_permission')).toMatchObject({
+      id: 'node_options_permission',
+      status: 'warn',
+      details: { node_options_flags: ['--permission', '--allow-fs-read'] },
+    })
   })
 })
 

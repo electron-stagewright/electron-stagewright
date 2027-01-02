@@ -76,7 +76,12 @@ import {
 import { runDoctorChecks } from './doctor.js'
 import { StagewrightError } from './errors/registry.js'
 import { formatInitHelp, formatInitReport, parseInitArgs, runInit } from './init.js'
-import { stripPermissionFlags } from './runtime/node-permission.js'
+import {
+  formatNodeOptionsPermissionWarning,
+  getStartupNodeOptionsPermissionFlags,
+  stripNodeOptionsPermissionFlags,
+  stripPermissionFlags,
+} from './runtime/node-permission.js'
 import type { EvalPolicy } from './server/eval-policy.js'
 import {
   CliUsageError,
@@ -478,6 +483,18 @@ export async function runProductionCommand(
   }
 }
 
+function prepareNodePermissionRuntime(): void {
+  const nodeOptionsFlags = getStartupNodeOptionsPermissionFlags()
+  if (nodeOptionsFlags.length > 0) {
+    process.stderr.write(`warning: ${formatNodeOptionsPermissionWarning(nodeOptionsFlags)}\n`)
+  }
+  // Node would hand the server's own restrictions to Electron, which rejects them or runs the app under them.
+  if (process.permission !== undefined) stripPermissionFlags(process.execArgv)
+  if (process.permission !== undefined || nodeOptionsFlags.length > 0) {
+    stripNodeOptionsPermissionFlags(process.env)
+  }
+}
+
 async function main(): Promise<void> {
   const options = parseCliArgs(process.argv.slice(2))
   if (options.command === 'help') {
@@ -489,7 +506,13 @@ async function main(): Promise<void> {
     return
   }
   if (options.command === 'production') {
-    process.exitCode = await runProductionCommand(options.productionArgs ?? [])
+    const productionArgs = options.productionArgs ?? []
+    const isHelp =
+      productionArgs[0] === 'help' ||
+      productionArgs.includes('--help') ||
+      productionArgs.includes('-h')
+    if (!isHelp) prepareNodePermissionRuntime()
+    process.exitCode = await runProductionCommand(productionArgs)
     return
   }
   if (options.command === 'init') {
@@ -519,8 +542,6 @@ async function main(): Promise<void> {
       throw err
     }
   }
-  // Node would hand the server's own restrictions to Electron, which rejects them or runs the app under them.
-  if (process.permission !== undefined) stripPermissionFlags(process.execArgv)
   if (options.command === 'call') {
     const rawCallArgs = options.callArgs ?? []
     const wantsJson = rawCallArgs.includes('--json')
@@ -530,6 +551,7 @@ async function main(): Promise<void> {
         process.stdout.write(`${formatCallHelp()}\n`)
         return
       }
+      prepareNodePermissionRuntime()
       const { exitCode, result } = await runCallCommand(callOptions)
       process.stdout.write(`${JSON.stringify(result)}\n`)
       process.exitCode = exitCode
@@ -553,6 +575,7 @@ async function main(): Promise<void> {
         process.stdout.write(`${formatExecHelp()}\n`)
         return
       }
+      prepareNodePermissionRuntime()
       const { exitCode, report } = await runExecCommand(execOptions)
       process.stdout.write(`${JSON.stringify(report)}\n`)
       process.exitCode = exitCode
@@ -567,6 +590,7 @@ async function main(): Promise<void> {
       throw err
     }
   }
+  prepareNodePermissionRuntime()
   const { allowEval, toolProfile, screenshotDir, appRoot, demo } = options
   if (options.command === 'doctor') {
     const serverConfiguration = await inspectServerConfiguration(options)

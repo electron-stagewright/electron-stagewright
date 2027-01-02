@@ -233,9 +233,23 @@ Load only the plugins you need.
 `--allow-net`.
 
 Pass the flags on the command line, before the path to the installed `cli.js`. `NODE_OPTIONS` is not
-supported, and neither is `npx --node-options`, which sets it. Repeat `--allow-fs-read` and
-`--allow-fs-write` once per folder. In these profiles `/abs/tools` is the folder that holds
-`node_modules`, `/abs/my-app` is the project under test and `/abs/sw-artifacts` receives screenshots.
+supported, and neither is `npx --node-options`, which sets it: Node still honors `--permission`,
+`--permission-audit`, and `--allow-*` flags placed in `NODE_OPTIONS` without listing them in
+`process.execArgv`, so a stray `NODE_OPTIONS` (such as `--allow-fs-read=*` or `--permission-audit`)
+can widen or silence CLI `--permission` grants. Stagewright detects permission flags in
+`NODE_OPTIONS`, logs a warning to stderr, reports a `node_options_permission` warning in
+`electron_doctor`, and scrubs them before spawning child processes.
+
+Note the cross-runtime `--allow-env` hazard: `--allow-env` is not supported in Node 26 (it was added
+in Node 27). Plain Node 26 exits with code `9` at startup before Stagewright can warn or scrub, so
+parent hosts targeting Node 26 must remove `--allow-env` from `NODE_OPTIONS`. When a host runtime
+accepts `--allow-env` (such as Node 27 or a custom permission-model host) and spawns a child runtime
+that rejects it, Stagewright strips `--allow-env` alongside other permission flags before spawning
+helpers and target apps.
+
+Repeat `--allow-fs-read` and `--allow-fs-write` once per folder. In these profiles `/abs/tools` is
+the folder that holds `node_modules`, `/abs/my-app` is the project under test and
+`/abs/sw-artifacts` receives screenshots.
 
 **Launch profile.** Also set `TMPDIR` (on Windows, `TEMP` and `TMP`) to `/abs/sw-artifacts`:
 
@@ -297,7 +311,8 @@ about real paths and sibling folders. For any other refused path, `details.permi
 expected that path. If a refused launch names no `resource`, check `TMPDIR`: Playwright writes its
 working files there. A denial inside the transport can also arrive as `LAUNCH_FAILED` with the flag
 in its message. `electron_doctor` adds a `node_permission` check when the network or child-process
-grant is absent, and fails `app_root` or `screenshot_dir` when the grants do not cover that folder.
+grant is absent, adds a `node_options_permission` warning when permission flags arrive through
+`NODE_OPTIONS`, and fails `app_root` or `screenshot_dir` when the grants do not cover that folder.
 A `runtime_fallback` note about a denied read above the app root is harmless.
 
 ## Generated evidence resources

@@ -1,5 +1,5 @@
 import { spawn, spawnSync } from 'node:child_process'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -12,12 +12,24 @@ afterEach(() => {
   for (const home of homes.splice(0)) rmSync(home, { recursive: true, force: true })
 })
 
-function runCli(args: readonly string[], input?: string) {
+function runCli(
+  args: readonly string[],
+  input?: string,
+  envOverrides?: Readonly<Record<string, string | undefined>>,
+  nodeArgs: readonly string[] = [],
+) {
   const home = mkdtempSync(path.join(tmpdir(), 'stagewright-cli-usage-'))
   homes.push(home)
-  return spawnSync(process.execPath, [cli, ...args], {
+  const env: NodeJS.ProcessEnv = { ...process.env, HOME: home, USERPROFILE: home }
+  if (envOverrides !== undefined) {
+    for (const [key, value] of Object.entries(envOverrides)) {
+      if (value === undefined) delete env[key]
+      else env[key] = value
+    }
+  }
+  return spawnSync(process.execPath, [...nodeArgs, cli, ...args], {
     cwd: home,
-    env: { ...process.env, HOME: home, USERPROFILE: home },
+    env,
     encoding: 'utf8',
     timeout: 10_000,
     ...(input !== undefined ? { input } : {}),
@@ -110,5 +122,68 @@ describe('built CLI usage recovery', () => {
     expect(result.status).toBe(1)
     expect(result.stdout).toBe('')
     expect(result.stderr).toContain('Error during shutdown {"error":"pause failed"}')
+  })
+
+  it('warns on stderr and reports node_options_permission in doctor --json without corrupting stdout', () => {
+    const result = runCli(['doctor', '--json'], undefined, {
+      NODE_OPTIONS: '--permission-audit --max-old-space-size=256',
+    })
+    expect(result.error).toBeUndefined()
+    const report = JSON.parse(result.stdout) as {
+      checks: Array<{ id: string; status: string; details?: Record<string, unknown> }>
+    }
+    expect(report.checks.find(({ id }) => id === 'node_options_permission')).toMatchObject({
+      id: 'node_options_permission',
+      status: 'warn',
+      details: { node_options_flags: ['--permission-audit'] },
+    })
+    const warningLines = result.stderr
+      .split('\n')
+      .filter((line) => line.startsWith('warning: ') && line.includes('NODE_OPTIONS'))
+    expect(warningLines).toHaveLength(1)
+  })
+
+  it.each([
+    [['--help'], true],
+    [['--version'], true],
+    [['init', '--help'], true],
+    [['call', '--help'], true],
+    [['exec', '--help'], true],
+    [['production', 'help'], false],
+  ])('keeps %j free of Stagewright NODE_OPTIONS warnings on stderr', (args, expectEmptyStderr) => {
+    const result = runCli(args, undefined, { NODE_OPTIONS: '--permission-audit' })
+    expect(result.error).toBeUndefined()
+    if (expectEmptyStderr) expect(result.stderr).toBe('')
+    expect(result.stderr).not.toMatch(/^warning: .*NODE_OPTIONS/m)
+  })
+
+  it('emits one Stagewright NODE_OPTIONS warning on stderr for non-help production commands', () => {
+    const result = runCli(['production', 'validate'], undefined, {
+      NODE_OPTIONS: '--permission-audit',
+    })
+    expect(result.error).toBeUndefined()
+    const warningLines = result.stderr
+      .split('\n')
+      .filter((line) => line.startsWith('warning: ') && line.includes('NODE_OPTIONS'))
+    expect(warningLines).toHaveLength(1)
+  })
+
+  it('scrubs permission flags from process.env.NODE_OPTIONS while preserving other flags', () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'stagewright-cli-scrub-'))
+    homes.push(dir)
+    const preloadPath = path.join(dir, 'record-env.mjs')
+    const outPath = path.join(dir, 'node-options.txt')
+    writeFileSync(
+      preloadPath,
+      `import { writeFileSync } from 'node:fs'\nprocess.on('exit', () => writeFileSync(${JSON.stringify(outPath)}, process.env.NODE_OPTIONS ?? '<unset>'))\n`,
+    )
+    const result = runCli(
+      ['doctor', '--json'],
+      undefined,
+      { NODE_OPTIONS: '--permission-audit --max-old-space-size=256' },
+      ['--import', pathToFileURL(preloadPath).href],
+    )
+    expect(result.error).toBeUndefined()
+    expect(readFileSync(outPath, 'utf8')).toBe('--max-old-space-size=256')
   })
 })
