@@ -4,7 +4,7 @@
  */
 
 import { createHash } from 'node:crypto'
-import { mkdtemp, readFile, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 
@@ -637,6 +637,46 @@ describe('electron_record_start / electron_record_stop', () => {
     const res = await dispatcher.dispatch('electron_record_start', { path: leafLink })
     expect(res).toMatchObject({ ok: false, code: 'BAD_ARGUMENT' })
     expect(await readFile(secretFile, 'utf8')).toBe('{"secret":true}')
+  })
+
+  it('does not create outside directories when --app-root path contains uncollapsed .. or symlink-parent traversal', async () => {
+    if (process.platform === 'win32') return
+    const base = await makeTempDir()
+    const appRoot = path.join(base, 'app')
+    const outside = path.join(base, 'outside')
+    await mkdir(appRoot)
+    await mkdir(outside)
+    await symlink(outside, path.join(appRoot, 'link_out'))
+
+    const { dispatcher, session, advance } = setupDispatcher({ appRoot })
+    const escapedDir = path.join(base, 'escaped_dir')
+    const uncollapsedPath = `${appRoot}/../escaped_dir/../app/clip.mov`
+
+    const start1 = await dispatcher.dispatch('electron_record_start', { path: uncollapsedPath })
+    expect(start1.ok).toBe(true)
+    await expect(stat(escapedDir)).rejects.toMatchObject({ code: 'ENOENT' })
+    await session.emitScreencastFrame({ dataBase64: makeBase64Jpeg(320, 240, 16) })
+    advance(100)
+    const stop1 = await dispatcher.dispatch('electron_record_stop', {})
+    expect(stop1.ok).toBe(true)
+    if (!stop1.ok) throw new Error(stop1.error)
+    expect(stop1['path']).toBe(path.join(await realpath(appRoot), 'clip.mov'))
+    await expect(stat(escapedDir)).rejects.toMatchObject({ code: 'ENOENT' })
+
+    const createdOutside = path.join(outside, 'created_outside')
+    const symlinkTraversalPath = `${appRoot}/link_out/created_outside/../../app/clip2.mov`
+    const start2 = await dispatcher.dispatch('electron_record_start', {
+      path: symlinkTraversalPath,
+    })
+    expect(start2.ok).toBe(true)
+    await expect(stat(createdOutside)).rejects.toMatchObject({ code: 'ENOENT' })
+    await session.emitScreencastFrame({ dataBase64: makeBase64Jpeg(320, 240, 16) })
+    advance(100)
+    const stop2 = await dispatcher.dispatch('electron_record_stop', {})
+    expect(stop2.ok).toBe(true)
+    if (!stop2.ok) throw new Error(stop2.error)
+    expect(stop2['path']).toBe(path.join(await realpath(appRoot), 'clip2.mov'))
+    await expect(stat(createdOutside)).rejects.toMatchObject({ code: 'ENOENT' })
   })
 
   it('allows only one concurrent electron_record_stop to succeed on the same active recording', async () => {

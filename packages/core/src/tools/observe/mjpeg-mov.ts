@@ -503,6 +503,8 @@ export class MjpegMovWriter {
    * neither a symlink nor a directory, and open a private (`0o600`, `O_NOFOLLOW`) sibling temp file.
    */
   static async create(opts: MjpegMovWriterOptions): Promise<MjpegMovWriter> {
+    let parentDir = path.dirname(opts.finalPath)
+    const leaf = path.basename(opts.finalPath)
     if (opts.explicitTarget && opts.allowedRoots !== undefined) {
       const confined = resolveWithinRoots(opts.allowedRoots, opts.finalPath)
       if (confined === undefined) {
@@ -513,9 +515,25 @@ export class MjpegMovWriter {
           { path: opts.finalPath },
         )
       }
+      if (/[\\/]+$/.test(opts.finalPath) || leaf === '' || leaf === '.' || leaf === '..') {
+        throw new StagewrightError(
+          'BAD_ARGUMENT',
+          `Video recording destination cannot be a directory: "${opts.finalPath}".`,
+          { path: opts.finalPath },
+        )
+      }
+      const confinedParent = resolveWithinRoots(opts.allowedRoots, parentDir)
+      if (confinedParent === undefined) {
+        for (const root of opts.allowedRoots) assertRootGranted(root, opts.finalPath)
+        throw new StagewrightError(
+          'BAD_ARGUMENT',
+          `Video recording destination parent must resolve within the configured confinement root: "${opts.finalPath}".`,
+          { path: opts.finalPath },
+        )
+      }
+      parentDir = confinedParent
     }
 
-    const parentDir = path.dirname(opts.finalPath)
     let canonicalParent: string
     try {
       await mkdir(parentDir, { recursive: true })
@@ -525,7 +543,7 @@ export class MjpegMovWriter {
       throw err
     }
 
-    const resolvedFinalPath = path.join(canonicalParent, path.basename(opts.finalPath))
+    const resolvedFinalPath = path.join(canonicalParent, leaf)
     await assertSafeFinalDestination(resolvedFinalPath, opts.allowedRoots, opts.explicitTarget)
 
     const tempPath = path.join(canonicalParent, `.stagewright-video-${randomUUID()}.mov.tmp`)

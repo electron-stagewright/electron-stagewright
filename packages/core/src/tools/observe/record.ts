@@ -217,15 +217,45 @@ export const recordStartTool: AnyToolDefinition = defineTool({
       })
     }
 
-    const baseDir =
-      args.dir !== undefined
-        ? (confinedExplicitTarget ?? args.dir)
-        : (ctx.screenshotDir ?? tmpdir())
-    // Preserve the un-dereferenced explicit path so MjpegMovWriter's lstat still catches leaf symlinks.
-    const finalPath =
-      args.path !== undefined
-        ? args.path
-        : path.join(baseDir, `stagewright-video-${randomUUID()}.mov`)
+    let finalPath: string
+    if (args.path !== undefined) {
+      if (allowedRoots !== undefined) {
+        const leaf = path.basename(args.path)
+        if (/[\\/]+$/.test(args.path) || leaf === '' || leaf === '.' || leaf === '..') {
+          return makeError('BAD_ARGUMENT', {
+            ...meta,
+            message: `Video recording path must point to a file, not a directory: "${args.path}".`,
+            details: { path: args.path },
+          })
+        }
+        const confinedParent = resolveWithinRoots(allowedRoots, path.dirname(args.path))
+        if (confinedParent === undefined) {
+          for (const root of allowedRoots) assertRootGranted(root, args.path)
+          return makeError('BAD_ARGUMENT', {
+            ...meta,
+            message: `Video recording path parent must resolve within the configured --app-root (${ctx.appRoot})${
+              ctx.screenshotDir !== undefined ? ` or --screenshot-dir (${ctx.screenshotDir})` : ''
+            }; "${args.path}" is outside it.`,
+            details: {
+              app_root: ctx.appRoot,
+              ...(ctx.screenshotDir !== undefined ? { screenshot_dir: ctx.screenshotDir } : {}),
+              path: args.path,
+            },
+          })
+        }
+        // Keep the leaf un-dereferenced so MjpegMovWriter's lstat still refuses intra-root symlinks,
+        // while the canonical parent prevents mkdir() from creating outside directories via `..`.
+        finalPath = path.join(confinedParent, leaf)
+      } else {
+        finalPath = args.path
+      }
+    } else {
+      const baseDir =
+        args.dir !== undefined
+          ? (confinedExplicitTarget ?? args.dir)
+          : (ctx.screenshotDir ?? tmpdir())
+      finalPath = path.join(baseDir, `stagewright-video-${randomUUID()}.mov`)
+    }
 
     const started = await manager.start({
       sessionId: managed.id,
