@@ -17,6 +17,8 @@ import { fileURLToPath } from 'node:url'
 
 import { describe, expect, it } from 'vite-plus/test'
 
+import { NODE_FLOOR } from '../src/doctor.js'
+
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const REPO_ROOT = path.resolve(HERE, '..', '..', '..')
 
@@ -68,7 +70,7 @@ async function fileExists(p: string): Promise<boolean> {
 
 /** Plain semver `x.y.z` with optional pre-release / build metadata. `0.0.0` is intentionally valid. */
 const SEMVER = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/
-const NODE_ENGINE = '>=26.15.0'
+const NODE_ENGINE = `>=${NODE_FLOOR}`
 const REQUIRED_FILE_ENTRIES = ['README.md', 'LICENSE'] as const
 const REPOSITORY_URL = 'git+https://github.com/electron-stagewright/electron-stagewright.git'
 
@@ -234,7 +236,7 @@ describe('publish-readiness — publishable package manifests', () => {
     )
 
     expect(violations).toContain(
-      'packages/core: engines.node must be >=26.15.0 (the ADR-002 Node floor; got >=22.0.0)',
+      'packages/core: engines.node must be >=26.15.1 (the ADR-002 Node floor; got >=22.0.0)',
     )
   })
 

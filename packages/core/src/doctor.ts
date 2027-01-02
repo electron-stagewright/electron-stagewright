@@ -123,7 +123,7 @@ export interface DoctorDeps {
 }
 
 // Mirrors engines.node; the manifest drift test keeps them equal.
-export const NODE_FLOOR = '26.15.0'
+export const NODE_FLOOR = '26.15.1'
 // Patched Maintenance LTS floors: warn-only, not tested in CI. Review with NODE_FLOOR on each Node security release.
 export const NODE_MAINTENANCE_LTS_FLOORS: Readonly<Record<number, string>> = {
   22: '22.24.0',

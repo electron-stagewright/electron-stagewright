@@ -221,6 +221,17 @@ benchmarks, and examples migrated to `@modelcontextprotocol/client` v2 (`^2.6.0`
 imports are isolated behind `packages/core/src/server/mcp-sdk.ts`; `PLUGIN_API_VERSION` stays at
 `1.5.0`.
 
+## Status Update (2027-01-02) — Node 26.15.1 floor (CVE-2026-143945)
+
+- **`engines.node` raised `>=26.15.0` → `>=26.15.1`** in the root and every workspace package,
+  moving to the release that fixes CVE-2026-143945 (V8 `JSON.parse()` use-after-free in Node.js
+  `26.0.0`–`26.15.0`). `doctor` (`NODE_FLOOR`), user-facing documentation, and `skills/doctor/SKILL.md`
+  follow it, and `manifest-drift.test.ts` now guards user-facing active-major floor citations
+  against `NODE_FLOOR`.
+- **`.nvmrc` (`26`), `@types/node` (`^26.x`), and `NODE_MAINTENANCE_LTS_FLOORS` (`22.24.0` /
+  `24.24.0`) remain unchanged.** Node 22 and 24 Maintenance LTS lines are unaffected by
+  CVE-2026-143945.
+
 ## Related decisions
 
 - [ADR-001](./001-naming-and-license.md) — Naming and License. ADR-002 inherits the MIT license posture: tooling choices avoid copyleft constraints that would conflict with downstream MIT users.

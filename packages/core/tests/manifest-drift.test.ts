@@ -10,6 +10,8 @@
  * 3. Every workspace package that declares `engines.node` must declare the SAME
  *    floor as the root — a package cannot be more (or less) demanding than the
  *    workspace that gates it.
+ * 4. Every user-facing doc or generated skill that quotes the active-major Node
+ *    floor must match `NODE_FLOOR` so guides cannot drift behind `doctor`.
  */
 
 import { promises as fs } from 'node:fs'
@@ -149,5 +151,36 @@ describe('manifest drift — packageManager vs engines vs CI matrix', () => {
       }
     }
     expect(mismatched, `engines.node drift:\n${mismatched.join('\n')}`).toEqual([])
+  })
+
+  it('user-facing docs and generated skills quote the current NODE_FLOOR', async () => {
+    const activeMajor = parseExact(NODE_FLOOR)[0]
+    const floorCitation = new RegExp(
+      `(?:Node(?:\\.js)?\\s+v?|>=|<)(${activeMajor}\\.\\d+\\.\\d+)(?!\\d|\\.\\d)`,
+      'g',
+    )
+    const files = [
+      'README.md',
+      'packages/core/README.md',
+      'llms.txt',
+      'docs/guides/compatibility.md',
+      'docs/guides/connect-your-mcp-client.md',
+      'docs/guides/getting-started.md',
+      'skills/doctor/SKILL.md',
+    ] as const
+    const drift: string[] = []
+    for (const relPath of files) {
+      const content = await fs.readFile(path.join(ROOT, relPath), 'utf8')
+      const matches = [...content.matchAll(floorCitation)].map((match) => match[1] ?? '')
+      if (matches.length === 0) {
+        drift.push(`${relPath}: missing active-major Node ${activeMajor}.x.y floor citation`)
+        continue
+      }
+      const stale = [...new Set(matches.filter((version) => version !== NODE_FLOOR))]
+      if (stale.length > 0) {
+        drift.push(`${relPath}: stale Node floor ${stale.join(', ')} (expected ${NODE_FLOOR})`)
+      }
+    }
+    expect(drift, `Node floor doc drift:\n${drift.join('\n')}`).toEqual([])
   })
 })
