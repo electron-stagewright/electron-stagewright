@@ -9,11 +9,18 @@ import { constants } from 'node:fs'
 import { createRequire } from 'node:module'
 import { dirname, join } from 'node:path'
 
+import { StagewrightError } from './errors/registry.js'
 import {
   INSTALL_ELECTRON_REMEDY,
   NPX_PREFIX_REMEDY,
   inspectDefaultElectron,
 } from './runtime/default-electron.js'
+import {
+  assertNodePermissions,
+  grantPath,
+  hasDirectoryGrant,
+  isNodePermissionDenied,
+} from './runtime/node-permission.js'
 import {
   ELECTRON_MIN_FOR_PLAYWRIGHT_166,
   PLAYWRIGHT_ELECTRON_32_FLOOR,
@@ -36,6 +43,8 @@ import { VERSION } from './version.js'
 const APP_LOCAL_RUNTIME_HINT =
   'Under --app-root a main launch already uses the app-local Electron binary; do not pass runtime:"server" for this app.'
 
+type DirectoryStatus = 'accessible' | 'not_directory' | 'missing' | 'denied'
+
 export interface DoctorCheck {
   readonly id:
     | 'node'
@@ -48,6 +57,7 @@ export interface DoctorCheck {
     | 'eval_policy'
     | 'project_runtime'
     | 'server_config'
+    | 'node_permission'
   readonly status: 'pass' | 'fail' | 'skip' | 'warn'
   readonly message: string
   readonly hint?: string
@@ -111,10 +121,7 @@ export interface DoctorDeps {
   readonly resolvePackage?: (name: 'playwright' | 'electron') => Promise<void>
   /** Directory of a copy the current project has but the server cannot resolve. */
   readonly findProjectCopy?: (name: 'playwright' | 'electron') => string | undefined
-  readonly inspectDirectory?: (
-    path: string,
-    requireWritable: boolean,
-  ) => Promise<'accessible' | 'not_directory' | 'missing'>
+  readonly inspectDirectory?: (path: string, requireWritable: boolean) => Promise<DirectoryStatus>
   readonly serverRuntime?: () => Promise<ServerRuntimeDetails>
   readonly resolveProjectElectron?: (appRoot: string) => Promise<ProjectElectronResolution>
   readonly readDeclaredElectronVersion?: (appRoot: string) => Promise<string | undefined>
@@ -209,17 +216,14 @@ async function serverRuntimeDetails(): Promise<ServerRuntimeDetails> {
   }
 }
 
-async function inspectDirectory(
-  path: string,
-  requireWritable: boolean,
-): Promise<'accessible' | 'not_directory' | 'missing'> {
+async function inspectDirectory(path: string, requireWritable: boolean): Promise<DirectoryStatus> {
   try {
     const info = await stat(path)
     if (!info.isDirectory()) return 'not_directory'
     await access(path, requireWritable ? constants.W_OK : constants.R_OK)
-    return 'accessible'
-  } catch {
-    return 'missing'
+    return hasDirectoryGrant(path, requireWritable) ? 'accessible' : 'denied'
+  } catch (cause) {
+    return isNodePermissionDenied(cause) ? 'denied' : 'missing'
   }
 }
 
@@ -318,6 +322,14 @@ async function packageCheck(
       message: `${name} is resolvable by the server process.`,
     }
   } catch (cause) {
+    if (isNodePermissionDenied(cause)) {
+      return {
+        id: name,
+        status: 'fail',
+        message: `${name} could not be checked: ${cause.message} Refused: ${cause.resource ?? 'unknown path'}`,
+        hint: `Grant the server read access to the folder that holds ${name}, then restart it.`,
+      }
+    }
     const remedy =
       name === 'playwright'
         ? 'Add --package playwright@<version> to the npx command that starts the server, or install it beside core.'
@@ -491,10 +503,7 @@ function displayCheck(platform: NodeJS.Platform, env: NodeJS.ProcessEnv): Doctor
 async function directoryCheck(
   id: 'app_root' | 'screenshot_dir',
   path: string | undefined,
-  inspect: (
-    path: string,
-    requireWritable: boolean,
-  ) => Promise<'accessible' | 'not_directory' | 'missing'>,
+  inspect: (path: string, requireWritable: boolean) => Promise<DirectoryStatus>,
 ): Promise<DoctorCheck> {
   if (path === undefined) {
     return {
@@ -513,6 +522,17 @@ async function directoryCheck(
       id,
       status: 'pass',
       message: `${id === 'app_root' ? 'App root is readable' : 'Screenshot directory is writable'}: ${path}`,
+    }
+  }
+  if (status === 'denied') {
+    return {
+      id,
+      status: 'fail',
+      code: 'HOST_PERMISSION_DENIED',
+      message: `${id === 'app_root' ? 'App root' : 'Screenshot directory'} is not covered by the server's Node permission grants: ${path}`,
+      hint: `Create the folder if needed, then restart the server with ${
+        requireWritable ? '--allow-fs-read and --allow-fs-write' : '--allow-fs-read'
+      } for ${grantPath(path)}.`,
     }
   }
   return {
@@ -549,7 +569,7 @@ function projectRuntimeCheck(
   server: ServerRuntimeDetails,
   project: ProjectRuntimeDetails | undefined,
   resolution: ProjectElectronResolution | undefined,
-  probeError: string | undefined,
+  probeError: unknown,
 ): DoctorCheck {
   if (appRoot === undefined) {
     return {
@@ -573,8 +593,10 @@ function projectRuntimeCheck(
     return {
       id: 'project_runtime',
       status: 'warn',
-      message: `Resolved project Electron but its fixed runtime probe failed: ${probeError}`,
-      hint: 'Check that the app-root Electron binary is executable, then retry doctor.',
+      message: `Resolved project Electron but its fixed runtime probe failed: ${failureMessage(probeError)}`,
+      hint: isNodePermissionDenied(probeError)
+        ? 'The server may not start the app-root Electron. Restart it with --allow-child-process to run this probe.'
+        : 'Check that the app-root Electron binary is executable, then retry doctor.',
     }
   }
   const targetModules = project?.target?.nodeModuleVersion
@@ -736,9 +758,25 @@ async function inspectProjectRuntime(
       ...(nativeAddonInventoryError !== undefined ? { nativeAddonInventoryError } : {}),
     }
     return {
-      check: projectRuntimeCheck(appRoot, server, details, resolution, failureMessage(cause)),
+      check: projectRuntimeCheck(appRoot, server, details, resolution, cause),
       details,
     }
+  }
+}
+
+/** Reported only when `node --permission` withholds a grant that sessions need. */
+function nodePermissionChecks(): DoctorCheck[] {
+  try {
+    assertNodePermissions(['child', 'net'])
+    return []
+  } catch (err) {
+    if (!(err instanceof StagewrightError)) throw err
+    const { message, details = {} } = err
+    // Attach profiles omit child processes on purpose, so only a missing network grant fails.
+    const status = String(details['missing_flags']).includes('--allow-net') ? 'fail' : 'warn'
+    const hint =
+      'electron_launch needs both --allow-child-process and --allow-net; attach, inject and discovery need only --allow-net. The operator must restart the server to add them.'
+    return [{ id: 'node_permission', status, message, hint, details }]
   }
 }
 
@@ -754,6 +792,11 @@ export async function runDoctorChecks(
   const env = deps.env ?? process.env
   const serverRuntime = await (deps.serverRuntime ?? serverRuntimeDetails)()
   const projectRuntime = await inspectProjectRuntime(opts.appRoot, serverRuntime, deps)
+  const appRootCheck = await directoryCheck('app_root', opts.appRoot, inspect)
+  const projectRuntimeResult: DoctorCheck =
+    appRootCheck.code === 'HOST_PERMISSION_DENIED' && projectRuntime.check.status === 'warn'
+      ? { ...projectRuntime.check, hint: 'Grant the app root first; see the app_root check.' }
+      : projectRuntime.check
   const rawElectronCheck = await packageCheck('electron', resolve, projectCopyOf)
   const electronCheck =
     projectRuntime.resolved === true
@@ -765,10 +808,10 @@ export async function runDoctorChecks(
     electronCheck,
     electronEnvCheck(env, platform, serverRuntime.playwright),
     displayCheck(platform, env),
-    await directoryCheck('app_root', opts.appRoot, inspect),
+    appRootCheck,
     await directoryCheck('screenshot_dir', opts.screenshotDir, inspect),
     evalPolicyCheck(opts),
-    projectRuntime.check,
+    projectRuntimeResult,
     ...(opts.serverConfiguration !== undefined
       ? [
           {
@@ -789,6 +832,7 @@ export async function runDoctorChecks(
           },
         ]
       : []),
+    ...nodePermissionChecks(),
   ]
   return {
     ok: checks.every((check) => check.status !== 'fail'),

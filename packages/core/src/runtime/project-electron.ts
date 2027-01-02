@@ -14,6 +14,7 @@ import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { promisify } from 'node:util'
 
 import { isLexicallyWithinRoot, isWithinRoot } from '../tools/app-root.js'
+import { rethrowNodePermissionDenied } from './node-permission.js'
 
 const execFile = promisify(execFileCallback)
 
@@ -307,7 +308,8 @@ export async function inventoryNativeAddons(appRoot: string): Promise<NativeAddo
     let entries: Dirent<string>[]
     try {
       entries = await readdir(directory, { withFileTypes: true })
-    } catch {
+    } catch (err) {
+      rethrowNodePermissionDenied(err)
       return
     }
     entries.sort((left, right) => {

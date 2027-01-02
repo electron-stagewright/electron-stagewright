@@ -12,6 +12,7 @@ import { readFileSync, statSync } from 'node:fs'
 import path from 'node:path'
 
 import { isWithinRoot } from '../tools/app-root.js'
+import { rethrowNodePermissionDenied } from './node-permission.js'
 
 export type DetectedAppEntrySource =
   | 'package.json:main'
@@ -76,6 +77,12 @@ function resolvePackageMainCandidates(appRoot: string, rawMain: string): readonl
 export function detectAppEntry(appRoot: string): AppEntryDetectionResult {
   const probed: string[] = []
   const resolvedRoot = path.resolve(appRoot)
+  try {
+    statSync(resolvedRoot)
+  } catch (err) {
+    // Without a grant every probe below would read as "no entry".
+    rethrowNodePermissionDenied(err)
+  }
 
   const pkgPath = path.join(resolvedRoot, 'package.json')
   if (isConfinedRegularFile(resolvedRoot, pkgPath)) {
