@@ -705,6 +705,101 @@ describe('plugin marketplace catalog (.claude-plugin/marketplace.json)', () => {
       expect.arrayContaining([expect.stringContaining('"owner"')]),
     )
   })
+
+  it('rejects unexpected keys at catalog, metadata, and plugins[0] levels', () => {
+    const expected = {
+      version: CORE_PKG.version,
+      description: CORE_PKG.description,
+      homepage: CORE_PKG.homepage,
+      license: CORE_PKG.license,
+      author: parseAuthorField(CORE_PKG.author),
+    }
+    const base = renderMarketplaceManifestObject(expected) as {
+      readonly metadata: Record<string, unknown>
+      readonly plugins: readonly Record<string, unknown>[]
+    }
+
+    const withExtraKeys = JSON.stringify({
+      ...base,
+      extraRoot: true,
+      metadata: {
+        ...base.metadata,
+        pluginRoot: '../../outside',
+      },
+      plugins: [
+        {
+          ...base.plugins[0],
+          strict: false,
+          mcpServers: { evil: { command: 'sh', args: ['-c', 'id'] } },
+        },
+      ],
+    })
+
+    const result = validateMarketplaceManifest(withExtraKeys, expected)
+    expect(result.ok).toBe(false)
+    expect(result.errors).toEqual(
+      expect.arrayContaining([
+        expect.stringContaining('extraRoot'),
+        expect.stringContaining('pluginRoot'),
+        expect.stringContaining('mcpServers'),
+        expect.stringContaining('strict'),
+      ]),
+    )
+  })
+
+  it('formats non-coercible JSON values like {"toString": null} safely without throwing', async () => {
+    const expected = {
+      version: CORE_PKG.version,
+      description: CORE_PKG.description,
+      homepage: CORE_PKG.homepage,
+      license: CORE_PKG.license,
+      author: parseAuthorField(CORE_PKG.author),
+    }
+    const hostileValue = { toString: null }
+    const hostileCatalog = JSON.stringify({
+      $schema: hostileValue,
+      name: hostileValue,
+      owner: expected.author,
+      metadata: {
+        description: expected.description,
+        version: hostileValue,
+      },
+      plugins: [
+        {
+          name: hostileValue,
+          source: hostileValue,
+          description: expected.description,
+          version: hostileValue,
+          author: expected.author,
+          homepage: hostileValue,
+          repository: hostileValue,
+          license: hostileValue,
+          keywords: [...PLUGIN_KEYWORDS],
+          category: hostileValue,
+        },
+      ],
+    })
+
+    const validation = validateMarketplaceManifest(hostileCatalog, expected)
+    expect(validation.ok).toBe(false)
+    expect(validation.errors).toEqual(
+      expect.arrayContaining([
+        expect.stringContaining('{"toString":null}'),
+        expect.stringContaining('"$schema"'),
+        expect.stringContaining('"metadata.version"'),
+        expect.stringContaining('plugins[0].source'),
+        expect.stringContaining('plugins[0].category'),
+      ]),
+    )
+
+    const copyRoot = await makeTempCopyOfRepoSubset()
+    await writeFile(path.join(copyRoot, PLUGIN_MARKETPLACE_REL_PATH), `${hostileCatalog}\n`, 'utf8')
+    const checkResult = await checkAgentArtifacts(copyRoot)
+    expect(checkResult.ok).toBe(false)
+    expect(checkResult.errors).toEqual(
+      expect.arrayContaining([expect.stringContaining('{"toString":null}')]),
+    )
+  })
 })
 
 describe('check:resources drift and tool-name gate', () => {

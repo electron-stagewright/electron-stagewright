@@ -73,24 +73,35 @@ Follow this top to bottom. It publishes to npm by hand and to the MCP Registry f
    depend on unreleased `core` behavior in the release PR rather than ahead of npm publish.
    Independent versioning applies — a plugin-only change bumps just that plugin (see the
    `workspace:*` note below).
-2. **Validate.** `pnpm install && pnpm verify && pnpm release:validate`. The last packs every tarball
-   and asks npm to validate it without publishing. When the Claude Code CLI is installed locally,
-   also run `claude plugin validate --strict .`.
-3. **Build.** `pnpm build` — `dist/` is the only published content, so it must be current.
-4. **Publish to npm.** Run from the release branch before merging to `main`:
-   `pnpm -r publish --no-git-checks --otp <code>`, where `<code>` is a fresh six-digit 2FA code
-   (the bare number, no angle brackets). pnpm publishes in dependency order (so a plugin's pinned
-   core version exists first), rewrites `workspace:*` to the exact version, and skips private
-   packages and any version already on npm. **A brand-new package publishes its first version here
-   too — no special setup.** If a code expires mid-run (an `auth-and-writes` account needs a code
-   per write), just re-run the same command with a new code; already-published versions are skipped.
+2. **Validate and open the release PR.** Run `pnpm install && pnpm verify && pnpm release:validate`
+   (packs every tarball and asks npm to validate it without publishing) and, when the Claude Code
+   CLI is installed locally, `claude plugin validate --strict .`. Commit the release changes on the
+   release branch, push, open the release PR against `main`, and wait for **all required CI checks**
+   to turn green before publishing — do not merge yet. Record `<published-sha>` (`git rev-parse HEAD`)
+   from the verified release commit so a post-publish CI fix never forces a commit that diverges
+   from immutable npm.
+3. **Build.** On that exact verified release commit (`<published-sha>`), run `pnpm build` — `dist/`
+   is the only published content, so it must be current.
+4. **Publish to npm.** Run from the verified release branch before merging the release PR into
+   `main`: `pnpm -r publish --no-git-checks --otp <code>`, where `<code>` is a fresh six-digit 2FA
+   code (the bare number, no angle brackets). pnpm publishes in dependency order (so a plugin's
+   pinned core version exists first), rewrites `workspace:*` to the exact version, and skips
+   private packages and any version already on npm. **A brand-new package publishes its first
+   version here too — no special setup.** If a code expires mid-run (an `auth-and-writes` account
+   needs a code per write), just re-run the same command with a new code; already-published
+   versions are skipped.
 5. **Merge, tag, and cut the GitHub release.** Once `core` is live on npm, merge the release PR
-   into `main` (or push the release commit to `main`) so `main`'s `.claude-plugin/marketplace.json`
-   and `.claude-plugin/plugin.json` match npm. Confirm `git diff --exit-code <published-sha> main`
-   is empty (so the tagged tree matches what was published), then tag `vX.Y.Z` on `main`, push the
-   tag (`git tag vX.Y.Z && git push origin vX.Y.Z`), and run
-   `gh release create vX.Y.Z --generate-notes` (or the Actions/UI equivalent) — strictly before
-   Step 6.
+   into `main` so `main`'s `.claude-plugin/marketplace.json` and `.claude-plugin/plugin.json` match
+   npm. Sync your local `main`, confirm the merged tree matches `<published-sha>`, then tag and
+   create the GitHub release — strictly before Step 6:
+
+   ```bash
+   git fetch origin && git checkout main && git pull --ff-only origin main
+   git diff --exit-code <published-sha> main
+   git tag vX.Y.Z && git push origin vX.Y.Z
+   gh release create vX.Y.Z --generate-notes
+   ```
+
 6. **Publish to the MCP Registry.** Once the npm version is live and `main` is updated,
    `gh workflow run mcp-registry.yml`, then follow it with `gh run watch <run-id>`. It
    authenticates from Actions via OIDC and publishes `server.json`. Only an in-org Actions run can
@@ -194,10 +205,19 @@ The `node -e` payload uses `if (m.private) continue` rather than `if (!m.private
 history-expands a bare `!`. A never-published package cannot get a trusted publisher until it exists,
 so publish its first version manually (step 4 above) and then configure trust. Until a package's
 trusted publisher is in place, the workflow's publish step fails on it with a masked `npm error code
-E404` (`could not be found or you do not have permission`) on the `PUT` — configure it, then dispatch
-`release.yml` on the release branch with `packages=all` and `publish=true` from the Actions tab and
-approve the environment. Merge the release PR into `main` only after npm publish succeeds, and
-confirm `git diff --exit-code <published-sha> main` is empty before tagging `vX.Y.Z`.
+E404` (`could not be found or you do not have permission`) on the `PUT` — configure it, then wait
+for the release PR's required CI checks to pass, dispatch `release.yml` on the release branch with
+`packages=all` and `publish=true` from the Actions tab, and approve the environment. Merge the
+release PR into `main` only after npm publish succeeds, then sync local `main` (`git fetch origin
+&& git checkout main && git pull --ff-only origin main`) and confirm
+`git diff --exit-code <published-sha> main` is empty before tagging `vX.Y.Z`.
+
+> **SLSA provenance caveat:** dispatching `release.yml` from an unmerged release branch binds npm's
+> SLSA provenance attestation to `refs/heads/<release-branch>` and `<published-sha>`. If the PR is
+> squash-merged and the release branch is deleted, provenance points to a ref/SHA outside `main`.
+> Merge with a regular merge commit (preserving `<published-sha>` in `main`'s history), or dispatch
+> `release.yml` from `main` if you switch `.claude-plugin/marketplace.json` to versioned tag
+> sources or accept a brief post-merge publish window.
 
 See also [CONTRIBUTING.md](./CONTRIBUTING.md) for the development workflow and
 [GOVERNANCE.md](./GOVERNANCE.md) for who can cut a release.

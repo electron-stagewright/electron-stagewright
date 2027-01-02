@@ -739,6 +739,42 @@ export function renderMarketplaceManifestObject(
   }
 }
 
+const MARKETPLACE_CATALOG_KEYS: ReadonlySet<string> = new Set([
+  '$schema',
+  'name',
+  'owner',
+  'metadata',
+  'plugins',
+])
+
+const MARKETPLACE_METADATA_KEYS: ReadonlySet<string> = new Set(['description', 'version'])
+
+const MARKETPLACE_PLUGIN_KEYS: ReadonlySet<string> = new Set([
+  'name',
+  'source',
+  'description',
+  'version',
+  'author',
+  'homepage',
+  'repository',
+  'license',
+  'keywords',
+  'category',
+])
+
+function findUnexpectedKeys(
+  record: Record<string, unknown>,
+  allowed: ReadonlySet<string>,
+): readonly string[] {
+  return Object.keys(record)
+    .filter((key) => !allowed.has(key))
+    .sort(compareCodeUnits)
+}
+
+function formatUnexpectedValue(value: unknown): string {
+  return JSON.stringify(value) ?? 'undefined'
+}
+
 /** Validate a serialized `.claude-plugin/marketplace.json` catalog against expected metadata. */
 export function validateMarketplaceManifest(
   rawJson: string,
@@ -766,14 +802,20 @@ export function validateMarketplaceManifest(
   const catalog = parsed as Record<string, unknown>
   const expectedLicense = expected.license ?? 'MIT'
 
+  const unexpectedCatalogKeys = findUnexpectedKeys(catalog, MARKETPLACE_CATALOG_KEYS)
+  if (unexpectedCatalogKeys.length > 0) {
+    errors.push(
+      `Marketplace catalog contains unexpected keys: ${unexpectedCatalogKeys.join(', ')}.`,
+    )
+  }
   if (catalog['$schema'] !== PLUGIN_MARKETPLACE_SCHEMA_URL) {
     errors.push(
-      `Marketplace catalog "$schema" must be "${PLUGIN_MARKETPLACE_SCHEMA_URL}" (got ${String(catalog['$schema'])}).`,
+      `Marketplace catalog "$schema" must be "${PLUGIN_MARKETPLACE_SCHEMA_URL}" (got ${formatUnexpectedValue(catalog['$schema'])}).`,
     )
   }
   if (catalog['name'] !== PLUGIN_MARKETPLACE_NAME) {
     errors.push(
-      `Marketplace catalog "name" must be "${PLUGIN_MARKETPLACE_NAME}" (got ${String(catalog['name'])}).`,
+      `Marketplace catalog "name" must be "${PLUGIN_MARKETPLACE_NAME}" (got ${formatUnexpectedValue(catalog['name'])}).`,
     )
   }
   if (!matchesAuthorObject(catalog['owner'], expected.author)) {
@@ -787,9 +829,15 @@ export function validateMarketplaceManifest(
     errors.push('Marketplace catalog must declare a "metadata" object.')
   } else {
     const metadataRecord = metadata as Record<string, unknown>
+    const unexpectedMetadataKeys = findUnexpectedKeys(metadataRecord, MARKETPLACE_METADATA_KEYS)
+    if (unexpectedMetadataKeys.length > 0) {
+      errors.push(
+        `Marketplace catalog "metadata" contains unexpected keys: ${unexpectedMetadataKeys.join(', ')}.`,
+      )
+    }
     if (metadataRecord['version'] !== expected.version) {
       errors.push(
-        `Marketplace catalog "metadata.version" must match core version "${expected.version}" (got ${String(metadataRecord['version'])}).`,
+        `Marketplace catalog "metadata.version" must match core version "${expected.version}" (got ${formatUnexpectedValue(metadataRecord['version'])}).`,
       )
     }
     if (metadataRecord['description'] !== expected.description) {
@@ -808,19 +856,25 @@ export function validateMarketplaceManifest(
       errors.push('Marketplace catalog plugins[0] must be a JSON object.')
     } else {
       const entry = first as Record<string, unknown>
+      const unexpectedPluginKeys = findUnexpectedKeys(entry, MARKETPLACE_PLUGIN_KEYS)
+      if (unexpectedPluginKeys.length > 0) {
+        errors.push(
+          `Marketplace catalog plugins[0] contains unexpected keys: ${unexpectedPluginKeys.join(', ')}.`,
+        )
+      }
       if (entry['name'] !== PLUGIN_NAME) {
         errors.push(
-          `Marketplace catalog plugins[0].name must be "${PLUGIN_NAME}" (got ${String(entry['name'])}).`,
+          `Marketplace catalog plugins[0].name must be "${PLUGIN_NAME}" (got ${formatUnexpectedValue(entry['name'])}).`,
         )
       }
       if (entry['source'] !== './') {
         errors.push(
-          `Marketplace catalog plugins[0].source must be "./" (got ${String(entry['source'])}).`,
+          `Marketplace catalog plugins[0].source must be "./" (got ${formatUnexpectedValue(entry['source'])}).`,
         )
       }
       if (entry['version'] !== expected.version) {
         errors.push(
-          `Marketplace catalog plugins[0].version must match core version "${expected.version}" (got ${String(entry['version'])}).`,
+          `Marketplace catalog plugins[0].version must match core version "${expected.version}" (got ${formatUnexpectedValue(entry['version'])}).`,
         )
       }
       if (entry['description'] !== expected.description) {
@@ -835,17 +889,17 @@ export function validateMarketplaceManifest(
       }
       if (entry['homepage'] !== expected.homepage) {
         errors.push(
-          `Marketplace catalog plugins[0].homepage must be "${expected.homepage}" (got ${String(entry['homepage'])}).`,
+          `Marketplace catalog plugins[0].homepage must be "${expected.homepage}" (got ${formatUnexpectedValue(entry['homepage'])}).`,
         )
       }
       if (entry['repository'] !== PLUGIN_REPOSITORY_URL) {
         errors.push(
-          `Marketplace catalog plugins[0].repository must be "${PLUGIN_REPOSITORY_URL}" (got ${String(entry['repository'])}).`,
+          `Marketplace catalog plugins[0].repository must be "${PLUGIN_REPOSITORY_URL}" (got ${formatUnexpectedValue(entry['repository'])}).`,
         )
       }
       if (entry['license'] !== expectedLicense) {
         errors.push(
-          `Marketplace catalog plugins[0].license must be "${expectedLicense}" (got ${String(entry['license'])}).`,
+          `Marketplace catalog plugins[0].license must be "${expectedLicense}" (got ${formatUnexpectedValue(entry['license'])}).`,
         )
       }
       const keywords = entry['keywords']
@@ -860,7 +914,7 @@ export function validateMarketplaceManifest(
       }
       if (entry['category'] !== PLUGIN_MARKETPLACE_CATEGORY) {
         errors.push(
-          `Marketplace catalog plugins[0].category must be "${PLUGIN_MARKETPLACE_CATEGORY}" (got ${String(entry['category'])}).`,
+          `Marketplace catalog plugins[0].category must be "${PLUGIN_MARKETPLACE_CATEGORY}" (got ${formatUnexpectedValue(entry['category'])}).`,
         )
       }
     }
