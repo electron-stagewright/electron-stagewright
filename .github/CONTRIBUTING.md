@@ -56,7 +56,7 @@ major Electron, Playwright, TypeScript, or framework update, run `pnpm verify`, 
 
 ```
 electron-stagewright/
-├── .claude-plugin/           # Claude Code plugin manifest
+├── .claude-plugin/           # Claude Code plugin manifest and marketplace catalog
 ├── .github/workflows/        # CI, real-Electron E2E, docs site, and release workflows
 ├── docs/                     # Public guides and Architecture Decision Records (docs/adr/)
 ├── examples/                 # Example Electron apps + cross-framework matrix
@@ -68,6 +68,9 @@ electron-stagewright/
 │   └── plugin-*/             # First-party @electron-stagewright/plugin-* packages
 └── skills/                   # Reusable agent skill definitions
 ```
+
+Skill changes that depend on unreleased `@electron-stagewright/core` behavior or tools should land
+with the release PR, because `.claude-plugin/marketplace.json` serves `skills/` from `main`.
 
 ## Code style
 

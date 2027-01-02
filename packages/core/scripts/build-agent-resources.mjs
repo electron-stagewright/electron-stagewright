@@ -1,5 +1,6 @@
-// Generate or verify MCP in-band resources, `.claude-plugin/plugin.json`, and `skills/*/SKILL.md`
-// from tracked public guides, package metadata, `init.ts` pins, and the live tool manifest.
+// Generate or verify MCP in-band resources, `.claude-plugin/plugin.json`,
+// `.claude-plugin/marketplace.json`, and `skills/*/SKILL.md` from tracked public guides, package
+// metadata, `init.ts` pins, and the live tool manifest.
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 

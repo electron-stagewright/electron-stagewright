@@ -42,9 +42,10 @@ or `dist/main.js`).
 ## Install as a plugin with skills
 
 In addition to per-project configs from `init`, this repository ships a ready-to-load plugin
-manifest ([`.claude-plugin/plugin.json`](../../.claude-plugin/plugin.json)) and four Agent Skills
-under [`skills/`](../../skills/verify-desktop-change/SKILL.md) so compatible clients receive both
-the MCP server and the recommended workflows in one step:
+manifest ([`.claude-plugin/plugin.json`](../../.claude-plugin/plugin.json)), a Claude Code
+marketplace catalog ([`.claude-plugin/marketplace.json`](../../.claude-plugin/marketplace.json)),
+and four Agent Skills under [`skills/`](../../skills/verify-desktop-change/SKILL.md) so compatible
+clients receive both the MCP server and the recommended workflows in one step:
 
 - `verify-desktop-change` — end-to-end UI change verification (launch, act, assert, console check,
   screenshot, stop).
@@ -54,25 +55,86 @@ the MCP server and the recommended workflows in one step:
   network/trace/production diagnostics.
 - `doctor` — standalone CLI and in-session environment preflight plus deterministic fixes.
 
-Load the repository directly as a plugin in Claude Code:
+### Install from the marketplace (Claude Code)
+
+Prime Electron once in a terminal outside MCP stdio so the first launch does not print download
+progress to stdout or hit a cold-download MCP startup timeout:
 
 ```sh
-# Prime Electron once outside MCP stdio so first launch does not print download progress to stdout:
 npx -y --prefix ~/ --package @electron-stagewright/core@0.13.0 \
   --package playwright@1.66.0 --package electron@45.7.0 install-electron
+```
 
-# Run Claude Code with the plugin manifest and all four bundled skills:
+Plugin installs default to all workspaces unless `--scope` is set. Because the plugin starts the
+MCP server with `--app-root .`, install it with `--scope local` (current project only) or
+`--scope project` (shared in `.claude/settings.json`).
+
+**Terminal commands** (run from your Electron project root):
+
+```sh
+# One-step install (Claude Code 2.1.292+):
+claude plugin install electron-stagewright \
+  --marketplace electron-stagewright/electron-stagewright --scope local
+
+# Two-step install (older Claude Code versions):
+claude plugin marketplace add electron-stagewright/electron-stagewright
+claude plugin install electron-stagewright@electron-stagewright --scope local
+```
+
+**In-session Claude Code command** (Claude Code 2.1.275+):
+
+```text
+/plugin install electron-stagewright --marketplace electron-stagewright/electron-stagewright
+```
+
+Then choose **local** or **project** scope in the plugin details view (omitting a project scope
+enables the plugin across all workspaces).
+
+### Update the marketplace plugin
+
+Third-party marketplace auto-update is **off by default** (you can enable it per marketplace under
+`/plugin` → **Marketplaces**). To update from a terminal:
+
+```sh
+claude plugin marketplace update electron-stagewright
+claude plugin update electron-stagewright@electron-stagewright
+```
+
+In-session, open `/plugin` → **Installed** and choose **Update now**. When core, Playwright, or
+Electron versions change, re-run `install-electron` with the new pinned package list in a terminal,
+then run `/reload-plugins` in-session or restart Claude Code.
+
+### Remove the marketplace plugin
+
+Run uninstall from the same project directory when installed locally (pass `--scope project` if
+installed at project scope, or omit `--scope` if installed at the default all-workspace scope):
+
+```sh
+claude plugin uninstall electron-stagewright@electron-stagewright --scope local
+
+# Optional — removes the catalog entry (also uninstalls plugins installed from it):
+claude plugin marketplace remove electron-stagewright
+```
+
+In-session, you can also uninstall from `/plugin` → **Installed**.
+
+### Local plugin development and limitations
+
+Contributors developing the plugin from a local checkout can still load it directly without the
+marketplace:
+
+```sh
 claude --plugin-dir /absolute/path/to/electron-stagewright
 ```
 
 The plugin manifest configures `electron-stagewright` with the same pinned
 `npx -y --prefix ~/ --package …` stack, `--tool-profile essential`, and `--app-root .` (with
 `npm_config_loglevel=silent` and `npm_config_foreground_scripts=false` to keep MCP stdio clean).
-Prime Electron once with `install-electron` above so the first launch does not hit a cold-download
-MCP startup timeout. On native Windows (where `npx` is `npx.cmd` and hosts spawn without a shell),
-use `electron-stagewright init --client <client> --write` or the `cmd.exe /d /c npx.cmd` wrapper
-below. For any client that supports the Agent Skills layout (`skills/<name>/SKILL.md`), copy or
-link the `skills/` folders alongside your `electron-stagewright init` MCP configuration. Keep
+**Windows limitation:** on native Windows (where `npx` is `npx.cmd` and hosts spawn without a
+shell), the marketplace plugin's direct `npx` command does not run — use
+`electron-stagewright init --client <client> --write` or the `cmd.exe /d /c npx.cmd` wrapper below.
+For any client that supports the Agent Skills layout (`skills/<name>/SKILL.md`), copy or link the
+`skills/` folders alongside your `electron-stagewright init` MCP configuration. Keep
 `electron-stagewright init` when you want a project-local `node_modules` install, custom `--plugin`
 flags, or a client-specific config file.
 
@@ -633,6 +695,11 @@ deliberately, in this order:
      Use `-s user` or `-s project` instead of `-s local` when `claude mcp get` shows that scope; a
      project-scope entry lives in `.mcp.json`, so you can also edit the versions there.
 
+   - **Claude Code (marketplace plugin):** run `claude plugin marketplace update electron-stagewright`
+     and `claude plugin update electron-stagewright@electron-stagewright`, re-run `install-electron`
+     with the new pins, then `/reload-plugins` — see
+     [Install as a plugin with skills](#install-as-a-plugin-with-skills).
+
    - **Codex:** edit the versions in `args` under `[mcp_servers.electron-stagewright]` in
      `~/.codex/config.toml`.
    - **Claude Desktop, Cursor, VS Code, opencode:** edit the versions in that host's config file.
@@ -657,6 +724,9 @@ deliberately, in this order:
 1. **Remove it from the host.**
    - Claude Code: `claude mcp remove electron-stagewright` (add `--scope project` to remove a shared
      entry from `.mcp.json`).
+   - Claude Code (marketplace plugin):
+     `claude plugin uninstall electron-stagewright@electron-stagewright --scope local` — see
+     [Install as a plugin with skills](#install-as-a-plugin-with-skills).
    - Codex: `codex mcp remove electron-stagewright`.
    - Claude Desktop, Cursor, VS Code, opencode: delete the `electron-stagewright` entry from the
      config file, then restart or reload the host.

@@ -1,6 +1,7 @@
 /**
  * Generator and drift/tool-name validator for Stagewright's MCP resources, plugin manifest
- * (`.claude-plugin/plugin.json`), and bundled Agent Skills (`skills/<name>/SKILL.md`).
+ * (`.claude-plugin/plugin.json`), marketplace catalog (`.claude-plugin/marketplace.json`), and
+ * bundled Agent Skills (`skills/<name>/SKILL.md`).
  *
  * Tracked public guides under `docs/guides/`, `packages/core/package.json`, `init.ts` pins, and
  * the live dispatcher manifest are the single source of truth — nothing here duplicates tool names
@@ -129,9 +130,23 @@ export const PLUGIN_SKILL_SPECS: readonly PluginSkillSpec[] = [
 
 export const GENERATED_DOCUMENTS_REL_PATH = 'packages/core/src/resources/generated-documents.ts'
 export const PLUGIN_MANIFEST_REL_PATH = '.claude-plugin/plugin.json'
+export const PLUGIN_MARKETPLACE_REL_PATH = '.claude-plugin/marketplace.json'
 export const PLUGIN_NAME = 'electron-stagewright'
+export const PLUGIN_MARKETPLACE_NAME = PLUGIN_NAME
+export const PLUGIN_MARKETPLACE_SCHEMA_URL =
+  'https://anthropic.com/claude-code/marketplace.schema.json'
+export const PLUGIN_MARKETPLACE_CATEGORY = 'testing'
 export const PLUGIN_SERVER_NAME = 'electron-stagewright'
 export const PLUGIN_REPOSITORY_URL = 'https://github.com/electron-stagewright/electron-stagewright'
+export const PLUGIN_KEYWORDS = [
+  'electron',
+  'mcp',
+  'playwright',
+  'testing',
+  'automation',
+  'desktop-testing',
+  'stagewright',
+] as const
 
 /** Environment overrides that keep npm/npx output off the MCP JSON-RPC stdout stream. */
 export const PLUGIN_MCP_SERVER_ENV: Readonly<Record<string, string>> = {
@@ -191,6 +206,19 @@ export interface PluginManifestInput {
 }
 
 export interface PluginManifestValidationResult {
+  readonly ok: boolean
+  readonly errors: readonly string[]
+}
+
+export interface MarketplaceManifestInput {
+  readonly version: string
+  readonly description: string
+  readonly homepage: string
+  readonly license: string
+  readonly author: { readonly name: string; readonly email?: string }
+}
+
+export interface MarketplaceManifestValidationResult {
   readonly ok: boolean
   readonly errors: readonly string[]
 }
@@ -634,6 +662,28 @@ export function buildPluginMcpServerArgs(expected: {
   ]
 }
 
+function toManifestAuthor(author: { readonly name: string; readonly email?: string }): {
+  readonly name: string
+  readonly email?: string
+} {
+  return author.email !== undefined
+    ? { name: author.name, email: author.email }
+    : { name: author.name }
+}
+
+function matchesAuthorObject(
+  actual: unknown,
+  expected: { readonly name: string; readonly email?: string },
+): boolean {
+  if (actual === null || typeof actual !== 'object' || Array.isArray(actual)) return false
+  const record = actual as Record<string, unknown>
+  const expectedKeyCount = expected.email !== undefined ? 2 : 1
+  if (Object.keys(record).length !== expectedKeyCount) return false
+  if (record['name'] !== expected.name) return false
+  if (expected.email !== undefined && record['email'] !== expected.email) return false
+  return true
+}
+
 /** Build the deterministic `.claude-plugin/plugin.json` manifest object. */
 export function renderPluginManifestObject(
   input: PluginManifestInput,
@@ -643,19 +693,11 @@ export function renderPluginManifestObject(
     name: PLUGIN_NAME,
     version: input.version,
     description: input.description,
-    author: input.author,
+    author: toManifestAuthor(input.author),
     homepage: input.homepage,
     repository: PLUGIN_REPOSITORY_URL,
     license: input.license,
-    keywords: [
-      'electron',
-      'mcp',
-      'playwright',
-      'testing',
-      'automation',
-      'desktop-testing',
-      'stagewright',
-    ],
+    keywords: [...PLUGIN_KEYWORDS],
     skills: sortedSkills.map((name) => `./skills/${name}`),
     mcpServers: {
       [PLUGIN_SERVER_NAME]: {
@@ -665,6 +707,220 @@ export function renderPluginManifestObject(
       },
     },
   }
+}
+
+/** Build the deterministic `.claude-plugin/marketplace.json` catalog object. */
+export function renderMarketplaceManifestObject(
+  input: MarketplaceManifestInput,
+): Readonly<Record<string, unknown>> {
+  const author = toManifestAuthor(input.author)
+  return {
+    $schema: PLUGIN_MARKETPLACE_SCHEMA_URL,
+    name: PLUGIN_MARKETPLACE_NAME,
+    owner: { ...author },
+    metadata: {
+      description: input.description,
+      version: input.version,
+    },
+    plugins: [
+      {
+        name: PLUGIN_NAME,
+        source: './',
+        description: input.description,
+        version: input.version,
+        author: { ...author },
+        homepage: input.homepage,
+        repository: PLUGIN_REPOSITORY_URL,
+        license: input.license,
+        keywords: [...PLUGIN_KEYWORDS],
+        category: PLUGIN_MARKETPLACE_CATEGORY,
+      },
+    ],
+  }
+}
+
+const MARKETPLACE_CATALOG_KEYS: ReadonlySet<string> = new Set([
+  '$schema',
+  'name',
+  'owner',
+  'metadata',
+  'plugins',
+])
+
+const MARKETPLACE_METADATA_KEYS: ReadonlySet<string> = new Set(['description', 'version'])
+
+const MARKETPLACE_PLUGIN_KEYS: ReadonlySet<string> = new Set([
+  'name',
+  'source',
+  'description',
+  'version',
+  'author',
+  'homepage',
+  'repository',
+  'license',
+  'keywords',
+  'category',
+])
+
+function findUnexpectedKeys(
+  record: Record<string, unknown>,
+  allowed: ReadonlySet<string>,
+): readonly string[] {
+  return Object.keys(record)
+    .filter((key) => !allowed.has(key))
+    .sort(compareCodeUnits)
+}
+
+function formatUnexpectedValue(value: unknown): string {
+  return JSON.stringify(value) ?? 'undefined'
+}
+
+/** Validate a serialized `.claude-plugin/marketplace.json` catalog against expected metadata. */
+export function validateMarketplaceManifest(
+  rawJson: string,
+  expected: {
+    readonly version: string
+    readonly description: string
+    readonly homepage: string
+    readonly license?: string
+    readonly author: { readonly name: string; readonly email?: string }
+  },
+): MarketplaceManifestValidationResult {
+  const errors: string[] = []
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(rawJson)
+  } catch (err) {
+    return {
+      ok: false,
+      errors: [`Invalid marketplace catalog JSON: ${errorMessage(err)}`],
+    }
+  }
+  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return { ok: false, errors: ['Marketplace catalog root must be a JSON object.'] }
+  }
+  const catalog = parsed as Record<string, unknown>
+  const expectedLicense = expected.license ?? 'MIT'
+
+  const unexpectedCatalogKeys = findUnexpectedKeys(catalog, MARKETPLACE_CATALOG_KEYS)
+  if (unexpectedCatalogKeys.length > 0) {
+    errors.push(
+      `Marketplace catalog contains unexpected keys: ${unexpectedCatalogKeys.join(', ')}.`,
+    )
+  }
+  if (catalog['$schema'] !== PLUGIN_MARKETPLACE_SCHEMA_URL) {
+    errors.push(
+      `Marketplace catalog "$schema" must be "${PLUGIN_MARKETPLACE_SCHEMA_URL}" (got ${formatUnexpectedValue(catalog['$schema'])}).`,
+    )
+  }
+  if (catalog['name'] !== PLUGIN_MARKETPLACE_NAME) {
+    errors.push(
+      `Marketplace catalog "name" must be "${PLUGIN_MARKETPLACE_NAME}" (got ${formatUnexpectedValue(catalog['name'])}).`,
+    )
+  }
+  if (!matchesAuthorObject(catalog['owner'], expected.author)) {
+    errors.push(
+      `Marketplace catalog "owner" must match core author (${JSON.stringify(toManifestAuthor(expected.author))}).`,
+    )
+  }
+
+  const metadata = catalog['metadata']
+  if (metadata === null || typeof metadata !== 'object' || Array.isArray(metadata)) {
+    errors.push('Marketplace catalog must declare a "metadata" object.')
+  } else {
+    const metadataRecord = metadata as Record<string, unknown>
+    const unexpectedMetadataKeys = findUnexpectedKeys(metadataRecord, MARKETPLACE_METADATA_KEYS)
+    if (unexpectedMetadataKeys.length > 0) {
+      errors.push(
+        `Marketplace catalog "metadata" contains unexpected keys: ${unexpectedMetadataKeys.join(', ')}.`,
+      )
+    }
+    if (metadataRecord['version'] !== expected.version) {
+      errors.push(
+        `Marketplace catalog "metadata.version" must match core version "${expected.version}" (got ${formatUnexpectedValue(metadataRecord['version'])}).`,
+      )
+    }
+    if (metadataRecord['description'] !== expected.description) {
+      errors.push(
+        `Marketplace catalog "metadata.description" must match core description "${expected.description}".`,
+      )
+    }
+  }
+
+  const plugins = catalog['plugins']
+  if (!Array.isArray(plugins) || plugins.length !== 1) {
+    errors.push('Marketplace catalog "plugins" must be an array with exactly one entry.')
+  } else {
+    const first = plugins[0]
+    if (first === null || typeof first !== 'object' || Array.isArray(first)) {
+      errors.push('Marketplace catalog plugins[0] must be a JSON object.')
+    } else {
+      const entry = first as Record<string, unknown>
+      const unexpectedPluginKeys = findUnexpectedKeys(entry, MARKETPLACE_PLUGIN_KEYS)
+      if (unexpectedPluginKeys.length > 0) {
+        errors.push(
+          `Marketplace catalog plugins[0] contains unexpected keys: ${unexpectedPluginKeys.join(', ')}.`,
+        )
+      }
+      if (entry['name'] !== PLUGIN_NAME) {
+        errors.push(
+          `Marketplace catalog plugins[0].name must be "${PLUGIN_NAME}" (got ${formatUnexpectedValue(entry['name'])}).`,
+        )
+      }
+      if (entry['source'] !== './') {
+        errors.push(
+          `Marketplace catalog plugins[0].source must be "./" (got ${formatUnexpectedValue(entry['source'])}).`,
+        )
+      }
+      if (entry['version'] !== expected.version) {
+        errors.push(
+          `Marketplace catalog plugins[0].version must match core version "${expected.version}" (got ${formatUnexpectedValue(entry['version'])}).`,
+        )
+      }
+      if (entry['description'] !== expected.description) {
+        errors.push(
+          `Marketplace catalog plugins[0].description must match core description "${expected.description}".`,
+        )
+      }
+      if (!matchesAuthorObject(entry['author'], expected.author)) {
+        errors.push(
+          `Marketplace catalog plugins[0].author must match core author (${JSON.stringify(toManifestAuthor(expected.author))}).`,
+        )
+      }
+      if (entry['homepage'] !== expected.homepage) {
+        errors.push(
+          `Marketplace catalog plugins[0].homepage must be "${expected.homepage}" (got ${formatUnexpectedValue(entry['homepage'])}).`,
+        )
+      }
+      if (entry['repository'] !== PLUGIN_REPOSITORY_URL) {
+        errors.push(
+          `Marketplace catalog plugins[0].repository must be "${PLUGIN_REPOSITORY_URL}" (got ${formatUnexpectedValue(entry['repository'])}).`,
+        )
+      }
+      if (entry['license'] !== expectedLicense) {
+        errors.push(
+          `Marketplace catalog plugins[0].license must be "${expectedLicense}" (got ${formatUnexpectedValue(entry['license'])}).`,
+        )
+      }
+      const keywords = entry['keywords']
+      if (
+        !Array.isArray(keywords) ||
+        keywords.length !== PLUGIN_KEYWORDS.length ||
+        keywords.some((value, index) => value !== PLUGIN_KEYWORDS[index])
+      ) {
+        errors.push(
+          `Marketplace catalog plugins[0].keywords must match ${JSON.stringify(PLUGIN_KEYWORDS)}.`,
+        )
+      }
+      if (entry['category'] !== PLUGIN_MARKETPLACE_CATEGORY) {
+        errors.push(
+          `Marketplace catalog plugins[0].category must be "${PLUGIN_MARKETPLACE_CATEGORY}" (got ${formatUnexpectedValue(entry['category'])}).`,
+        )
+      }
+    }
+  }
+
+  return { ok: errors.length === 0, errors }
 }
 
 /** Validate a serialized `.claude-plugin/plugin.json` manifest against expected metadata and pins. */
@@ -923,7 +1179,7 @@ async function renderResourceDocuments(repoRoot: string): Promise<readonly Rende
   )
 }
 
-/** Render all generated agent resources, skills, and plugin manifest in memory. */
+/** Render all generated agent resources, skills, plugin manifest, and marketplace catalog in memory. */
 export async function renderAgentArtifacts(repoRoot: string): Promise<readonly RenderedArtifact[]> {
   const documents = await renderResourceDocuments(repoRoot)
 
@@ -971,10 +1227,20 @@ export async function renderAgentArtifacts(repoRoot: string): Promise<readonly R
     ),
   })
 
+  const marketplaceObj = renderMarketplaceManifestObject(coreMeta)
+  const marketplaceAbs = path.join(repoRoot, PLUGIN_MARKETPLACE_REL_PATH)
+  artifacts.push({
+    relPath: PLUGIN_MARKETPLACE_REL_PATH,
+    content: await formatGeneratedArtifact(
+      marketplaceAbs,
+      `${JSON.stringify(marketplaceObj, null, 2)}\n`,
+    ),
+  })
+
   return artifacts
 }
 
-/** Validate generated resources, skills, and manifest, then write all generated files. */
+/** Validate generated resources, skills, plugin manifest, and marketplace catalog, then write all generated files. */
 export async function writeAgentArtifacts(
   repoRoot: string,
   knownToolNames?: ReadonlySet<string>,
@@ -1013,6 +1279,15 @@ export async function writeAgentArtifacts(
     })
     if (!manifestValidation.ok) errors.push(...manifestValidation.errors)
   }
+  const marketplaceArtifact = artifacts.find(
+    (entry) => entry.relPath === PLUGIN_MARKETPLACE_REL_PATH,
+  )
+  if (marketplaceArtifact === undefined) {
+    errors.push(`Missing rendered marketplace catalog artifact "${PLUGIN_MARKETPLACE_REL_PATH}".`)
+  } else {
+    const marketplaceValidation = validateMarketplaceManifest(marketplaceArtifact.content, coreMeta)
+    if (!marketplaceValidation.ok) errors.push(...marketplaceValidation.errors)
+  }
   if (errors.length > 0) {
     throw new Error(`Generated agent artifacts failed validation:\n${errors.join('\n')}`)
   }
@@ -1026,8 +1301,9 @@ export async function writeAgentArtifacts(
 }
 
 /**
- * Verify that committed agent resources, skills, and `.claude-plugin/plugin.json` are in sync with
- * the generator, structurally valid, and cite only tools registered in the live manifest.
+ * Verify that committed agent resources, skills, `.claude-plugin/plugin.json`, and
+ * `.claude-plugin/marketplace.json` are in sync with the generator, structurally valid, and cite
+ * only tools registered in the live manifest.
  */
 export async function checkAgentArtifacts(
   repoRoot: string,
@@ -1145,6 +1421,24 @@ export async function checkAgentArtifacts(
       skillNames: PLUGIN_SKILL_SPECS.map((skill) => skill.name),
     })
     if (!manifestValidation.ok) errors.push(...manifestValidation.errors)
+  }
+
+  const marketplaceAbs = path.join(repoRoot, PLUGIN_MARKETPLACE_REL_PATH)
+  let marketplaceRaw: string | undefined
+  try {
+    marketplaceRaw = await readFile(marketplaceAbs, 'utf8')
+  } catch (err) {
+    if (errorCode(err) === 'ENOENT') {
+      errors.push(`Missing marketplace catalog at "${PLUGIN_MARKETPLACE_REL_PATH}".`)
+    } else {
+      errors.push(
+        `Failed to read marketplace catalog at "${PLUGIN_MARKETPLACE_REL_PATH}": ${errorMessage(err)}`,
+      )
+    }
+  }
+  if (marketplaceRaw !== undefined) {
+    const marketplaceValidation = validateMarketplaceManifest(marketplaceRaw, coreMeta)
+    if (!marketplaceValidation.ok) errors.push(...marketplaceValidation.errors)
   }
 
   return { ok: errors.length === 0, errors }

@@ -1,7 +1,7 @@
 /**
- * Verification suite for Stagewright's plugin manifest (`.claude-plugin/plugin.json`), bundled
- * Agent Skills (`skills/<name>/SKILL.md`), and the generator/drift-check pipeline in
- * `packages/core/scripts/build-agent-resources.mjs`.
+ * Verification suite for Stagewright's plugin manifest (`.claude-plugin/plugin.json`), marketplace
+ * catalog (`.claude-plugin/marketplace.json`), bundled Agent Skills (`skills/<name>/SKILL.md`),
+ * and the generator/drift-check pipeline in `packages/core/scripts/build-agent-resources.mjs`.
  */
 
 import { execFile } from 'node:child_process'
@@ -15,9 +15,15 @@ import { promisify } from 'node:util'
 import { afterEach, describe, expect, it } from 'vite-plus/test'
 
 import {
+  PLUGIN_KEYWORDS,
   PLUGIN_MANIFEST_REL_PATH,
+  PLUGIN_MARKETPLACE_CATEGORY,
+  PLUGIN_MARKETPLACE_NAME,
+  PLUGIN_MARKETPLACE_REL_PATH,
+  PLUGIN_MARKETPLACE_SCHEMA_URL,
   PLUGIN_MCP_SERVER_ENV,
   PLUGIN_NAME,
+  PLUGIN_REPOSITORY_URL,
   PLUGIN_SERVER_NAME,
   PLUGIN_SKILL_SPECS,
   buildPluginMcpServerArgs,
@@ -28,6 +34,8 @@ import {
   parseAuthorField,
   parseSkillFrontmatter,
   promoteSectionHeadings,
+  renderMarketplaceManifestObject,
+  validateMarketplaceManifest,
   validatePluginManifest,
   validateSkillContent,
   writeAgentArtifacts,
@@ -40,7 +48,13 @@ const HERE = path.dirname(fileURLToPath(import.meta.url))
 const REPO_ROOT = path.resolve(HERE, '..', '..', '..')
 const CORE_PKG = JSON.parse(
   await readFile(path.join(REPO_ROOT, 'packages', 'core', 'package.json'), 'utf8'),
-) as { readonly version: string; readonly license: string }
+) as {
+  readonly version: string
+  readonly description: string
+  readonly homepage: string
+  readonly license: string
+  readonly author: unknown
+}
 const TSX_CLI = createRequire(import.meta.url).resolve('tsx/cli')
 
 const tempDirs: string[] = []
@@ -492,6 +506,302 @@ describe('plugin manifest (.claude-plugin/plugin.json)', () => {
   })
 })
 
+describe('plugin marketplace catalog (.claude-plugin/marketplace.json)', () => {
+  it('is valid JSON, passes validation, and matches plugin.json and core package metadata', async () => {
+    const [marketplaceRaw, pluginRaw] = await Promise.all([
+      readFile(path.join(REPO_ROOT, PLUGIN_MARKETPLACE_REL_PATH), 'utf8'),
+      readFile(path.join(REPO_ROOT, PLUGIN_MANIFEST_REL_PATH), 'utf8'),
+    ])
+    const expectedAuthor = parseAuthorField(CORE_PKG.author)
+    const validation = validateMarketplaceManifest(marketplaceRaw, {
+      version: CORE_PKG.version,
+      description: CORE_PKG.description,
+      homepage: CORE_PKG.homepage,
+      license: CORE_PKG.license,
+      author: expectedAuthor,
+    })
+    expect(validation.errors).toEqual([])
+    expect(validation.ok).toBe(true)
+
+    const marketplace = JSON.parse(marketplaceRaw) as {
+      readonly $schema: string
+      readonly name: string
+      readonly owner: { readonly name: string; readonly email?: string }
+      readonly metadata: { readonly description: string; readonly version: string }
+      readonly plugins: readonly {
+        readonly name: string
+        readonly source: string
+        readonly description: string
+        readonly version: string
+        readonly author: { readonly name: string; readonly email?: string }
+        readonly homepage: string
+        readonly repository: string
+        readonly license: string
+        readonly keywords: readonly string[]
+        readonly category: string
+      }[]
+    }
+    const plugin = JSON.parse(pluginRaw) as {
+      readonly name: string
+      readonly version: string
+      readonly description: string
+      readonly author: { readonly name: string; readonly email?: string }
+      readonly homepage: string
+      readonly repository: string
+      readonly license: string
+      readonly keywords: readonly string[]
+    }
+
+    expect(marketplace.$schema).toBe(PLUGIN_MARKETPLACE_SCHEMA_URL)
+    expect(marketplace.name).toBe(PLUGIN_MARKETPLACE_NAME)
+    expect(marketplace.owner).toEqual(expectedAuthor)
+    expect(marketplace.metadata).toEqual({
+      description: CORE_PKG.description,
+      version: CORE_PKG.version,
+    })
+    expect(marketplace.plugins).toHaveLength(1)
+    const entry = marketplace.plugins[0]
+    expect(entry).toEqual({
+      name: plugin.name,
+      source: './',
+      description: plugin.description,
+      version: plugin.version,
+      author: plugin.author,
+      homepage: plugin.homepage,
+      repository: plugin.repository,
+      license: plugin.license,
+      keywords: plugin.keywords,
+      category: PLUGIN_MARKETPLACE_CATEGORY,
+    })
+    expect(entry?.version).toBe(CORE_PKG.version)
+    expect(entry?.description).toBe(CORE_PKG.description)
+    expect(entry?.homepage).toBe(CORE_PKG.homepage)
+    expect(entry?.repository).toBe(PLUGIN_REPOSITORY_URL)
+    expect(entry?.license).toBe(CORE_PKG.license)
+    expect(entry?.keywords).toEqual([...PLUGIN_KEYWORDS])
+  })
+
+  it('rejects malformed JSON, non-object roots, schema/name/owner/metadata/plugin mismatches, and handles authors without email', () => {
+    const expected = {
+      version: CORE_PKG.version,
+      description: CORE_PKG.description,
+      homepage: CORE_PKG.homepage,
+      license: 'Apache-2.0',
+      author: { name: 'Maintainer', email: 'maintainer@example.com' },
+    }
+
+    expect(validateMarketplaceManifest('{invalid', expected).ok).toBe(false)
+    expect(validateMarketplaceManifest('[]', expected).ok).toBe(false)
+    expect(validateMarketplaceManifest('null', expected).ok).toBe(false)
+
+    const drifted = JSON.stringify({
+      $schema: 'https://example.com/wrong.json',
+      name: 'wrong-marketplace',
+      owner: { name: 'Maintainer', email: 'maintainer@example.com', extra: true },
+      metadata: { description: 'Wrong summary', version: '0.0.1' },
+      plugins: [
+        {
+          name: 'wrong-plugin',
+          source: './packages/core',
+          description: 'Wrong plugin description',
+          version: '0.0.1',
+          author: { name: 'Other' },
+          homepage: 'https://example.com/wrong',
+          repository: 'https://example.com/repo',
+          license: 'MIT',
+          keywords: ['electron'],
+          category: 'other',
+        },
+      ],
+    })
+    const result = validateMarketplaceManifest(drifted, expected)
+    expect(result.ok).toBe(false)
+    expect(result.errors).toEqual(
+      expect.arrayContaining([
+        expect.stringContaining('"$schema"'),
+        expect.stringContaining('"name"'),
+        expect.stringContaining('"owner"'),
+        expect.stringContaining('"metadata.version"'),
+        expect.stringContaining('"metadata.description"'),
+        expect.stringContaining('plugins[0].name'),
+        expect.stringContaining('plugins[0].source'),
+        expect.stringContaining('plugins[0].version'),
+        expect.stringContaining('plugins[0].description'),
+        expect.stringContaining('plugins[0].author'),
+        expect.stringContaining('plugins[0].homepage'),
+        expect.stringContaining('plugins[0].repository'),
+        expect.stringContaining('plugins[0].license'),
+        expect.stringContaining('plugins[0].keywords'),
+        expect.stringContaining('plugins[0].category'),
+      ]),
+    )
+
+    const validObj = renderMarketplaceManifestObject({
+      version: expected.version,
+      description: expected.description,
+      homepage: expected.homepage,
+      license: expected.license,
+      author: expected.author,
+    })
+
+    const emptyPlugins = validateMarketplaceManifest(
+      JSON.stringify({ ...validObj, plugins: [] }),
+      expected,
+    )
+    expect(emptyPlugins.ok).toBe(false)
+    expect(emptyPlugins.errors).toEqual(
+      expect.arrayContaining([expect.stringContaining('"plugins"')]),
+    )
+
+    const twoPlugins = validateMarketplaceManifest(
+      JSON.stringify({
+        ...validObj,
+        plugins: [
+          ...(validObj['plugins'] as readonly unknown[]),
+          ...(validObj['plugins'] as readonly unknown[]),
+        ],
+      }),
+      expected,
+    )
+    expect(twoPlugins.ok).toBe(false)
+
+    const nullPlugin = validateMarketplaceManifest(
+      JSON.stringify({ ...validObj, plugins: [null] }),
+      expected,
+    )
+    expect(nullPlugin.ok).toBe(false)
+    expect(nullPlugin.errors).toEqual(
+      expect.arrayContaining([expect.stringContaining('plugins[0]')]),
+    )
+
+    // Author without optional email: render must omit email and validation must pass cleanly.
+    const noEmailExpected = {
+      version: CORE_PKG.version,
+      description: CORE_PKG.description,
+      homepage: CORE_PKG.homepage,
+      license: CORE_PKG.license,
+      author: { name: 'Maintainer' },
+    }
+    const noEmailObj = renderMarketplaceManifestObject(noEmailExpected)
+    expect(Object.keys(noEmailObj['owner'] as Record<string, unknown>)).toEqual(['name'])
+    const noEmailPlugin = (noEmailObj['plugins'] as readonly Record<string, unknown>[])[0]
+    expect(Object.keys(noEmailPlugin?.['author'] as Record<string, unknown>)).toEqual(['name'])
+    const noEmailValidation = validateMarketplaceManifest(
+      JSON.stringify(noEmailObj),
+      noEmailExpected,
+    )
+    expect(noEmailValidation.errors).toEqual([])
+    expect(noEmailValidation.ok).toBe(true)
+
+    const unexpectedEmailValidation = validateMarketplaceManifest(
+      JSON.stringify({
+        ...noEmailObj,
+        owner: { name: 'Maintainer', email: 'extra@example.com' },
+      }),
+      noEmailExpected,
+    )
+    expect(unexpectedEmailValidation.ok).toBe(false)
+    expect(unexpectedEmailValidation.errors).toEqual(
+      expect.arrayContaining([expect.stringContaining('"owner"')]),
+    )
+  })
+
+  it('rejects unexpected keys at catalog, metadata, and plugins[0] levels', () => {
+    const expected = {
+      version: CORE_PKG.version,
+      description: CORE_PKG.description,
+      homepage: CORE_PKG.homepage,
+      license: CORE_PKG.license,
+      author: parseAuthorField(CORE_PKG.author),
+    }
+    const base = renderMarketplaceManifestObject(expected) as {
+      readonly metadata: Record<string, unknown>
+      readonly plugins: readonly Record<string, unknown>[]
+    }
+
+    const withExtraKeys = JSON.stringify({
+      ...base,
+      extraRoot: true,
+      metadata: {
+        ...base.metadata,
+        pluginRoot: '../../outside',
+      },
+      plugins: [
+        {
+          ...base.plugins[0],
+          strict: false,
+          mcpServers: { evil: { command: 'sh', args: ['-c', 'id'] } },
+        },
+      ],
+    })
+
+    const result = validateMarketplaceManifest(withExtraKeys, expected)
+    expect(result.ok).toBe(false)
+    expect(result.errors).toEqual(
+      expect.arrayContaining([
+        expect.stringContaining('extraRoot'),
+        expect.stringContaining('pluginRoot'),
+        expect.stringContaining('mcpServers'),
+        expect.stringContaining('strict'),
+      ]),
+    )
+  })
+
+  it('formats non-coercible JSON values like {"toString": null} safely without throwing', async () => {
+    const expected = {
+      version: CORE_PKG.version,
+      description: CORE_PKG.description,
+      homepage: CORE_PKG.homepage,
+      license: CORE_PKG.license,
+      author: parseAuthorField(CORE_PKG.author),
+    }
+    const hostileValue = { toString: null }
+    const hostileCatalog = JSON.stringify({
+      $schema: hostileValue,
+      name: hostileValue,
+      owner: expected.author,
+      metadata: {
+        description: expected.description,
+        version: hostileValue,
+      },
+      plugins: [
+        {
+          name: hostileValue,
+          source: hostileValue,
+          description: expected.description,
+          version: hostileValue,
+          author: expected.author,
+          homepage: hostileValue,
+          repository: hostileValue,
+          license: hostileValue,
+          keywords: [...PLUGIN_KEYWORDS],
+          category: hostileValue,
+        },
+      ],
+    })
+
+    const validation = validateMarketplaceManifest(hostileCatalog, expected)
+    expect(validation.ok).toBe(false)
+    expect(validation.errors).toEqual(
+      expect.arrayContaining([
+        expect.stringContaining('{"toString":null}'),
+        expect.stringContaining('"$schema"'),
+        expect.stringContaining('"metadata.version"'),
+        expect.stringContaining('plugins[0].source'),
+        expect.stringContaining('plugins[0].category'),
+      ]),
+    )
+
+    const copyRoot = await makeTempCopyOfRepoSubset()
+    await writeFile(path.join(copyRoot, PLUGIN_MARKETPLACE_REL_PATH), `${hostileCatalog}\n`, 'utf8')
+    const checkResult = await checkAgentArtifacts(copyRoot)
+    expect(checkResult.ok).toBe(false)
+    expect(checkResult.errors).toEqual(
+      expect.arrayContaining([expect.stringContaining('{"toString":null}')]),
+    )
+  })
+})
+
 describe('check:resources drift and tool-name gate', () => {
   it('passes cleanly on the committed repository', async () => {
     const result = await checkAgentArtifacts(REPO_ROOT)
@@ -589,6 +899,81 @@ describe('check:resources drift and tool-name gate', () => {
         expect.stringContaining('MCP server args must match the pinned npx launch spec'),
       ]),
     )
+  })
+
+  it('fails when the marketplace catalog is missing', async () => {
+    const copyRoot = await makeTempCopyOfRepoSubset()
+    await rm(path.join(copyRoot, PLUGIN_MARKETPLACE_REL_PATH), { force: true })
+
+    const result = await checkAgentArtifacts(copyRoot)
+    expect(result.ok).toBe(false)
+    expect(result.errors).toEqual(
+      expect.arrayContaining([
+        expect.stringContaining(`Missing generated artifact "${PLUGIN_MARKETPLACE_REL_PATH}"`),
+        expect.stringContaining(`Missing marketplace catalog at "${PLUGIN_MARKETPLACE_REL_PATH}"`),
+      ]),
+    )
+  })
+
+  it('fails when marketplace plugins[0].version drifts from core metadata', async () => {
+    const copyRoot = await makeTempCopyOfRepoSubset()
+    const marketplacePath = path.join(copyRoot, PLUGIN_MARKETPLACE_REL_PATH)
+    const parsed = JSON.parse(await readFile(marketplacePath, 'utf8')) as {
+      plugins: Array<Record<string, unknown>>
+    }
+    const [entry] = parsed.plugins
+    expect(entry).toBeDefined()
+    if (entry !== undefined) entry['version'] = '0.0.1'
+    await writeFile(marketplacePath, `${JSON.stringify(parsed, null, 2)}\n`, 'utf8')
+
+    const result = await checkAgentArtifacts(copyRoot)
+    expect(result.ok).toBe(false)
+    expect(result.errors).toEqual(
+      expect.arrayContaining([
+        expect.stringContaining(`Generated artifact "${PLUGIN_MARKETPLACE_REL_PATH}" is stale`),
+        expect.stringContaining('plugins[0].version'),
+      ]),
+    )
+  })
+
+  it('fails when marketplace plugins[0].description drifts from core metadata', async () => {
+    const copyRoot = await makeTempCopyOfRepoSubset()
+    const marketplacePath = path.join(copyRoot, PLUGIN_MARKETPLACE_REL_PATH)
+    const parsed = JSON.parse(await readFile(marketplacePath, 'utf8')) as {
+      plugins: Array<Record<string, unknown>>
+    }
+    const [entry] = parsed.plugins
+    expect(entry).toBeDefined()
+    if (entry !== undefined) entry['description'] = 'Drifted description'
+    await writeFile(marketplacePath, `${JSON.stringify(parsed, null, 2)}\n`, 'utf8')
+
+    const result = await checkAgentArtifacts(copyRoot)
+    expect(result.ok).toBe(false)
+    expect(result.errors).toEqual(
+      expect.arrayContaining([
+        expect.stringContaining(`Generated artifact "${PLUGIN_MARKETPLACE_REL_PATH}" is stale`),
+        expect.stringContaining('plugins[0].description'),
+      ]),
+    )
+  })
+
+  it('fails without throwing when marketplace plugins array is empty or contains null', async () => {
+    for (const plugins of [[], [null]]) {
+      const copyRoot = await makeTempCopyOfRepoSubset()
+      const marketplacePath = path.join(copyRoot, PLUGIN_MARKETPLACE_REL_PATH)
+      const parsed = JSON.parse(await readFile(marketplacePath, 'utf8')) as Record<string, unknown>
+      parsed['plugins'] = plugins
+      await writeFile(marketplacePath, `${JSON.stringify(parsed, null, 2)}\n`, 'utf8')
+
+      const result = await checkAgentArtifacts(copyRoot)
+      expect(result.ok).toBe(false)
+      expect(result.errors).toEqual(
+        expect.arrayContaining([
+          expect.stringContaining(`Generated artifact "${PLUGIN_MARKETPLACE_REL_PATH}" is stale`),
+          expect.stringContaining(plugins.length === 0 ? '"plugins"' : 'plugins[0]'),
+        ]),
+      )
+    }
   })
 
   it('rejects unrecognized CLI flags in build-agent-resources.mjs without modifying files', async () => {
