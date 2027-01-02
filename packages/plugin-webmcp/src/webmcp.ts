@@ -1246,20 +1246,25 @@ ${RENDERER_SHARED_HELPERS}
   }
 
   const timeoutMs = typeof req.timeoutMs === 'number' && req.timeoutMs > 0 ? req.timeoutMs : ${DEFAULT_INVOKE_TIMEOUT_MS};
-  const controller = typeof AbortController === 'function' ? new AbortController() : undefined;
-  const options = controller ? { signal: controller.signal } : undefined;
+  let controller;
+  let options;
+  try {
+    controller = new AbortController();
+    options = { signal: controller.signal };
+  } catch {}
   const invokePromise = Promise.resolve().then(() => {
     if (typeof target.execute === 'function') {
       return target.execute(req.args ?? {}, options);
     }
     if (typeof probe.mc.executeTool === 'function') {
-      let nativeOptions = options;
+      let nativeOptions;
       try {
-        // Throws like executeTool if the page replaced AbortController, but before the tool can run.
-        document.createTextNode('').addEventListener('abort', () => {}, options);
-      } catch {
-        nativeOptions = undefined;
-      }
+        // executeTool refuses a non-native signal. The getter of a browser-made signal checks that
+        // without passing through listener methods that a page may have patched.
+        const proto = Object.getPrototypeOf(new Request('data:,').signal);
+        Object.getOwnPropertyDescriptor(proto, 'aborted').get.call(options.signal);
+        nativeOptions = options;
+      } catch {}
       return probe.mc.executeTool(target, req.args ?? {}, nativeOptions);
     }
     throw new Error('Active WebMCP tool exposes neither tool.execute nor document.modelContext.executeTool.');

@@ -123,13 +123,17 @@ const HOST_HTML = `<!doctype html>
         registerWebMcpTool({
           name: 'replace_abort_controller',
           title: 'Replace AbortController',
-          description: 'Overwrite the global AbortController like a polyfill does.',
+          description: 'Replace AbortController and drop listener options, as page patches do.',
           inputSchema: { type: 'object', properties: {}, additionalProperties: false },
           annotations: { readOnlyHint: false },
           execute: async () => {
             window.AbortController = class {
               signal = { aborted: false, addEventListener() {} };
               abort() {}
+            };
+            const add = EventTarget.prototype.addEventListener;
+            EventTarget.prototype.addEventListener = function (type, listener, options) {
+              return add.call(this, type, listener, options?.capture === true);
             };
             return 'replaced';
           },

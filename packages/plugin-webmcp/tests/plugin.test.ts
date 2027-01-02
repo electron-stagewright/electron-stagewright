@@ -89,12 +89,7 @@ function assertNativeSignal(opts?: MockInvokeOptions): void {
 function makeRendererEvaluator(options: MockModelContextOptions = {}) {
   const expose = options.exposeModelContext ?? true
   return async (_target: 'main' | 'renderer', body: string, arg?: unknown): Promise<unknown> => {
-    const doc: Record<string, unknown> = {
-      createTextNode: () => ({
-        addEventListener: (_type: string, _listener: unknown, opts?: MockInvokeOptions) =>
-          assertNativeSignal(opts),
-      }),
-    }
+    const doc: Record<string, unknown> = {}
     if (options.throwOnRead !== undefined) {
       Object.defineProperty(doc, 'modelContext', {
         configurable: true,
@@ -121,6 +116,7 @@ function makeRendererEvaluator(options: MockModelContextOptions = {}) {
       document: doc,
       ...(options.window !== undefined ? { window: options.window } : {}),
       AbortController: options.abortController ?? AbortController,
+      Request,
       setTimeout: options.stallTimers === true ? () => 0 : setTimeout,
       clearTimeout,
       Promise,
@@ -995,16 +991,29 @@ describe('webmcp plugin — invocation, ambiguity, TOCTOU, timeout, cancellation
     },
   )
 
-  it('runs the tool once, without a signal, when the page replaced AbortController', async () => {
+  it.each([
+    [
+      'a non-native signal',
+      class {
+        readonly signal = { aborted: false, addEventListener: () => {} }
+      },
+    ],
+    [
+      'a signal getter that throws',
+      class {
+        get signal(): never {
+          throw new Error('no signal')
+        }
+      },
+    ],
+  ])('runs the tool once, without a signal, when AbortController has %s', async (_, replaced) => {
     const executeTool = vi.fn((..._call: unknown[]) => ({ done: true }))
     const server = await open(
       new FakeSession({
         evaluate: makeRendererEvaluator({
           tools: () => [{ name: 'save' }],
           executeTool,
-          abortController: class {
-            readonly signal = { aborted: false, addEventListener: () => {} }
-          },
+          abortController: replaced,
         }),
       }),
     )
