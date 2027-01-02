@@ -306,16 +306,21 @@ function parseNumericVersionMajor(version: string): string | undefined {
   return match?.[1]
 }
 
+function truncateMetadataString(value: string): string {
+  if (value.length <= MAX_METADATA_VALUE_LENGTH) return value
+  return `${value.slice(0, MAX_METADATA_VALUE_LENGTH - 3)}...`
+}
+
 function normalizeDifferenceValue(value: unknown): unknown {
-  return value === undefined ? null : value
+  if (value === undefined) return null
+  return typeof value === 'string' ? truncateMetadataString(value) : value
 }
 
 function formatMetadataValue(value: unknown): string {
   if (value === null || value === undefined) return 'unset'
   const encoded = JSON.stringify(value)
   if (encoded === undefined) return 'unset'
-  if (encoded.length <= MAX_METADATA_VALUE_LENGTH) return encoded
-  return `${encoded.slice(0, MAX_METADATA_VALUE_LENGTH - 3)}...`
+  return truncateMetadataString(encoded)
 }
 
 /** Format blocking metadata differences with bounded expected and current values. */
@@ -396,7 +401,9 @@ export function compareMetadata(
       expectedSemver[0] === actualSemver[0] &&
       expectedSemver[1] === actualSemver[1]
     ) {
-      drift.push(`Electron ${expectedElectron} -> ${actualElectron}`)
+      drift.push(
+        `Electron ${truncateMetadataString(expectedElectron)} -> ${truncateMetadataString(actualElectron)}`,
+      )
     } else {
       pushDiff('environment.electronVersion', expectedElectron, actualElectron)
     }
@@ -415,7 +422,9 @@ export function compareMetadata(
         actualMajor !== undefined &&
         expectedMajor === actualMajor
       ) {
-        drift.push(`Chromium ${expectedChromium} -> ${actualChromium}`)
+        drift.push(
+          `Chromium ${truncateMetadataString(expectedChromium)} -> ${truncateMetadataString(actualChromium)}`,
+        )
       } else {
         pushDiff('environment.chromiumVersion', expectedChromium, actualChromium)
       }

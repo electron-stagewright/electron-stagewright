@@ -430,6 +430,51 @@ describe('compareMetadata', () => {
       ],
     })
   })
+
+  it('bounds oversized string values in differences and patch-drift warnings', () => {
+    const base = metadata({
+      environment: {
+        electronVersion: '45.7.0',
+        userAgent: 'my-app/1.0.0 Chrome/142.0.7444.52 Electron/45.7.0 Safari/537.36',
+      },
+    })
+
+    const hugeNonNumericChrome = 'x'.repeat(300)
+    const oversizedMismatch = compareMetadata(
+      base,
+      metadata({
+        environment: {
+          electronVersion: '45.7.0',
+          userAgent: `my-app/1.0.0 Chrome/${hugeNonNumericChrome} Electron/45.7.0 Safari/537.36`,
+        },
+      }),
+    )
+    expect(oversizedMismatch.differences).toHaveLength(1)
+    const actualDiff = oversizedMismatch.differences[0]?.actual
+    expect(typeof actualDiff).toBe('string')
+    if (typeof actualDiff === 'string') {
+      expect(actualDiff.length).toBe(128)
+      expect(actualDiff.endsWith('...')).toBe(true)
+    }
+
+    const hugePatchChrome = `142.${'1'.repeat(300)}`
+    const hugePatchElectron = `45.7.${'9'.repeat(300)}`
+    const oversizedDrift = compareMetadata(
+      base,
+      metadata({
+        environment: {
+          electronVersion: hugePatchElectron,
+          userAgent: `my-app/1.0.0 Chrome/${hugePatchChrome} Electron/${hugePatchElectron} Safari/537.36`,
+        },
+      }),
+    )
+    expect(oversizedDrift.differences).toEqual([])
+    expect(oversizedDrift.warning).toBeDefined()
+    expect(oversizedDrift.warning).not.toContain(hugePatchChrome)
+    expect(oversizedDrift.warning).not.toContain(hugePatchElectron)
+    expect(oversizedDrift.warning).toContain(`${hugePatchChrome.slice(0, 125)}...`)
+    expect(oversizedDrift.warning).toContain(`${hugePatchElectron.slice(0, 125)}...`)
+  })
 })
 
 describe('formatMetadataDifferences', () => {
