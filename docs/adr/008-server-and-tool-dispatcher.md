@@ -233,3 +233,27 @@ now derived from that buffer size (minus 128 KiB for the envelope and one read c
 expansion), 7,766,016 bytes. Text artifacts (JSONL, JSON, HTML) are also checked against their
 JSON-escaped size. Larger captures keep their local file and report `artifact_unavailable: too_large`.
 All other limits (32 MiB and 32 entries total, 15-minute TTL) are unchanged.
+
+## Status update (2027-01-02): multi-era stdio negotiation via `serveStdio`
+
+`connectStdio()` now delegates stdio era negotiation to the MCP SDK v2 `serveStdio(factory, options)`
+entry point so clients preferring the `2026-07-28` revision negotiate the modern era while legacy
+`2025-11-25` and `2024-11-05` clients keep their existing `initialize` handshake with an identical
+tool surface, progress notifications, cancellation, and artifact links.
+
+- The factory passed to `serveStdio` only constructs and wires a lightweight `EvidenceMcpServer`
+  onto the already-assembled `Dispatcher`, `ArtifactStore`, `SessionManager`, `SnapshotStore`, and
+  loaded plugins. A `server/discover` probe followed by a legacy `initialize` fallback discards the
+  probe instance and invokes the factory again without reloading plugins or duplicating sessions.
+- `EvidenceMcpServer` takes the negotiated `ProtocolEra`: on `modern` (`2026-07-28`), resource
+  links are enabled directly without wrapping the transport in an `initialize`-snooping `Proxy`;
+  on `legacy`, it keeps observing outgoing `initialize` responses for `protocolVersion >= 2025-06-18`.
+- `StagewrightServer.mcp` remains a public getter returning a ready-to-connect legacy instance
+  before `connectStdio()` negotiates (preserving direct `server.mcp.connect(...)` embedders and
+  tests) and returning the live negotiated stdio `McpServer` once `connectStdio()` receives its
+  first frame.
+- `connectStdio()` chains `transport.onclose` after `serveStdio` returns and detaches its `stdin`
+  listeners on teardown so stdin EOF, stdout `EPIPE`, oversize frames, signals, and explicit
+  `close()` all share one idempotent teardown that disposes every live session.
+- Protocol extensions introduced by `2026-07-28` (server events/subscriptions, tasks, skills) are
+  intentionally out of scope for this entry-point change and remain separate work.

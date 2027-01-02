@@ -1,17 +1,36 @@
-import { McpServer, type Transport } from './mcp-sdk.js'
+import {
+  McpServer,
+  type Implementation,
+  type McpServerOptions,
+  type ProtocolEra,
+  type Transport,
+} from './mcp-sdk.js'
 
 /** Observe the SDK's negotiated version without replacing its initialization handler. */
 export class EvidenceMcpServer extends McpServer {
+  readonly #era: ProtocolEra
   #protocolVersion: string | undefined
 
+  constructor(serverInfo: Implementation, options?: McpServerOptions, era: ProtocolEra = 'legacy') {
+    super(serverInfo, options)
+    this.#era = era
+  }
+
   get supportsResourceLinks(): boolean {
+    if (this.#era === 'modern') return true
     return this.#protocolVersion !== undefined && this.#protocolVersion >= '2025-06-18'
   }
 
   override connect(transport: Transport): Promise<void> {
+    if (this.#era === 'modern') return super.connect(transport)
     this.#protocolVersion = undefined
     const send: Transport['send'] = (message, options) => {
-      if ('result' in message && typeof message.result['protocolVersion'] === 'string') {
+      if (
+        'result' in message &&
+        message.result !== null &&
+        typeof message.result === 'object' &&
+        typeof message.result['protocolVersion'] === 'string'
+      ) {
         this.#protocolVersion = message.result['protocolVersion']
       }
       return transport.send(message, options)
