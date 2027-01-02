@@ -48,7 +48,7 @@ Compilation target is `ES2023`; module resolution is `NodeNext`.
 
 ### Package manager
 
-**pnpm 11+** with workspaces. The lockfile is committed. Contributors enable the version pinned in `package.json`'s `packageManager` field via `corepack enable`. The `engines.pnpm` floor is `>=11.0.0` to keep the manifest and this decision in agreement.
+**pnpm 11.11+** with workspaces. The lockfile is committed. Contributors enable the version pinned in `package.json`'s `packageManager` field via `corepack enable`. The `engines.pnpm` floor is `>=11.11.0`, the first 11.x release outside every advisory that npm lists for the 11.0–11.10 line.
 
 ### Test runner
 
