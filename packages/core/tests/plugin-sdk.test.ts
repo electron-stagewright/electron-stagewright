@@ -8,12 +8,13 @@ import {
   createSessionCleanup,
   parsePluginConfig,
   PluginConfigValidationError,
+  reloadWindowAndWait,
   requireTransportCapability,
   sessionIdField,
   type PluginSessionEndingEvent,
 } from '../src/plugin-sdk/index.js'
 import type { PluginServerContext, PluginSessionEndEvent } from '../src/plugins/types.js'
-import type { TransportCapabilities } from '../src/transports/types.js'
+import type { TransportCapabilities, TransportSession } from '../src/transports/types.js'
 
 const CAPABILITIES: TransportCapabilities = {
   canLaunch: true,
@@ -160,5 +161,84 @@ describe('plugin SDK capability and schema helpers', () => {
   it('keeps the shared optional session field contract stable', () => {
     expect(sessionIdField.sessionId.safeParse(undefined).success).toBe(true)
     expect(sessionIdField.sessionId.safeParse('session-1').success).toBe(true)
+  })
+})
+
+describe('plugin SDK reloadWindowAndWait', () => {
+  it('activates the window, tags and reloads, invokes onReloadIssued, and waits for readiness', async () => {
+    const events: string[] = []
+    let docMark: string | undefined
+    let checkCount = 0
+
+    const session = {
+      activateWindow: vi.fn(async (ref: { kind: string; id?: string }) => {
+        events.push(`activate:${ref.id}`)
+        return { id: ref.id ?? 'w1', index: 0, title: 'App', visible: true, focused: true }
+      }),
+      reload: vi.fn(async (_ref: unknown, opts?: { ignoreCache?: boolean }) => {
+        events.push(`reload:${opts?.ignoreCache === true ? 'hard' : 'soft'}`)
+      }),
+      evaluate: vi.fn(async (_target: string, body: string, arg?: unknown) => {
+        if (body.includes('__stagewrightReloadMark = arg.mark')) {
+          docMark = (arg as { mark: string }).mark
+          events.push('mark')
+          return true
+        }
+        if (body.includes('__stagewrightReloadMark === arg.mark')) {
+          checkCount += 1
+          // First poll still sees the old document, second sees the new document (mark cleared).
+          if (checkCount === 1) return docMark === (arg as { mark: string }).mark
+          docMark = undefined
+          events.push('new-doc')
+          return false
+        }
+        if (body.includes('hasMeaningfulText')) {
+          events.push('ready')
+          return { ready: true }
+        }
+        if (body.includes('__stagewrightFrames')) {
+          return { painted: true }
+        }
+        return undefined
+      }),
+    } as unknown as TransportSession
+
+    const result = await reloadWindowAndWait(session, {
+      windowId: 'win-1',
+      ignoreCache: true,
+      readyTimeoutMs: 2_000,
+      onReloadIssued: () => events.push('cleared'),
+    })
+
+    expect(result.reloaded).toBe(true)
+    expect(result.rendererReady).toBe(true)
+    expect(result.remainingMs).toBeGreaterThan(0)
+    expect(events).toEqual(['activate:win-1', 'mark', 'reload:hard', 'cleared', 'new-doc', 'ready'])
+  })
+
+  it('reports rendererReady false when the readiness probe never succeeds before budget expires', async () => {
+    const session = {
+      activateWindow: vi.fn(async () => ({
+        id: 'win-1',
+        index: 0,
+        title: 'App',
+        visible: true,
+        focused: true,
+      })),
+      reload: vi.fn(async () => undefined),
+      evaluate: vi.fn(async (_target: string, body: string) => {
+        if (body.includes('__stagewrightReloadMark = arg.mark')) return true
+        if (body.includes('__stagewrightReloadMark === arg.mark')) return false
+        return { ready: false }
+      }),
+    } as unknown as TransportSession
+
+    const result = await reloadWindowAndWait(session, {
+      windowId: 'win-1',
+      readyTimeoutMs: 20,
+    })
+
+    expect(result.reloaded).toBe(true)
+    expect(result.rendererReady).toBe(false)
   })
 })

@@ -67,3 +67,25 @@ export type {
   Workload,
   WorkloadContext,
 } from './measure.js'
+export {
+  HeapSnapshotParseError,
+  diffHeapSnapshots,
+  summarizeHeapSnapshot,
+} from './heap-snapshot.js'
+export type {
+  DiffHeapSnapshotsOptions,
+  HeapConstructorSummary,
+  HeapDiffSummary,
+  HeapLeakCandidate,
+  HeapSnapshotSummary,
+  SummarizeHeapSnapshotOptions,
+} from './heap-snapshot.js'
+export { LeakCheckSnapshotInvalidError, runMemoryLeakCheck } from './leak-check.js'
+export type {
+  LeakCheckAction,
+  LeakCheckCandidateRow,
+  LeakCheckTarget,
+  LeakCheckTargetReport,
+  MemoryLeakCheckReport,
+  RunMemoryLeakCheckOptions,
+} from './leak-check.js'

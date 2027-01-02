@@ -20,6 +20,11 @@ const FIXTURE_DIR = path.join(
   'fixtures',
   'budget-app',
 )
+const LEAK_FIXTURE_DIR = path.join(
+  path.dirname(fileURLToPath(import.meta.url)),
+  'fixtures',
+  'leak-app',
+)
 const BUDGET = path.join(FIXTURE_DIR, 'perf-budget.json')
 
 const closers: Array<() => Promise<void>> = []
@@ -115,5 +120,121 @@ describe('budget plugin smoke (real Electron)', () => {
       expect((await dispatch('electron_stop', { sessionId }))['ok']).toBe(true)
     },
     90_000,
+  )
+
+  it.skipIf(!RUN_E2E)(
+    'detects real main and renderer leaks with budget_memory_leak_check and avoids false positives on fixed paths',
+    async () => {
+      const server = await createServer({ plugins: [budgetPlugin], allowEval: true })
+      closers.push(() => server.close())
+      const dispatch = (name: string, args: Record<string, unknown>) =>
+        server.dispatcher.dispatch(name, args) as Promise<Record<string, unknown>>
+
+      const launched = await dispatch('electron_launch', {
+        main: path.join(LEAK_FIXTURE_DIR, 'main.js'),
+      })
+      expect(launched['ok']).toBe(true)
+      const sessionId = (launched['session_id'] ??
+        (launched['_meta'] as { session_id?: string }).session_id) as string
+
+      // 1. Main-process leak: retained BrowserWindow instances must surface BrowserWindow growth.
+      const mainLeak = await dispatch('budget_memory_leak_check', {
+        sessionId,
+        target: 'main',
+        action: { kind: 'click', selector: '#main-leak' },
+        warmup: 1,
+        repetitions: 6,
+        settleMs: 150,
+      })
+      expect(mainLeak['ok']).toBe(true)
+      expect(mainLeak['suspect']).toBe(true)
+      const mainLeakReport = (mainLeak['targets'] as Record<string, Record<string, unknown>>)[
+        'main'
+      ]
+      const mainLeakCandidates = (mainLeakReport?.['candidates'] ?? []) as Array<{
+        constructor: string
+        count_delta: number
+      }>
+      expect(
+        mainLeakCandidates.some((c) => c.constructor === 'BrowserWindow' && c.count_delta >= 5),
+      ).toBe(true)
+
+      // 2. Main-process fixed path: zero false positives across two consecutive runs.
+      for (let round = 0; round < 2; round += 1) {
+        const mainFixed = await dispatch('budget_memory_leak_check', {
+          sessionId,
+          target: 'main',
+          action: { kind: 'click', selector: '#main-fixed' },
+          warmup: 2,
+          repetitions: 6,
+          settleMs: 150,
+        })
+        expect(mainFixed['ok']).toBe(true)
+        const report = (mainFixed['targets'] as Record<string, Record<string, unknown>>)['main']
+        const bwHit = ((report?.['candidates'] ?? []) as Array<{ constructor: string }>).find(
+          (c) => c.constructor === 'BrowserWindow',
+        )
+        expect(bwHit).toBeUndefined()
+      }
+
+      // 3. Renderer leak: unremoved window listener retains RendererLeakPayload instances.
+      const rendererLeak = await dispatch('budget_memory_leak_check', {
+        sessionId,
+        target: 'renderer',
+        action: { kind: 'click', selector: '#renderer-leak' },
+        warmup: 1,
+        repetitions: 6,
+        settleMs: 100,
+      })
+      expect(rendererLeak['ok']).toBe(true)
+      expect(rendererLeak['suspect']).toBe(true)
+      const rendererLeakReport = (
+        rendererLeak['targets'] as Record<string, Record<string, unknown>>
+      )['renderer']
+      const rendererLeakCandidates = (rendererLeakReport?.['candidates'] ?? []) as Array<{
+        constructor: string
+        count_delta: number
+      }>
+      expect(
+        rendererLeakCandidates.some(
+          (c) => c.constructor === 'RendererLeakPayload' && c.count_delta >= 5,
+        ),
+      ).toBe(true)
+
+      // 4. Renderer fixed path (including console.log): Runtime.discardConsoleEntries keeps it clean.
+      for (let round = 0; round < 2; round += 1) {
+        const rendererFixed = await dispatch('budget_memory_leak_check', {
+          sessionId,
+          target: 'renderer',
+          action: { kind: 'click', selector: '#renderer-fixed' },
+          warmup: 2,
+          repetitions: 6,
+          settleMs: 100,
+        })
+        expect(rendererFixed['ok']).toBe(true)
+        const report = (rendererFixed['targets'] as Record<string, Record<string, unknown>>)[
+          'renderer'
+        ]
+        const fixedHit = ((report?.['candidates'] ?? []) as Array<{ constructor: string }>).find(
+          (c) => c.constructor === 'RendererFixedPayload',
+        )
+        expect(fixedHit).toBeUndefined()
+      }
+
+      // 5. Tight maxSnapshotMb cap rejects cleanly with HEAP_SNAPSHOT_TOO_LARGE.
+      const capped = await dispatch('budget_memory_leak_check', {
+        sessionId,
+        target: 'renderer',
+        action: { kind: 'click', selector: '#renderer-fixed' },
+        warmup: 0,
+        repetitions: 3,
+        settleMs: 50,
+        maxSnapshotMb: 1,
+      })
+      expect(capped).toMatchObject({ ok: false, code: 'HEAP_SNAPSHOT_TOO_LARGE' })
+
+      expect((await dispatch('electron_stop', { sessionId }))['ok']).toBe(true)
+    },
+    120_000,
   )
 })

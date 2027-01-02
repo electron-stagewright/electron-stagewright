@@ -143,9 +143,11 @@ export interface PWContext {
   newCDPSession?(page: PWPage | PWFrame): Promise<PWCdpSession>
 }
 
-/** Minimal Chromium DevTools session used only to identify a Playwright page's target id. */
+/** Minimal Chromium DevTools session used to inspect a Playwright page target or capture heap snapshots. */
 export interface PWCdpSession {
   send<T = unknown>(method: string, params?: Record<string, unknown>): Promise<T>
+  on?(event: string, listener: (params: unknown) => void): void
+  off?(event: string, listener: (params: unknown) => void): void
   detach(): Promise<void>
 }
 

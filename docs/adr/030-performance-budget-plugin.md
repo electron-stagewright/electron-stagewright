@@ -114,3 +114,30 @@ and a CLI for CI, both driving the same measurement code.
   user's machine. This is one more reason GPU does not gate by default.
 - Linux Pss reads depend on `/proc` permissions; an unreadable pid is `unmeasured`, never guessed.
 - Budgets calibrated in working set must be recalibrated when they move to the platform metric.
+
+## Status Update — `budget_memory_leak_check` (heap-snapshot diffing)
+
+`@electron-stagewright/plugin-budget` now registers `budget_memory_leak_check` (`operationType:
+'command'`, visible whenever the plugin is loaded) to answer _"did repeating this flow retain V8
+objects or detached DOM nodes in the renderer or main process?"_:
+
+- **Protocol & streaming parser:** Captures a baseline `.heapsnapshot` after warmup + settle +
+  console-entry discard + forced GC, repeats the action, settles again, captures a second snapshot,
+  and streams both files with a zero-dependency UTF-8 JSON parser that skips `edges`/`trace_*`/
+  `samples`/`locations` and aggregates `object`, `native`, `closure`, and `regexp` constructors
+  (prefixing `Detached ` when V8 `detachedness === 2`, normalizing anonymous closures to `(closure)`,
+  and allowing 0-byte growth for Blink `native` nodes).
+- **Security & transport boundaries:** `target: 'main' | 'both'` and `main_eval` require
+  `--allow-eval=main`; `renderer_eval` and `keepSnapshots: true` on renderer targets require
+  `--allow-eval=renderer` (raw `.heapsnapshot` files contain unredacted page strings, tokens, and
+  cookies). Eval actions pass `validateEvalContent` and emit the `eval invoked` audit breadcrumb.
+  Snapshots write into a fresh private `0o700` directory with `0o600` exclusive non-symlink files,
+  confined to `--app-root` when `snapshotDir` is supplied, and deleted by default (`keepSnapshots:
+  false`). Abandoned captures after timeout fail fast with retryable `budget.CAPTURE_IN_PROGRESS`
+  until cleanup finishes.
+- **ADR-026 rationale for bounded `click_sequence`:** The `action` input is a closed discriminated
+  union (`click`, `click_sequence`, `reload`, `renderer_eval`, `main_eval`) executed directly
+  against `TransportSession`. `click_sequence` is strictly bounded to 2–5 CSS selectors with a
+  bounded inter-click delay (no arbitrary tool dispatch, no conditionals, no branching) solely to
+  cover two-step open/close UI cycles (e.g. open modal + close modal) inside one leak check without
+  turning the tool into a general workflow runner.

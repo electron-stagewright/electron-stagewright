@@ -51,6 +51,7 @@ import {
   type WebSocketFactory,
 } from './cdp-connection.js'
 import { copyDialogPolicy } from './dialog-policy.js'
+import { captureCdpHeapSnapshot, cdpConnectionHeapAdapter } from './heap-snapshot.js'
 import type { FetchJson, KillProcess } from './cdp.js'
 import { assertLoopbackAttachTarget } from './loopback.js'
 import { RESIZE_BY_ID_BODY } from './window-size.js'
@@ -65,6 +66,9 @@ import type {
   DialogEventsOptions,
   DialogEventsResult,
   DialogPolicy,
+  HeapSnapshotOptions,
+  HeapSnapshotResult,
+  HeapSnapshotTarget,
   InjectOptions,
   ITransport,
   IpcChannel,
@@ -542,6 +546,21 @@ class InjectorSession implements TransportSession {
     return this.#evaluateMain<T>(withElectronModule(body), arg)
   }
 
+  async takeHeapSnapshot(
+    target: HeapSnapshotTarget,
+    opts: HeapSnapshotOptions,
+  ): Promise<HeapSnapshotResult> {
+    this.#requireRunning()
+    assertRendererPin(TRANSPORT_ID, target, opts.expectedSurfaceId)
+    if (target === 'renderer') {
+      throw unsupported('takeHeapSnapshot(renderer)', 'supportsRendererHeapSnapshot')
+    }
+    return captureCdpHeapSnapshot(cdpConnectionHeapAdapter(this.#conn), {
+      ...opts,
+      transport: TRANSPORT_ID,
+    })
+  }
+
   async windowsList(): Promise<readonly WindowDescriptor[]> {
     this.#requireRunning()
     const windows = await this.#evaluateMain<readonly WindowDescriptor[]>(WINDOWS_LIST_BODY)
@@ -862,6 +881,8 @@ export class InjectorTransport implements ITransport {
     supportsInteraction: false,
     supportsSurfaceTargeting: false,
     supportsPinnedEvaluate: false,
+    supportsMainHeapSnapshot: true,
+    supportsRendererHeapSnapshot: false,
   }
 
   readonly #wsFactory: WebSocketFactory | undefined

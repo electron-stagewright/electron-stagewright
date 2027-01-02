@@ -6,10 +6,18 @@
  */
 
 import { randomUUID } from 'node:crypto'
+import { unlink } from 'node:fs/promises'
 
 import { StagewrightError } from '../errors/registry.js'
 import { copyDialogPolicy, resolveDialogResponse } from './dialog-policy.js'
 import { runDomStorage } from './dom-storage.js'
+import {
+  MAIN_HEAP_SNAPSHOT_BODY,
+  captureCdpHeapSnapshot,
+  pwCdpHeapAdapter,
+  verifySnapshotFile,
+  type MainHeapSnapshotEvalResult,
+} from './heap-snapshot.js'
 import { ARM_FILE_DIALOGS_BODY, FILE_DIALOG_STATE_BODY } from './native-instrumentation.js'
 import { assertSafeNavigationUrl } from './navigation.js'
 import {
@@ -93,6 +101,9 @@ import type {
   FileDialogArmResult,
   FileDialogResponse,
   FileDialogState,
+  HeapSnapshotOptions,
+  HeapSnapshotResult,
+  HeapSnapshotTarget,
   InteractionOptions,
   IpcChannel,
   MenuInvokeResult,
@@ -924,6 +935,139 @@ export class PlaywrightSession implements TransportSession {
         Function('arg', `"use strict"; return (async () => {\n${input.body}\n})()`)(input.arg),
       payload,
     )
+  }
+
+  async takeHeapSnapshot(
+    target: HeapSnapshotTarget,
+    opts: HeapSnapshotOptions,
+  ): Promise<HeapSnapshotResult> {
+    const app = this.requireRunning()
+    assertRendererPin(TRANSPORT_ID, target, opts.expectedSurfaceId)
+    opts.signal?.throwIfAborted()
+
+    if (target === 'main') {
+      const startedAt = Date.now()
+      const evalPromise = app.evaluate<MainHeapSnapshotEvalResult>(
+        (electronApp, input) =>
+          // oxlint-disable-next-line typescript/no-implied-eval
+          Function(
+            'electronApp',
+            'arg',
+            `"use strict"; return (async () => {\n${input.body}\n})()`,
+          )(electronApp, input.arg),
+        {
+          body: MAIN_HEAP_SNAPSHOT_BODY,
+          arg: {
+            outputPath: opts.outputPath,
+            maxBytes: opts.maxBytes,
+            timeoutMs: opts.timeoutMs,
+          },
+        },
+      )
+      let abandoned = false
+      const raced = await new Promise<MainHeapSnapshotEvalResult>((resolve, reject) => {
+        let settled = false
+        let timer: ReturnType<typeof setTimeout> | undefined
+        const finish = (fn: () => void): void => {
+          if (settled) return
+          settled = true
+          if (timer !== undefined) clearTimeout(timer)
+          opts.signal?.removeEventListener('abort', onAbort)
+          fn()
+        }
+        const onAbort = (): void => {
+          abandoned = true
+          finish(() => reject(opts.signal?.reason ?? new Error('Operation aborted')))
+        }
+        if (opts.signal !== undefined) {
+          if (opts.signal.aborted) {
+            onAbort()
+            return
+          }
+          opts.signal.addEventListener('abort', onAbort, { once: true })
+        }
+        timer = setTimeout(
+          () => {
+            abandoned = true
+            finish(() =>
+              reject(
+                new StagewrightError(
+                  'CDP_TIMEOUT',
+                  `Main-process heap snapshot did not finish within ${opts.timeoutMs}ms.`,
+                  { transport: TRANSPORT_ID, timeoutMs: opts.timeoutMs },
+                ),
+              ),
+            )
+          },
+          Math.max(1, opts.timeoutMs),
+        )
+        timer.unref?.()
+
+        evalPromise.then(
+          (value) => finish(() => resolve(value)),
+          (err: unknown) => finish(() => reject(err)),
+        )
+      }).catch((err: unknown) => {
+        if (abandoned) {
+          void evalPromise
+            .catch(() => undefined)
+            .finally(() => {
+              void unlink(opts.outputPath).catch(() => undefined)
+            })
+        }
+        throw err
+      })
+
+      if (raced?.ok !== true) {
+        await unlink(opts.outputPath).catch(() => undefined)
+        const code =
+          raced?.code === 'HEAP_SNAPSHOT_TOO_LARGE' || raced?.code === 'CDP_TIMEOUT'
+            ? raced.code
+            : 'INTERNAL_ERROR'
+        throw new StagewrightError(
+          code,
+          raced?.reason ?? `Main-process heap snapshot failed (${code}).`,
+          {
+            transport: TRANSPORT_ID,
+            ...(raced?.bytes !== undefined ? { bytes: raced.bytes } : {}),
+            maxBytes: opts.maxBytes,
+          },
+        )
+      }
+
+      const bytes = await verifySnapshotFile(opts.outputPath, opts.maxBytes, TRANSPORT_ID)
+      return { path: opts.outputPath, bytes, durationMs: Date.now() - startedAt }
+    }
+
+    const {
+      target: renderer,
+      rootPage,
+      surfaceId,
+    } = await this.activeRenderer('rendererEval', opts.expectedSurfaceId)
+    assertExpectedSurface(TRANSPORT_ID, opts.expectedSurfaceId, surfaceId)
+    this.assertPinned(opts.expectedSurfaceId)
+
+    const context = rootPage.context()
+    if (context.newCDPSession === undefined) {
+      throw new StagewrightError(
+        'TRANSPORT_UNSUPPORTED',
+        'This Playwright build cannot open a CDP session for renderer heap snapshots.',
+        { transport: TRANSPORT_ID, capability: 'supportsRendererHeapSnapshot' },
+      )
+    }
+
+    // Out-of-process iframes have their own CDP target; in-process iframes share rootPage's V8 isolate.
+    let cdp: PWCdpSession | undefined
+    if (renderer !== rootPage) {
+      cdp = await context.newCDPSession(renderer).catch(() => undefined)
+    }
+    cdp ??= await context.newCDPSession(rootPage)
+    const { adapter, detach } = pwCdpHeapAdapter(cdp, TRANSPORT_ID, opts.signal)
+    try {
+      return await captureCdpHeapSnapshot(adapter, { ...opts, transport: TRANSPORT_ID })
+    } finally {
+      await detach()
+    }
   }
 
   async reload(target: WindowRef, opts: ReloadOptions = {}): Promise<void> {

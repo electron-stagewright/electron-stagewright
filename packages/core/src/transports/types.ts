@@ -43,6 +43,9 @@ import type {
   DialogEventsOptions,
   DialogEventsResult,
   DialogPolicy,
+  HeapSnapshotOptions,
+  HeapSnapshotResult,
+  HeapSnapshotTarget,
   IpcChannel,
   NetworkCaptureFilter,
   NetworkEventsOptions,
@@ -375,6 +378,12 @@ export interface TransportSession {
    * reject with TRANSPORT_UNSUPPORTED and remain usable until an explicit stop.
    */
   detach(): Promise<void>
+
+  /** Optional: capture a V8 heap snapshot (`main` or `renderer`) into an exclusive `opts.outputPath`. */
+  takeHeapSnapshot?(
+    target: HeapSnapshotTarget,
+    opts: HeapSnapshotOptions,
+  ): Promise<HeapSnapshotResult>
 
   /**
    * Optional: observe transparent reconnects of a dropped connection. The server uses it to drop

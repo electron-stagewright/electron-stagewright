@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Leak fixture</title>
+  </head>
+  <body>
+    <h1>Leak fixture</h1>
+    <button id="main-leak" type="button">Main leak</button>
+    <button id="main-fixed" type="button">Main fixed</button>
+    <button id="renderer-leak" type="button">Renderer leak</button>
+    <button id="renderer-fixed" type="button">Renderer fixed</button>
+    <div id="status">idle</div>
+    <script>
+      class RendererLeakPayload {
+        constructor(id) {
+          this.id = id
+          this.buf = new Uint8Array(4096)
+        }
+      }
+      class RendererFixedPayload {
+        constructor(id) {
+          this.id = id
+          this.buf = new Uint8Array(4096)
+        }
+      }
+
+      let seq = 0
+      const status = document.getElementById('status')
+
+      document.getElementById('main-leak').addEventListener('click', async () => {
+        await window.leakApi.openCloseLeaky()
+        status.textContent = 'main-leak:' + ++seq
+      })
+
+      document.getElementById('main-fixed').addEventListener('click', async () => {
+        await window.leakApi.openCloseFixed()
+        status.textContent = 'main-fixed:' + ++seq
+      })
+
+      document.getElementById('renderer-leak').addEventListener('click', () => {
+        const payload = new RendererLeakPayload(++seq)
+        const handler = () => payload.id
+        window.addEventListener('stagewright-leak-noop', handler)
+        status.textContent = 'renderer-leak:' + seq
+      })
+
+      document.getElementById('renderer-fixed').addEventListener('click', () => {
+        const payload = new RendererFixedPayload(++seq)
+        const handler = () => payload.id
+        window.addEventListener('stagewright-leak-noop', handler)
+        window.removeEventListener('stagewright-leak-noop', handler)
+        console.log('fixed payload', payload)
+        status.textContent = 'renderer-fixed:' + seq
+      })
+    </script>
+  </body>
+</html>

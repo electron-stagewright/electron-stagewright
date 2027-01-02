@@ -24,6 +24,11 @@ export type { PluginSessionEndingEvent } from '../plugins/types.js'
 export { requireTransportCapability, type TransportCapabilityCheck } from './capability.js'
 export { sessionIdField } from './schemas.js'
 export { artifactOutputFields } from '../tools/output-schema.js'
+export {
+  reloadWindowAndWait,
+  type ReloadWindowOptions,
+  type ReloadWindowResult,
+} from '../tools/lifecycle/reload-window.js'
 export type {
   ArtifactDescriptor,
   ArtifactPublication,

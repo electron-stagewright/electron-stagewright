@@ -475,3 +475,10 @@ it:
 It is separate from `BAD_ARGUMENT` because changing the arguments cannot add a grant: only the
 operator can, by restarting the server. Operating-system denials (`EACCES`, `EPERM`) keep their
 existing codes.
+
+## Status Update — added `HEAP_SNAPSHOT_TOO_LARGE`
+
+`HEAP_SNAPSHOT_TOO_LARGE` (http 413, `retryable: false`) is returned when a V8 heap snapshot exceeds
+the caller's `maxSnapshotMb` cap — either at the pre-flight live-heap check (after forced GC, before
+starting a stop-the-world capture) or mid-stream while writing chunks to disk. Partial files are
+unlinked before the error is returned.

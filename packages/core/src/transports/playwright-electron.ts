@@ -117,6 +117,8 @@ export class PlaywrightElectronTransport implements ITransport {
     supportsInteraction: true,
     supportsSurfaceTargeting: true,
     supportsPinnedEvaluate: true,
+    supportsMainHeapSnapshot: true,
+    supportsRendererHeapSnapshot: true,
   }
 
   async launch(opts: LaunchOptions): Promise<TransportSession> {

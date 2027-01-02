@@ -5,26 +5,18 @@
  * @module
  */
 
-import { randomUUID } from 'node:crypto'
-
 import { z } from 'zod'
 
 import { makeError, makeSuccess } from '../../errors/envelope.js'
 import { assertCapability } from '../../transports/index.js'
-import { isRendererNavigation } from '../../transports/navigation.js'
 import { sessionIdField } from '../schema.js'
 import { type AnyToolDefinition, defineTool } from '../types.js'
 import { buildWaitForSelectorBody } from '../wait/body.js'
 import { pollAcrossNavigation } from '../wait/poll.js'
-import { sleep } from '../wait/sleep.js'
-import { awaitRendererReady, DEFAULT_READY_TIMEOUT_MS, MAX_READY_TIMEOUT_MS } from './ready.js'
+import { DEFAULT_READY_TIMEOUT_MS, MAX_READY_TIMEOUT_MS } from './ready.js'
+import { reloadWindowAndWait } from './reload-window.js'
 
-/** Tags the current document, so the wait can tell the reloaded one apart. */
-const MARK_BODY = 'globalThis.__stagewrightReloadMark = arg.mark; return true'
-const SAME_DOCUMENT_BODY = 'return globalThis.__stagewrightReloadMark === arg.mark'
 const URL_BODY = 'return location.href'
-/** Interval between checks for the new document. */
-const NEW_DOCUMENT_POLL_MS = 25
 
 /** `electron_reload` — reload the active (or given) window and wait for the new page. */
 export const reloadTool: AnyToolDefinition = defineTool({
@@ -67,45 +59,18 @@ export const reloadTool: AnyToolDefinition = defineTool({
     if (windowId === undefined) {
       return makeError('REF_NOT_FOUND', { ...meta, message: 'No Electron window to reload.' })
     }
-    // Selecting the window also resets the surface to its root: a selected iframe is replaced too.
-    await session.activateWindow({ kind: 'id', id: windowId })
-
-    const deadline = ctx.now() + (args.readyTimeoutMs ?? DEFAULT_READY_TIMEOUT_MS)
-    const remaining = (): number => Math.max(0, deadline - ctx.now())
-    const mark = randomUUID()
-    // A page that is already navigating cannot be tagged yet; try again on its next document.
-    for (;;) {
-      ctx.signal?.throwIfAborted()
-      try {
-        await session.evaluate('renderer', MARK_BODY, { mark })
-        break
-      } catch (err) {
-        if (!isRendererNavigation(err) || remaining() === 0) throw err
-      }
-      await sleep(Math.min(NEW_DOCUMENT_POLL_MS, remaining()), ctx.signal)
-    }
-    ctx.signal?.throwIfAborted()
-    await session.reload({ kind: 'id', id: windowId }, { ignoreCache: args.ignoreCache === true })
-    // Refs from the stored snapshot point into the page being replaced.
-    ctx.snapshots.clear(managed.id)
-
-    // The old document keeps the mark until it unloads; checks during the swap may fail outright.
-    let reloaded = false
-    for (;;) {
-      ctx.signal?.throwIfAborted()
-      try {
-        reloaded =
-          (await session.evaluate<unknown>('renderer', SAME_DOCUMENT_BODY, { mark })) !== true
-      } catch (err) {
-        if (!isRendererNavigation(err)) throw err
-      }
-      if (reloaded || remaining() === 0) break
-      await sleep(Math.min(NEW_DOCUMENT_POLL_MS, remaining()), ctx.signal)
-    }
-    const rendererReady = reloaded && (await awaitRendererReady(session, remaining(), ctx.signal))
+    const { rendererReady, remainingMs } = await reloadWindowAndWait(session, {
+      windowId,
+      ignoreCache: args.ignoreCache === true,
+      readyTimeoutMs: args.readyTimeoutMs ?? DEFAULT_READY_TIMEOUT_MS,
+      ...(ctx.signal === undefined ? {} : { signal: ctx.signal }),
+      now: ctx.now,
+      // Refs from the stored snapshot point into the page being replaced.
+      onReloadIssued: () => ctx.snapshots.clear(managed.id),
+    })
 
     if (args.waitForSelector !== undefined) {
-      const timeoutMs = remaining()
+      const timeoutMs = remainingMs
       const raw = await pollAcrossNavigation(
         ctx,
         session,
