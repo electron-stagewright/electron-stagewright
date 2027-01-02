@@ -29,7 +29,7 @@
     "@electron-stagewright/plugin-visual": "workspace:*",
     "@electron-stagewright/plugin-webmcp": "workspace:*",
     "@modelcontextprotocol/client": "^2.6.0",
-    "gpt-tokenizer": "^3.4.0"
+    "gpt-tokenizer": "^4.1.2"
   },
   "devDependencies": {
     "electron-driver": "0.3.1",

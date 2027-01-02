@@ -45,7 +45,12 @@ vi.mock('../src/tools/snapshot/inject.js', () => ({
 }))
 
 function snap(html: string): Snapshot {
-  return walkAccessibilityTree(new JSDOM(html).window.document, {})
+  const dom = new JSDOM(html)
+  try {
+    return walkAccessibilityTree(dom.window.document, {})
+  } finally {
+    dom.window.close()
+  }
 }
 
 const NO_RENDERER_EVAL_CAPS: TransportCapabilities = {
@@ -105,9 +110,12 @@ function recordingProgress(): {
 
 describe('role count cancellation', () => {
   it('does not walk again after cancellation during the poll interval', async () => {
+    // Build the jsdom fixture before enabling fake timers so jsdom's internal
+    // document-lifecycle setImmediate tasks are not counted as active poll timers.
+    const emptySnapshot = snap('<main></main>')
     vi.useFakeTimers()
     try {
-      const evaluate = vi.fn(canned(snap('<main></main>')))
+      const evaluate = vi.fn(canned(emptySnapshot))
       const { dispatcher } = setup({ evaluate })
       const controller = new AbortController()
       const pending = dispatcher.dispatch(
@@ -508,9 +516,10 @@ describe('electron_expect_count (role mode)', () => {
   })
 
   it('reports accessibility-count progress while role polling continues', async () => {
+    const twoButtons = snap(TWO_BUTTONS)
     vi.useFakeTimers()
     try {
-      const { dispatcher } = setup({ evaluate: canned(snap(TWO_BUTTONS)) })
+      const { dispatcher } = setup({ evaluate: canned(twoButtons) })
       const { reporter, updates } = recordingProgress()
       const pending = dispatcher.dispatch(
         'electron_expect_count',

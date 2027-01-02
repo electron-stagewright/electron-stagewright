@@ -52,7 +52,7 @@
     "prepare": "vp config --no-agent"
   },
   "devDependencies": {
-    "@types/jsdom": "^28.0.3",
+    "@types/jsdom": "^30.0.0",
     "@types/node": "^26.6.6",
     "@vitest/coverage-v8": "^5.1.2",
     "tsx": "^4.23.0",
