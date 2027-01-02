@@ -81,7 +81,7 @@ Answer "did my change break a performance budget?": measure the running app and 
 
 **Measure the running app**
 
-Measure the running app without judging it: startup to first window, memory summed per process type in the platform metric (footprint on macOS, pss on Linux, privateBytes on Windows) plus workingSet, main-thread blocking, and IPC latency when a probe is known. Closes the window budget_start opened, or measures an idle window of windowMs. Returns: { ok, electron_version?, platform, measured: [{ id, value, unit, metric? }], unavailable?: { <metric>: reason } }. Errors: budget.EVAL_REQUIRED, budget.MAIN_EVAL_UNSUPPORTED, NOT_RUNNING, budget.BUDGET_NOT_FOUND, budget.BUDGET_INVALID, ABSOLUTE_PATH_REQUIRED.
+Measure the running app without judging it: startup to first window, memory summed per process type in the platform metric (footprint on macOS, pss on Linux, privateBytes on Windows) plus workingSet, main-thread blocking, and IPC latency when a probe is known. Closes the window budget_start opened, or measures an idle window of windowMs. Returns: { ok, electron_version?, platform, measured: [{ id, value, unit, metric? }], unavailable?: { &lt;metric&gt;: reason } }. Errors: budget.EVAL_REQUIRED, budget.MAIN_EVAL_UNSUPPORTED, NOT_RUNNING, budget.BUDGET_NOT_FOUND, budget.BUDGET_INVALID, ABSOLUTE_PATH_REQUIRED.
 
 - Operation: `query` · Requires `--allow-eval=main`
 

@@ -61,6 +61,19 @@ function escapeCell(value: string): string {
 }
 
 /**
+ * Escape raw HTML-like angle-bracket placeholders (e.g. `<metric>`) outside inline backtick code
+ * spans so Markdown renderers emit literal placeholder text instead of raw HTML elements.
+ */
+function escapeAngleBracketsOutsideCode(value: string): string {
+  return value
+    .split(/(`+[^`]*`+)/g)
+    .map((segment, index) =>
+      index % 2 === 1 ? segment : segment.replace(/<(\/?[a-zA-Z][^<>]*)>/g, '&lt;$1&gt;'),
+    )
+    .join('')
+}
+
+/**
  * Derive a short, human-readable type label for one JSON Schema property (the rendered shape of a
  * Zod field). Falls back progressively: a named `type`, an `enum` union, an `anyOf`/`oneOf` union,
  * a `$ref` (nested object), else `any`.
@@ -86,7 +99,7 @@ function jsonSchemaType(prop: Record<string, unknown>): string {
 }
 
 /** Render a tool's input schema as a parameter table, or a "no parameters" note when it has none. */
-function paramTable(schema: Record<string, unknown>): string {
+function paramTable(schema: Record<string, unknown>, escapeAngleBrackets = false): string {
   const props = schema['properties']
   if (props === null || typeof props !== 'object' || Object.keys(props as object).length === 0) {
     return '_No parameters._'
@@ -101,7 +114,10 @@ function paramTable(schema: Record<string, unknown>): string {
       const prop = (raw !== null && typeof raw === 'object' ? raw : {}) as Record<string, unknown>
       const type = escapeCell(jsonSchemaType(prop))
       const req = required.has(name) ? 'yes' : 'no'
-      const description = typeof prop['description'] === 'string' ? prop['description'] : ''
+      const rawDescription = typeof prop['description'] === 'string' ? prop['description'] : ''
+      const description = escapeAngleBrackets
+        ? escapeAngleBracketsOutsideCode(rawDescription)
+        : rawDescription
       return `| \`${name}\` | ${type} | ${req} | ${escapeCell(description)} |`
     })
     .join('\n')
@@ -109,7 +125,11 @@ function paramTable(schema: Record<string, unknown>): string {
 }
 
 /** Render one tool as a Markdown section: heading, title, description, metadata, parameter table. */
-function toolSection(entry: ToolManifestEntry, profiles?: readonly ToolProfile[]): string {
+function toolSection(
+  entry: ToolManifestEntry,
+  profiles?: readonly ToolProfile[],
+  escapeAngleBrackets = false,
+): string {
   const meta = [`Operation: \`${entry.operationType}\``]
   if (entry.requiresEvalFlag === true) {
     const flag =
@@ -121,12 +141,15 @@ function toolSection(entry: ToolManifestEntry, profiles?: readonly ToolProfile[]
   }
   const lines = [`### \`${entry.name}\``, '']
   if (entry.title !== undefined) lines.push(`**${entry.title}**`, '')
+  const description = escapeAngleBrackets
+    ? escapeAngleBracketsOutsideCode(entry.description)
+    : entry.description
   lines.push(
-    entry.description,
+    description,
     '',
     `- ${meta.join(' · ')}`,
     '',
-    paramTable(entry.inputJsonSchema),
+    paramTable(entry.inputJsonSchema, escapeAngleBrackets),
     '',
   )
   return lines.join('\n')
@@ -302,7 +325,7 @@ export function renderPluginToolReference(
     out.push(`## ${plugin.dirName}`, '')
     const description = plugin.description?.trim()
     if (description !== undefined && description.length > 0) {
-      out.push(description, '')
+      out.push(escapeAngleBracketsOutsideCode(description), '')
     }
     const readmeSuffix = plugin.readmePath !== undefined ? ` ([README](${plugin.readmePath}))` : ''
     const aliases = [...(plugin.cliAliases ?? [])].sort(compareAscii)
@@ -330,7 +353,7 @@ export function renderPluginToolReference(
       out.push('_No tools._', '')
     } else {
       for (const entry of sortedTools) {
-        out.push(toolSection(entry))
+        out.push(toolSection(entry, undefined, true))
       }
     }
   }
@@ -341,7 +364,7 @@ export function renderPluginToolReference(
       '',
       'Registered automatically whenever at least one plugin is loaded (absent on a plugin-free server to keep the core manifest lean).',
       '',
-      toolSection(options.introspectionTool),
+      toolSection(options.introspectionTool, undefined, true),
     )
   }
 

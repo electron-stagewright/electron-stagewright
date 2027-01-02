@@ -11,13 +11,14 @@
 import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 
 import { afterAll, describe, expect, it } from 'vite-plus/test'
 
 import {
   discoverWorkspacePlugins,
   generateToolReferences,
+  isDirectExecution,
   parseCliArgs,
   runCli,
 } from '../src/manifest/gen-tool-reference.js'
@@ -265,6 +266,37 @@ describe('renderPluginToolReference', () => {
     })
     expect(reversed).toBe(md)
   })
+
+  it('escapes raw angle-bracket placeholders outside inline code spans in prose', () => {
+    const withPlaceholder = renderPluginToolReference([
+      {
+        dirName: 'plugin-budget',
+        packageName: '@electron-stagewright/plugin-budget',
+        namespace: 'budget',
+        description: 'Inspect <app> budgets via `--plugin <name|path>`.',
+        tools: [
+          {
+            name: 'budget_measure',
+            description: 'Returns unavailable?: { <metric>: reason } with `--flag <arg>`.',
+            annotations: {},
+            operationType: 'query',
+            inputJsonSchema: {
+              type: 'object',
+              properties: {
+                key: { type: 'string', description: 'Map <key> outside `<code>`.' },
+              },
+            },
+          },
+        ],
+      },
+    ])
+    expect(withPlaceholder).toContain('Inspect &lt;app&gt; budgets via `--plugin <name|path>`.')
+    expect(withPlaceholder).toContain(
+      'Returns unavailable?: { &lt;metric&gt;: reason } with `--flag <arg>`.',
+    )
+    expect(withPlaceholder).toContain('| `key` | string | no | Map &lt;key&gt; outside `<code>`. |')
+    expect(withPlaceholder).not.toContain('{ <metric>:')
+  })
 })
 
 describe('gen-tool-reference CLI and workspace discovery', () => {
@@ -293,7 +325,105 @@ describe('gen-tool-reference CLI and workspace discovery', () => {
     expect(() => parseCliArgs(['--bogus'])).toThrow(/Unknown option/i)
     expect(() => parseCliArgs(['--out'])).toThrow(/Missing value/i)
     expect(() => parseCliArgs(['--out', 'a.md', 'extra.md'])).toThrow(/Unexpected argument/i)
+    expect(() => parseCliArgs(['--check', 'b.md', '--out', 'a.md'])).toThrow(/combine|--out/i)
+    expect(() => parseCliArgs(['b.md', '--out=a.md'])).toThrow(/combine|--out/i)
     expect(() => parseCliArgs(['first.md', 'second.md'])).toThrow(/Unexpected argument/i)
+  })
+
+  it('recognizes direct execution through symlinked entrypoints and directories', async () => {
+    const baseDir = await makeTempDir('sw-direct-exec-')
+    const realDir = path.join(baseDir, 'real')
+    await mkdir(realDir, { recursive: true })
+    const realScript = path.join(realDir, 'gen.ts')
+    await writeFile(realScript, '// entry\n', 'utf8')
+    const linkDir = path.join(baseDir, 'linked-dir')
+    await symlink(realDir, linkDir, process.platform === 'win32' ? 'junction' : 'dir')
+    const linkFile = path.join(baseDir, 'linked-gen.ts')
+    await symlink(realScript, linkFile)
+
+    const metaUrl = pathToFileURL(realScript).href
+    expect(isDirectExecution(metaUrl, path.join(linkDir, 'gen.ts'))).toBe(true)
+    expect(isDirectExecution(metaUrl, linkFile)).toBe(true)
+    expect(isDirectExecution(metaUrl, path.join(baseDir, 'missing.ts'))).toBe(false)
+    expect(isDirectExecution(metaUrl, undefined)).toBe(false)
+  })
+
+  it('rejects a symlinked packages directory escaping repoRoot', async () => {
+    const outsideRoot = await makeTempDir('sw-outside-pkgs-')
+    const outsidePlugin = path.join(outsideRoot, 'plugin-escape')
+    await mkdir(path.join(outsidePlugin, 'dist'), { recursive: true })
+    await writeFile(
+      path.join(outsidePlugin, 'package.json'),
+      JSON.stringify({ name: '@electron-stagewright/plugin-escape' }),
+      'utf8',
+    )
+    await writeFile(
+      path.join(outsidePlugin, 'dist', 'index.js'),
+      'export default { name: "escape", version: "0.0.1", tools: [] }\n',
+      'utf8',
+    )
+
+    const repoRoot = await makeTempDir('sw-symlink-packages-root-')
+    await symlink(
+      outsideRoot,
+      path.join(repoRoot, 'packages'),
+      process.platform === 'win32' ? 'junction' : 'dir',
+    )
+    await expect(discoverWorkspacePlugins(repoRoot)).rejects.toThrow(
+      /symlink|real directory|escapes/i,
+    )
+  })
+
+  it('rejects non-object package.json and mismatched or injected plugin package names', async () => {
+    const nullJsonRoot = await makeTempDir('sw-null-pkgjson-')
+    const nullPlugin = path.join(nullJsonRoot, 'packages', 'plugin-null')
+    await mkdir(nullPlugin, { recursive: true })
+    await writeFile(path.join(nullPlugin, 'package.json'), 'null', 'utf8')
+    await expect(discoverWorkspacePlugins(nullJsonRoot)).rejects.toThrow(/Invalid package\.json/i)
+
+    const arrayJsonRoot = await makeTempDir('sw-array-pkgjson-')
+    const arrayPlugin = path.join(arrayJsonRoot, 'packages', 'plugin-arr')
+    await mkdir(arrayPlugin, { recursive: true })
+    await writeFile(path.join(arrayPlugin, 'package.json'), '[]', 'utf8')
+    await expect(discoverWorkspacePlugins(arrayJsonRoot)).rejects.toThrow(/Invalid package\.json/i)
+
+    const injectedRoot = await makeTempDir('sw-injected-name-')
+    const injectedPlugin = path.join(injectedRoot, 'packages', 'plugin-evil')
+    await mkdir(path.join(injectedPlugin, 'dist'), { recursive: true })
+    await writeFile(
+      path.join(injectedPlugin, 'package.json'),
+      JSON.stringify({ name: '@electron-stagewright/plugin-evil`\n## injected' }),
+      'utf8',
+    )
+    await writeFile(
+      path.join(injectedPlugin, 'dist', 'index.js'),
+      'export default { name: "evil", version: "0.0.1", tools: [] }\n',
+      'utf8',
+    )
+    await expect(discoverWorkspacePlugins(injectedRoot)).rejects.toThrow(/Invalid package name/i)
+  })
+
+  it('surfaces src/index.ts runtime errors instead of falling back to stale dist/index.js', async () => {
+    const brokenRoot = await makeTempDir('sw-broken-src-')
+    const brokenPlugin = path.join(brokenRoot, 'packages', 'plugin-broken')
+    await mkdir(path.join(brokenPlugin, 'src'), { recursive: true })
+    await mkdir(path.join(brokenPlugin, 'dist'), { recursive: true })
+    await writeFile(
+      path.join(brokenPlugin, 'package.json'),
+      JSON.stringify({ name: '@electron-stagewright/plugin-broken' }),
+      'utf8',
+    )
+    await writeFile(
+      path.join(brokenPlugin, 'src', 'index.ts'),
+      'throw new Error("broken src runtime error")\n',
+      'utf8',
+    )
+    await writeFile(
+      path.join(brokenPlugin, 'dist', 'index.js'),
+      'export default { name: "broken", version: "0.0.1", tools: [] }\n',
+      'utf8',
+    )
+    await expect(discoverWorkspacePlugins(brokenRoot)).rejects.toThrow(/broken src runtime error/)
   })
 
   it('fails closed when workspace has zero plugins or symlinked plugin directories', async () => {
@@ -415,5 +545,7 @@ describe('TOOL-REFERENCE.md and docs/reference/plugin-tool-reference.md are in s
     const pluginOnDisk = (await readFile(PLUGIN_REFERENCE_PATH, 'utf8')).replace(/\r\n/g, '\n')
     expect(coreOnDisk).toBe(generated.coreMarkdown)
     expect(pluginOnDisk).toBe(generated.pluginMarkdown)
+    expect(pluginOnDisk).not.toContain('<metric>')
+    expect(pluginOnDisk).toContain('&lt;metric&gt;')
   })
 })

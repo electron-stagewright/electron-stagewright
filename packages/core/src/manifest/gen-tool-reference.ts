@@ -8,6 +8,7 @@
  * @module
  */
 
+import { realpathSync } from 'node:fs'
 import { lstat, mkdir, readdir, readFile, realpath, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import process from 'node:process'
@@ -93,38 +94,82 @@ async function resolveContainedFile(rootReal: string, filePath: string): Promise
   }
 }
 
+const DIST_FALLBACK_ERROR_CODES = new Set([
+  'ERR_MODULE_NOT_FOUND',
+  'ERR_UNKNOWN_FILE_EXTENSION',
+  'ERR_UNSUPPORTED_NODE_MODULES_TYPE_STRIPPING',
+  'ERR_INVALID_MODULE_SPECIFIER',
+])
+
+function shouldFallbackToDist(cause: unknown): boolean {
+  if (cause === null || typeof cause !== 'object') return false
+  const code = (cause as { readonly code?: unknown }).code
+  return typeof code === 'string' && DIST_FALLBACK_ERROR_CODES.has(code)
+}
+
 /**
  * Load a workspace plugin's module entry via `file://` URL. Tries `src/index.ts` first (works under
- * `tsx --tsconfig tsconfig.tests.json` before `pnpm build`), then falls back to `dist/index.js`
- * (works under Node/Vitest where native ESM does not remap `.js` specifiers to `.ts`).
+ * `tsx --tsconfig tsconfig.tests.json` before `pnpm build`), falling back to `dist/index.js` only
+ * when `src/index.ts` is absent or fails with a module-resolution / unsupported-TS-loader error
+ * code so syntax and runtime failures in `src/index.ts` surface loudly.
  */
 async function loadWorkspacePluginModule(
   pkgDir: string,
   pkgDirReal: string,
   packageName: string,
 ): Promise<StagewrightPlugin> {
-  const candidates = [path.join(pkgDir, 'src', 'index.ts'), path.join(pkgDir, 'dist', 'index.js')]
+  const srcCandidate = path.join(pkgDir, 'src', 'index.ts')
+  const distCandidate = path.join(pkgDir, 'dist', 'index.js')
   const errors: string[] = []
-  for (const candidate of candidates) {
-    const fileReal = await resolveContainedFile(pkgDirReal, candidate)
-    if (fileReal === null) continue
+
+  const srcReal = await resolveContainedFile(pkgDirReal, srcCandidate)
+  if (srcReal !== null) {
     let mod: Record<string, unknown>
     try {
-      mod = (await import(pathToFileURL(fileReal).href)) as Record<string, unknown>
+      mod = (await import(pathToFileURL(srcReal).href)) as Record<string, unknown>
     } catch (cause) {
-      errors.push(
-        `${path.relative(pkgDir, candidate)}: ${cause instanceof Error ? cause.message : String(cause)}`,
-      )
-      continue
+      if (!shouldFallbackToDist(cause)) {
+        throw new Error(
+          `Could not load workspace plugin "${packageName}" from src/index.ts: ${
+            cause instanceof Error ? cause.message : String(cause)
+          }`,
+          { cause },
+        )
+      }
+      errors.push(`src/index.ts: ${cause instanceof Error ? cause.message : String(cause)}`)
+      mod = {}
+    }
+    if (errors.length === 0) {
+      const exported = mod['default'] ?? mod['plugin']
+      if (!isStagewrightPlugin(exported)) {
+        throw new Error(
+          `Workspace plugin "${packageName}" (${srcCandidate}) does not export a valid StagewrightPlugin.`,
+        )
+      }
+      return exported
+    }
+  }
+
+  const distReal = await resolveContainedFile(pkgDirReal, distCandidate)
+  if (distReal !== null) {
+    let mod: Record<string, unknown>
+    try {
+      mod = (await import(pathToFileURL(distReal).href)) as Record<string, unknown>
+    } catch (cause) {
+      errors.push(`dist/index.js: ${cause instanceof Error ? cause.message : String(cause)}`)
+      throw new Error(`Could not load workspace plugin "${packageName}": ${errors.join('; ')}`, {
+        cause,
+      })
     }
     const exported = mod['default'] ?? mod['plugin']
     if (!isStagewrightPlugin(exported)) {
       throw new Error(
-        `Workspace plugin "${packageName}" (${candidate}) does not export a valid StagewrightPlugin.`,
+        `Workspace plugin "${packageName}" (${distCandidate}) does not export a valid StagewrightPlugin.`,
       )
     }
     return exported
   }
+
   const detail = errors.length > 0 ? errors.join('; ') : 'no src/index.ts or dist/index.js found'
   throw new Error(`Could not load workspace plugin "${packageName}": ${detail}`)
 }
@@ -138,8 +183,20 @@ export async function discoverWorkspacePlugins(
   repoRoot: string,
 ): Promise<readonly DiscoveredWorkspacePlugin[]> {
   const resolvedRoot = path.resolve(repoRoot)
+  const rootReal = await realpath(resolvedRoot)
   const packagesDir = path.join(resolvedRoot, 'packages')
+  const packagesStat = await lstat(packagesDir)
+  if (!packagesStat.isDirectory()) {
+    throw new Error(
+      `Workspace packages path ${packagesDir} must be a real directory (not a symlink).`,
+    )
+  }
   const packagesDirReal = await realpath(packagesDir)
+  if (!isWithinDir(rootReal, packagesDirReal)) {
+    throw new Error(
+      `Workspace packages directory ${packagesDir} escapes repository root ${resolvedRoot}.`,
+    )
+  }
   const entries = await readdir(packagesDir, { withFileTypes: true })
   const pluginDirs = entries
     .filter((entry) => entry.isDirectory() && PLUGIN_DIR_PATTERN.test(entry.name))
@@ -155,11 +212,16 @@ export async function discoverWorkspacePlugins(
     const pkgJsonReal = await resolveContainedFile(pkgDirReal, path.join(pkgDir, 'package.json'))
     if (pkgJsonReal === null) continue
 
-    const raw = JSON.parse(await readFile(pkgJsonReal, 'utf8')) as Record<string, unknown>
+    const parsed: unknown = JSON.parse(await readFile(pkgJsonReal, 'utf8'))
+    if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      throw new Error(`Invalid package.json in ${pkgDir}: expected a JSON object.`)
+    }
+    const raw = parsed as Record<string, unknown>
     if (raw['private'] === true) continue
+    const expectedPackageName = `${FIRST_PARTY_PLUGIN_SCOPE}${dirName.slice('plugin-'.length)}`
     const packageName = raw['name']
-    if (typeof packageName !== 'string' || !packageName.startsWith(FIRST_PARTY_PLUGIN_SCOPE)) {
-      continue
+    if (typeof packageName !== 'string' || packageName !== expectedPackageName) {
+      throw new Error(`Invalid package name in ${pkgDir}: expected "${expectedPackageName}".`)
     }
 
     const description =
@@ -311,11 +373,17 @@ export function parseCliArgs(argv: readonly string[], cwd: string = process.cwd(
       continue
     }
     if (arg === '--out') {
+      if (positionalOut !== undefined) {
+        throw new Error('Cannot combine --out with a positional output path.')
+      }
       rawCoreOut = readOptionValue(argv, i, '--out')
       i += 1
       continue
     }
     if (arg.startsWith('--out=')) {
+      if (positionalOut !== undefined) {
+        throw new Error('Cannot combine --out with a positional output path.')
+      }
       const value = arg.slice('--out='.length)
       if (value.length === 0) throw new Error('Missing value for --out.')
       rawCoreOut = value
@@ -435,14 +503,21 @@ export async function runCli(
   return 0
 }
 
-function isDirectExecution(): boolean {
-  const entry = process.argv[1]
-  if (entry === undefined) return false
-  const selfPath = path.resolve(fileURLToPath(import.meta.url))
-  const entryPath = path.resolve(entry)
-  return process.platform === 'win32'
-    ? selfPath.toLowerCase() === entryPath.toLowerCase()
-    : selfPath === entryPath
+/** Return true when `argvEntry` resolves via realpath to the same file as `metaUrl`. */
+export function isDirectExecution(
+  metaUrl: string = import.meta.url,
+  argvEntry: string | undefined = process.argv[1],
+): boolean {
+  if (argvEntry === undefined || argvEntry.length === 0) return false
+  try {
+    const selfPath = realpathSync(fileURLToPath(metaUrl))
+    const entryPath = realpathSync(path.resolve(argvEntry))
+    return process.platform === 'win32'
+      ? selfPath.toLowerCase() === entryPath.toLowerCase()
+      : selfPath === entryPath
+  } catch {
+    return false
+  }
 }
 
 if (isDirectExecution()) {
