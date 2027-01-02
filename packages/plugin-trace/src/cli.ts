@@ -358,7 +358,7 @@ export function parseReplayCliArgs(argv: readonly string[]): ReplayCliOptions {
 }
 
 /** Help text intentionally fits in a CI log without mixing with a JSON report. */
-export function formatReplayCliHelp(): string {
+function formatReplayCliHelp(): string {
   return [
     'Usage: electron-stagewright-replay <spec.json> [options]',
     '',
