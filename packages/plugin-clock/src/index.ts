@@ -160,7 +160,8 @@ export function createClockPlugin(): StagewrightPlugin {
       'before other clock ops), "set_fixed" (freeze at `time`), "set_system" (set `time` and keep running),',
       '"pause" (fast-forward to `time` and hold), or "resume" (restore real wall-clock time).',
       'Returns: { ok, installed?, fixed?, systemTime?, pausedAt?, resumed?, time? }.',
-      'Errors: clock.NOT_INSTALLED (post-install actions), clock.UNSUPPORTED, NOT_RUNNING, BAD_ARGUMENT.',
+      'Errors: clock.NOT_INSTALLED (post-install actions), clock.UNSUPPORTED, TRANSPORT_UNSUPPORTED',
+      '(install: this Playwright cannot keep real timers), NOT_RUNNING, BAD_ARGUMENT.',
     ].join(' '),
     inputSchema: z.object({
       action: z

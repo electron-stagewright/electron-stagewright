@@ -86,6 +86,7 @@ describe('GitHub Actions runtime policy', () => {
 
     expect(workflow).toContain('node-version-file: .nvmrc')
     expect(workflow).toContain('check-latest: true')
+    expect(workflow).toContain('timeout-minutes:')
   })
 
   it('runs the freshness warning on main and schedule but deploys Pages only from a main push', async () => {
