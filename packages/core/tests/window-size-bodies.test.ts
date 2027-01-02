@@ -6,7 +6,7 @@
 
 import { EventEmitter } from 'node:events'
 
-import { describe, expect, it } from 'vite-plus/test'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test'
 
 import { RENDERER_RESIZE_BODY, RESIZE_BY_ID_BODY } from '../src/transports/window-size.js'
 import type { WindowSizeResult } from '../src/transports/index.js'
@@ -85,12 +85,27 @@ class FakeWindow extends EventEmitter {
   }
 }
 
+beforeEach(() => void vi.useFakeTimers())
+afterEach(() => void vi.useRealTimers())
+
+/** Advance fake time until the body answers, leaving whatever lands later still pending. */
+async function settled<T>(pending: Promise<T>): Promise<T> {
+  let done = false
+  void pending.finally(() => (done = true))
+  for (let elapsed = 0; !done && elapsed < 5_000; elapsed += 25) {
+    await vi.advanceTimersByTimeAsync(25)
+  }
+  return pending
+}
+
 function runMain(win: FakeWindow | null, request: object): Promise<WindowSizeResult | null> {
   const electronApp = { BrowserWindow: { fromId: () => win } }
-  return new Function('electronApp', 'arg', `return (async () => {\n${RESIZE_BY_ID_BODY}\n})()`)(
-    electronApp,
-    { windowId: '1', request },
-  ) as Promise<WindowSizeResult | null>
+  const body = new Function(
+    'electronApp',
+    'arg',
+    `return (async () => {\n${RESIZE_BY_ID_BODY}\n})()`,
+  )
+  return settled(body(electronApp, { windowId: '1', request }) as Promise<WindowSizeResult | null>)
 }
 
 describe('main-process resize body', () => {
@@ -127,7 +142,7 @@ describe('main-process resize body', () => {
     expect(win.calls).toEqual(['unmaximize', 'setSize'])
     expect(win.listenerCount('unmaximize')).toBe(0)
     // Nothing lands afterwards to undo the new size.
-    await new Promise((resolve) => setTimeout(resolve, 60))
+    await vi.advanceTimersByTimeAsync(60)
     expect(win.size).toEqual([700, 500])
   })
 
@@ -151,7 +166,7 @@ describe('main-process resize body', () => {
       restored_from: 'fullscreen',
     })
     expect(win.listenerCount('leave-full-screen')).toBe(0)
-  }, 5_000)
+  })
 
   it('answers null for a window that does not exist', async () => {
     await expect(runMain(null, { width: 700, height: 500 })).resolves.toBeNull()
@@ -195,10 +210,11 @@ function page(minHeight: number) {
 
 function runRenderer(scope: object, request: object): Promise<WindowSizeResult> {
   Object.assign(scope, { arg: { request } })
-  return new Function(
+  const body = new Function(
     'scope',
     `with (scope) { return (async () => {\n${RENDERER_RESIZE_BODY}\n})() }`,
-  )(scope) as Promise<WindowSizeResult>
+  )
+  return settled(body(scope) as Promise<WindowSizeResult>)
 }
 
 describe('renderer resize body', () => {

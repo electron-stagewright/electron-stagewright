@@ -7,17 +7,22 @@
  * reintroduces a hardcoded version literal.
  */
 
-import { mkdtemp, readdir, readFile, writeFile } from 'node:fs/promises'
+import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
-import { describe, expect, it } from 'vite-plus/test'
+import { afterEach, describe, expect, it } from 'vite-plus/test'
 
 import { readPackageVersion } from '../src/version.js'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const REPO_ROOT = path.resolve(HERE, '..', '..', '..')
+const tempDirs: string[] = []
+
+afterEach(async () => {
+  await Promise.all(tempDirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })))
+})
 
 /**
  * Write a package.json fixture to a fresh temp dir and return a module URL one directory below it. The
@@ -25,6 +30,7 @@ const REPO_ROOT = path.resolve(HERE, '..', '..', '..')
  */
 async function fixtureModuleUrl(manifest: Record<string, unknown>): Promise<string> {
   const dir = await mkdtemp(path.join(tmpdir(), 'esw-version-'))
+  tempDirs.push(dir)
   await writeFile(path.join(dir, 'package.json'), JSON.stringify(manifest), 'utf8')
   return pathToFileURL(path.join(dir, 'dist', 'index.js')).href
 }

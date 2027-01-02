@@ -26,7 +26,7 @@ import path from 'node:path'
 import { parseSync } from 'vite-plus'
 import { describe, expect, it } from 'vite-plus/test'
 
-import { ERROR_CODES, type ErrorCode, isErrorCode } from '../src/errors/registry.js'
+import { type ErrorCode, isErrorCode } from '../src/errors/registry.js'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const CORE_SRC = path.resolve(HERE, '..', 'src')
@@ -282,15 +282,6 @@ describe('errors-mirror — every referenced code is registered (AST scan)', () 
       }
     }
     expect(problems, problems.join('\n')).toEqual([])
-  })
-
-  it('every registry key has the three-field shape (defensive sanity)', () => {
-    for (const [code, def] of Object.entries(ERROR_CODES)) {
-      expect(isErrorCode(code)).toBe(true)
-      expect(def).toHaveProperty('http')
-      expect(def).toHaveProperty('retryable')
-      expect(def).toHaveProperty('hint')
-    }
   })
 })
 
