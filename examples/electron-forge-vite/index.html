@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Electron Forge (Vite) Starter</title>
+    <style>
+      body {
+        font-family: system-ui, -apple-system, sans-serif;
+        margin: 2rem;
+        color: #111827;
+        background: #f9fafb;
+      }
+      main {
+        max-width: 28rem;
+        padding: 1.5rem;
+        background: #ffffff;
+        border: 1px solid #e5e7eb;
+        border-radius: 0.75rem;
+      }
+      form {
+        display: grid;
+        gap: 0.75rem;
+      }
+      input,
+      button {
+        font: inherit;
+        padding: 0.5rem 0.75rem;
+        border-radius: 0.375rem;
+      }
+      input {
+        border: 1px solid #d1d5db;
+      }
+      button {
+        border: 1px solid #1d4ed8;
+        background: #2563eb;
+        color: #ffffff;
+        cursor: pointer;
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>Electron Forge (Vite) Starter</h1>
+      <form id="echo-form">
+        <label for="message">Message</label>
+        <input id="message" name="message" type="text" autocomplete="off" />
+        <button id="send" type="submit">Send via IPC</button>
+      </form>
+      <p id="status" role="status" aria-live="polite">Ready.</p>
+    </main>
+    <script type="module" src="./src/renderer.js"></script>
+  </body>
+</html>

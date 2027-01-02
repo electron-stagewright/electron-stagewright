@@ -50,6 +50,32 @@ importers:
         specifier: ^4.23.0
         version: 4.23.15
 
+  examples/electron-forge-vite:
+    dependencies:
+      '@electron-stagewright/core':
+        specifier: workspace:*
+        version: link:../../packages/core
+      '@modelcontextprotocol/client':
+        specifier: ^2.6.0
+        version: 2.6.0
+    devDependencies:
+      tsx:
+        specifier: ^4.23.0
+        version: 4.23.15
+
+  examples/electron-vite:
+    dependencies:
+      '@electron-stagewright/core':
+        specifier: workspace:*
+        version: link:../../packages/core
+      '@modelcontextprotocol/client':
+        specifier: ^2.6.0
+        version: 2.6.0
+    devDependencies:
+      tsx:
+        specifier: ^4.23.0
+        version: 4.23.15
+
   examples/framework-matrix:
     dependencies:
       '@electron-stagewright/core':

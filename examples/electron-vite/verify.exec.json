@@ -1,0 +1,46 @@
+{
+  "steps": [
+    {
+      "tool": "electron_launch",
+      "args": {
+        "waitForSelector": "#label"
+      }
+    },
+    {
+      "tool": "electron_snapshot",
+      "args": {
+        "sessionId": "$session",
+        "format": "text"
+      }
+    },
+    {
+      "tool": "electron_type",
+      "args": {
+        "sessionId": "$session",
+        "selector": "#label",
+        "text": "Build check"
+      }
+    },
+    {
+      "tool": "electron_click",
+      "args": {
+        "sessionId": "$session",
+        "selector": "#ping"
+      }
+    },
+    {
+      "tool": "electron_expect_text",
+      "args": {
+        "sessionId": "$session",
+        "selector": "#status",
+        "contains": "Pong (built): Build check"
+      }
+    },
+    {
+      "tool": "electron_stop",
+      "args": {
+        "sessionId": "$session"
+      }
+    }
+  ]
+}

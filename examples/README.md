@@ -15,6 +15,13 @@ If you have an Electron app whose shape these don't cover, open an issue. The ma
 
 - **[`framework-matrix/`](./framework-matrix/)** — available now. A separate axis from the app shapes above: minimal fixtures that all implement **one** UI contract, each in a different renderer framework (vanilla, React, Vue, and Angular), driven by **one** shared real-MCP harness. It proves the snapshot walker and tools are framework-agnostic — a React-, Vue-, or Angular-rendered button is found and clicked by the same scenario as a vanilla one. One command (`pnpm matrix`) runs every fixture and fails if any does. See its [README](./framework-matrix/README.md).
 
+## Build-tool starters
+
+Minimal starters that emit the build layouts Electron Stagewright auto-detects via `--app-root` and include ready-to-copy `.mcp.json` configs, CLI `exec` scripts, and scripted MCP sessions:
+
+- **[`electron-forge-vite/`](./electron-forge-vite/)** — Electron Forge (Vite) build layout (`.vite/build/main.js`, `.vite/build/preload.cjs`, `.vite/renderer/main_window/index.html`) with sandboxed preload IPC, `--app-root` auto-detection, and both MCP and CLI `exec` verification. See its [README](./electron-forge-vite/README.md).
+- **[`electron-vite/`](./electron-vite/)** — `electron-vite` build layout (`out/main/index.js`, `out/preload/index.cjs`, `out/renderer/index.html`) covering both build-then-launch (`electron_launch {}` under `--app-root`) and attach-to-dev-server (`electron_attach` against a live Vite renderer server). See its [README](./electron-vite/README.md).
+
 ## Writing a plugin
 
 - **[`plugin-sample/`](./plugin-sample/)** — available now. A minimal plugin (one tool, one error code, a config schema, lifecycle hooks) you can copy from, plus a scripted session that loads it over the real MCP protocol via the CLI `--plugin` flag. Shows tool/error-code namespacing, `makePluginError`, plugin config, and the `electron_plugins` introspection tool. See its [README](./plugin-sample/README.md).

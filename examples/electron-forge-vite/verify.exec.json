@@ -1,0 +1,46 @@
+{
+  "steps": [
+    {
+      "tool": "electron_launch",
+      "args": {
+        "waitForSelector": "#message"
+      }
+    },
+    {
+      "tool": "electron_snapshot",
+      "args": {
+        "sessionId": "$session",
+        "format": "text"
+      }
+    },
+    {
+      "tool": "electron_type",
+      "args": {
+        "sessionId": "$session",
+        "selector": "#message",
+        "text": "Forge build ready"
+      }
+    },
+    {
+      "tool": "electron_click",
+      "args": {
+        "sessionId": "$session",
+        "selector": "#send"
+      }
+    },
+    {
+      "tool": "electron_expect_text",
+      "args": {
+        "sessionId": "$session",
+        "selector": "#status",
+        "contains": "Echo (electron-forge-vite): Forge build ready"
+      }
+    },
+    {
+      "tool": "electron_stop",
+      "args": {
+        "sessionId": "$session"
+      }
+    }
+  ]
+}
