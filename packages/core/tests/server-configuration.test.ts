@@ -163,4 +163,99 @@ describe('inspectServerConfiguration', () => {
       createConfiguredServer({ ...BASE_CONFIGURATION, demo: true, appRoot: '/app' }, NOOP_LOGGER),
     ).rejects.toBeInstanceOf(CliUsageError)
   })
+
+  it('forwards chromiumSandbox and warns when inherited ELECTRON_DISABLE_SANDBOX is set', async () => {
+    const forwarded: Array<Record<string, unknown>> = []
+    const warnings: Array<{ message: string; data?: Record<string, unknown> }> = []
+    const logger = {
+      ...NOOP_LOGGER,
+      warn: (message: string, data?: Record<string, unknown>) => {
+        warnings.push({ message, ...(data !== undefined ? { data } : {}) })
+      },
+    }
+    const fakeCreateServer = async (opts: Record<string, unknown>) => {
+      forwarded.push({ ...opts })
+      return { close: async () => undefined } as unknown as Awaited<
+        ReturnType<typeof createConfiguredServer>
+      >['server']
+    }
+
+    await createConfiguredServer({ ...BASE_CONFIGURATION, chromiumSandbox: true }, logger, {
+      env: { ELECTRON_DISABLE_SANDBOX: '0' },
+      createServer: fakeCreateServer as never,
+    })
+    expect(forwarded[0]?.['chromiumSandbox']).toBe(true)
+    expect(warnings).toHaveLength(1)
+    expect(warnings[0]?.message).toContain('ELECTRON_DISABLE_SANDBOX')
+
+    warnings.length = 0
+    await createConfiguredServer({ ...BASE_CONFIGURATION, chromiumSandbox: true }, logger, {
+      env: {},
+      createServer: fakeCreateServer as never,
+    })
+    expect(warnings).toHaveLength(0)
+
+    await createConfiguredServer(BASE_CONFIGURATION, logger, {
+      env: { ELECTRON_DISABLE_SANDBOX: '1' },
+      createServer: fakeCreateServer as never,
+    })
+    expect(warnings).toHaveLength(0)
+    expect('chromiumSandbox' in (forwarded[2] ?? {})).toBe(false)
+  })
+
+  it('reports chromium_sandbox in doctor inspection and warns when overridden by inherited env', async () => {
+    const clean = await inspectServerConfiguration(
+      { ...BASE_CONFIGURATION, chromiumSandbox: true },
+      { env: {} },
+    )
+    expect(clean).toMatchObject({
+      ok: true,
+      status: 'pass',
+      details: { chromium_sandbox: true },
+    })
+    if (clean.ok) {
+      expect('chromium_sandbox_overridden_by_env' in clean.details).toBe(false)
+    }
+
+    for (const val of ['0', '']) {
+      const overridden = await inspectServerConfiguration(
+        { ...BASE_CONFIGURATION, chromiumSandbox: true },
+        { env: { ELECTRON_DISABLE_SANDBOX: val } },
+      )
+      expect(overridden).toMatchObject({
+        ok: true,
+        status: 'warn',
+        message: expect.stringContaining('ELECTRON_DISABLE_SANDBOX'),
+        details: {
+          chromium_sandbox: true,
+          chromium_sandbox_overridden_by_env: 'ELECTRON_DISABLE_SANDBOX',
+        },
+      })
+      if (overridden.ok) {
+        expect(overridden.message.toLowerCase()).toContain('unset')
+      }
+    }
+
+    const both = await inspectServerConfiguration(
+      {
+        ...BASE_CONFIGURATION,
+        chromiumSandbox: true,
+        pluginConfigs: { ghost: {} },
+      },
+      { env: { ELECTRON_DISABLE_SANDBOX: '1' } },
+    )
+    expect(both).toMatchObject({
+      ok: true,
+      status: 'warn',
+      details: {
+        orphaned_plugin_configs: ['ghost'],
+        chromium_sandbox: true,
+        chromium_sandbox_overridden_by_env: 'ELECTRON_DISABLE_SANDBOX',
+      },
+    })
+    if (both.ok) {
+      expect(both.message).toContain('ghost')
+      expect(both.message).toContain('ELECTRON_DISABLE_SANDBOX')
+    }
+  })
 })

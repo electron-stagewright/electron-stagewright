@@ -46,6 +46,8 @@
  *   `testing`, `debug`, or `full`. Eval and explicitly loaded plugins compose independently.
  * - `--demo` — resolve the separately installed `@electron-stagewright/demo` package and make its
  *   Electron main entry the default for `electron_launch {}`. The normal server never loads it.
+ * - `--chromium-sandbox` — keep the Chromium sandbox enabled on Linux Playwright launches instead
+ *   of passing `--no-sandbox` (default: off for restricted CI containers; requires Playwright >= 1.59).
  *
  * Unknown options and positional arguments fail startup rather than being
  * silently ignored. This keeps a typo from weakening a requested confinement or
@@ -125,6 +127,7 @@ export interface CliOptions {
   readonly command: CliCommand
   readonly doctorJson: boolean
   readonly demo: boolean
+  readonly chromiumSandbox: boolean
   readonly allowEval: EvalPolicy
   readonly toolProfile: ToolProfile
   readonly screenshotDir?: string
@@ -230,6 +233,7 @@ export function parseCliArgs(argv: readonly string[]): CliOptions {
       command: 'help',
       doctorJson: false,
       demo: false,
+      chromiumSandbox: false,
       allowEval: { main: false, renderer: false },
       toolProfile: DEFAULT_TOOL_PROFILE,
       pluginSpecs: [],
@@ -241,6 +245,7 @@ export function parseCliArgs(argv: readonly string[]): CliOptions {
       command: 'version',
       doctorJson: false,
       demo: false,
+      chromiumSandbox: false,
       allowEval: { main: false, renderer: false },
       toolProfile: DEFAULT_TOOL_PROFILE,
       pluginSpecs: [],
@@ -252,6 +257,7 @@ export function parseCliArgs(argv: readonly string[]): CliOptions {
       command: 'production',
       doctorJson: false,
       demo: false,
+      chromiumSandbox: false,
       allowEval: { main: false, renderer: false },
       toolProfile: DEFAULT_TOOL_PROFILE,
       pluginSpecs: [],
@@ -264,6 +270,7 @@ export function parseCliArgs(argv: readonly string[]): CliOptions {
       command: 'init',
       doctorJson: false,
       demo: false,
+      chromiumSandbox: false,
       allowEval: { main: false, renderer: false },
       toolProfile: DEFAULT_TOOL_PROFILE,
       pluginSpecs: [],
@@ -276,6 +283,7 @@ export function parseCliArgs(argv: readonly string[]): CliOptions {
       command: 'call',
       doctorJson: false,
       demo: false,
+      chromiumSandbox: false,
       allowEval: { main: false, renderer: false },
       toolProfile: DEFAULT_TOOL_PROFILE,
       pluginSpecs: [],
@@ -288,6 +296,7 @@ export function parseCliArgs(argv: readonly string[]): CliOptions {
       command: 'exec',
       doctorJson: false,
       demo: false,
+      chromiumSandbox: false,
       allowEval: { main: false, renderer: false },
       toolProfile: DEFAULT_TOOL_PROFILE,
       pluginSpecs: [],
@@ -311,6 +320,7 @@ export function parseCliArgs(argv: readonly string[]): CliOptions {
   let allowEval: EvalPolicy = { main: false, renderer: false }
   let doctorJson = false
   let demo = false
+  let chromiumSandbox = false
   const pluginSpecs: string[] = []
   const pluginConfigs: Record<string, unknown> = {}
 
@@ -328,6 +338,11 @@ export function parseCliArgs(argv: readonly string[]): CliOptions {
     if (arg === '--demo') {
       if (demo) throw new CliUsageError('--demo may be specified only once')
       demo = true
+      continue
+    }
+    if (arg === '--chromium-sandbox') {
+      if (chromiumSandbox) throw new CliUsageError('--chromium-sandbox may be specified only once')
+      chromiumSandbox = true
       continue
     }
     if (arg === '--screenshot-dir') {
@@ -399,6 +414,7 @@ export function parseCliArgs(argv: readonly string[]): CliOptions {
     command,
     doctorJson,
     demo,
+    chromiumSandbox,
     allowEval,
     toolProfile,
     ...(screenshotDir !== undefined ? { screenshotDir } : {}),
@@ -425,6 +441,7 @@ export function formatCliHelp(): string {
     '  --operation-timeout-ms <n>        Dispatch timeout in milliseconds (0 disables).',
     `  --tool-profile <profile>          Core tools: ${formatToolProfileList({ markDefault: true })}.`,
     '  --demo                            Default electron_launch to the packaged demo app.',
+    '  --chromium-sandbox                Keep the Chromium sandbox enabled on Linux launches.',
     '  --plugin <name|path>              Load a plugin (first-party short names supported).',
     '  --plugin-config <name>=<json>     Supply a plugin configuration.',
     '  --help, -h                        Print this help and exit.',
@@ -567,7 +584,7 @@ async function main(): Promise<void> {
       throw err
     }
   }
-  const { allowEval, toolProfile, screenshotDir, appRoot, demo } = options
+  const { allowEval, toolProfile, screenshotDir, appRoot, demo, chromiumSandbox } = options
   if (options.command === 'doctor') {
     const serverConfiguration = await inspectServerConfiguration(options)
     const report = await runDoctorChecks({
@@ -610,6 +627,7 @@ async function main(): Promise<void> {
     toolProfile,
     plugins: configured.pluginNames.length,
     demo,
+    ...(chromiumSandbox ? { chromiumSandbox } : {}),
   })
 }
 

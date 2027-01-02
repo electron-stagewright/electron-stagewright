@@ -138,6 +138,8 @@ export interface DispatcherOptions {
   readonly appRoot?: string
   /** Optional Electron main entry used when `electron_launch` omits its own app entry. */
   readonly launchDefaultMain?: string
+  /** Keep the Chromium sandbox enabled on Linux Playwright launches (`--chromium-sandbox`). */
+  readonly chromiumSandbox?: boolean
   /** Clock injection for deterministic `_meta.elapsed_ms` in tests. */
   readonly now?: () => number
   /** Elapsed-ms threshold above which a dispatch logs a slow-op warning. */
@@ -416,6 +418,8 @@ export class Dispatcher {
   readonly #appRoot?: string
   /** Optional server-supplied entry used only when a launch call omits `main`. */
   readonly #launchDefaultMain?: string
+  /** Operator-configured Linux Chromium sandbox opt-in (`--chromium-sandbox`). */
+  readonly #chromiumSandbox: boolean
   readonly #now: () => number
   readonly #slowMs: number
   /** Per-dispatch backstop timeout (ms); `0` disables it (ADR-011). */
@@ -454,6 +458,7 @@ export class Dispatcher {
     if (opts.screenshotDir !== undefined) this.#screenshotDir = path.resolve(opts.screenshotDir)
     if (opts.appRoot !== undefined) this.#appRoot = path.resolve(opts.appRoot)
     if (opts.launchDefaultMain !== undefined) this.#launchDefaultMain = opts.launchDefaultMain
+    this.#chromiumSandbox = opts.chromiumSandbox === true
     this.#now = opts.now ?? Date.now
     this.#resultCodec = new ToolResultCodec(this.#logger, this.#now)
     this.#status = opts.status ?? new ServerStatus({ now: this.#now })
@@ -1004,6 +1009,7 @@ export class Dispatcher {
       ...(this.#launchDefaultMain !== undefined
         ? { launchDefaultMain: this.#launchDefaultMain }
         : {}),
+      ...(this.#chromiumSandbox ? { chromiumSandbox: true } : {}),
       startedAt,
       now: this.#now,
       addDispatchObserver: (observer) => this.addObserver(observer),

@@ -5,6 +5,7 @@
  */
 
 import { StagewrightError } from '../errors/registry.js'
+import { satisfies } from '../plugins/semver.js'
 import {
   INSTALL_ELECTRON_REMEDY,
   NPX_PREFIX_REMEDY,
@@ -38,12 +39,15 @@ export interface PlaywrightElectronTransportOptions {
   readonly killProcessTree?: KillProcessTree
 }
 
+const PLAYWRIGHT_CHROMIUM_SANDBOX_FLOOR = '1.59.0'
+
 export interface PlaywrightLaunchOptions {
   readonly executablePath?: string
   readonly args?: readonly string[]
   readonly cwd?: string
   readonly env?: Record<string, string>
   readonly timeout?: number
+  readonly chromiumSandbox?: boolean
 }
 
 export interface LoadPlaywrightElectronDeps {
@@ -115,6 +119,36 @@ export async function loadPlaywrightElectron(
     deps.inspectExecutableElectronVersion ?? inspectExecutableElectronVersion
   return {
     async launch(opts) {
+      let cachedPlaywrightVersion: Promise<string | undefined> | undefined
+      const getPlaywrightVersion = (): Promise<string | undefined> => {
+        cachedPlaywrightVersion ??= readPlaywright()
+        return cachedPlaywrightVersion
+      }
+      if (opts.chromiumSandbox === true) {
+        const rawPlaywrightVersion = await getPlaywrightVersion()
+        const normalized = rawPlaywrightVersion?.trim().replace(/^v/i, '')
+        if (normalized !== undefined && normalized !== '') {
+          let unsupported = false
+          try {
+            unsupported = satisfies(normalized, `<${PLAYWRIGHT_CHROMIUM_SANDBOX_FLOOR}`)
+          } catch {
+            unsupported = false
+          }
+          if (unsupported) {
+            throw new StagewrightError(
+              'TRANSPORT_UNSUPPORTED',
+              `chromiumSandbox requires playwright >= ${PLAYWRIGHT_CHROMIUM_SANDBOX_FLOOR}, but resolved playwright is ${normalized}; older releases ignore chromiumSandbox and still pass --no-sandbox on Linux.`,
+              {
+                transport: TRANSPORT_ID,
+                reason: 'playwright_chromium_sandbox_unsupported',
+                playwright_version: normalized,
+                min_playwright_version: PLAYWRIGHT_CHROMIUM_SANDBOX_FLOOR,
+              },
+              `Upgrade playwright to >= ${PLAYWRIGHT_CHROMIUM_SANDBOX_FLOOR}, or omit --chromium-sandbox.`,
+            )
+          }
+        }
+      }
       let targetElectronVersion: string | undefined
       const executablePath = opts.executablePath?.trim()
       if (executablePath === undefined || executablePath === '') {
@@ -131,7 +165,7 @@ export async function loadPlaywrightElectron(
         targetElectronVersion = await inspectExecutableVersion(executablePath)
       }
       if (targetElectronVersion !== undefined) {
-        const playwrightVersion = await readPlaywright()
+        const playwrightVersion = await getPlaywrightVersion()
         const incompatibility = checkPlaywrightElectronCompatibility(
           playwrightVersion,
           targetElectronVersion,
@@ -170,14 +204,14 @@ export function mergeEnv(
 
 /**
  * Switches added ahead of the caller's: Playwright prepends `--no-sandbox` on Linux unless
- * `chromiumSandbox` is set, which this transport never passes.
+ * `chromiumSandbox: true` is passed.
  */
 export function playwrightLaunchSwitches(
   opts: LaunchOptions,
   platform: NodeJS.Platform = process.platform,
 ): readonly string[] {
   return [
-    ...(platform === 'linux' ? ['--no-sandbox'] : []),
+    ...(platform === 'linux' && opts.chromiumSandbox !== true ? ['--no-sandbox'] : []),
     ...credentialStoreArgs(opts.args ?? [], opts.credentialStore ?? 'testing', platform),
   ]
 }
@@ -206,6 +240,7 @@ export function buildPlaywrightLaunchOptions(
     ...(opts.cwd !== undefined ? { cwd: opts.cwd } : {}),
     ...(env !== undefined ? { env } : {}),
     ...(opts.timeoutMs !== undefined ? { timeout: opts.timeoutMs } : {}),
+    ...(opts.chromiumSandbox === true ? { chromiumSandbox: true } : {}),
   }
 }
 

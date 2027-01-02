@@ -375,6 +375,89 @@ describe('CDPTransport.launch', () => {
     expect(spawned).toBe(false)
   })
 
+  it('applies platform override when checking Windows slash-prefixed denied args in CDP launch', async () => {
+    let reserved = false
+    let spawned = false
+    const winTransport = new CDPTransport({
+      platform: 'win32',
+      reserveLoopbackPort: async () => {
+        reserved = true
+        return 9333
+      },
+      spawnProcess: () => {
+        spawned = true
+        return new FakeChildProcess().asChildProcess()
+      },
+    })
+
+    for (const arg of ['/no-sandbox', '/remote-debugging-port=9222']) {
+      await expect(
+        winTransport.launch({
+          executablePath: 'C:\\App\\app.exe',
+          args: [arg],
+        }),
+      ).rejects.toMatchObject({
+        code: 'BAD_ARGUMENT',
+        details: { denied_args: [arg] },
+      })
+    }
+    expect(reserved).toBe(false)
+    expect(spawned).toBe(false)
+
+    const server = new FakeCdpServer()
+    const child = new FakeChildProcess()
+    let linuxSpawnedArgs: readonly string[] = []
+    const linuxTransport = new CDPTransport({
+      wsFactory: server.factory,
+      platform: 'linux',
+      reserveLoopbackPort: async () => 9333,
+      spawnProcess: (_command, args) => {
+        linuxSpawnedArgs = args
+        return child.asChildProcess()
+      },
+      fetchJson: async (url) =>
+        url.endsWith('/json/version')
+          ? { webSocketDebuggerUrl: BROWSER_WS }
+          : [
+              {
+                id: 'T1',
+                type: 'page',
+                title: 'Packaged',
+                url: 'app://packaged.html',
+                webSocketDebuggerUrl: PAGE_T1_WS,
+              },
+            ],
+    })
+    const session = await linuxTransport.launch({
+      executablePath: '/opt/App/app',
+      args: ['/no-sandbox'],
+    })
+    expect(linuxSpawnedArgs).toContain('/no-sandbox')
+    child.exit(0)
+    await session.dispose()
+  })
+
+  it('rejects ELECTRON_DISABLE_SANDBOX in agent-supplied env before reserving a port', async () => {
+    let reserved = false
+    const transport = new CDPTransport({
+      reserveLoopbackPort: async () => {
+        reserved = true
+        return 9333
+      },
+    })
+
+    await expect(
+      transport.launch({
+        executablePath: '/opt/App/app',
+        env: { ELECTRON_DISABLE_SANDBOX: '1' },
+      }),
+    ).rejects.toMatchObject({
+      code: 'BAD_ARGUMENT',
+      details: { denied_env_keys: ['ELECTRON_DISABLE_SANDBOX'] },
+    })
+    expect(reserved).toBe(false)
+  })
+
   it('reports LAUNCH_FAILED when a loopback debugging port cannot be reserved', async () => {
     let spawned = false
     const transport = new CDPTransport({

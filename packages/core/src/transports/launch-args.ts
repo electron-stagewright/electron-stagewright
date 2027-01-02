@@ -14,6 +14,7 @@ export const DENIED_ENV_KEYS: ReadonlySet<string> = new Set([
   'ELECTRON_RUN_AS_NODE',
   'ELECTRON_NO_ASAR',
   'ELECTRON_LOG_FILE',
+  'ELECTRON_DISABLE_SANDBOX',
   'SSLKEYLOGFILE',
 ])
 

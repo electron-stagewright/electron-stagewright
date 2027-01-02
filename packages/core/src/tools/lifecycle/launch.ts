@@ -168,6 +168,8 @@ export interface LaunchToolDeps {
   readonly inspectElectronFuses?: (
     executablePath: string,
   ) => Promise<ElectronLaunchFuseInspection | undefined>
+  /** Platform override for launch-switch parsing. Defaults to `process.platform`. */
+  readonly platform?: NodeJS.Platform
 }
 
 /** Throws a {@link StagewrightError} when a supplied path is relative or missing. */
@@ -199,7 +201,10 @@ function preflight(
 }
 
 /** Build {@link LaunchOptions} from validated args, honouring exactOptionalPropertyTypes. */
-function toLaunchOptions(args: z.infer<typeof inputSchema>): LaunchOptions {
+function toLaunchOptions(
+  args: z.infer<typeof inputSchema>,
+  chromiumSandbox?: boolean,
+): LaunchOptions {
   return {
     ...(args.main !== undefined ? { appPath: args.main } : {}),
     ...(args.executablePath !== undefined ? { executablePath: args.executablePath } : {}),
@@ -209,6 +214,7 @@ function toLaunchOptions(args: z.infer<typeof inputSchema>): LaunchOptions {
     ...(args.timeoutMs !== undefined ? { timeoutMs: args.timeoutMs } : {}),
     ...(args.credentialStore !== undefined ? { credentialStore: args.credentialStore } : {}),
     ...(args.instrumentNative !== undefined ? { instrumentNative: args.instrumentNative } : {}),
+    ...(chromiumSandbox === true ? { chromiumSandbox: true } : {}),
   }
 }
 
@@ -245,6 +251,7 @@ export function makeLaunchTool(deps: LaunchToolDeps = {}): AnyToolDefinition {
     deps.resolveProjectElectron ??
     ((appRoot: string, fromFile?: string) => resolveProjectElectron(appRoot, {}, fromFile))
   const inspectFuses = deps.inspectElectronFuses ?? inspectElectronLaunchFuses
+  const platform = deps.platform ?? process.platform
   return defineTool({
     name: 'electron_launch',
     title: 'Launch Electron app',
@@ -385,7 +392,7 @@ export function makeLaunchTool(deps: LaunchToolDeps = {}): AnyToolDefinition {
           }
         }
         if (args.args !== undefined) {
-          const deniedArgs = findDeniedLaunchArgs(args.args)
+          const deniedArgs = findDeniedLaunchArgs(args.args, platform)
           if (deniedArgs.length > 0) {
             return makeError('BAD_ARGUMENT', {
               ...meta,
@@ -394,7 +401,7 @@ export function makeLaunchTool(deps: LaunchToolDeps = {}): AnyToolDefinition {
             })
           }
           if (ctx.appRoot !== undefined) {
-            for (const dirValue of extractUserDataDirArgs(args.args)) {
+            for (const dirValue of extractUserDataDirArgs(args.args, platform)) {
               if (
                 dirValue === '' ||
                 !isAbsolute(dirValue) ||
@@ -480,11 +487,14 @@ export function makeLaunchTool(deps: LaunchToolDeps = {}): AnyToolDefinition {
         try {
           phase('Launching Electron app')
           session = await transport.launch(
-            toLaunchOptions({
-              ...args,
-              ...(main !== undefined ? { main } : {}),
-              ...(executablePath !== undefined ? { executablePath } : {}),
-            }),
+            toLaunchOptions(
+              {
+                ...args,
+                ...(main !== undefined ? { main } : {}),
+                ...(executablePath !== undefined ? { executablePath } : {}),
+              },
+              ctx.chromiumSandbox,
+            ),
           )
         } catch (err) {
           throw diagnoseLaunchError(err)

@@ -168,6 +168,7 @@ function parseEvalTargets(value: string): EvalPolicy {
 
 interface SharedServerFlagState {
   demo: boolean
+  chromiumSandbox: boolean
   allowEval: EvalPolicy
   toolProfile: ToolProfile
   toolProfileRaw: string | undefined
@@ -181,6 +182,7 @@ interface SharedServerFlagState {
 function createFlagState(): SharedServerFlagState {
   return {
     demo: false,
+    chromiumSandbox: false,
     allowEval: { main: false, renderer: false },
     toolProfile: DEFAULT_TOOL_PROFILE,
     toolProfileRaw: undefined,
@@ -215,6 +217,13 @@ function tryConsumeServerFlag(
   if (arg === '--demo') {
     if (state.demo) throw new CliUsageError('--demo may be specified only once')
     state.demo = true
+    return 0
+  }
+  if (arg === '--chromium-sandbox') {
+    if (state.chromiumSandbox) {
+      throw new CliUsageError('--chromium-sandbox may be specified only once')
+    }
+    state.chromiumSandbox = true
     return 0
   }
   if (arg === '--screenshot-dir') {
@@ -279,6 +288,7 @@ function finalizeServerConfig(state: SharedServerFlagState): ServerConfiguration
       : parseOperationTimeout(state.operationTimeoutRaw)
   return {
     demo: state.demo,
+    ...(state.chromiumSandbox ? { chromiumSandbox: true } : {}),
     allowEval: state.allowEval,
     toolProfile: state.toolProfile,
     ...(state.screenshotDir !== undefined ? { screenshotDir: state.screenshotDir } : {}),
@@ -441,6 +451,7 @@ export function formatCallHelp(): string {
     '  --screenshot-dir <path>           Default screenshot output directory.',
     '  --operation-timeout-ms <n>        Dispatch timeout in milliseconds (0 disables).',
     '  --demo                            Default electron_launch to the packaged demo app.',
+    '  --chromium-sandbox                Keep the Chromium sandbox enabled on Linux launches.',
     '  --help, -h                        Print this help and exit.',
   ].join('\n')
 }
@@ -465,6 +476,7 @@ export function formatExecHelp(): string {
     '  --screenshot-dir <path>           Default screenshot output directory.',
     '  --operation-timeout-ms <n>        Dispatch timeout in milliseconds (0 disables).',
     '  --demo                            Default electron_launch to the packaged demo app.',
+    '  --chromium-sandbox                Keep the Chromium sandbox enabled on Linux launches.',
     '  --help, -h                        Print this help and exit.',
   ].join('\n')
 }

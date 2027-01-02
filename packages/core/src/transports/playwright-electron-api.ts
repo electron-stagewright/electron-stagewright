@@ -253,6 +253,7 @@ export interface PWElectron {
     cwd?: string
     env?: Record<string, string>
     timeout?: number
+    chromiumSandbox?: boolean
   }): Promise<PWElectronApp>
 }
 

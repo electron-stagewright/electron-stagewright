@@ -214,6 +214,11 @@ export interface ToolContext {
    */
   readonly launchDefaultMain?: string | undefined
   /**
+   * Operator-configured Linux Chromium sandbox opt-in (`--chromium-sandbox`). When `true`,
+   * Playwright launches keep the Chromium sandbox enabled instead of adding `--no-sandbox`.
+   */
+  readonly chromiumSandbox?: boolean | undefined
+  /**
    * Epoch-ms timestamp captured by the dispatcher when the call began. Pass it
    * (with {@link ToolContext.now}) to `makeSuccess` / `makeError` so the
    * response's `_meta.elapsed_ms` reflects the whole dispatch, not just the

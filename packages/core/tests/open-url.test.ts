@@ -550,6 +550,31 @@ describe('electron_open_url tool', () => {
     ])
   })
 
+  it('second-instance applies platform override when stripping Windows slash-prefixed denied args', async () => {
+    const sessions = new SessionManager()
+    sessions.register(new FakeTransport(), new FakeSession({ id: 's1' }), {
+      executablePath: 'C:\\App\\app.exe',
+      appPath: 'C:\\App\\main.js',
+      args: ['/no-sandbox', '--safe-flag'],
+    })
+    const calls: Array<{ args: readonly string[] }> = []
+    const spawnProcess: OpenUrlSpawnProcess = (_cmd, args) => {
+      calls.push({ args })
+      const child = makeFakeChild()
+      queueMicrotask(() => child.emit('exit', 0, null))
+      return child
+    }
+    const dispatcher = new Dispatcher({ sessions, allowEval: false })
+    dispatcher.register(makeOpenUrlTool({ spawnProcess, platform: 'win32' }))
+
+    const res = await dispatcher.dispatch('electron_open_url', {
+      url: 'myapp://open',
+      mode: 'second-instance',
+    })
+    expect(res).toMatchObject({ ok: true })
+    expect(calls[0]?.args).toEqual(['C:\\App\\main.js', '--safe-flag', 'myapp://open'])
+  })
+
   it('second-instance mode resolves default runtime without calling main-process evaluate', async () => {
     const sessions = new SessionManager()
     const evaluate = vi.fn()

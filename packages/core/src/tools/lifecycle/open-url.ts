@@ -252,6 +252,8 @@ export interface OpenUrlToolDeps {
   readonly resolveDefaultExecutablePath?: () => Promise<string | undefined>
   /** Grace window (ms) before escalating a timed-out/aborted secondary process to SIGKILL. */
   readonly killGraceMs?: number
+  /** Platform override for launch-switch parsing and event-mode fallback. Defaults to `process.platform`. */
+  readonly platform?: NodeJS.Platform
 }
 
 const inputSchema = z
@@ -432,9 +434,12 @@ function buildSecondInstanceEnv(
   return env
 }
 
-function filterSafeLaunchArgs(args: readonly string[] | undefined): string[] {
+function filterSafeLaunchArgs(
+  args: readonly string[] | undefined,
+  platform: NodeJS.Platform = process.platform,
+): string[] {
   if (args === undefined || args.length === 0) return []
-  const denied = new Set(findDeniedLaunchArgs(args))
+  const denied = new Set(findDeniedLaunchArgs(args, platform))
   return denied.size === 0 ? [...args] : args.filter((arg) => !denied.has(arg))
 }
 
@@ -451,6 +456,7 @@ export function makeOpenUrlTool(deps: OpenUrlToolDeps = {}): AnyToolDefinition {
   const spawnProc: OpenUrlSpawnProcess = deps.spawnProcess ?? defaultSpawnProcess
   const resolveDefaultExe = deps.resolveDefaultExecutablePath ?? defaultResolveExecutablePath
   const killGraceMs = deps.killGraceMs ?? SECOND_INSTANCE_KILL_GRACE_MS
+  const hostPlatform = deps.platform ?? process.platform
 
   return defineTool({
     name: 'electron_open_url',
@@ -530,8 +536,7 @@ export function makeOpenUrlTool(deps: OpenUrlToolDeps = {}): AnyToolDefinition {
           })
         }
 
-        const platform =
-          typeof rawResult.platform === 'string' ? rawResult.platform : process.platform
+        const platform = typeof rawResult.platform === 'string' ? rawResult.platform : hostPlatform
         const defaultEvent = platform === 'darwin' ? 'open-url' : 'second-instance'
         return makeSuccess(
           {
@@ -580,7 +585,7 @@ export function makeOpenUrlTool(deps: OpenUrlToolDeps = {}): AnyToolDefinition {
       const spawnArgs: string[] = [
         ...(launch.appPath !== undefined ? [launch.appPath] : []),
         ...(launch.transportArgs ?? []),
-        ...filterSafeLaunchArgs(launch.args),
+        ...filterSafeLaunchArgs(launch.args, hostPlatform),
         validated.url,
       ]
       const timeoutMs = args.timeoutMs ?? DEFAULT_SECOND_INSTANCE_TIMEOUT_MS

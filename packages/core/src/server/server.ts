@@ -92,6 +92,8 @@ export interface CreateServerOptions {
   readonly appRoot?: string
   /** Optional Electron main entry used when `electron_launch` omits its own entry arguments. */
   readonly launchDefaultMain?: string
+  /** Keep the Chromium sandbox enabled on Linux Playwright launches (`--chromium-sandbox`). */
+  readonly chromiumSandbox?: boolean
   /** Clock injection for deterministic timing in tests. */
   readonly now?: () => number
   /**
@@ -174,6 +176,7 @@ export async function createServer(opts: CreateServerOptions = {}): Promise<Stag
     ...(opts.screenshotDir !== undefined ? { screenshotDir: opts.screenshotDir } : {}),
     ...(opts.appRoot !== undefined ? { appRoot: opts.appRoot } : {}),
     ...(opts.launchDefaultMain !== undefined ? { launchDefaultMain: opts.launchDefaultMain } : {}),
+    ...(opts.chromiumSandbox === true ? { chromiumSandbox: true } : {}),
     ...(opts.now !== undefined ? { now: opts.now } : {}),
     ...(opts.operationTimeoutMs !== undefined
       ? { operationTimeoutMs: opts.operationTimeoutMs }
