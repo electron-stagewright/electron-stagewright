@@ -8,6 +8,7 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const PACKAGES_DIR = path.join(ROOT, 'packages')
 const DEFAULT_REGISTRY = 'https://registry.npmjs.org/'
 const MINIMUM_NPM_VERSION = [11, 5, 1]
+export const MAX_REGISTRY_METADATA_BYTES = 1024 * 1024
 
 /** Parse the small, explicit CLI surface used by the release workflow. */
 export function parseReleaseArguments(argv) {
@@ -147,12 +148,30 @@ export function assertCleanOidcPublishEnv(env = process.env) {
   const requestToken = env['ACTIONS_ID_TOKEN_REQUEST_TOKEN']
   if (
     typeof requestUrl !== 'string' ||
-    requestUrl.trim() === '' ||
+    requestUrl === '' ||
     typeof requestToken !== 'string' ||
     requestToken.trim() === ''
   ) {
     throw new Error(
       'Trusted publishing requires GitHub Actions OIDC variables (ACTIONS_ID_TOKEN_REQUEST_URL and ACTIONS_ID_TOKEN_REQUEST_TOKEN)',
+    )
+  }
+  if (requestUrl !== requestUrl.trim()) {
+    throw new Error('ACTIONS_ID_TOKEN_REQUEST_URL must not contain leading or trailing whitespace')
+  }
+  let parsedRequestUrl
+  try {
+    parsedRequestUrl = new URL(requestUrl)
+  } catch {
+    throw new Error('ACTIONS_ID_TOKEN_REQUEST_URL must be a valid HTTPS URL')
+  }
+  if (
+    parsedRequestUrl.protocol !== 'https:' ||
+    parsedRequestUrl.username !== '' ||
+    parsedRequestUrl.password !== ''
+  ) {
+    throw new Error(
+      'ACTIONS_ID_TOKEN_REQUEST_URL must be an HTTPS URL without embedded credentials',
     )
   }
 
@@ -163,11 +182,22 @@ export function assertCleanOidcPublishEnv(env = process.env) {
       upper === 'NODE_AUTH_TOKEN' ||
       upper === 'NPM_TOKEN' ||
       upper === 'NPM_CONFIG_USERCONFIG' ||
-      /^NPM_CONFIG_.*_AUTHTOKEN$/.test(upper)
+      upper === 'NPM_CONFIG_GLOBALCONFIG' ||
+      /^NPM_CONFIG_.*_(?:AUTHTOKEN|AUTH|PASSWORD)$/.test(upper)
     ) {
       throw new Error(
-        `Refusing OIDC publish with conflicting environment variable ${key}; remove legacy token or userconfig overrides`,
+        `Refusing OIDC publish with conflicting environment variable ${key}; remove legacy token or config overrides`,
       )
+    }
+    if (/^NPM_CONFIG_.*REGISTRY$/.test(upper)) {
+      if (
+        upper !== 'NPM_CONFIG_REGISTRY' ||
+        (rawValue !== 'https://registry.npmjs.org' && rawValue !== 'https://registry.npmjs.org/')
+      ) {
+        throw new Error(
+          `Refusing OIDC publish with conflicting registry override ${key}; trusted publishing targets the default npm registry`,
+        )
+      }
     }
     if (upper === 'NPM_CONFIG_PROVENANCE') {
       const normalized = rawValue.trim().toLowerCase()
@@ -251,16 +281,88 @@ export async function waitForPublishedMetadata(
   )
 }
 
-async function publishedMetadata(registry, name, version) {
+async function readBoundedResponseJson(response, maxBytes, label) {
+  const contentLengthHeader = response.headers?.get?.('content-length')
+  if (contentLengthHeader !== null && contentLengthHeader !== undefined) {
+    const declaredLength = Number(contentLengthHeader)
+    if (Number.isFinite(declaredLength) && declaredLength > maxBytes) {
+      await response.body?.cancel?.()
+      throw new Error(`Registry metadata for ${label} exceeded ${maxBytes} bytes`)
+    }
+  }
+
+  if (
+    response.body !== null &&
+    response.body !== undefined &&
+    typeof response.body.getReader === 'function'
+  ) {
+    const reader = response.body.getReader()
+    const chunks = []
+    let totalBytes = 0
+    try {
+      while (true) {
+        const { done, value } = await reader.read()
+        if (done) break
+        if (value === undefined) continue
+        totalBytes += value.byteLength
+        if (totalBytes > maxBytes) {
+          await reader.cancel()
+          throw new Error(`Registry metadata for ${label} exceeded ${maxBytes} bytes`)
+        }
+        chunks.push(value)
+      }
+    } finally {
+      reader.releaseLock()
+    }
+    const merged = new Uint8Array(totalBytes)
+    let offset = 0
+    for (const chunk of chunks) {
+      merged.set(chunk, offset)
+      offset += chunk.byteLength
+    }
+    return JSON.parse(new TextDecoder().decode(merged))
+  }
+
+  if (typeof response.arrayBuffer === 'function') {
+    const buffer = await response.arrayBuffer()
+    if (buffer.byteLength > maxBytes) {
+      throw new Error(`Registry metadata for ${label} exceeded ${maxBytes} bytes`)
+    }
+    return JSON.parse(new TextDecoder().decode(buffer))
+  }
+
+  if (typeof response.text === 'function') {
+    const text = await response.text()
+    if (Buffer.byteLength(text, 'utf8') > maxBytes) {
+      throw new Error(`Registry metadata for ${label} exceeded ${maxBytes} bytes`)
+    }
+    return JSON.parse(text)
+  }
+
+  return response.json()
+}
+
+export async function publishedMetadata(
+  registry,
+  name,
+  version,
+  { fetchImpl = fetch, maxBytes = MAX_REGISTRY_METADATA_BYTES } = {},
+) {
   const url = `${registry}/${encodeURIComponent(name)}/${encodeURIComponent(version)}`
-  const response = await fetch(url, {
+  const response = await fetchImpl(url, {
     headers: { accept: 'application/json', 'cache-control': 'no-cache' },
+    redirect: 'error',
     signal: AbortSignal.timeout(30_000),
   })
-  if (response.status === 404) return undefined
-  if (!response.ok)
+  if (response.status === 404) {
+    await response.body?.cancel?.()
+    return undefined
+  }
+  if (!response.ok) {
+    await response.body?.cancel?.()
     throw new Error(`Could not query ${name}@${version}: ${response.status} ${response.statusText}`)
-  return response.json()
+  }
+  return readBoundedResponseJson(response, maxBytes, `${name}@${version}`)
 }
 
 async function run(command, args, options = {}) {

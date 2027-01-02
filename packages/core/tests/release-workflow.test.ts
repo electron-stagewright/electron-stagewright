@@ -218,4 +218,162 @@ describe('trusted npm publishing release guard', () => {
       ),
     ).rejects.toThrow(/503 Service Unavailable/)
   })
+
+  it('rejects legacy auth/config/registry overrides, invalid OIDC URLs, redirects, and oversized metadata', async () => {
+    const release = await import(SCRIPT)
+
+    const validOidcEnv = {
+      GITHUB_ACTIONS: 'true',
+      ACTIONS_ID_TOKEN_REQUEST_URL: 'https://token.actions.githubusercontent.com/x',
+      ACTIONS_ID_TOKEN_REQUEST_TOKEN: 'oidc-jwt',
+    }
+
+    // Default npm registry env is allowed; non-default, scoped, legacy auth, and globalconfig are rejected.
+    expect(() =>
+      release.assertCleanOidcPublishEnv({
+        ...validOidcEnv,
+        npm_config_registry: 'https://registry.npmjs.org/',
+      }),
+    ).not.toThrow()
+    expect(() =>
+      release.assertCleanOidcPublishEnv({
+        ...validOidcEnv,
+        NPM_CONFIG_REGISTRY: 'https://registry.npmjs.org',
+      }),
+    ).not.toThrow()
+
+    for (const [key, value] of [
+      ['NPM_CONFIG_GLOBALCONFIG', '/tmp/global-npmrc'],
+      ['npm_config_globalconfig', '/tmp/global-npmrc'],
+      ['npm_config__auth', 'dXNlcjpwYXNz'],
+      ['npm_config_//registry.npmjs.org/:_auth', 'dXNlcjpwYXNz'],
+      ['npm_config_//registry.npmjs.org/:_password', 'secret-pass'],
+      ['NPM_CONFIG__PASSWORD', 'secret-pass'],
+      ['Npm_Config_Registry', 'https://attacker.invalid/'],
+      ['NPM_CONFIG_REGISTRY', 'https://registry.npmjs.org/evil'],
+      ['npm_config_@electron-stagewright:registry', 'https://attacker.invalid/'],
+      ['npm_config_@electron-stagewright:registry', 'https://registry.npmjs.org/'],
+    ] as const) {
+      expect(
+        () => release.assertCleanOidcPublishEnv({ ...validOidcEnv, [key]: value }),
+        `expected ${key}=${value} to be rejected`,
+      ).toThrow(/conflicting|registry/i)
+    }
+
+    // ACTIONS_ID_TOKEN_REQUEST_URL must be a trimmed HTTPS URL without embedded credentials.
+    for (const badUrl of [
+      'http://attacker.invalid/oidc',
+      'not a url',
+      ' https://token.actions.githubusercontent.com/x',
+      'https://token.actions.githubusercontent.com/x ',
+      'https://user:pass@token.actions.githubusercontent.com/x',
+      'https://user@token.actions.githubusercontent.com/x',
+    ]) {
+      expect(
+        () =>
+          release.assertCleanOidcPublishEnv({
+            ...validOidcEnv,
+            ACTIONS_ID_TOKEN_REQUEST_URL: badUrl,
+          }),
+        `expected invalid OIDC URL ${JSON.stringify(badUrl)} to be rejected`,
+      ).toThrow(/ACTIONS_ID_TOKEN_REQUEST_URL/)
+    }
+
+    // publishedMetadata uses redirect: 'error', cancels 404 bodies, and enforces a streaming byte cap.
+    let capturedInit: RequestInit | undefined
+    const okMetadata = await release.publishedMetadata(
+      'https://registry.npmjs.org',
+      '@electron-stagewright/core',
+      '0.13.0',
+      {
+        fetchImpl: async (_url: string, init: RequestInit) => {
+          capturedInit = init
+          return new Response(JSON.stringify({ dist: { integrity: 'sha512-ok' } }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          })
+        },
+      },
+    )
+    expect(capturedInit?.redirect).toBe('error')
+    expect(okMetadata).toEqual({ dist: { integrity: 'sha512-ok' } })
+
+    let cancelled404 = false
+    const notFoundStream = new ReadableStream({
+      cancel() {
+        cancelled404 = true
+      },
+    })
+    const missing = await release.publishedMetadata(
+      'https://registry.npmjs.org',
+      '@electron-stagewright/core',
+      '9.9.9',
+      {
+        fetchImpl: async () => new Response(notFoundStream, { status: 404 }),
+      },
+    )
+    expect(missing).toBeUndefined()
+    expect(cancelled404).toBe(true)
+
+    // Streaming oversized response cancels the reader and rejects without buffering everything.
+    let cancelledOversized = false
+    let chunksPulled = 0
+    const oversizedStream = new ReadableStream(
+      {
+        pull(controller) {
+          chunksPulled += 1
+          controller.enqueue(new Uint8Array(64).fill(0x61))
+        },
+        cancel() {
+          cancelledOversized = true
+        },
+      },
+      { highWaterMark: 0 },
+    )
+    await expect(
+      release.publishedMetadata(
+        'https://registry.npmjs.org',
+        '@electron-stagewright/core',
+        '0.13.0',
+        {
+          maxBytes: 100,
+          fetchImpl: async () => new Response(oversizedStream, { status: 200 }),
+        },
+      ),
+    ).rejects.toThrow(/exceeded 100 bytes/)
+    expect(cancelledOversized).toBe(true)
+    expect(chunksPulled).toBe(2)
+
+    // Fallback for minimal Response mocks without a readable body stream also enforces maxBytes.
+    await expect(
+      release.publishedMetadata(
+        'https://registry.npmjs.org',
+        '@electron-stagewright/core',
+        '0.13.0',
+        {
+          maxBytes: 10,
+          fetchImpl: async () => ({
+            status: 200,
+            ok: true,
+            arrayBuffer: async () => new Uint8Array(32).buffer,
+          }),
+        },
+      ),
+    ).rejects.toThrow(/exceeded 10 bytes/)
+
+    // Redirect rejection propagates when fetch enforces redirect: 'error'.
+    await expect(
+      release.publishedMetadata(
+        'https://registry.npmjs.org',
+        '@electron-stagewright/core',
+        '0.13.0',
+        {
+          fetchImpl: async (_url: string, init: RequestInit) => {
+            if (init.redirect === 'error') throw new TypeError('Failed to fetch: redirect')
+            return new Response('{}', { status: 200 })
+          },
+        },
+      ),
+    ).rejects.toThrow(/redirect/i)
+  })
 })
