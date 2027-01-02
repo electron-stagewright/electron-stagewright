@@ -10,16 +10,25 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
+import { JSDOM, type DOMWindow } from 'jsdom'
 import { afterAll, describe, expect, it } from 'vite-plus/test'
 
 import {
   buildDocsSite,
   canLinkAsGitHubBlob,
+  createMarkdownRenderer,
   extractDescription,
+  extractHtmlHeadings,
+  extractHtmlPlainBody,
+  extractPlainBody,
   extractTitle,
   githubHeadingSlug,
   mapDocToOutput,
+  renderToc,
   rewriteLinks,
+  sectionForOutput,
+  type DocPage,
+  type SearchIndexEntry,
 } from '../scripts/build-docs-site.js'
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..')
@@ -262,11 +271,481 @@ describe('buildDocsSite (full build against the real docs)', () => {
     expect(css).not.toMatch(/border-(?:left|inline-start)\s*:/)
     expect(css).not.toMatch(/border-(?:left|inline-start)-color/)
     expect(css).not.toMatch(/box-shadow\s*:[^;]*inset[^;]*[2-9]px\s+0/)
+    // Topbar controls stay hidden without JS so no-JS readers never see dead controls.
+    expect(css).toMatch(/\.topbar-controls\s*\{[^}]*display\s*:\s*none/)
+    expect(css).toMatch(/\.js\s+\.topbar-controls\s*\{[^}]*display\s*:\s*flex/)
     // Inline script must parse cleanly with no syntax errors.
     const scripts = [...home.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1] ?? '')
     expect(scripts.length).toBeGreaterThanOrEqual(2)
     for (const src of scripts) {
       expect(() => new Function(src)).not.toThrow()
     }
+
+    // Root metadata, search dialog, combobox input, and theme toggle markup.
+    expect(home).toContain('data-root=""')
+    expect(home).toContain('data-page="index.html"')
+    expect(nested).toContain('data-root="../"')
+    expect(nested).toContain('data-page="guides/concepts.html"')
+    expect(home).toContain('id="search-dialog"')
+    expect(home).toContain('closedby="any"')
+    expect(home).toContain('type="text"')
+    expect(home).toContain('inputmode="search"')
+    expect(home).toContain('role="combobox"')
+    expect(home).toContain('aria-controls="search-results"')
+    expect(home).toContain('id="theme-toggle"')
+    expect(home).not.toContain('<aside class="toc"')
+
+    // Right-hand TOC is rendered on long inner pages.
+    for (const rel of [
+      'tool-reference.html',
+      'adr/006-error-code-registry.html',
+      'guides/plugins.html',
+    ]) {
+      const pageHtml = await readFile(path.join(outDir, rel), 'utf8')
+      expect(pageHtml, rel).toContain('class="has-toc"')
+      expect(pageHtml, rel).toContain('<aside class="toc" aria-label="On this page">')
+    }
+
+    // Search index matches every rendered HTML page and every indexed heading exists in DOM.
+    const searchIndexRaw = await readFile(path.join(outDir, 'search-index.json'), 'utf8')
+    const searchIndex = JSON.parse(searchIndexRaw) as SearchIndexEntry[]
+    expect(searchIndex.length).toBe(result.pageCount)
+
+    const builtHtmlFiles = await collectHtmlFiles(outDir)
+    expect(searchIndex.map((entry) => entry.path).sort()).toEqual(builtHtmlFiles.sort())
+
+    for (const entry of searchIndex) {
+      expect(entry.title.trim().length, entry.path).toBeGreaterThan(0)
+      expect(entry.section.trim().length, entry.path).toBeGreaterThan(0)
+      const html = await readFile(path.join(outDir, entry.path), 'utf8')
+      for (const heading of entry.headings) {
+        expect(heading.depth === 2 || heading.depth === 3, `${entry.path}#${heading.id}`).toBe(true)
+        expect(html, `${entry.path}#${heading.id}`).toContain(`id="${heading.id}"`)
+      }
+    }
+
+    const homeEntry = searchIndex.find((entry) => entry.path === 'index.html')
+    expect(homeEntry?.section).toBe('Home')
+    expect(homeEntry?.headings.length).toBe(5)
+    expect(homeEntry?.body).toContain('Cue the app. Prove the experience.')
+    expect(homeEntry?.body).not.toContain('&amp;')
+  }, 15_000)
+
+  it('supports interactive search, XSS/ReDoS safety, and theme toggling in jsdom', async () => {
+    const html = await readFile(path.join(outDir, 'tool-reference.html'), 'utf8')
+    const indexJson = JSON.parse(
+      await readFile(path.join(outDir, 'search-index.json'), 'utf8'),
+    ) as SearchIndexEntry[]
+
+    // Search behavior: real index, whitespace tokenization, heading deep links, ARIA combobox.
+    let resolveFetch: ((value: unknown) => void) | undefined
+    const deferredIndex = new Promise((resolve) => {
+      resolveFetch = resolve
+    })
+    const { dom, window } = createSiteDom(html, {
+      url: 'http://127.0.0.1/tool-reference.html',
+      fetchImpl: async () => ({
+        ok: true,
+        json: async () => deferredIndex,
+      }),
+    })
+    const doc = window.document
+    const trigger = doc.getElementById('search-trigger')
+    const dialog = doc.getElementById('search-dialog') as HTMLDialogElement | null
+    const input = doc.getElementById('search-input') as HTMLInputElement | null
+    const results = doc.getElementById('search-results')
+    expect(trigger).not.toBeNull()
+    expect(dialog).not.toBeNull()
+    expect(input).not.toBeNull()
+    expect(results).not.toBeNull()
+
+    // Typing before fetch resolves re-renders results once fetch completes.
+    trigger?.click()
+    expect(dialog?.open).toBe(true)
+    if (input) {
+      input.value = 'assert  state'
+      input.dispatchEvent(new window.Event('input', { bubbles: true }))
+    }
+    resolveFetch?.(indexJson)
+    await flushMicrotasks()
+
+    const assertLinks = [...(results?.querySelectorAll('a[role="option"]') ?? [])]
+    expect(assertLinks.length).toBeGreaterThan(0)
+    expect(assertLinks.some((a) => a.getAttribute('href')?.includes('assert-ui-state.html'))).toBe(
+      true,
+    )
+    expect(input?.getAttribute('aria-expanded')).toBe('true')
+    expect(input?.getAttribute('aria-activedescendant')).toBe('search-opt-0')
+    expect(assertLinks[0]?.getAttribute('aria-selected')).toBe('true')
+
+    // ArrowDown / ArrowUp update aria-activedescendant and aria-selected.
+    if (assertLinks.length >= 2) {
+      input?.dispatchEvent(
+        new window.KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }),
+      )
+      expect(input?.getAttribute('aria-activedescendant')).toBe('search-opt-1')
+      expect(assertLinks[1]?.getAttribute('aria-selected')).toBe('true')
+      expect(assertLinks[0]?.getAttribute('aria-selected')).toBe('false')
+
+      input?.dispatchEvent(
+        new window.KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true, cancelable: true }),
+      )
+      expect(input?.getAttribute('aria-activedescendant')).toBe('search-opt-0')
+    }
+
+    // IME composition Enter must not navigate or close the dialog.
+    const composingEnter = new window.KeyboardEvent('keydown', {
+      key: 'Enter',
+      bubbles: true,
+      cancelable: true,
+    })
+    Object.defineProperty(composingEnter, 'isComposing', { value: true })
+    input?.dispatchEvent(composingEnter)
+    expect(dialog?.open).toBe(true)
+
+    // Snapshot query returns heading-level #id deep links and highlighted <mark> nodes.
+    if (input) {
+      input.value = 'snapshot'
+      input.dispatchEvent(new window.Event('input', { bubbles: true }))
+    }
+    const snapshotLinks = [...(results?.querySelectorAll('a[role="option"]') ?? [])]
+    expect(snapshotLinks.length).toBeGreaterThan(0)
+    expect(snapshotLinks.some((a) => (a.getAttribute('href') ?? '').includes('#'))).toBe(true)
+    expect(results?.querySelector('mark')).not.toBeNull()
+
+    // Regex metacharacters must not throw.
+    if (input) {
+      input.value = '[('
+      input.dispatchEvent(new window.Event('input', { bubbles: true }))
+    }
+    expect(results?.querySelectorAll('a[role="option"]').length).toBe(0)
+
+    // Slash shortcut inside an input must NOT open search.
+    dialog?.close()
+    expect(dialog?.open).toBe(false)
+    const outsideInput = doc.createElement('input')
+    doc.body.appendChild(outsideInput)
+    outsideInput.focus()
+    outsideInput.dispatchEvent(
+      new window.KeyboardEvent('keydown', { key: '/', bubbles: true, cancelable: true }),
+    )
+    expect(dialog?.open).toBe(false)
+    dom.window.close()
+
+    // Adversarial index payload: XSS strings render as plain text; unsafe paths are dropped.
+    const maliciousIndex: SearchIndexEntry[] = [
+      {
+        path: '../secret.html',
+        title: 'Traversal attempt',
+        section: 'Evil',
+        excerpt: 'xssprobe traversal',
+        headings: [],
+        body: 'xssprobe traversal',
+      },
+      {
+        path: 'javascript:alert(1)',
+        title: 'Scheme attempt',
+        section: 'Evil',
+        excerpt: 'xssprobe scheme',
+        headings: [],
+        body: 'xssprobe scheme',
+      },
+      {
+        path: 'guides/concepts.html',
+        title: '<img src=x onerror=alert(1)> xssprobe',
+        section: 'Explanation',
+        excerpt: '<script>window.__xss=1</script> xssprobe',
+        headings: [{ id: 'safe-id', text: '<b>xssprobe</b>', depth: 2 }],
+        body: 'xssprobe <svg onload=alert(1)>',
+      },
+    ]
+    const xssEnv = createSiteDom(html, {
+      url: 'http://127.0.0.1/tool-reference.html',
+      fetchImpl: async () => ({
+        ok: true,
+        json: async () => maliciousIndex,
+      }),
+    })
+    xssEnv.window.document.getElementById('search-trigger')?.click()
+    await flushMicrotasks()
+    const xssInput = xssEnv.window.document.getElementById(
+      'search-input',
+    ) as HTMLInputElement | null
+    if (xssInput) {
+      xssInput.value = 'xssprobe'
+      xssInput.dispatchEvent(new xssEnv.window.Event('input', { bubbles: true }))
+    }
+    const xssResults = xssEnv.window.document.getElementById('search-results')
+    const xssOptions = [...(xssResults?.querySelectorAll('a[role="option"]') ?? [])]
+    expect(xssOptions).toHaveLength(1)
+    expect(xssOptions[0]?.getAttribute('href')).toBe('guides/concepts.html#safe-id')
+    expect(xssResults?.querySelector('img, script, svg, b')).toBeNull()
+    expect(xssResults?.textContent).toContain('<img src=x onerror=alert(1)>')
+    xssEnv.dom.window.close()
+
+    // Theme toggle: switch light -> dark -> system revert, meta sync, invalid storage, bfcache, throwing storage.
+    const themeEnv = createSiteDom(html, {
+      url: 'http://127.0.0.1/tool-reference.html',
+      prefersDark: false,
+      initialTheme: 'invalid-theme',
+    })
+    const tDoc = themeEnv.window.document
+    const tRoot = tDoc.documentElement
+    const themeBtn = tDoc.getElementById('theme-toggle')
+    const csMeta = tDoc.querySelector('meta[name="color-scheme"]')
+    const tcLight = tDoc.querySelector('meta[name="theme-color"][media*="light"]')
+    const tcDark = tDoc.querySelector('meta[name="theme-color"][media*="dark"]')
+
+    // Invalid stored value is ignored.
+    expect(tRoot.getAttribute('data-theme')).toBeNull()
+    expect(csMeta?.getAttribute('content')).toBe('light dark')
+
+    // Click once (OS is light -> overrides to dark).
+    themeBtn?.click()
+    expect(tRoot.getAttribute('data-theme')).toBe('dark')
+    expect(themeEnv.window.localStorage.getItem('sw-theme')).toBe('dark')
+    expect(csMeta?.getAttribute('content')).toBe('dark')
+    expect(tcLight?.getAttribute('content')).toBe('#12110e')
+    expect(tcDark?.getAttribute('content')).toBe('#12110e')
+
+    // Click again (matches OS light -> reverts to system default).
+    themeBtn?.click()
+    expect(tRoot.getAttribute('data-theme')).toBeNull()
+    expect(themeEnv.window.localStorage.getItem('sw-theme')).toBeNull()
+    expect(csMeta?.getAttribute('content')).toBe('light dark')
+    expect(tcLight?.getAttribute('content')).toBe('#f8f5ed')
+    expect(tcDark?.getAttribute('content')).toBe('#12110e')
+
+    // bfcache pageshow reapplies stored theme.
+    themeEnv.window.localStorage.setItem('sw-theme', 'dark')
+    const pageshow = new themeEnv.window.Event('pageshow')
+    Object.defineProperty(pageshow, 'persisted', { value: true })
+    themeEnv.window.dispatchEvent(pageshow)
+    expect(tRoot.getAttribute('data-theme')).toBe('dark')
+    themeEnv.dom.window.close()
+
+    // Throwing localStorage must not crash initialization or clicks.
+    const throwingEnv = createSiteDom(html, {
+      url: 'http://127.0.0.1/tool-reference.html',
+      throwingStorage: true,
+    })
+    const throwBtn = throwingEnv.window.document.getElementById('theme-toggle')
+    expect(() => throwBtn?.click()).not.toThrow()
+    expect(throwingEnv.window.document.documentElement.getAttribute('data-theme')).toBe('dark')
+    throwingEnv.dom.window.close()
   }, 15_000)
 })
+
+describe('sectionForOutput', () => {
+  const projectPages: DocPage[] = [
+    { sourceRel: '.github/SECURITY.md', outputRel: 'security.html', title: 'Security Policy' },
+  ]
+
+  it('maps every nav group, decision records, and project pages to their section', () => {
+    expect(sectionForOutput('index.html', projectPages)).toBe('Home')
+    expect(sectionForOutput('guides/getting-started.html', projectPages)).toBe('Tutorial')
+    expect(sectionForOutput('guides/plugins.html', projectPages)).toBe('How-to')
+    expect(sectionForOutput('guides/concepts.html', projectPages)).toBe('Explanation')
+    expect(sectionForOutput('tool-reference.html', projectPages)).toBe('Reference')
+    expect(sectionForOutput('adr/index.html', projectPages)).toBe('Reference')
+    expect(sectionForOutput('adr/006-error-code-registry.html', projectPages)).toBe(
+      'Decision records',
+    )
+    expect(sectionForOutput('security.html', projectPages)).toBe('Project')
+  })
+
+  it('throws on an unmapped page', () => {
+    expect(() => sectionForOutput('guides/unmapped-page.html', projectPages)).toThrow(/unmapped/i)
+  })
+})
+
+describe('extractPlainBody', () => {
+  it('extracts prose from paragraphs, tables, and lists while skipping code and headings', () => {
+    const md = [
+      '# Top Heading',
+      '',
+      '## Sub Heading',
+      '',
+      'Intro paragraph with `inline` and **bold**.',
+      '',
+      '```ts',
+      'const skippedCodeBlock = true',
+      '```',
+      '',
+      '| Tool | Purpose |',
+      '| --- | --- |',
+      '| `electron_snapshot` | Capture accessibility tree |',
+      '',
+      '- First list item',
+      '  - Nested list item',
+      '',
+      '> Quoted guidance text.',
+    ].join('\n')
+    const body = extractPlainBody(md)
+    expect(body).toContain('Intro paragraph with inline and bold.')
+    expect(body).toContain('electron_snapshot')
+    expect(body).toContain('Capture accessibility tree')
+    expect(body).toContain('First list item')
+    expect(body).toContain('Nested list item')
+    expect(body).toContain('Quoted guidance text.')
+    expect(body).not.toContain('skippedCodeBlock')
+    expect(body).not.toContain('Top Heading')
+    expect(body).not.toContain('Sub Heading')
+  })
+})
+
+describe('extractHtmlHeadings and extractHtmlPlainBody', () => {
+  it('extracts only h2/h3 headings with real DOM ids and decodes entities once', () => {
+    const html = [
+      '<h2 id="one">Security &amp; <code>plugins</code></h2>',
+      '<h3>Unanchored card heading</h3>',
+      '<h3 id="two">Sub &lt;section&gt;</h3>',
+    ].join('')
+    expect(extractHtmlHeadings(html)).toEqual([
+      { id: 'one', text: 'Security & plugins', depth: 2 },
+      { id: 'two', text: 'Sub <section>', depth: 3 },
+    ])
+  })
+
+  it('decodes HTML entities once, preserves tag word boundaries, and strips pre/script/style', () => {
+    const html =
+      '<style>.x{color:red}</style><script>var secret=1</script><pre>code_ignored()</pre>' +
+      '<h1>Cue the app.<span>Prove</span></h1><p>CLI &amp; plugins (&amp;lt;tag&amp;gt;)</p>'
+    const body = extractHtmlPlainBody(html)
+    expect(body).toBe('Cue the app. Prove CLI & plugins (&lt;tag&gt;)')
+  })
+})
+
+describe('createMarkdownRenderer heading collection', () => {
+  it('strips markdown escapes and backticks from collected h2/h3 headings', async () => {
+    const { marked, headings } = createMarkdownRenderer()
+    await marked.parse('# Ignored H1\n\n## Using `expect_*` and expect\\_\\*\n\n### Sub `tool`\n')
+    expect(headings).toEqual([
+      { id: 'using-expect_-and-expect_', text: 'Using expect_* and expect_*', depth: 2 },
+      { id: 'sub-tool', text: 'Sub tool', depth: 3 },
+    ])
+  })
+})
+
+describe('renderToc', () => {
+  it('omits TOC when fewer than 3 headings exist', () => {
+    expect(
+      renderToc([
+        { id: 'a', text: 'Alpha', depth: 2 },
+        { id: 'b', text: 'Beta', depth: 3 },
+      ]),
+    ).toBe('')
+  })
+
+  it('renders h2 and h3 hierarchy with escaped text when 3+ headings exist', () => {
+    const toc = renderToc([
+      { id: 'overview', text: 'Overview', depth: 2 },
+      { id: 'details', text: 'A & <B>', depth: 3 },
+      { id: 'summary', text: 'Summary', depth: 2 },
+    ])
+    expect(toc).toContain('<aside class="toc" aria-label="On this page">')
+    expect(toc).toContain('<li><a href="#overview">Overview</a></li>')
+    expect(toc).toContain('<li class="toc-h3"><a href="#details">A &amp; &lt;B&gt;</a></li>')
+    expect(toc).toContain('<li><a href="#summary">Summary</a></li>')
+  })
+})
+
+async function collectHtmlFiles(dir: string, prefix = ''): Promise<string[]> {
+  const entries = await readdir(dir, { withFileTypes: true })
+  const files: string[] = []
+  for (const entry of entries) {
+    const rel = prefix === '' ? entry.name : `${prefix}/${entry.name}`
+    if (entry.isDirectory()) {
+      files.push(...(await collectHtmlFiles(path.join(dir, entry.name), rel)))
+    } else if (entry.isFile() && entry.name.endsWith('.html')) {
+      files.push(rel)
+    }
+  }
+  return files
+}
+
+async function flushMicrotasks(): Promise<void> {
+  await Promise.resolve()
+  await new Promise((resolve) => setTimeout(resolve, 0))
+}
+
+function createSiteDom(
+  html: string,
+  opts: {
+    url?: string
+    prefersDark?: boolean
+    initialTheme?: string
+    throwingStorage?: boolean
+    fetchImpl?: (input: unknown) => Promise<{ ok: boolean; json: () => Promise<unknown> }>
+  } = {},
+): { dom: JSDOM; window: DOMWindow } {
+  const dom = new JSDOM(html, {
+    url: opts.url ?? 'http://127.0.0.1/',
+    runScripts: 'dangerously',
+    beforeParse(win) {
+      if (opts.throwingStorage) {
+        Object.defineProperty(win, 'localStorage', {
+          configurable: true,
+          get() {
+            throw new Error('Storage blocked')
+          },
+        })
+      } else if (opts.initialTheme !== undefined) {
+        win.localStorage.setItem('sw-theme', opts.initialTheme)
+      }
+
+      const proto = win.HTMLDialogElement.prototype as HTMLDialogElement & {
+        showModal?: () => void
+        close?: () => void
+      }
+      proto.showModal = function showModal(this: HTMLDialogElement) {
+        this.setAttribute('open', '')
+      }
+      proto.close = function close(this: HTMLDialogElement) {
+        if (!this.hasAttribute('open')) return
+        this.removeAttribute('open')
+        this.dispatchEvent(new win.Event('close'))
+      }
+
+      Object.defineProperty(win, 'ResizeObserver', {
+        configurable: true,
+        writable: true,
+        value: class {
+          observe(): void {}
+          unobserve(): void {}
+          disconnect(): void {}
+        },
+      })
+      Object.defineProperty(win, 'IntersectionObserver', {
+        configurable: true,
+        writable: true,
+        value: class {
+          observe(): void {}
+          unobserve(): void {}
+          disconnect(): void {}
+        },
+      })
+      Object.defineProperty(win, 'matchMedia', {
+        configurable: true,
+        writable: true,
+        value: (query: string) => ({
+          matches: query.includes('dark') ? Boolean(opts.prefersDark) : false,
+          media: query,
+          addEventListener: () => {},
+          removeEventListener: () => {},
+        }),
+      })
+      Object.defineProperty(win, 'fetch', {
+        configurable: true,
+        writable: true,
+        value:
+          opts.fetchImpl ??
+          (async () => ({
+            ok: true,
+            json: async () => [],
+          })),
+      })
+    },
+  })
+  return { dom, window: dom.window }
+}

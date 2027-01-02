@@ -46,6 +46,23 @@ export interface DocPage {
   readonly title: string
 }
 
+/** One H2/H3 heading collected for the right-hand TOC and client-side search index. */
+export interface HeadingItem {
+  readonly id: string
+  readonly text: string
+  readonly depth: 2 | 3
+}
+
+/** One entry emitted to `search-index.json` for client-side documentation search. */
+export interface SearchIndexEntry {
+  readonly path: string
+  readonly title: string
+  readonly section: string
+  readonly excerpt: string
+  readonly headings: readonly HeadingItem[]
+  readonly body: string
+}
+
 /** The site-relative output path for a repo-relative source doc, or `null` if it is not rendered. */
 export function mapDocToOutput(sourceRel: string): string | null {
   const normalized = sourceRel.replace(/\\/g, '/')
@@ -115,6 +132,113 @@ function escapeHtml(text: string): string {
     .replace(/"/g, '&quot;')
 }
 
+/** Decode standard HTML entities in a single pass so `&amp;lt;` becomes `&lt;`, never `<`. */
+function decodeHtmlEntities(text: string): string {
+  return text.replace(/&(amp|lt|gt|quot|#39|apos);/g, (entity) => {
+    switch (entity) {
+      case '&amp;':
+        return '&'
+      case '&lt;':
+        return '<'
+      case '&gt;':
+        return '>'
+      case '&quot;':
+        return '"'
+      case '&#39;':
+      case '&apos;':
+        return "'"
+      default:
+        return entity
+    }
+  })
+}
+
+function truncateText(text: string, maxChars: number): string {
+  if (text.length <= maxChars) return text
+  const cut = text.slice(0, maxChars).replace(/\s+\S*$/, '')
+  return cut.length > 0 ? cut : text.slice(0, maxChars)
+}
+
+/** Extract searchable prose from markdown, including tables and lists, skipping code and headings. */
+export function extractPlainBody(markdown: string, maxChars = 1200): string {
+  const parts: string[] = []
+  const walk = (tokens: readonly Token[]): void => {
+    for (const token of tokens) {
+      if (token.type === 'code' || token.type === 'heading' || token.type === 'html') continue
+      if (token.type === 'paragraph') {
+        const text = plainText(token.tokens ?? [token]).trim()
+        if (text !== '') parts.push(text)
+      } else if (token.type === 'blockquote' && 'tokens' in token && Array.isArray(token.tokens)) {
+        walk(token.tokens)
+      } else if (token.type === 'list' && 'items' in token && Array.isArray(token.items)) {
+        for (const item of token.items as readonly Tokens.ListItem[]) {
+          walk(item.tokens)
+        }
+      } else if (token.type === 'table') {
+        const table = token as Tokens.Table
+        for (const cell of table.header) {
+          const text = plainText(cell.tokens).trim()
+          if (text !== '') parts.push(text)
+        }
+        for (const row of table.rows) {
+          for (const cell of row) {
+            const text = plainText(cell.tokens).trim()
+            if (text !== '') parts.push(text)
+          }
+        }
+      } else if (token.type === 'text') {
+        const text =
+          'tokens' in token && Array.isArray(token.tokens)
+            ? plainText(token.tokens).trim()
+            : token.text.trim()
+        if (text !== '') parts.push(text)
+      }
+    }
+  }
+  walk(lexer(markdown))
+  return truncateText(parts.join(' ').replace(/\s+/g, ' ').trim(), maxChars)
+}
+
+/** Extract `<h2|h3 id="...">` headings with real DOM ids from hand-written HTML (e.g. homepage). */
+export function extractHtmlHeadings(html: string): HeadingItem[] {
+  const headings: HeadingItem[] = []
+  for (const match of html.matchAll(/<h([23])\b[^>]*\bid="([^"]+)"[^>]*>([\s\S]*?)<\/h\1>/gi)) {
+    const depth = Number(match[1]) === 3 ? 3 : 2
+    const id = decodeHtmlEntities(match[2] ?? '').trim()
+    const rawInner = match[3] ?? ''
+    const text = decodeHtmlEntities(rawInner.replace(/<[^>]+>/g, ' '))
+      .replace(/\s+/g, ' ')
+      .trim()
+    if (id !== '' && text !== '') {
+      headings.push({ id, text, depth })
+    }
+  }
+  return headings
+}
+
+/** Extract searchable prose from hand-written HTML, stripping code/style/script and decoding entities once. */
+export function extractHtmlPlainBody(html: string, maxChars = 1200): string {
+  const stripped = html
+    .replace(/<pre\b[\s\S]*?<\/pre>/gi, ' ')
+    .replace(/<script\b[\s\S]*?<\/script>/gi, ' ')
+    .replace(/<style\b[\s\S]*?<\/style>/gi, ' ')
+    .replace(/<[^>]+>/g, ' ')
+  const collapsed = decodeHtmlEntities(stripped).replace(/\s+/g, ' ').trim()
+  return truncateText(collapsed, maxChars)
+}
+
+/** Render the right-hand "On this page" TOC when a page has at least 3 H2/H3 headings. */
+export function renderToc(headings: readonly HeadingItem[]): string {
+  if (headings.length < 3) return ''
+  const items = headings
+    .map((h) => {
+      const cls = h.depth === 3 ? ' class="toc-h3"' : ''
+      return `<li${cls}><a href="#${escapeHtml(h.id)}">${escapeHtml(h.text)}</a></li>`
+    })
+    .join('')
+  return `<aside class="toc" aria-label="On this page"><p class="toc-title">On this page</p><ul>${items}</ul></aside>`
+}
+
 /** GitHub-style heading slug, matching the anchors our markdown docs already link to. */
 export function githubHeadingSlug(text: string): string {
   const slug = text
@@ -126,23 +250,29 @@ export function githubHeadingSlug(text: string): string {
   return slug === '' ? 'section' : slug
 }
 
-function createMarkdownRenderer(): Marked {
+/** Create a per-page markdown renderer that also collects deduplicated H2/H3 headings. */
+export function createMarkdownRenderer(): { marked: Marked; headings: HeadingItem[] } {
   const headingCounts = new Map<string, number>()
+  const headings: HeadingItem[] = []
   const renderer: RendererObject = {
     heading(this, token: Tokens.Heading) {
       const base = githubHeadingSlug(token.text)
       const count = headingCounts.get(base) ?? 0
       headingCounts.set(base, count + 1)
       const id = count === 0 ? base : `${base}-${count}`
+      const labelText = plainText(token.tokens).replace(/\s+/g, ' ').trim()
+      if (token.depth === 2 || token.depth === 3) {
+        headings.push({ id, text: labelText, depth: token.depth })
+      }
       const anchor =
         token.depth === 2 || token.depth === 3
-          ? `<a class="heading-anchor" href="#${escapeHtml(id)}" aria-label="Link to ${escapeHtml(plainText(token.tokens))}">#</a>`
+          ? `<a class="heading-anchor" href="#${escapeHtml(id)}" aria-label="Link to ${escapeHtml(labelText)}">#</a>`
           : ''
       return `<h${token.depth} id="${escapeHtml(id)}">${this.parser.parseInline(token.tokens)}${anchor}</h${token.depth}>\n`
     },
   }
 
-  return new Marked(
+  const marked = new Marked(
     markedHighlight({
       emptyLangClass: 'hljs',
       langPrefix: 'hljs language-',
@@ -153,6 +283,7 @@ function createMarkdownRenderer(): Marked {
     }),
     { renderer },
   )
+  return { marked, headings }
 }
 
 /** The `../`-prefix that turns a site-root-relative path into one relative to `fromOutputRel`. */
@@ -228,6 +359,69 @@ export function canLinkAsGitHubBlob(repoRoot: string, repoRel: string): boolean 
   }
 }
 
+interface NavGroup {
+  readonly heading: string | null
+  readonly items: readonly { readonly target: string; readonly label: string }[]
+}
+
+const NAV_GROUPS: readonly NavGroup[] = [
+  { heading: null, items: [{ target: 'index.html', label: 'Home' }] },
+  {
+    heading: 'Tutorial',
+    items: [{ target: 'guides/getting-started.html', label: 'Getting started' }],
+  },
+  {
+    heading: 'How-to',
+    items: [
+      { target: 'guides/connect-your-mcp-client.html', label: 'Connect your MCP client' },
+      { target: 'guides/demo.html', label: 'Try the packaged demo' },
+      { target: 'guides/launch-or-attach.html', label: 'Launch, attach, or inject' },
+      { target: 'guides/assert-ui-state.html', label: 'Assert UI state' },
+      { target: 'guides/type-into-code-editors.html', label: 'Type into code editors' },
+      { target: 'guides/verify-desktop-change.html', label: 'Verify a desktop change' },
+      { target: 'guides/cli-driver.html', label: 'Drive Electron from the CLI' },
+      { target: 'guides/capture-diagnostics.html', label: 'Capture diagnostics' },
+      { target: 'guides/plugins.html', label: 'Load, configure, and diagnose plugins' },
+      {
+        target: 'guides/migrate-from-electron-driver.html',
+        label: 'Migrate from electron-driver',
+      },
+    ],
+  },
+  {
+    heading: 'Explanation',
+    items: [
+      { target: 'guides/concepts.html', label: 'Concepts' },
+      {
+        target: 'guides/choosing-an-electron-mcp-server.html',
+        label: 'Choose an Electron MCP server',
+      },
+      { target: 'guides/compatibility.html', label: 'Compatibility' },
+      { target: 'guides/security-model.html', label: 'Security model' },
+    ],
+  },
+  {
+    heading: 'Reference',
+    items: [
+      { target: 'tool-reference.html', label: 'Tool reference' },
+      { target: 'guides/index.html', label: 'Guides index' },
+      { target: 'adr/index.html', label: 'Architecture decisions' },
+    ],
+  },
+]
+
+/** Map a site-relative output path to its navigation section name; throws on unmapped pages. */
+export function sectionForOutput(outputRel: string, projectPages: readonly DocPage[]): string {
+  for (const group of NAV_GROUPS) {
+    if (group.items.some((item) => item.target === outputRel)) {
+      return group.heading ?? 'Home'
+    }
+  }
+  if (outputRel.startsWith('adr/')) return 'Decision records'
+  if (projectPages.some((page) => page.outputRel === outputRel)) return 'Project'
+  throw new Error(`Unmapped docs page in sectionForOutput: ${outputRel}`)
+}
+
 /** Build the shared Diátaxis-grouped sidebar, with hrefs relative to `currentOutputRel`. */
 function renderNav(
   currentOutputRel: string,
@@ -241,56 +435,13 @@ function renderNav(
     const current = active ? ' aria-current="page"' : ''
     return `<li><a href="${prefix}${target}"${cls}${current}>${escapeHtml(label)}</a></li>`
   }
-  const groups: Array<{ heading: string | null; items: Array<{ target: string; label: string }> }> =
-    [
-      { heading: null, items: [{ target: 'index.html', label: 'Home' }] },
-      {
-        heading: 'Tutorial',
-        items: [{ target: 'guides/getting-started.html', label: 'Getting started' }],
-      },
-      {
-        heading: 'How-to',
-        items: [
-          { target: 'guides/connect-your-mcp-client.html', label: 'Connect your MCP client' },
-          { target: 'guides/demo.html', label: 'Try the packaged demo' },
-          { target: 'guides/launch-or-attach.html', label: 'Launch, attach, or inject' },
-          { target: 'guides/assert-ui-state.html', label: 'Assert UI state' },
-          { target: 'guides/type-into-code-editors.html', label: 'Type into code editors' },
-          { target: 'guides/verify-desktop-change.html', label: 'Verify a desktop change' },
-          { target: 'guides/cli-driver.html', label: 'Drive Electron from the CLI' },
-          { target: 'guides/capture-diagnostics.html', label: 'Capture diagnostics' },
-          { target: 'guides/plugins.html', label: 'Load, configure, and diagnose plugins' },
-          {
-            target: 'guides/migrate-from-electron-driver.html',
-            label: 'Migrate from electron-driver',
-          },
-        ],
-      },
-      {
-        heading: 'Explanation',
-        items: [
-          { target: 'guides/concepts.html', label: 'Concepts' },
-          {
-            target: 'guides/choosing-an-electron-mcp-server.html',
-            label: 'Choose an Electron MCP server',
-          },
-          { target: 'guides/compatibility.html', label: 'Compatibility' },
-          { target: 'guides/security-model.html', label: 'Security model' },
-        ],
-      },
-      {
-        heading: 'Reference',
-        items: [
-          { target: 'tool-reference.html', label: 'Tool reference' },
-          { target: 'guides/index.html', label: 'Guides index' },
-          { target: 'adr/index.html', label: 'Architecture decisions' },
-        ],
-      },
-      {
-        heading: 'Project',
-        items: projectPages.map((p) => ({ target: p.outputRel, label: p.title })),
-      },
-    ]
+  const groups: readonly NavGroup[] = [
+    ...NAV_GROUPS,
+    {
+      heading: 'Project',
+      items: projectPages.map((p) => ({ target: p.outputRel, label: p.title })),
+    },
+  ]
   const sections = groups
     .map(({ heading, items }) => {
       const head = heading === null ? '' : `<h3>${escapeHtml(heading)}</h3>`
@@ -302,6 +453,14 @@ function renderNav(
   return `${sections}
 <details${open}><summary>Decision records (${records.length})</summary><ul>${records.map((p) => link(p.outputRel, p.title)).join('')}</ul></details>`
 }
+
+/** Shared Cue Frame dark palette tokens, reused for OS dark mode and manual `[data-theme="dark"]`. */
+const DARK_TOKENS = `--bg:#12110e;--bg-elev:#191712;--surface:#1e1b15;--surface-2:#28231a;
+--fg:#f0ecdf;--muted:#b6afa0;--faint:#9b9485;--line:#2e2a20;--line-2:#4f4737;
+--accent:#f0b552;--accent-strong:#ffd081;--accent-soft:rgba(240,181,82,.14);--signal:#8dbb91;
+--shadow:0 1px 2px rgba(0,0,0,.35),0 22px 54px -28px rgba(0,0,0,.8);
+--shadow-lift:0 8px 24px rgba(0,0,0,.45),0 28px 64px -24px rgba(0,0,0,.88);
+--hl-comment:#979181;--hl-kw:#f0876a;--hl-str:#a6cf8a;--hl-num:#6fc2d8;--hl-fn:#f0b552;--hl-type:#6cc5c0`
 
 /** Self-contained styling: the Cue Frame identity, responsive docs layout, and tuned hljs palette. */
 const CSS = `
@@ -315,13 +474,9 @@ const CSS = `
 --font-display:"Avenir Next",Avenir,"Segoe UI Variable Display","Segoe UI",sans-serif;
 --font-sans:"Avenir Next",Avenir,"Segoe UI Variable Text","Segoe UI",sans-serif;
 --font-mono:"SFMono-Regular","SF Mono","Cascadia Code","Roboto Mono",Menlo,Consolas,monospace}
-@media (prefers-color-scheme:dark){:root{
---bg:#12110e;--bg-elev:#191712;--surface:#1e1b15;--surface-2:#28231a;
---fg:#f0ecdf;--muted:#b6afa0;--faint:#9b9485;--line:#2e2a20;--line-2:#4f4737;
---accent:#f0b552;--accent-strong:#ffd081;--accent-soft:rgba(240,181,82,.14);--signal:#8dbb91;
---shadow:0 1px 2px rgba(0,0,0,.35),0 22px 54px -28px rgba(0,0,0,.8);
---shadow-lift:0 8px 24px rgba(0,0,0,.45),0 28px 64px -24px rgba(0,0,0,.88);
---hl-comment:#979181;--hl-kw:#f0876a;--hl-str:#a6cf8a;--hl-num:#6fc2d8;--hl-fn:#f0b552;--hl-type:#6cc5c0}}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){${DARK_TOKENS}}}
+:root[data-theme="dark"]{color-scheme:dark;${DARK_TOKENS}}
+:root[data-theme="light"]{color-scheme:light}
 *{box-sizing:border-box}html{scroll-behavior:smooth}
 html.nav-open,html.nav-open body{overflow:hidden}
 body{margin:0;font-family:var(--font-sans);font-size:16px;line-height:1.72;color:var(--fg);background:
@@ -338,7 +493,23 @@ a{color:var(--accent);text-decoration:none}
 .topbar{position:sticky;top:0;z-index:20;display:flex;align-items:center;justify-content:space-between;gap:18px;height:68px;padding:0 max(22px,calc((100vw - 1380px)/2));border-bottom:1px solid color-mix(in srgb,var(--line) 82%,transparent);background:color-mix(in srgb,var(--bg) 86%,transparent);-webkit-backdrop-filter:saturate(1.3) blur(16px);backdrop-filter:saturate(1.3) blur(16px)}
 .topbar:after{content:"";position:absolute;left:0;bottom:-1px;width:clamp(120px,18vw,260px);height:1px;background:var(--accent)}
 .topbar-left{display:flex;align-items:center;gap:12px;min-width:0}
+.topbar-right{display:flex;align-items:center;gap:10px;flex:0 0 auto}
+.topbar-controls{display:none}
+.js .topbar-controls{display:flex;align-items:center;gap:8px;flex:0 0 auto}
+.search-trigger{display:inline-flex;align-items:center;gap:9px;min-height:44px;min-width:44px;padding:0 12px;border:1px solid var(--line-2);border-radius:9px;background:color-mix(in srgb,var(--bg-elev) 82%,transparent);color:var(--muted);font-family:var(--font-sans);font-size:13px;font-weight:520;cursor:pointer;transition:border-color .16s,color .16s,background .16s}
+.search-trigger:hover{border-color:var(--accent);color:var(--fg);background:var(--bg-elev)}
+.search-trigger__kbd{font-family:var(--font-mono);font-size:10.5px;font-weight:600;color:var(--faint);background:var(--surface);border:1px solid var(--line);border-radius:5px;padding:2px 6px;line-height:1.2}
+.theme-toggle{display:inline-flex;align-items:center;justify-content:center;width:44px;height:44px;padding:0;border:1px solid var(--line-2);border-radius:9px;background:color-mix(in srgb,var(--bg-elev) 82%,transparent);color:var(--muted);cursor:pointer;transition:border-color .16s,color .16s,background .16s}
+.theme-toggle:hover{border-color:var(--accent);color:var(--fg);background:var(--bg-elev)}
+.theme-toggle .icon-sun{display:none}
+.theme-toggle .icon-moon{display:block}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]) .theme-toggle .icon-sun{display:block}:root:not([data-theme="light"]) .theme-toggle .icon-moon{display:none}}
+:root[data-theme="dark"] .theme-toggle .icon-sun{display:block}
+:root[data-theme="dark"] .theme-toggle .icon-moon{display:none}
+:root[data-theme="light"] .theme-toggle .icon-sun{display:none}
+:root[data-theme="light"] .theme-toggle .icon-moon{display:block}
 .topbar .brand{display:flex;align-items:center;gap:10px;min-width:0;min-height:44px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-family:var(--font-display);font-weight:640;font-size:15px;letter-spacing:-.015em;color:var(--fg)}
+.topbar .brand>span:first-of-type{min-width:0;overflow:hidden;text-overflow:ellipsis}
 .brand-mark{width:30px;height:30px;flex:0 0 auto;filter:drop-shadow(0 5px 10px color-mix(in srgb,var(--accent) 18%,transparent))}
 .brand-mark .frame-secondary{stroke:var(--fg)}
 .brand-mark .frame-primary{stroke:var(--accent)}.brand-mark .cue{fill:var(--accent)}
@@ -370,10 +541,10 @@ a{color:var(--accent);text-decoration:none}
 .content h1{font-family:var(--font-display);font-size:2.45rem;line-height:1.08;letter-spacing:-.04em;font-weight:650;margin:.15em 0 .6em;text-wrap:balance}
 .content h2{font-family:var(--font-display);font-size:1.48rem;line-height:1.22;letter-spacing:-.025em;font-weight:640;margin:2.6em 0 .75em;padding-top:1.45em;border-top:1px solid var(--line);text-wrap:balance}
 .content h3{font-family:var(--font-display);font-size:1.17rem;line-height:1.3;letter-spacing:-.012em;font-weight:650;margin:2em 0 .55em}
-.content h1,.content h2,.content h3{scroll-margin-top:80px}
+.content h1,.content h2,.content h3{scroll-margin-top:80px;overflow-wrap:break-word}
 .content .heading-anchor{margin-left:.4em;font-family:var(--font-mono);font-size:.82em;font-weight:500;text-decoration:none;opacity:0;transition:opacity .15s}
 .content :is(h2,h3):hover .heading-anchor,.heading-anchor:focus-visible{opacity:1}
-.content p,.content li{max-width:72ch;text-wrap:pretty}
+.content p,.content li{max-width:72ch;text-wrap:pretty;overflow-wrap:break-word}
 .content a{text-decoration:underline;text-decoration-color:color-mix(in srgb,var(--accent) 42%,transparent);text-underline-offset:2px;text-decoration-thickness:1px;transition:text-decoration-color .15s}
 .content a:hover{text-decoration-color:var(--accent)}
 .content strong{font-weight:650}
@@ -505,7 +676,51 @@ a{color:var(--accent);text-decoration:none}
 .site-footer{border-top:1px solid var(--line);background:color-mix(in srgb,var(--bg) 90%,transparent)}
 .site-footer-inner{display:flex;align-items:center;justify-content:space-between;gap:12px 24px;max-width:1380px;margin:0 auto;padding:16px max(22px,calc((100vw - 1380px)/2));font-family:var(--font-mono);font-size:11px;color:var(--faint)}
 .site-footer nav{display:flex;flex-wrap:wrap;gap:4px 16px}.site-footer a{display:inline-flex;align-items:center;min-height:44px;color:var(--muted)}.site-footer a:hover{color:var(--accent)}
+/* Right-hand table of contents (>= 1200px) */
+.toc{display:none}
+.toc-title{font-family:var(--font-mono);font-size:10px;font-weight:600;text-transform:uppercase;letter-spacing:.15em;color:var(--faint);margin:0 8px 10px}
+.toc ul{list-style:none;margin:0;padding:0}
+.toc li{margin:2px 0}
+.toc a{display:block;font-size:12.5px;line-height:1.4;color:var(--muted);padding:5px 10px;border-radius:7px;border:1px solid transparent;overflow-wrap:anywhere;transition:background .16s,color .16s,border-color .16s}
+.toc li.toc-h3 a{padding-left:22px;font-size:12px}
+.toc a:hover{background:var(--surface-2);color:var(--fg)}
+.toc a.active{background:var(--accent-soft);color:var(--accent-strong);font-weight:620;border-color:color-mix(in srgb,var(--accent) 32%,transparent)}
+.toc::-webkit-scrollbar{width:8px}.toc::-webkit-scrollbar-thumb{background:var(--line-2);border-radius:8px;border:2px solid var(--bg)}
+/* Native search dialog */
+dialog:modal{overscroll-behavior:contain}
+.search-dialog{margin:min(10vh,88px) auto auto;padding:0;width:min(640px,calc(100vw - 24px));max-height:min(76vh,620px);border:1px solid var(--line-2);border-radius:16px 4px 16px 4px;background:var(--bg-elev);color:var(--fg);box-shadow:var(--shadow-lift);overflow:hidden}
+.search-dialog[open]{display:flex;flex-direction:column}
+.search-dialog::backdrop{background:rgba(15,13,10,.56);-webkit-backdrop-filter:blur(4px);backdrop-filter:blur(4px);overflow:hidden;overscroll-behavior:contain}
+.search-panel{display:flex;flex-direction:column;min-height:0;max-height:inherit;width:100%}
+.search-head{display:flex;align-items:center;gap:10px;padding:12px 14px;border-bottom:1px solid var(--line);color:var(--muted)}
+.search-input{flex:1 1 auto;min-width:0;min-height:36px;border:0;background:transparent;color:var(--fg);font-family:var(--font-sans);font-size:15px;outline:none}
+.search-input::placeholder{color:var(--faint)}
+.search-close{display:inline-flex;align-items:center;justify-content:center;min-width:44px;min-height:36px;padding:0 9px;border:1px solid var(--line-2);border-radius:7px;background:var(--surface);color:var(--muted);font-family:var(--font-mono);font-size:11px;cursor:pointer;transition:border-color .16s,color .16s,background .16s}
+.search-close:hover{border-color:var(--accent);color:var(--fg);background:var(--bg-elev)}
+.search-close kbd{font:inherit}
+.search-status{padding:8px 16px;font-family:var(--font-mono);font-size:11px;color:var(--faint);border-bottom:1px solid var(--line)}
+.search-status:empty{display:none}
+.search-results{flex:1 1 auto;min-height:0;overflow:auto;overscroll-behavior:contain;padding:8px}
+.search-result{display:block;padding:10px 12px;margin:2px 0;border-radius:9px;border:1px solid transparent;color:var(--fg);transition:background .14s,border-color .14s}
+.search-result:hover{background:var(--surface);border-color:var(--line)}
+.search-result.is-active,.search-result[aria-selected="true"]{background:var(--accent-soft);border-color:color-mix(in srgb,var(--accent) 42%,transparent)}
+.search-result__top{display:flex;align-items:baseline;justify-content:space-between;gap:10px}
+.search-result__title{font-size:14px;font-weight:640;color:var(--fg);overflow-wrap:anywhere}
+.search-result.is-active .search-result__title,.search-result[aria-selected="true"] .search-result__title{color:var(--accent-strong)}
+.search-result__section{flex:0 0 auto;font-family:var(--font-mono);font-size:10px;font-weight:600;text-transform:uppercase;letter-spacing:.1em;color:var(--faint);background:var(--surface);border:1px solid var(--line);border-radius:5px;padding:1px 6px}
+.search-result__heading{margin-top:3px;font-family:var(--font-mono);font-size:11.5px;color:var(--accent);overflow-wrap:anywhere}
+.search-result__snippet{margin-top:4px;font-size:12.5px;line-height:1.45;color:var(--muted);overflow-wrap:anywhere}
+.search-result mark{background:color-mix(in srgb,var(--accent) 26%,transparent);color:inherit;border-radius:3px;padding:0 2px}
+.search-foot{display:flex;align-items:center;gap:16px;padding:9px 16px;border-top:1px solid var(--line);background:var(--surface);font-family:var(--font-mono);font-size:10.5px;color:var(--faint)}
+.search-foot kbd{display:inline-block;padding:1px 5px;margin-right:4px;border:1px solid var(--line-2);border-radius:4px;background:var(--bg-elev);color:var(--muted);font:inherit}
 :focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:4px}
+@media (min-width:1200px){
+.has-toc .sidebar{width:260px;flex:0 0 260px}
+.has-toc .toc{display:block;width:220px;flex:0 0 220px;position:sticky;top:68px;max-height:calc(100vh - 68px);overflow:auto;overscroll-behavior:contain;padding:30px 18px 64px 14px;scrollbar-width:thin;scrollbar-color:var(--line-2) transparent}
+}
+@media (min-width:1200px) and (max-width:1360px){
+.has-toc .content{padding-inline:36px}
+}
 @media (max-width:1180px){
 .page-home .content{padding:0 34px 88px}
 .hero-grid{grid-template-columns:1fr;gap:34px}
@@ -523,7 +738,12 @@ a{color:var(--accent);text-decoration:none}
 .topbar .brand{font-size:14px}
 .topbar .brand .tag{display:none}
 .brand-mark{width:27px;height:27px}
+.topbar-right{gap:8px}
+.topbar-controls{gap:6px}
+.search-trigger{padding:0;justify-content:center}
+.search-trigger__label,.search-trigger__kbd{display:none}
 .topnav a:not(.topnav-cta){display:none}.topnav a{padding:0 12px;font-size:12.5px}
+.search-dialog{margin:14px auto auto;width:calc(100vw - 20px);max-height:calc(100dvh - 28px)}
 .js .hamburger{display:flex}
 .layout{flex-direction:column;align-items:stretch;max-width:none}
 .content{padding:30px 20px 76px;max-width:none;width:100%}
@@ -551,7 +771,8 @@ a{color:var(--accent);text-decoration:none}
 .site-footer-inner{align-items:flex-start;flex-direction:column;padding:18px 20px}
 }
 @media (max-width:480px){
-.topbar .brand{font-size:13.5px}.topnav .topnav-cta{display:none}
+.topbar .brand{font-size:13.5px}.topnav{display:none}
+.search-foot{display:none}
 .hero-kicker{gap:7px;font-size:9.5px;letter-spacing:.11em}.hero-kicker:before{width:18px}
 .hero-copy h1{font-size:clamp(2.3rem,10.5vw,2.95rem)}
 .hero-actions{align-items:stretch;flex-direction:column}.hero-actions a{width:100%}
@@ -884,87 +1105,11 @@ ${panelsHtml}
 `
 }
 
-function renderTemplate(
-  title: string,
-  description: string,
-  bodyHtml: string,
-  navHtml: string,
-  outputRel: string,
-): string {
-  const prefix = relativePrefix(outputRel)
-  const home = `${prefix}index.html`
-  const guidesIndex = `${prefix}guides/index.html`
-  const toolRef = `${prefix}tool-reference.html`
-  const canonical = pageUrl(outputRel)
-  const isHome = outputRel === 'index.html'
-  const pageTitle = isHome
-    ? 'Electron Stagewright — Agentic UX testing for Electron'
-    : `${escapeHtml(title)} — Electron Stagewright docs`
-  const pageDescription = escapeHtml(isHome ? SITE_DESCRIPTION : description)
-  const renderedBody = isHome ? renderHomePage() : bodyHtml
-  return `<!doctype html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="color-scheme" content="light dark">
-<meta name="theme-color" media="(prefers-color-scheme: light)" content="#f8f5ed">
-<meta name="theme-color" media="(prefers-color-scheme: dark)" content="#12110e">
-<meta name="description" content="${pageDescription}">
-<link rel="canonical" href="${canonical}">
-<link rel="icon" href="${prefix}favicon.svg" type="image/svg+xml">
-<meta property="og:type" content="website">
-<meta property="og:site_name" content="Electron Stagewright">
-<meta property="og:title" content="${pageTitle}">
-<meta property="og:description" content="${pageDescription}">
-<meta property="og:url" content="${canonical}">
-<meta property="og:image" content="${SOCIAL_CARD_URL}">
-<meta property="og:image:width" content="1200">
-<meta property="og:image:height" content="630">
-<meta property="og:image:alt" content="${SOCIAL_CARD_ALT}">
-<meta name="twitter:card" content="summary_large_image">
-<meta name="twitter:title" content="${pageTitle}">
-<meta name="twitter:description" content="${pageDescription}">
-<meta name="twitter:image" content="${SOCIAL_CARD_URL}">
-<meta name="twitter:image:alt" content="${SOCIAL_CARD_ALT}">
-<title>${pageTitle}</title>
-<style>${CSS}</style>
-<script>document.documentElement.classList.add('js')</script>
-</head>
-<body${isHome ? ' class="page-home"' : ''}>
-<a class="skip" href="#content">Skip to content</a>
-<header class="topbar">
-<div class="topbar-left">
-<button class="hamburger" type="button" aria-label="Toggle navigation" aria-controls="sidebar" aria-expanded="false"><span></span><span></span><span></span></button>
-<a class="brand" href="${home}">${renderBrandMark()}<span>Electron Stagewright</span><span class="tag">docs</span></a>
-</div>
-<nav class="topnav" aria-label="Project links">
-<a href="${guidesIndex}">Guides</a>
-<a href="${toolRef}">Tools</a>
-<a href="https://github.com/electron-stagewright/electron-stagewright">GitHub</a>
-<a class="topnav-cta" href="https://www.npmjs.com/package/@electron-stagewright/core">View on npm</a>
-</nav>
-</header>
-<div class="layout">
-<nav class="sidebar" id="sidebar" aria-label="Documentation">${navHtml}</nav>
-<main class="content" id="content" tabindex="-1">${renderedBody}
-<div class="sr-only" id="copy-status" aria-live="polite"></div></main>
-</div>
-<div class="nav-scrim" aria-hidden="true"></div>
-<footer class="site-footer">
-<div class="site-footer-inner">
-<span>Electron Stagewright · Independent open-source tooling</span>
-<nav aria-label="Footer links">
-<a href="https://github.com/electron-stagewright/electron-stagewright/blob/main/LICENSE">MIT license</a>
-<a href="${prefix}security.html">Security</a>
-<a href="${prefix}governance.html">Governance</a>
-<a href="${prefix}llms.txt">llms.txt</a>
-<a href="https://www.npmjs.com/package/@electron-stagewright/core">npm</a>
-<a href="https://github.com/electron-stagewright/electron-stagewright">GitHub</a>
-</nav>
-</div>
-</footer>
-<script>
+/** Pre-paint script in `<head>`: marks `.js` and applies any valid stored theme before first paint. */
+const HEAD_SCRIPT = String.raw`(function(){var d=document.documentElement;d.classList.add('js');try{var t=localStorage.getItem('sw-theme');if(t==='dark'||t==='light'){d.setAttribute('data-theme',t);var c=document.querySelector('meta[name="color-scheme"]');if(c)c.setAttribute('content',t);var col=t==='dark'?'#12110e':'#f8f5ed';document.querySelectorAll('meta[name="theme-color"]').forEach(function(m){m.setAttribute('content',col)})}}catch(_){}})()`
+
+/** Bottom client runtime: drawer, tabs, code copy, theme toggle, search modal, and TOC scroll-spy. */
+const CLIENT_SCRIPT = String.raw`
 (function () {
   var h = document.querySelector('.hamburger'),
     root = document.documentElement,
@@ -972,14 +1117,15 @@ function renderTemplate(
     main = document.getElementById('content'),
     footer = document.querySelector('.site-footer'),
     brand = document.querySelector('.topbar .brand'),
-    topnav = document.querySelector('.topnav'),
+    topbarRight = document.querySelector('.topbar-right'),
+    toc = document.querySelector('.toc'),
     skip = document.querySelector('.skip'),
     scrim = document.querySelector('.nav-scrim')
   function syncDrawerInert() {
     var open = root.classList.contains('nav-open')
     var mobile = window.innerWidth <= 860
     if (sidebar) sidebar.inert = mobile && !open
-    ;[main, footer, brand, topnav, skip].forEach(function (el) {
+    ;[main, footer, brand, topbarRight, toc, skip].forEach(function (el) {
       if (el) el.inert = open
     })
   }
@@ -1012,7 +1158,7 @@ function renderTemplate(
         // Links inside the collapsed group have no box, so they cannot be the last stop.
         var stops = Array.prototype.filter.call(
           sidebar.querySelectorAll('a, summary'),
-          function (el) { return el.checkVisibility() }
+          function (el) { return typeof el.checkVisibility === 'function' ? el.checkVisibility() : true }
         )
         var last = stops.length ? stops[stops.length - 1] : h
         if (e.shiftKey && document.activeElement === h) {
@@ -1071,21 +1217,23 @@ function renderTemplate(
     btn.className = 'copy-btn'
     btn.textContent = 'Copy'
     btn.setAttribute('aria-label', 'Copy code block')
-    btn.setAttribute('data-copy', pre.textContent.replace(/\\n$/, ''))
+    btn.setAttribute('data-copy', (pre.textContent || '').replace(/\n$/, ''))
     pre.replaceWith(wrap)
     wrap.append(pre, btn)
   })
   // Not every browser makes a scrolling block focusable, so add a tab stop only while one scrolls.
-  var scrollers = new ResizeObserver(function (entries) {
-    entries.forEach(function (entry) {
-      var el = entry.target
-      if (el.scrollWidth > el.clientWidth) el.setAttribute('tabindex', '0')
-      else el.removeAttribute('tabindex')
+  if (typeof ResizeObserver === 'function') {
+    var scrollers = new ResizeObserver(function (entries) {
+      entries.forEach(function (entry) {
+        var el = entry.target
+        if (el.scrollWidth > el.clientWidth) el.setAttribute('tabindex', '0')
+        else el.removeAttribute('tabindex')
+      })
     })
-  })
-  document.querySelectorAll('.content pre, .content table').forEach(function (el) {
-    scrollers.observe(el)
-  })
+    document.querySelectorAll('.content pre, .content table').forEach(function (el) {
+      scrollers.observe(el)
+    })
+  }
   var status = document.getElementById('copy-status')
   document.querySelectorAll('[data-copy]').forEach(function (btn) {
     var timer = 0
@@ -1126,7 +1274,725 @@ function renderTemplate(
       }
     })
   })
+
+  // Theme toggle with system-default revert, cross-tab storage sync, and bfcache sync.
+  var themeBtn = document.getElementById('theme-toggle')
+  var csMeta = document.querySelector('meta[name="color-scheme"]')
+  var tcLight = document.querySelector('meta[name="theme-color"][media*="light"]')
+  var tcDark = document.querySelector('meta[name="theme-color"][media*="dark"]')
+  var darkMq = typeof window.matchMedia === 'function' ? window.matchMedia('(prefers-color-scheme: dark)') : null
+  function readStoredTheme() {
+    try {
+      var v = localStorage.getItem('sw-theme')
+      return v === 'dark' || v === 'light' ? v : null
+    } catch (_) {
+      return null
+    }
+  }
+  function systemPrefersDark() {
+    return darkMq ? Boolean(darkMq.matches) : false
+  }
+  function effectiveTheme() {
+    var attr = root.getAttribute('data-theme')
+    if (attr === 'dark' || attr === 'light') return attr
+    return systemPrefersDark() ? 'dark' : 'light'
+  }
+  function applyTheme(theme) {
+    if (theme === 'dark' || theme === 'light') {
+      root.setAttribute('data-theme', theme)
+      if (csMeta) csMeta.setAttribute('content', theme)
+      var col = theme === 'dark' ? '#12110e' : '#f8f5ed'
+      if (tcLight) tcLight.setAttribute('content', col)
+      if (tcDark) tcDark.setAttribute('content', col)
+    } else {
+      root.removeAttribute('data-theme')
+      if (csMeta) csMeta.setAttribute('content', 'light dark')
+      if (tcLight) tcLight.setAttribute('content', '#f8f5ed')
+      if (tcDark) tcDark.setAttribute('content', '#12110e')
+    }
+  }
+  function syncThemeUi() {
+    if (!themeBtn) return
+    var current = effectiveTheme()
+    themeBtn.setAttribute('aria-label', current === 'dark' ? 'Switch to light theme' : 'Switch to dark theme')
+    themeBtn.setAttribute('aria-pressed', current === 'dark' ? 'true' : 'false')
+  }
+  if (themeBtn) {
+    syncThemeUi()
+    themeBtn.addEventListener('click', function () {
+      var next = effectiveTheme() === 'dark' ? 'light' : 'dark'
+      var osTheme = systemPrefersDark() ? 'dark' : 'light'
+      if (next === osTheme) {
+        try { localStorage.removeItem('sw-theme') } catch (_) {}
+        applyTheme(null)
+      } else {
+        try { localStorage.setItem('sw-theme', next) } catch (_) {}
+        applyTheme(next)
+      }
+      syncThemeUi()
+    })
+    window.addEventListener('storage', function (e) {
+      if (e.key === 'sw-theme' || e.key === null) {
+        applyTheme(readStoredTheme())
+        syncThemeUi()
+      }
+    })
+    window.addEventListener('pageshow', function (e) {
+      if (e.persisted) {
+        applyTheme(readStoredTheme())
+        syncThemeUi()
+      }
+    })
+    if (darkMq && typeof darkMq.addEventListener === 'function') {
+      darkMq.addEventListener('change', syncThemeUi)
+    }
+  }
+
+  // Client-side search modal (native <dialog>, DOM-API rendering, ARIA combobox).
+  var searchTrigger = document.getElementById('search-trigger')
+  var searchKbd = document.getElementById('search-kbd')
+  var searchDialog = document.getElementById('search-dialog')
+  var searchInput = document.getElementById('search-input')
+  var searchClose = document.getElementById('search-close')
+  var searchStatus = document.getElementById('search-status')
+  var searchResults = document.getElementById('search-results')
+  if (searchKbd && typeof navigator !== 'undefined' && /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent || '')) {
+    searchKbd.textContent = '⌘K'
+  }
+  if (searchDialog && searchInput && searchResults) {
+    var rootPrefix = root.getAttribute('data-root') || ''
+    var currentPage = root.getAttribute('data-page') || ''
+    var SAFE_PATH_RE = /^(?:[a-z0-9][a-z0-9._-]*\/)*[a-z0-9][a-z0-9._-]*\.html$/i
+    var SAFE_HASH_RE = /^[\p{L}\p{N}][\p{L}\p{N}._-]*$/u
+    var indexData = null
+    var indexPromise = null
+    var indexError = false
+    var activeIndex = -1
+    var currentLinks = []
+
+    function isSafePath(p) {
+      return typeof p === 'string' && p.indexOf('..') === -1 && SAFE_PATH_RE.test(p)
+    }
+    function isSafeHash(id) {
+      return typeof id === 'string' && SAFE_HASH_RE.test(id)
+    }
+    function loadIndex() {
+      if (indexData) return Promise.resolve(indexData)
+      if (indexPromise) return indexPromise
+      indexError = false
+      if (typeof fetch !== 'function') {
+        indexError = true
+        return Promise.resolve(null)
+      }
+      indexPromise = fetch(rootPrefix + 'search-index.json')
+        .then(function (res) {
+          if (!res || !res.ok) throw new Error('HTTP error')
+          return res.json()
+        })
+        .then(function (data) {
+          if (!Array.isArray(data)) throw new Error('Invalid index')
+          indexData = data
+          if (searchDialog.open && searchInput.value.trim() !== '') {
+            renderSearchResults(searchInput.value)
+          }
+          return indexData
+        })
+        .catch(function () {
+          indexError = true
+          indexPromise = null
+          if (searchDialog.open && searchStatus) {
+            searchStatus.textContent = 'Search index could not be loaded.'
+          }
+          return null
+        })
+      return indexPromise
+    }
+    function appendHighlighted(parent, text, tokens) {
+      if (!text) return
+      var lower = text.toLowerCase()
+      var ranges = []
+      for (var i = 0; i < tokens.length; i++) {
+        var tok = tokens[i]
+        if (!tok) continue
+        var from = 0
+        var idx = lower.indexOf(tok, from)
+        while (idx !== -1) {
+          ranges.push([idx, idx + tok.length])
+          from = idx + tok.length
+          idx = lower.indexOf(tok, from)
+        }
+      }
+      if (!ranges.length) {
+        parent.appendChild(document.createTextNode(text))
+        return
+      }
+      ranges.sort(function (a, b) { return a[0] - b[0] || b[1] - a[1] })
+      var merged = [ranges[0]]
+      for (var j = 1; j < ranges.length; j++) {
+        var prev = merged[merged.length - 1]
+        var cur = ranges[j]
+        if (cur[0] <= prev[1]) {
+          if (cur[1] > prev[1]) prev[1] = cur[1]
+        } else {
+          merged.push(cur)
+        }
+      }
+      var pos = 0
+      for (var k = 0; k < merged.length; k++) {
+        var start = merged[k][0]
+        var end = merged[k][1]
+        if (start > pos) parent.appendChild(document.createTextNode(text.slice(pos, start)))
+        var mark = document.createElement('mark')
+        mark.textContent = text.slice(start, end)
+        parent.appendChild(mark)
+        pos = end
+      }
+      if (pos < text.length) parent.appendChild(document.createTextNode(text.slice(pos)))
+    }
+    function pickSnippet(entry, tokens) {
+      var excerpt = typeof entry.excerpt === 'string' ? entry.excerpt : ''
+      var body = typeof entry.body === 'string' ? entry.body : ''
+      var source = body || excerpt
+      if (!source) return ''
+      var lower = source.toLowerCase()
+      var firstPos = -1
+      for (var i = 0; i < tokens.length; i++) {
+        var p = lower.indexOf(tokens[i])
+        if (p !== -1 && (firstPos === -1 || p < firstPos)) firstPos = p
+      }
+      if (firstPos === -1) source = excerpt || body
+      if (source.length <= 150) return source
+      var start = firstPos > 48 ? firstPos - 48 : 0
+      if (start > 0) {
+        var ws = source.indexOf(' ', start)
+        if (ws !== -1 && ws < start + 18) start = ws + 1
+      }
+      var end = Math.min(source.length, start + 150)
+      var slice = source.slice(start, end).trim()
+      return (start > 0 ? '…' : '') + slice + (end < source.length ? '…' : '')
+    }
+    function setActiveOption(idx) {
+      activeIndex = idx
+      for (var i = 0; i < currentLinks.length; i++) {
+        var isActive = i === activeIndex
+        currentLinks[i].classList.toggle('is-active', isActive)
+        currentLinks[i].setAttribute('aria-selected', isActive ? 'true' : 'false')
+      }
+      if (activeIndex >= 0 && currentLinks[activeIndex]) {
+        searchInput.setAttribute('aria-activedescendant', currentLinks[activeIndex].id)
+        var el = currentLinks[activeIndex]
+        if (el.offsetTop < searchResults.scrollTop) {
+          searchResults.scrollTop = el.offsetTop
+        } else if (el.offsetTop + el.offsetHeight > searchResults.scrollTop + searchResults.clientHeight) {
+          searchResults.scrollTop = el.offsetTop + el.offsetHeight - searchResults.clientHeight
+        }
+      } else {
+        searchInput.removeAttribute('aria-activedescendant')
+      }
+    }
+    function clearResults(msg) {
+      while (searchResults.firstChild) searchResults.removeChild(searchResults.firstChild)
+      currentLinks = []
+      activeIndex = -1
+      searchInput.setAttribute('aria-expanded', 'false')
+      searchInput.removeAttribute('aria-activedescendant')
+      if (searchStatus) searchStatus.textContent = msg
+    }
+    function navigateToOption(link) {
+      var targetPage = link.getAttribute('data-page-path') || ''
+      var hashId = link.getAttribute('data-hash-id') || ''
+      if (targetPage === currentPage && hashId) {
+        searchDialog.close()
+        window.location.hash = '#' + encodeURIComponent(hashId)
+        var targetEl = document.getElementById(hashId)
+        if (targetEl) {
+          if (!targetEl.hasAttribute('tabindex')) targetEl.setAttribute('tabindex', '-1')
+          targetEl.focus()
+        }
+        return
+      }
+      if (targetPage === currentPage) {
+        searchDialog.close()
+        window.scrollTo(0, 0)
+        if (main) main.focus()
+        return
+      }
+      searchDialog.close()
+      window.location.href = link.href
+    }
+    function renderSearchResults(rawQuery) {
+      var query = rawQuery.trim()
+      if (!query) {
+        clearResults('Type to search documentation.')
+        return
+      }
+      if (indexError) {
+        clearResults('Search index could not be loaded.')
+        return
+      }
+      if (!indexData) {
+        clearResults('Loading search index…')
+        loadIndex()
+        return
+      }
+      var queryLower = query.toLowerCase()
+      var tokens = queryLower.split(/\s+/).filter(Boolean).slice(0, 10)
+      var scored = []
+      for (var i = 0; i < indexData.length; i++) {
+        var entry = indexData[i]
+        if (!entry || !isSafePath(entry.path)) continue
+        var title = typeof entry.title === 'string' ? entry.title : ''
+        var section = typeof entry.section === 'string' ? entry.section : ''
+        var excerpt = typeof entry.excerpt === 'string' ? entry.excerpt : ''
+        var body = typeof entry.body === 'string' ? entry.body : ''
+        var headings = Array.isArray(entry.headings) ? entry.headings : []
+        var titleL = title.toLowerCase()
+        var sectionL = section.toLowerCase()
+        var excerptL = excerpt.toLowerCase()
+        var bodyL = body.toLowerCase()
+        var allMatched = true
+        var score = 0
+        var bestHeading = null
+        var bestHeadingHits = 0
+        var bestHeadingExact = false
+        for (var hIdx = 0; hIdx < headings.length; hIdx++) {
+          var hd = headings[hIdx]
+          if (!hd || typeof hd.text !== 'string' || !isSafeHash(hd.id)) continue
+          var hdL = hd.text.toLowerCase()
+          var hits = 0
+          for (var t = 0; t < tokens.length; t++) {
+            if (hdL.indexOf(tokens[t]) !== -1) hits++
+          }
+          var exact = hdL.indexOf(queryLower) !== -1
+          if (hits > bestHeadingHits || (hits === bestHeadingHits && exact && !bestHeadingExact)) {
+            bestHeadingHits = hits
+            bestHeadingExact = exact
+            bestHeading = hd
+          }
+        }
+        for (var tIdx = 0; tIdx < tokens.length; tIdx++) {
+          var tok = tokens[tIdx]
+          var inTitle = titleL.indexOf(tok)
+          var inSection = sectionL.indexOf(tok)
+          var inExcerpt = excerptL.indexOf(tok)
+          var inBody = bodyL.indexOf(tok)
+          var inHeading = false
+          for (var hi = 0; hi < headings.length; hi++) {
+            if (headings[hi] && typeof headings[hi].text === 'string' && headings[hi].text.toLowerCase().indexOf(tok) !== -1) {
+              inHeading = true
+              break
+            }
+          }
+          if (inTitle === -1 && inSection === -1 && inExcerpt === -1 && inBody === -1 && !inHeading) {
+            allMatched = false
+            break
+          }
+          if (inTitle !== -1) score += inTitle === 0 ? 60 : 40
+          if (inHeading) score += 28
+          if (inSection !== -1) score += 12
+          if (inExcerpt !== -1) score += 10
+          if (inBody !== -1) score += 6
+        }
+        if (!allMatched) continue
+        if (titleL.indexOf(queryLower) !== -1) score += 120
+        if (bestHeadingExact) score += 35
+        scored.push({ entry: entry, score: score, heading: bestHeadingHits > 0 ? bestHeading : null })
+      }
+      scored.sort(function (a, b) {
+        return b.score - a.score || (a.entry.title || '').localeCompare(b.entry.title || '')
+      })
+      var top = scored.slice(0, 12)
+      while (searchResults.firstChild) searchResults.removeChild(searchResults.firstChild)
+      currentLinks = []
+      if (!top.length) {
+        activeIndex = -1
+        searchInput.setAttribute('aria-expanded', 'false')
+        searchInput.removeAttribute('aria-activedescendant')
+        if (searchStatus) searchStatus.textContent = 'No results for "' + query + '".'
+        return
+      }
+      for (var r = 0; r < top.length; r++) {
+        var item = top[r]
+        var a = document.createElement('a')
+        a.className = 'search-result'
+        a.id = 'search-opt-' + r
+        a.setAttribute('role', 'option')
+        a.setAttribute('aria-selected', 'false')
+        a.setAttribute('data-page-path', item.entry.path)
+        var href = rootPrefix + item.entry.path
+        if (item.heading && isSafeHash(item.heading.id)) {
+          href += '#' + encodeURIComponent(item.heading.id)
+          a.setAttribute('data-hash-id', item.heading.id)
+        }
+        a.href = href
+
+        var topRow = document.createElement('div')
+        topRow.className = 'search-result__top'
+        var titleSpan = document.createElement('span')
+        titleSpan.className = 'search-result__title'
+        appendHighlighted(titleSpan, item.entry.title || item.entry.path, tokens)
+        var secSpan = document.createElement('span')
+        secSpan.className = 'search-result__section'
+        secSpan.textContent = item.entry.section || ''
+        topRow.appendChild(titleSpan)
+        topRow.appendChild(secSpan)
+        a.appendChild(topRow)
+
+        if (item.heading) {
+          var headDiv = document.createElement('div')
+          headDiv.className = 'search-result__heading'
+          headDiv.appendChild(document.createTextNode('# '))
+          appendHighlighted(headDiv, item.heading.text, tokens)
+          a.appendChild(headDiv)
+        }
+
+        var snippet = pickSnippet(item.entry, tokens)
+        if (snippet) {
+          var snipDiv = document.createElement('div')
+          snipDiv.className = 'search-result__snippet'
+          appendHighlighted(snipDiv, snippet, tokens)
+          a.appendChild(snipDiv)
+        }
+
+        ;(function (linkEl, optionIdx) {
+          linkEl.addEventListener('mouseenter', function () { setActiveOption(optionIdx) })
+          linkEl.addEventListener('click', function (e) {
+            if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return
+            if (linkEl.getAttribute('data-page-path') === currentPage) {
+              e.preventDefault()
+              navigateToOption(linkEl)
+            }
+          })
+        })(a, r)
+
+        searchResults.appendChild(a)
+        currentLinks.push(a)
+      }
+      searchInput.setAttribute('aria-expanded', 'true')
+      setActiveOption(0)
+      if (searchStatus) {
+        searchStatus.textContent =
+          top.length === 1 ? '1 result.' : scored.length > top.length ? top.length + ' of ' + scored.length + ' results.' : top.length + ' results.'
+      }
+    }
+    function openSearch() {
+      if (searchDialog.open) return
+      if (root.classList.contains('nav-open')) closeNav(true)
+      loadIndex()
+      searchDialog.showModal()
+      searchInput.focus()
+      searchInput.select()
+      if (searchInput.value.trim() !== '') renderSearchResults(searchInput.value)
+      else clearResults('Type to search documentation.')
+    }
+    if (searchTrigger) {
+      searchTrigger.addEventListener('click', openSearch)
+    }
+    if (searchClose) {
+      searchClose.addEventListener('click', function () { searchDialog.close() })
+    }
+    searchDialog.addEventListener('close', function () {
+      searchInput.setAttribute('aria-expanded', 'false')
+      searchInput.removeAttribute('aria-activedescendant')
+    })
+    if (typeof HTMLDialogElement === 'undefined' || !('closedBy' in HTMLDialogElement.prototype)) {
+      var backdropDown = false
+      searchDialog.addEventListener('pointerdown', function (e) {
+        backdropDown = e.target === searchDialog
+      })
+      searchDialog.addEventListener('pointerup', function (e) {
+        if (backdropDown && e.target === searchDialog) searchDialog.close()
+        backdropDown = false
+      })
+    }
+    searchInput.addEventListener('input', function () {
+      renderSearchResults(searchInput.value)
+    })
+    searchInput.addEventListener('keydown', function (e) {
+      if (e.key === 'ArrowDown') {
+        if (!currentLinks.length) return
+        e.preventDefault()
+        setActiveOption((activeIndex + 1) % currentLinks.length)
+      } else if (e.key === 'ArrowUp') {
+        if (!currentLinks.length) return
+        e.preventDefault()
+        setActiveOption((activeIndex - 1 + currentLinks.length) % currentLinks.length)
+      } else if (e.key === 'Enter') {
+        if (e.isComposing || e.keyCode === 229) return
+        if (activeIndex >= 0 && currentLinks[activeIndex]) {
+          e.preventDefault()
+          navigateToOption(currentLinks[activeIndex])
+        }
+      }
+    })
+    document.addEventListener('keydown', function (e) {
+      if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key && e.key.toLowerCase() === 'k') {
+        e.preventDefault()
+        if (searchDialog.open) searchDialog.close()
+        else openSearch()
+        return
+      }
+      if (e.key === '/' && !e.metaKey && !e.ctrlKey && !e.altKey && !searchDialog.open) {
+        var ae = document.activeElement
+        if (ae && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA' || ae.tagName === 'SELECT' || ae.isContentEditable)) {
+          return
+        }
+        e.preventDefault()
+        openSearch()
+      }
+    })
+  }
+
+  // Right-hand TOC scroll-spy with click/hash target lock and bottom-of-page handling.
+  if (toc) {
+    var tocItems = []
+    toc.querySelectorAll('a[href^="#"]').forEach(function (link) {
+      var raw = (link.getAttribute('href') || '').slice(1)
+      var id = raw
+      try { id = decodeURIComponent(raw) } catch (_) {}
+      var heading = id ? document.getElementById(id) : null
+      if (heading) tocItems.push({ id: id, link: link, heading: heading })
+    })
+    if (tocItems.length) {
+      var activeTocId = null
+      var lockedTocId = null
+      var lockSettledY = null
+      var lockSettleTimer = 0
+      var tocRaf = 0
+
+      function setActiveToc(id) {
+        if (!id || id === activeTocId) return
+        activeTocId = id
+        var activeLink = null
+        for (var i = 0; i < tocItems.length; i++) {
+          var match = tocItems[i].id === id
+          tocItems[i].link.classList.toggle('active', match)
+          if (match) {
+            tocItems[i].link.setAttribute('aria-current', 'location')
+            activeLink = tocItems[i].link
+          } else {
+            tocItems[i].link.removeAttribute('aria-current')
+          }
+        }
+        if (activeLink && toc.scrollHeight > toc.clientHeight) {
+          var top = activeLink.offsetTop
+          var bottom = top + activeLink.offsetHeight
+          if (top < toc.scrollTop + 16) toc.scrollTop = Math.max(0, top - 16)
+          else if (bottom > toc.scrollTop + toc.clientHeight - 16) {
+            toc.scrollTop = bottom - toc.clientHeight + 16
+          }
+        }
+      }
+      function armSettleTimer() {
+        if (lockSettleTimer) clearTimeout(lockSettleTimer)
+        lockSettleTimer = setTimeout(function () {
+          lockSettledY = window.scrollY
+          lockSettleTimer = 0
+        }, 180)
+      }
+      function lockTocTo(id) {
+        if (!tocItems.some(function (it) { return it.id === id })) return
+        lockedTocId = id
+        lockSettledY = null
+        setActiveToc(id)
+        armSettleTimer()
+      }
+      function unlockToc() {
+        if (lockedTocId === null) return
+        lockedTocId = null
+        lockSettledY = null
+        if (lockSettleTimer) {
+          clearTimeout(lockSettleTimer)
+          lockSettleTimer = 0
+        }
+      }
+      function computeActiveHeading() {
+        if (lockedTocId !== null) {
+          setActiveToc(lockedTocId)
+          return
+        }
+        var docEl = document.documentElement
+        if (docEl.scrollHeight > window.innerHeight && window.innerHeight + window.scrollY >= docEl.scrollHeight - 2) {
+          setActiveToc(tocItems[tocItems.length - 1].id)
+          return
+        }
+        var current = tocItems[0].id
+        for (var i = 0; i < tocItems.length; i++) {
+          if (tocItems[i].heading.getBoundingClientRect().top <= 82) {
+            current = tocItems[i].id
+          } else {
+            break
+          }
+        }
+        setActiveToc(current)
+      }
+      function scheduleTocUpdate() {
+        if (tocRaf) return
+        tocRaf = requestAnimationFrame(function () {
+          tocRaf = 0
+          computeActiveHeading()
+        })
+      }
+      tocItems.forEach(function (item) {
+        item.link.addEventListener('click', function () { lockTocTo(item.id) })
+      })
+      window.addEventListener('hashchange', function () {
+        var hId = window.location.hash.slice(1)
+        try { hId = decodeURIComponent(hId) } catch (_) {}
+        if (hId) lockTocTo(hId)
+      })
+      window.addEventListener('wheel', function () { unlockToc(); scheduleTocUpdate() }, { passive: true })
+      window.addEventListener('touchmove', function () { unlockToc(); scheduleTocUpdate() }, { passive: true })
+      window.addEventListener('keydown', function (e) {
+        if (searchDialog && searchDialog.open) return
+        var ae = document.activeElement
+        if (ae && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA' || ae.tagName === 'SELECT' || ae.isContentEditable)) return
+        if (e.key === 'ArrowDown' || e.key === 'ArrowUp' || e.key === 'PageDown' || e.key === 'PageUp' || e.key === 'Home' || e.key === 'End' || e.key === ' ') {
+          unlockToc()
+          scheduleTocUpdate()
+        }
+      })
+      window.addEventListener('scroll', function () {
+        if (lockedTocId !== null) {
+          if (lockSettledY !== null && Math.abs(window.scrollY - lockSettledY) > 10) {
+            unlockToc()
+          } else {
+            armSettleTimer()
+            return
+          }
+        }
+        scheduleTocUpdate()
+      }, { passive: true })
+      if (typeof IntersectionObserver === 'function') {
+        var tocObserver = new IntersectionObserver(scheduleTocUpdate, { rootMargin: '-80px 0px -65% 0px' })
+        tocItems.forEach(function (item) { tocObserver.observe(item.heading) })
+      }
+      var initialHash = window.location.hash ? window.location.hash.slice(1) : ''
+      try { initialHash = decodeURIComponent(initialHash) } catch (_) {}
+      if (initialHash && tocItems.some(function (it) { return it.id === initialHash })) {
+        lockTocTo(initialHash)
+      } else {
+        computeActiveHeading()
+      }
+    }
+  }
 })()
+`.trim()
+
+function renderTemplate(
+  title: string,
+  description: string,
+  bodyHtml: string,
+  navHtml: string,
+  outputRel: string,
+  headings: readonly HeadingItem[] = [],
+): string {
+  const prefix = relativePrefix(outputRel)
+  const home = `${prefix}index.html`
+  const guidesIndex = `${prefix}guides/index.html`
+  const toolRef = `${prefix}tool-reference.html`
+  const canonical = pageUrl(outputRel)
+  const isHome = outputRel === 'index.html'
+  const pageTitle = isHome
+    ? 'Electron Stagewright — Agentic UX testing for Electron'
+    : `${escapeHtml(title)} — Electron Stagewright docs`
+  const pageDescription = escapeHtml(isHome ? SITE_DESCRIPTION : description)
+  const tocHtml = isHome ? '' : renderToc(headings)
+  const bodyClass = isHome ? ' class="page-home"' : tocHtml !== '' ? ' class="has-toc"' : ''
+  return `<!doctype html>
+<html lang="en" data-root="${prefix}" data-page="${escapeHtml(outputRel)}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" media="(prefers-color-scheme: light)" content="#f8f5ed">
+<meta name="theme-color" media="(prefers-color-scheme: dark)" content="#12110e">
+<meta name="description" content="${pageDescription}">
+<link rel="canonical" href="${canonical}">
+<link rel="icon" href="${prefix}favicon.svg" type="image/svg+xml">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Electron Stagewright">
+<meta property="og:title" content="${pageTitle}">
+<meta property="og:description" content="${pageDescription}">
+<meta property="og:url" content="${canonical}">
+<meta property="og:image" content="${SOCIAL_CARD_URL}">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="${SOCIAL_CARD_ALT}">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="${pageTitle}">
+<meta name="twitter:description" content="${pageDescription}">
+<meta name="twitter:image" content="${SOCIAL_CARD_URL}">
+<meta name="twitter:image:alt" content="${SOCIAL_CARD_ALT}">
+<title>${pageTitle}</title>
+<style>${CSS}</style>
+<script>${HEAD_SCRIPT}</script>
+</head>
+<body${bodyClass}>
+<a class="skip" href="#content">Skip to content</a>
+<header class="topbar">
+<div class="topbar-left">
+<button class="hamburger" type="button" aria-label="Toggle navigation" aria-controls="sidebar" aria-expanded="false"><span></span><span></span><span></span></button>
+<a class="brand" href="${home}">${renderBrandMark()}<span>Electron Stagewright</span><span class="tag">docs</span></a>
+</div>
+<div class="topbar-right">
+<div class="topbar-controls">
+<button class="search-trigger" id="search-trigger" type="button" aria-label="Search documentation" aria-haspopup="dialog" aria-controls="search-dialog">
+<svg class="search-icon" viewBox="0 0 20 20" width="16" height="16" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.75" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="m13 13 4.2 4.2" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+<span class="search-trigger__label">Search</span>
+<kbd class="search-trigger__kbd" id="search-kbd">Ctrl K</kbd>
+</button>
+<button class="theme-toggle" id="theme-toggle" type="button" aria-label="Switch to dark theme" aria-pressed="false">
+<svg class="icon-sun" viewBox="0 0 20 20" width="18" height="18" aria-hidden="true"><circle cx="10" cy="10" r="3.5" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M10 2.5v2M10 15.5v2M2.5 10h2M15.5 10h2M4.7 4.7l1.4 1.4M13.9 13.9l1.4 1.4M15.3 4.7l-1.4 1.4M6.1 13.9l-1.4 1.4" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
+<svg class="icon-moon" viewBox="0 0 20 20" width="18" height="18" aria-hidden="true"><path d="M15.8 12.6A6.5 6.5 0 0 1 7.4 4.2a6.6 6.6 0 1 0 8.4 8.4Z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/></svg>
+</button>
+</div>
+<nav class="topnav" aria-label="Project links">
+<a href="${guidesIndex}">Guides</a>
+<a href="${toolRef}">Tools</a>
+<a href="https://github.com/electron-stagewright/electron-stagewright">GitHub</a>
+<a class="topnav-cta" href="https://www.npmjs.com/package/@electron-stagewright/core">View on npm</a>
+</nav>
+</div>
+</header>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Documentation">${navHtml}</nav>
+<main class="content" id="content" tabindex="-1">${bodyHtml}
+<div class="sr-only" id="copy-status" aria-live="polite"></div></main>
+${tocHtml}
+</div>
+<div class="nav-scrim" aria-hidden="true"></div>
+<footer class="site-footer">
+<div class="site-footer-inner">
+<span>Electron Stagewright · Independent open-source tooling</span>
+<nav aria-label="Footer links">
+<a href="https://github.com/electron-stagewright/electron-stagewright/blob/main/LICENSE">MIT license</a>
+<a href="${prefix}security.html">Security</a>
+<a href="${prefix}governance.html">Governance</a>
+<a href="${prefix}llms.txt">llms.txt</a>
+<a href="https://www.npmjs.com/package/@electron-stagewright/core">npm</a>
+<a href="https://github.com/electron-stagewright/electron-stagewright">GitHub</a>
+</nav>
+</div>
+</footer>
+<dialog id="search-dialog" class="search-dialog" closedby="any" aria-label="Search documentation">
+<div class="search-panel">
+<div class="search-head">
+<svg class="search-icon" viewBox="0 0 20 20" width="18" height="18" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.75" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="m13 13 4.2 4.2" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+<input id="search-input" class="search-input" type="text" inputmode="search" role="combobox" autocomplete="off" spellcheck="false" placeholder="Search documentation…" aria-label="Search documentation" aria-autocomplete="list" aria-expanded="false" aria-controls="search-results">
+<button id="search-close" class="search-close" type="button" aria-label="Close search"><kbd>Esc</kbd></button>
+</div>
+<div id="search-status" class="search-status" role="status" aria-live="polite"></div>
+<div id="search-results" class="search-results" role="listbox" aria-label="Search results"></div>
+<div class="search-foot">
+<span><kbd>↑</kbd><kbd>↓</kbd> Navigate</span>
+<span><kbd>↵</kbd> Open</span>
+<span><kbd>Esc</kbd> Close</span>
+</div>
+</div>
+</dialog>
+<script>
+${CLIENT_SCRIPT}
 </script>
 </body>
 </html>
@@ -1181,14 +2047,15 @@ export async function buildDocsSite(
 
   const adrPages = pages.filter((p) => p.outputRel.startsWith('adr/'))
   const projectPages = pages.filter((p) => p.sourceRel.startsWith('.github/'))
-  // Render every page to memory first. Only touch the output directory once the whole link graph is
-  // known to be intact, so a broken build throws WITHOUT leaving a partial or stale-broken site.
+  // Render every page and build the search index in memory first. Only touch the output directory
+  // once the whole link graph and section map are validated, avoiding partial or stale output.
   const repoFileCanLink = (rel: string): boolean => canLinkAsGitHubBlob(repoRoot, rel)
   const outputs: Array<{ outPath: string; document: string }> = []
+  const searchIndex: SearchIndexEntry[] = []
   const allBroken: string[] = []
   for (const page of pages) {
     const markdown = markdownBySource.get(page.sourceRel) ?? ''
-    const marked = createMarkdownRenderer()
+    const { marked, headings: mdHeadings } = createMarkdownRenderer()
     const rendered = await marked.parse(markdown)
     const { html, broken } = rewriteLinks(
       rendered,
@@ -1198,12 +2065,30 @@ export async function buildDocsSite(
       repoFileCanLink,
     )
     allBroken.push(...broken)
+
+    const isHome = page.outputRel === 'index.html'
+    const pageBodyHtml = isHome ? renderHomePage() : html
+    const excerpt = isHome ? SITE_DESCRIPTION : extractDescription(markdown)
+    const indexedHeadings = isHome ? extractHtmlHeadings(pageBodyHtml) : mdHeadings
+    const indexedBody = isHome ? extractHtmlPlainBody(pageBodyHtml) : extractPlainBody(markdown)
+    const section = sectionForOutput(page.outputRel, projectPages)
+
+    searchIndex.push({
+      path: page.outputRel,
+      title: page.title,
+      section,
+      excerpt,
+      headings: indexedHeadings,
+      body: indexedBody,
+    })
+
     const document = renderTemplate(
       page.title,
-      extractDescription(markdown),
-      html,
+      excerpt,
+      pageBodyHtml,
       renderNav(page.outputRel, adrPages, projectPages),
       page.outputRel,
+      mdHeadings,
     )
     outputs.push({ outPath: path.join(outDir, page.outputRel), document })
   }
@@ -1219,6 +2104,7 @@ export async function buildDocsSite(
     await mkdir(path.dirname(outPath), { recursive: true })
     await writeFile(outPath, document, 'utf8')
   }
+  await writeFile(path.join(outDir, 'search-index.json'), JSON.stringify(searchIndex), 'utf8')
   // Serve llms.txt verbatim (it is an AI-discovery artifact, not a human page) and a sitemap.
   await copyFile(path.join(repoRoot, 'llms.txt'), path.join(outDir, 'llms.txt'))
   await writeFile(path.join(outDir, 'sitemap.xml'), renderSitemap(pages), 'utf8')
