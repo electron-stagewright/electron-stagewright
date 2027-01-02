@@ -73,6 +73,7 @@ export function resolveElectronCachePath(
   platform?: NodeJS.Platform,
   env?: NodeJS.ProcessEnv,
   homeDir?: string,
+  workingDirectory?: string,
 ): string
 export function detectElectronVersion(
   workingDirectory: string,
@@ -108,6 +109,23 @@ export function resolveNpmInvocation(
   platform?: NodeJS.Platform,
   existsFn?: (targetPath: string) => boolean,
 ): NpmInvocation
+export function buildIsolatedNpmEnv(
+  env: NodeJS.ProcessEnv | undefined,
+  cachePath: string,
+): NodeJS.ProcessEnv
+export function buildIsolatedNpmArgs(
+  toolDir: string,
+  coreVersion: string,
+  playwrightVersion: string,
+  electronVersion: string,
+  prefixArgs?: readonly string[],
+): string[]
+export function prepareIsolatedToolDir(
+  coreVersion: string,
+  playwrightVersion: string,
+  electronVersion: string,
+  env?: NodeJS.ProcessEnv,
+): string
 export function formatGithubOutputLine(key: string, value: string): string
 export function appendGithubOutputs(
   filePath: string | undefined,

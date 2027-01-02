@@ -5,7 +5,9 @@ import {
   appendFileSync,
   constants,
   existsSync,
+  lstatSync,
   mkdirSync,
+  mkdtempSync,
   readFileSync,
   realpathSync,
   statSync,
@@ -65,13 +67,21 @@ function isPathInsideOrEqual(childPath, parentPath) {
   return rel === '' || (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel))
 }
 
-function resolveContainmentBoundary(realWorkingDir, env, explicitBoundaryDir) {
+function resolveContainmentBoundary(workingDirectory, env, explicitBoundaryDir) {
+  const resolvedRaw = path.resolve(workingDirectory)
+  const realWorkingDir = safeRealpath(workingDirectory)
   if (
     explicitBoundaryDir !== undefined &&
     explicitBoundaryDir !== null &&
     explicitBoundaryDir !== ''
   ) {
-    return safeRealpath(explicitBoundaryDir)
+    const realBoundary = safeRealpath(explicitBoundaryDir)
+    if (!isPathInsideOrEqual(realWorkingDir, realBoundary)) {
+      throw new Error(
+        `Working directory "${workingDirectory}" resolves outside containment boundary ("${realBoundary}").`,
+      )
+    }
+    return realBoundary
   }
   const ghWorkspace = env?.['GITHUB_WORKSPACE']?.trim()
   if (ghWorkspace) {
@@ -79,6 +89,22 @@ function resolveContainmentBoundary(realWorkingDir, env, explicitBoundaryDir) {
     if (isPathInsideOrEqual(realWorkingDir, realWorkspace)) {
       return realWorkspace
     }
+    // Allow explicit RUNNER_TEMP working directories (e.g. smoke fixtures) bounded to RUNNER_TEMP,
+    // while still failing closed if a symlink inside GITHUB_WORKSPACE escapes into RUNNER_TEMP.
+    const runnerTemp = env?.['RUNNER_TEMP']?.trim()
+    if (runnerTemp) {
+      const rawRunnerTemp = path.resolve(runnerTemp)
+      const realRunnerTemp = safeRealpath(rawRunnerTemp)
+      const lexicallyInRunnerTemp =
+        isPathInsideOrEqual(resolvedRaw, rawRunnerTemp) ||
+        isPathInsideOrEqual(resolvedRaw, realRunnerTemp)
+      if (lexicallyInRunnerTemp && isPathInsideOrEqual(realWorkingDir, realRunnerTemp)) {
+        return realRunnerTemp
+      }
+    }
+    throw new Error(
+      `Working directory "${workingDirectory}" resolves outside GITHUB_WORKSPACE containment boundary ("${realWorkspace}").`,
+    )
   }
   return null
 }
@@ -247,16 +273,24 @@ export function resolveElectronCachePath(
   platform = process.platform,
   env = process.env,
   homeDir = os.homedir(),
+  workingDirectory = process.cwd(),
 ) {
+  const pathImpl = platform === 'win32' ? path.win32 : path.posix
+  const resolveMaybeRelative = (name, rawValue) => {
+    assertNoControlChars(name, rawValue)
+    const trimmed = rawValue.trim()
+    if (pathImpl.isAbsolute(trimmed)) return trimmed
+    assertNoControlChars('working-directory', workingDirectory)
+    return pathImpl.resolve(workingDirectory, trimmed)
+  }
+
   const primary = env['electron_config_cache']
   if (typeof primary === 'string' && primary.trim() !== '') {
-    assertNoControlChars('electron_config_cache', primary)
-    return primary.trim()
+    return resolveMaybeRelative('electron_config_cache', primary)
   }
   const secondary = env['ELECTRON_CACHE']
   if (typeof secondary === 'string' && secondary.trim() !== '') {
-    assertNoControlChars('ELECTRON_CACHE', secondary)
-    return secondary.trim()
+    return resolveMaybeRelative('ELECTRON_CACHE', secondary)
   }
   assertNoControlChars('homeDir', homeDir)
 
@@ -377,7 +411,7 @@ function detectPackageVersion(
   if (validated !== 'auto') return validated
 
   const realWorkingDir = safeRealpath(workingDirectory)
-  const boundary = resolveContainmentBoundary(realWorkingDir, process.env, boundaryDir)
+  const boundary = resolveContainmentBoundary(workingDirectory, process.env, boundaryDir)
   const ancestors = walkAncestors(realWorkingDir, boundary)
 
   // 1. Installed node_modules/<pkg>/package.json walking upward.
@@ -483,9 +517,33 @@ function resolvePeerPackageJson(realCoreDir, pkgName, boundary) {
   return null
 }
 
+function hasStagewrightBinShim(binDir, platform = process.platform) {
+  if (platform === 'win32') {
+    return (
+      existsSync(path.join(binDir, 'electron-stagewright.cmd')) ||
+      existsSync(path.join(binDir, 'electron-stagewright'))
+    )
+  }
+  return existsSync(path.join(binDir, 'electron-stagewright'))
+}
+
+function resolveContainedBinDir(candidateBinDir, ancestorDir, ancestors, boundary) {
+  if (!existsSync(candidateBinDir)) return null
+  try {
+    if (!statSync(candidateBinDir).isDirectory()) return null
+    const realBinDir = realpathSync(candidateBinDir)
+    if (!isSymlinkContainedInAncestors(realBinDir, ancestorDir, ancestors, boundary)) {
+      return null
+    }
+    return realBinDir
+  } catch {
+    return null
+  }
+}
+
 export function resolveLocalCore(workingDirectory, env = process.env, explicitBoundaryDir) {
   const realWorkingDir = safeRealpath(workingDirectory)
-  const boundary = resolveContainmentBoundary(realWorkingDir, env, explicitBoundaryDir)
+  const boundary = resolveContainmentBoundary(workingDirectory, env, explicitBoundaryDir)
   const ancestors = walkAncestors(realWorkingDir, boundary)
   const hasElectronOverride =
     typeof env['ELECTRON_OVERRIDE_DIST_PATH'] === 'string' &&
@@ -553,13 +611,24 @@ export function resolveLocalCore(workingDirectory, env = process.env, explicitBo
       }
     }
 
-    const localBin = path.join(realWorkingDir, 'node_modules', '.bin')
-    const hoistedBin = path.resolve(path.dirname(candidatePkgJson), '..', '..', '.bin')
+    const localBinCandidate = path.join(realWorkingDir, 'node_modules', '.bin')
+    const hoistedBinCandidate = path.resolve(path.dirname(candidatePkgJson), '..', '..', '.bin')
+    const safeLocalBin = resolveContainedBinDir(
+      localBinCandidate,
+      realWorkingDir,
+      ancestors,
+      boundary,
+    )
+    const safeHoistedBin = resolveContainedBinDir(hoistedBinCandidate, dir, ancestors, boundary)
     let binDir = ''
-    if (existsSync(localBin) && statSync(localBin).isDirectory()) {
-      binDir = localBin
-    } else if (existsSync(hoistedBin) && statSync(hoistedBin).isDirectory()) {
-      binDir = hoistedBin
+    if (safeLocalBin !== null && hasStagewrightBinShim(safeLocalBin)) {
+      binDir = safeLocalBin
+    } else if (safeHoistedBin !== null && hasStagewrightBinShim(safeHoistedBin)) {
+      binDir = safeHoistedBin
+    } else if (safeHoistedBin !== null) {
+      binDir = safeHoistedBin
+    } else if (safeLocalBin !== null) {
+      binDir = safeLocalBin
     }
 
     return {
@@ -585,7 +654,7 @@ export function resolveElectronPackageDir(
   explicitBoundaryDir,
 ) {
   const realWorkingDir = safeRealpath(workingDirectory)
-  const boundary = resolveContainmentBoundary(realWorkingDir, env, explicitBoundaryDir)
+  const boundary = resolveContainmentBoundary(workingDirectory, env, explicitBoundaryDir)
   const ancestors = walkAncestors(realWorkingDir, boundary)
 
   for (const dir of ancestors) {
@@ -644,7 +713,9 @@ export function isElectronBinaryReady(electronDir) {
       accessSync(binaryPath, constants.X_OK)
     }
 
+    const realElectronDir = realpathSync(electronDir)
     const realDistDir = realpathSync(distDir)
+    if (!isPathInside(realDistDir, realElectronDir)) return false
     const realBinaryPath = realpathSync(binaryPath)
     return isPathInside(realBinaryPath, realDistDir)
   } catch {
@@ -661,7 +732,9 @@ function readVerifiedDistBinary(electronDir) {
   if (!isPathInside(binaryPath, distDir)) return ''
   if (!existsSync(binaryPath)) return ''
   try {
+    const realElectronDir = realpathSync(electronDir)
     const realDistDir = realpathSync(distDir)
+    if (!isPathInside(realDistDir, realElectronDir)) return ''
     const realBinaryPath = realpathSync(binaryPath)
     if (!isPathInside(realBinaryPath, realDistDir)) return ''
     return binaryPath
@@ -733,10 +806,21 @@ export function resolveNpmInvocation(
     if (existsFn(winCli)) {
       return { command: execPath, prefixArgs: [winCli] }
     }
-    return {
-      command: process.env['ComSpec'] || 'cmd.exe',
-      prefixArgs: ['/d', '/s', '/c', 'npm.cmd'],
+    const winLibCli = path.win32.join(
+      path.win32.dirname(execPath),
+      '..',
+      'lib',
+      'node_modules',
+      'npm',
+      'bin',
+      'npm-cli.js',
+    )
+    if (existsFn(winLibCli)) {
+      return { command: execPath, prefixArgs: [winLibCli] }
     }
+    throw new Error(
+      `Unable to locate npm-cli.js for Windows Node executable "${execPath}"; refusing to fall back to cmd.exe.`,
+    )
   }
 
   const posixLibCli = path.posix.join(
@@ -855,9 +939,16 @@ function ensureElectronBinary(electronDir, cachePath, env) {
   if (!existsSync(installScript)) {
     throw new Error(`Electron install script not found at ${installScript}.`)
   }
+  const realElectronDir = realpathSync(electronDir)
+  const realInstallScript = realpathSync(installScript)
+  if (!isPathInside(realInstallScript, realElectronDir)) {
+    throw new Error(
+      `Refusing to execute electron install.js: symlink "${installScript}" escapes "${realElectronDir}".`,
+    )
+  }
   mkdirSync(cachePath, { recursive: true })
-  const result = spawnSync(process.execPath, [installScript], {
-    cwd: electronDir,
+  const result = spawnSync(process.execPath, [realInstallScript], {
+    cwd: realElectronDir,
     env: {
       ...env,
       electron_config_cache: cachePath,
@@ -881,45 +972,79 @@ function ensureElectronBinary(electronDir, cachePath, env) {
   }
 }
 
-function installIsolatedToolPrefix({
+const ALLOWED_NPM_ENV_KEYS = new Set([
+  'PATH',
+  'Path',
+  'PATHEXT',
+  'HOME',
+  'USERPROFILE',
+  'HOMEDRIVE',
+  'HOMEPATH',
+  'APPDATA',
+  'LOCALAPPDATA',
+  'TEMP',
+  'TMP',
+  'TMPDIR',
+  'SystemRoot',
+  'SYSTEMROOT',
+  'WINDIR',
+  'LANG',
+  'LC_ALL',
+  'LC_CTYPE',
+  'TERM',
+  'TZ',
+  'SSL_CERT_FILE',
+  'SSL_CERT_DIR',
+  'NODE_EXTRA_CA_CERTS',
+  'XDG_CACHE_HOME',
+  'XDG_CONFIG_HOME',
+  'XDG_DATA_HOME',
+  'HTTP_PROXY',
+  'HTTPS_PROXY',
+  'NO_PROXY',
+  'ALL_PROXY',
+  'http_proxy',
+  'https_proxy',
+  'no_proxy',
+  'all_proxy',
+])
+
+export function buildIsolatedNpmEnv(env = process.env, cachePath) {
+  assertNoControlChars('cache-path', cachePath)
+  const scrubbed = {}
+  for (const [key, value] of Object.entries(env)) {
+    if (value === undefined) continue
+    const lower = key.toLowerCase()
+    if (lower === 'npm_config_ignore_scripts') continue
+    if (ALLOWED_NPM_ENV_KEYS.has(key) || lower.startsWith('npm_config_')) {
+      scrubbed[key] = value
+    }
+  }
+  scrubbed['electron_config_cache'] = cachePath
+  scrubbed['ELECTRON_CACHE'] = cachePath
+  return scrubbed
+}
+
+export function buildIsolatedNpmArgs(
+  toolDir,
   coreVersion,
   playwrightVersion,
   electronVersion,
-  cachePath,
-  env,
-}) {
+  prefixArgs = [],
+) {
   const safeCore = validateVersionPin('version', coreVersion)
   const safePlaywright = validateVersionPin('playwright-version', playwrightVersion)
   const safeElectron = validateVersionPin('electron-version', electronVersion)
   if (safeCore === 'auto' || safePlaywright === 'auto' || safeElectron === 'auto') {
     throw new Error('Isolated tool prefix requires resolved exact versions.')
   }
-
-  const tempBase = env['RUNNER_TEMP']?.trim() || os.tmpdir()
-  assertNoControlChars('RUNNER_TEMP', tempBase)
-  const keyHash = createHash('sha256')
-    .update(`${safeCore}:${safePlaywright}:${safeElectron}`)
-    .digest('hex')
-    .slice(0, 12)
-  const toolDir = path.join(tempBase, `stagewright-setup-${keyHash}`)
-  mkdirSync(toolDir, { recursive: true })
-
-  const toolPkgPath = path.join(toolDir, 'package.json')
-  if (!existsSync(toolPkgPath)) {
-    writeFileSync(
-      toolPkgPath,
-      `${JSON.stringify({ name: 'stagewright-setup-prefix', private: true }, null, 2)}\n`,
-      'utf8',
-    )
-  }
-
-  mkdirSync(cachePath, { recursive: true })
-  const npm = resolveNpmInvocation(process.execPath, process.platform)
-  const npmArgs = [
-    ...npm.prefixArgs,
+  assertNoControlChars('toolDir', toolDir)
+  return [
+    ...prefixArgs,
     'install',
     '--prefix',
     toolDir,
+    '--ignore-scripts',
     '--no-audit',
     '--no-fund',
     '--save-exact',
@@ -927,13 +1052,87 @@ function installIsolatedToolPrefix({
     `playwright@${safePlaywright}`,
     `electron@${safeElectron}`,
   ]
+}
+
+export function prepareIsolatedToolDir(
+  coreVersion,
+  playwrightVersion,
+  electronVersion,
+  env = process.env,
+) {
+  const safeCore = validateVersionPin('version', coreVersion)
+  const safePlaywright = validateVersionPin('playwright-version', playwrightVersion)
+  const safeElectron = validateVersionPin('electron-version', electronVersion)
+  if (safeCore === 'auto' || safePlaywright === 'auto' || safeElectron === 'auto') {
+    throw new Error('Isolated tool prefix requires resolved exact versions.')
+  }
+
+  const keyHash = createHash('sha256')
+    .update(`${safeCore}:${safePlaywright}:${safeElectron}`)
+    .digest('hex')
+    .slice(0, 12)
+
+  const rawRunnerTemp = env['RUNNER_TEMP']
+  let toolDir
+  if (typeof rawRunnerTemp === 'string' && rawRunnerTemp.trim() !== '') {
+    assertNoControlChars('RUNNER_TEMP', rawRunnerTemp)
+    const baseDir = safeRealpath(rawRunnerTemp.trim())
+    assertNoControlChars('RUNNER_TEMP', baseDir)
+    toolDir = path.join(baseDir, `stagewright-setup-${keyHash}`)
+    assertNoControlChars('toolDir', toolDir)
+    if (existsSync(toolDir)) {
+      const st = lstatSync(toolDir)
+      if (st.isSymbolicLink() || !st.isDirectory()) {
+        throw new Error(`Refusing to use symlinked or non-directory isolated toolDir "${toolDir}".`)
+      }
+    } else {
+      mkdirSync(toolDir, { recursive: true, mode: 0o700 })
+      if (lstatSync(toolDir).isSymbolicLink()) {
+        throw new Error(`Refusing to use symlinked isolated toolDir "${toolDir}".`)
+      }
+    }
+  } else {
+    const tmpBase = safeRealpath(os.tmpdir())
+    assertNoControlChars('tmpdir', tmpBase)
+    toolDir = mkdtempSync(path.join(tmpBase, `stagewright-setup-${keyHash}-`))
+  }
+
+  const toolPkgPath = path.join(toolDir, 'package.json')
+  if (existsSync(toolPkgPath)) {
+    if (lstatSync(toolPkgPath).isSymbolicLink()) {
+      throw new Error(`Refusing to write symlinked manifest "${toolPkgPath}".`)
+    }
+  } else {
+    writeFileSync(
+      toolPkgPath,
+      `${JSON.stringify({ name: 'stagewright-setup-prefix', private: true }, null, 2)}\n`,
+      'utf8',
+    )
+  }
+
+  return toolDir
+}
+
+function installIsolatedToolPrefix({
+  coreVersion,
+  playwrightVersion,
+  electronVersion,
+  cachePath,
+  env,
+}) {
+  const toolDir = prepareIsolatedToolDir(coreVersion, playwrightVersion, electronVersion, env)
+  mkdirSync(cachePath, { recursive: true })
+  const npm = resolveNpmInvocation(process.execPath, process.platform)
+  const npmArgs = buildIsolatedNpmArgs(
+    toolDir,
+    coreVersion,
+    playwrightVersion,
+    electronVersion,
+    npm.prefixArgs,
+  )
   const installRes = spawnSync(npm.command, npmArgs, {
     cwd: toolDir,
-    env: {
-      ...env,
-      electron_config_cache: cachePath,
-      ELECTRON_CACHE: cachePath,
-    },
+    env: buildIsolatedNpmEnv(env, cachePath),
     encoding: 'utf8',
     shell: false,
   })
@@ -957,6 +1156,7 @@ function installIsolatedToolPrefix({
 function cmdResolve() {
   const defaults = readBundledDefaults()
   const inputs = parseActionInputs(process.env, process.cwd())
+  resolveContainmentBoundary(inputs.workingDirectory, process.env)
 
   const nodeCheck = checkNodeFloor(process.version, defaults.nodeFloor)
   if (!nodeCheck.ok && nodeCheck.warning) {
@@ -973,7 +1173,12 @@ function cmdResolve() {
     inputs.playwrightVersion,
     defaults.playwrightVersion,
   )
-  const cachePath = resolveElectronCachePath(process.platform, process.env, os.homedir())
+  const cachePath = resolveElectronCachePath(
+    process.platform,
+    process.env,
+    os.homedir(),
+    inputs.workingDirectory,
+  )
   const needsXvfb = needsHeadlessXvfb(process.platform, process.env, inputs.setupXvfb)
   const xvfbPrefix = needsXvfb ? 'xvfb-run --auto-servernum' : ''
 
@@ -982,6 +1187,7 @@ function cmdResolve() {
     'electron-version': electronVersion,
     'playwright-version': playwrightVersion,
     'working-directory': inputs.workingDirectory,
+    cache: inputs.cache ? 'true' : 'false',
     'cache-path': cachePath,
     'needs-xvfb': needsXvfb ? 'true' : 'false',
     'xvfb-prefix': xvfbPrefix,
@@ -1003,9 +1209,16 @@ function cmdInstall() {
   )
   const workingDirectory = process.env['STAGEWRIGHT_WORKING_DIRECTORY'] ?? process.cwd()
   assertNoControlChars('working-directory', workingDirectory)
-  const cachePath =
-    process.env['STAGEWRIGHT_CACHE_PATH'] ??
-    resolveElectronCachePath(process.platform, process.env, os.homedir())
+  resolveContainmentBoundary(workingDirectory, process.env)
+  const rawCachePath = process.env['STAGEWRIGHT_CACHE_PATH']?.trim()
+  const cachePath = rawCachePath
+    ? resolveElectronCachePath(
+        process.platform,
+        { electron_config_cache: rawCachePath },
+        os.homedir(),
+        workingDirectory,
+      )
+    : resolveElectronCachePath(process.platform, process.env, os.homedir(), workingDirectory)
   assertNoControlChars('cache-path', cachePath)
 
   let resolved = null
@@ -1044,12 +1257,18 @@ function cmdInstall() {
     appendGithubPath(process.env['GITHUB_PATH'], resolved.binDir)
   }
 
-  const binaryPath = resolveElectronBinaryPath({
-    projectWorkingDirectory: workingDirectory,
-    isolatedElectronDir,
-    env: process.env,
-    platform: process.platform,
-  })
+  const binaryPath =
+    isolatedElectronDir !== null
+      ? resolveElectronBinaryPath({
+          isolatedElectronDir,
+          env: process.env,
+          platform: process.platform,
+        })
+      : resolveElectronBinaryPath({
+          projectWorkingDirectory: workingDirectory,
+          env: process.env,
+          platform: process.platform,
+        })
   const finalElectronVersion = resolved.electronVersion ?? electronVersion
 
   appendGithubOutputs(process.env['GITHUB_OUTPUT'], {

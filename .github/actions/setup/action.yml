@@ -77,7 +77,7 @@ runs:
 
     - name: Cache Electron binary archive
       id: cache
-      if: ${{ inputs.cache == 'true' }}
+      if: ${{ steps.resolve.outputs.cache == 'true' }}
       uses: actions/cache@v5
       with:
         path: ${{ steps.resolve.outputs.cache-path }}

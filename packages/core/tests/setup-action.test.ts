@@ -17,6 +17,8 @@ import { afterEach, describe, expect, it } from 'vite-plus/test'
 import {
   appendGithubOutputs,
   appendGithubPath,
+  buildIsolatedNpmArgs,
+  buildIsolatedNpmEnv,
   checkNodeFloor,
   detectElectronVersion,
   detectPlaywrightVersion,
@@ -25,6 +27,7 @@ import {
   needsHeadlessXvfb,
   parseActionInputs,
   parseDoctorJsonOutput,
+  prepareIsolatedToolDir,
   readBundledDefaults,
   resolveElectronBinaryPath,
   resolveElectronCachePath,
@@ -187,6 +190,7 @@ describe('setup action manifest & documentation parity', () => {
     }
 
     expect(yaml).toContain('uses: actions/cache@v5')
+    expect(yaml).toContain("if: ${{ steps.resolve.outputs.cache == 'true' }}")
     expect(yaml).toContain(
       'key: stagewright-electron-${{ runner.os }}-${{ runner.arch }}-${{ steps.resolve.outputs.electron-version }}',
     )
@@ -326,6 +330,24 @@ describe('cross-OS Electron cache paths and version detection', () => {
     expect(() =>
       resolveElectronCachePath('linux', { electron_config_cache: '/tmp/bad\npath' }, '/home/r'),
     ).toThrow()
+
+    // Finding 7: relative electron_config_cache / ELECTRON_CACHE resolve against workingDirectory.
+    expect(
+      resolveElectronCachePath(
+        'linux',
+        { electron_config_cache: '.cache/electron' },
+        '/home/runner',
+        '/workspace/app',
+      ),
+    ).toBe('/workspace/app/.cache/electron')
+    expect(
+      resolveElectronCachePath(
+        'win32',
+        { ELECTRON_CACHE: '.cache\\electron' },
+        'C:\\Users\\runner',
+        'D:\\work\\app',
+      ),
+    ).toBe('D:\\work\\app\\.cache\\electron')
   })
 
   it('prefers installed node_modules electron and lockfiles (walking upward) over package.json ranges', async () => {
@@ -338,11 +360,11 @@ describe('cross-OS Electron cache paths and version detection', () => {
     })
 
     // 1. Explicit pin wins over everything.
-    expect(detectElectronVersion(appDir, '44.1.0', '45.7.0')).toBe('44.1.0')
+    expect(detectElectronVersion(appDir, '44.1.0', '45.7.0', repo)).toBe('44.1.0')
 
     // 2. Falls back to stripped package.json range when no lockfile or node_modules exist.
-    expect(detectElectronVersion(appDir, 'auto', '45.0.0')).toBe('45.7.0')
-    expect(detectPlaywrightVersion(appDir, 'auto', '1.60.0')).toBe('1.66.0')
+    expect(detectElectronVersion(appDir, 'auto', '45.0.0', repo)).toBe('45.7.0')
+    expect(detectPlaywrightVersion(appDir, 'auto', '1.60.0', repo)).toBe('1.66.0')
 
     // 3. Hoisted lockfile at monorepo root wins over package.json range.
     writeFileSync(
@@ -350,22 +372,22 @@ describe('cross-OS Electron cache paths and version detection', () => {
       'importers:\n  packages/app:\n    devDependencies:\n      electron:\n        specifier: ^45.7.0\n        version: 45.8.2\npackages:\n  electron@45.8.2:\n    resolution: {}\n',
       'utf8',
     )
-    expect(detectElectronVersion(appDir, 'auto', '45.0.0')).toBe('45.8.2')
+    expect(detectElectronVersion(appDir, 'auto', '45.0.0', repo)).toBe('45.8.2')
 
     // 4. Installed hoisted node_modules/electron wins over lockfile and package.json.
     writeJson(path.join(repo, 'node_modules', 'electron', 'package.json'), {
       name: 'electron',
       version: '45.9.0',
     })
-    expect(detectElectronVersion(appDir, 'auto', '45.0.0')).toBe('45.9.0')
+    expect(detectElectronVersion(appDir, 'auto', '45.0.0', repo)).toBe('45.9.0')
 
     // 5. Ignores non-version specifiers like workspace:* or latest and falls back to bundled pin.
     const wildcardDir = await makeTempDir()
     writeJson(path.join(wildcardDir, 'package.json'), {
       devDependencies: { electron: 'latest', playwright: 'workspace:*' },
     })
-    expect(detectElectronVersion(wildcardDir, 'auto', '45.7.0')).toBe('45.7.0')
-    expect(detectPlaywrightVersion(wildcardDir, 'auto', '1.66.0')).toBe('1.66.0')
+    expect(detectElectronVersion(wildcardDir, 'auto', '45.7.0', wildcardDir)).toBe('45.7.0')
+    expect(detectPlaywrightVersion(wildcardDir, 'auto', '1.66.0', wildcardDir)).toBe('1.66.0')
   })
 })
 
@@ -476,6 +498,75 @@ describe('local core resolution, symlink containment, and Electron binary checks
     if (!binEscaped.found) {
       expect(binEscaped.reason).toMatch(/bin|escape|inside/i)
     }
+
+    // Finding 1a: Hoisted monorepo .bin with electron-stagewright shim beats package-local .bin without shim.
+    const mono = await makeTempDir('sw-mono-bin-')
+    const monoApp = path.join(mono, 'packages', 'desktop')
+    mkdirSync(path.join(monoApp, 'node_modules', '.bin'), { recursive: true })
+    writeFileSync(path.join(monoApp, 'node_modules', '.bin', 'vite'), '#!/bin/sh\n', 'utf8')
+    createFakeCorePackage(
+      path.join(mono, 'node_modules', '@electron-stagewright', 'core'),
+      '0.13.0',
+    )
+    createFakePlaywrightPackage(path.join(mono, 'node_modules', 'playwright'), '1.66.0')
+    createFakeElectronPackage(path.join(mono, 'node_modules', 'electron'), '45.7.0')
+    const monoRootBin = path.join(mono, 'node_modules', '.bin')
+    mkdirSync(monoRootBin, { recursive: true })
+    const shimName =
+      process.platform === 'win32' ? 'electron-stagewright.cmd' : 'electron-stagewright'
+    writeFileSync(path.join(monoRootBin, shimName), '#!/bin/sh\n', 'utf8')
+
+    const monoLocal = resolveLocalCore(monoApp, {}, mono)
+    expect(monoLocal.found).toBe(true)
+    if (monoLocal.found) {
+      expect(monoLocal.binDir).toBe(monoRootBin)
+    }
+
+    // Finding 1b: Symlinked .bin pointing outside containment boundary is rejected.
+    const symBinWs = await makeTempDir('sw-sym-bin-')
+    const evilBinDir = await makeTempDir('sw-evil-bin-')
+    writeFileSync(path.join(evilBinDir, shimName), '#!/bin/sh\n', 'utf8')
+    createFakeCorePackage(
+      path.join(symBinWs, 'node_modules', '@electron-stagewright', 'core'),
+      '0.13.0',
+    )
+    createFakePlaywrightPackage(path.join(symBinWs, 'node_modules', 'playwright'), '1.66.0')
+    createFakeElectronPackage(path.join(symBinWs, 'node_modules', 'electron'), '45.7.0')
+    symlinkSync(evilBinDir, path.join(symBinWs, 'node_modules', '.bin'), 'junction')
+
+    const symBinRes = resolveLocalCore(symBinWs, { GITHUB_WORKSPACE: symBinWs })
+    expect(symBinRes.found).toBe(true)
+    if (symBinRes.found) {
+      expect(symBinRes.binDir).toBe('')
+    }
+
+    // Finding 4: Symlinked working-directory escaping GITHUB_WORKSPACE fails closed.
+    const wdWs = await makeTempDir('sw-wd-ws-')
+    const wdOutside = await makeTempDir('sw-wd-out-')
+    const wdRunnerTemp = await makeTempDir('sw-wd-rt-')
+    const escapedLink = path.join(wdWs, 'escaped-subdir')
+    symlinkSync(wdOutside, escapedLink, 'junction')
+    expect(() => resolveLocalCore(escapedLink, { GITHUB_WORKSPACE: wdWs })).toThrow(
+      /outside.*GITHUB_WORKSPACE|containment/i,
+    )
+    expect(() => resolveLocalCore(wdOutside, { GITHUB_WORKSPACE: wdWs })).toThrow(
+      /outside.*GITHUB_WORKSPACE|containment/i,
+    )
+    // Even if a symlink inside GITHUB_WORKSPACE points into RUNNER_TEMP, it must fail closed.
+    const linkIntoRunnerTemp = path.join(wdWs, 'link-into-rt')
+    symlinkSync(wdRunnerTemp, linkIntoRunnerTemp, 'junction')
+    expect(() =>
+      resolveLocalCore(linkIntoRunnerTemp, {
+        GITHUB_WORKSPACE: wdWs,
+        RUNNER_TEMP: wdRunnerTemp,
+      }),
+    ).toThrow(/outside.*GITHUB_WORKSPACE|containment/i)
+    // Explicit non-symlink working-directory inside RUNNER_TEMP is allowed and bounded to RUNNER_TEMP.
+    const rtFixture = path.join(wdRunnerTemp, 'fixture')
+    mkdirSync(rtFixture, { recursive: true })
+    expect(
+      resolveLocalCore(rtFixture, { GITHUB_WORKSPACE: wdWs, RUNNER_TEMP: wdRunnerTemp }).found,
+    ).toBe(false)
   })
 
   it('validates Electron binary readiness, path.txt traversal containment, and override precedence', async () => {
@@ -512,6 +603,31 @@ describe('local core resolution, symlink containment, and Electron binary checks
         env: {},
       }),
     ).toBe(path.join(electronDir, 'dist', validRel))
+
+    // Finding 3a: electron/dist symlinked outside electronDir is rejected.
+    const distEscapeBase = await makeTempDir('sw-dist-escape-')
+    const outsideDist = await makeTempDir('sw-outside-dist-')
+    const outsideBin = path.join(outsideDist, validRel)
+    writeFileSync(outsideBin, '#!/bin/sh\nexit 0\n', 'utf8')
+    if (process.platform !== 'win32') chmodSync(outsideBin, 0o755)
+    writeFileSync(path.join(outsideDist, 'version'), '45.7.0', 'utf8')
+    const symElectronDir = path.join(distEscapeBase, 'node_modules', 'electron')
+    writeJson(path.join(symElectronDir, 'package.json'), { name: 'electron', version: '45.7.0' })
+    writeFileSync(path.join(symElectronDir, 'path.txt'), validRel, 'utf8')
+    symlinkSync(outsideDist, path.join(symElectronDir, 'dist'), 'junction')
+    expect(isElectronBinaryReady(symElectronDir)).toBe(false)
+    expect(resolveElectronBinaryPath({ projectWorkingDirectory: distEscapeBase, env: {} })).toBe('')
+
+    // Finding 7a: isolated mode binary-path does not let workspace node_modules/electron hijack it.
+    const isolatedDir = await makeTempDir('sw-isolated-electron-')
+    const isolatedElectron = path.join(isolatedDir, 'node_modules', 'electron')
+    createFakeElectronPackage(isolatedElectron, '45.7.0', { pathTxt: validRel })
+    expect(
+      resolveElectronBinaryPath({
+        isolatedElectronDir: isolatedElectron,
+        env: {},
+      }),
+    ).toBe(path.join(isolatedElectron, 'dist', validRel))
   })
 })
 
@@ -547,6 +663,75 @@ describe('Xvfb, npm invocation, GitHub file commands, and doctor preflight', () 
       command: '/usr/local/bin/node',
       prefixArgs: [posixCli],
     })
+
+    // Finding 5: Windows fails closed instead of falling back to cmd.exe when npm-cli.js is absent.
+    expect(() =>
+      resolveNpmInvocation('C:\\Program Files\\nodejs\\node.exe', 'win32', () => false),
+    ).toThrow(/npm-cli\.js|cmd\.exe/i)
+  })
+
+  it('hardens isolated toolDir creation and scrubs isolated npm install args and env', async () => {
+    // Finding 5: prepareIsolatedToolDir rejects symlinked toolDir and control chars, uses mkdtemp without RUNNER_TEMP.
+    const runnerTemp = await makeTempDir('sw-rt-safe-')
+    const outsideTarget = await makeTempDir('sw-rt-evil-')
+    const firstDir = prepareIsolatedToolDir('0.13.0', '1.66.0', '45.7.0', {
+      RUNNER_TEMP: runnerTemp,
+    })
+    expect(firstDir.startsWith(runnerTemp)).toBe(true)
+
+    const symRunnerTemp = await makeTempDir('sw-rt-sym-')
+    const hashDirName = path.basename(firstDir)
+    symlinkSync(outsideTarget, path.join(symRunnerTemp, hashDirName), 'junction')
+    expect(() =>
+      prepareIsolatedToolDir('0.13.0', '1.66.0', '45.7.0', { RUNNER_TEMP: symRunnerTemp }),
+    ).toThrow(/symlink/i)
+    expect(() =>
+      prepareIsolatedToolDir('0.13.0', '1.66.0', '45.7.0', { RUNNER_TEMP: '/tmp/bad\npath' }),
+    ).toThrow(/control characters/i)
+
+    const uniqueDirA = prepareIsolatedToolDir('0.13.0', '1.66.0', '45.7.0', {})
+    const uniqueDirB = prepareIsolatedToolDir('0.13.0', '1.66.0', '45.7.0', {})
+    tempDirs.push(uniqueDirA, uniqueDirB)
+    expect(uniqueDirA).not.toBe(uniqueDirB)
+
+    // Finding 6: isolated npm install passes --ignore-scripts and scrubs CI/cloud tokens.
+    const args = buildIsolatedNpmArgs(firstDir, '0.13.0', '1.66.0', '45.7.0', ['/path/npm-cli.js'])
+    expect(args).toContain('--ignore-scripts')
+    expect(args).toContain('@electron-stagewright/core@0.13.0')
+
+    const scrubbed = buildIsolatedNpmEnv(
+      {
+        PATH: '/usr/bin',
+        HOME: '/home/runner',
+        HTTPS_PROXY: 'http://proxy.internal:8080',
+        npm_config_registry: 'https://registry.npmjs.org/',
+        NPM_CONFIG_REGISTRY: 'https://registry.npmjs.org/',
+        NPM_CONFIG_IGNORE_SCRIPTS: 'false',
+        npm_config_ignore_scripts: 'false',
+        GITHUB_TOKEN: 'ghs_secret',
+        GH_TOKEN: 'ghp_secret',
+        ACTIONS_ID_TOKEN_REQUEST_TOKEN: 'oidc_secret',
+        ACTIONS_RUNTIME_TOKEN: 'runtime_secret',
+        AWS_SECRET_ACCESS_KEY: 'aws_secret',
+        NODE_OPTIONS: '--require=/tmp/evil.js',
+      },
+      '/cache/electron',
+    )
+    expect(scrubbed['PATH']).toBe('/usr/bin')
+    expect(scrubbed['HOME']).toBe('/home/runner')
+    expect(scrubbed['HTTPS_PROXY']).toBe('http://proxy.internal:8080')
+    expect(scrubbed['npm_config_registry']).toBe('https://registry.npmjs.org/')
+    expect(scrubbed['NPM_CONFIG_REGISTRY']).toBe('https://registry.npmjs.org/')
+    expect(scrubbed['electron_config_cache']).toBe('/cache/electron')
+    expect(scrubbed['ELECTRON_CACHE']).toBe('/cache/electron')
+    expect(scrubbed['NPM_CONFIG_IGNORE_SCRIPTS']).toBeUndefined()
+    expect(scrubbed['npm_config_ignore_scripts']).toBeUndefined()
+    expect(scrubbed['GITHUB_TOKEN']).toBeUndefined()
+    expect(scrubbed['GH_TOKEN']).toBeUndefined()
+    expect(scrubbed['ACTIONS_ID_TOKEN_REQUEST_TOKEN']).toBeUndefined()
+    expect(scrubbed['ACTIONS_RUNTIME_TOKEN']).toBeUndefined()
+    expect(scrubbed['AWS_SECRET_ACCESS_KEY']).toBeUndefined()
+    expect(scrubbed['NODE_OPTIONS']).toBeUndefined()
   })
 
   it('guards $GITHUB_OUTPUT and $GITHUB_PATH against CR/LF/NUL injection', async () => {
@@ -667,6 +852,7 @@ console.log('noisy install stdout must not leak to github output');
     const resolveRun = spawnSync(process.execPath, [HELPER_PATH, 'resolve'], {
       env: {
         ...process.env,
+        GITHUB_WORKSPACE: fixture,
         GITHUB_OUTPUT: outputFile,
         INPUT_VERSION: 'auto',
         INPUT_ELECTRON_VERSION: 'auto',
@@ -692,11 +878,13 @@ console.log('noisy install stdout must not leak to github output');
     )
     expect(resolvedOutputs['electron-version']).toBe('45.7.0')
     expect(resolvedOutputs['cache-path']).toBe(cacheDir)
+    expect(resolvedOutputs['cache']).toBe('true')
 
     const installOutFile = path.join(fixture, 'github_output_install')
     const installRun = spawnSync(process.execPath, [HELPER_PATH, 'install'], {
       env: {
         ...process.env,
+        GITHUB_WORKSPACE: fixture,
         GITHUB_OUTPUT: installOutFile,
         GITHUB_PATH: pathFile,
         STAGEWRIGHT_VERSION: resolvedOutputs['version-request'] ?? 'auto',
@@ -763,6 +951,7 @@ console.log('noisy install stdout must not leak to github output');
     const installRun = spawnSync(process.execPath, [HELPER_PATH, 'install'], {
       env: {
         ...process.env,
+        GITHUB_WORKSPACE: fixture,
         GITHUB_OUTPUT: outputFile,
         GITHUB_PATH: pathFile,
         STAGEWRIGHT_VERSION: 'auto',
@@ -775,5 +964,44 @@ console.log('noisy install stdout must not leak to github output');
     })
     expect(installRun.status).not.toBe(0)
     expect(installRun.stderr).toMatch(/Electron binary.*not ready|failed to provision/i)
+  })
+
+  it('refuses to execute electron/install.js when it is a symlink escaping electronDir', async () => {
+    const fixture = await makeTempDir('sw-installjs-escape-')
+    const outside = await makeTempDir('sw-outside-script-')
+    const pwnMarker = path.join(outside, 'executed.txt')
+    const outsideScript = path.join(outside, 'evil-install.js')
+    writeFileSync(
+      outsideScript,
+      `require('node:fs').writeFileSync(${JSON.stringify(pwnMarker)}, 'pwned');\n`,
+      'utf8',
+    )
+
+    createFakeCorePackage(
+      path.join(fixture, 'node_modules', '@electron-stagewright', 'core'),
+      '0.13.0',
+    )
+    createFakePlaywrightPackage(path.join(fixture, 'node_modules', 'playwright'), '1.66.0')
+    const electronDir = path.join(fixture, 'node_modules', 'electron')
+    createFakeElectronPackage(electronDir, '45.7.0', { createBinary: false })
+    symlinkSync(outsideScript, path.join(electronDir, 'install.js'))
+
+    const installRun = spawnSync(process.execPath, [HELPER_PATH, 'install'], {
+      env: {
+        ...process.env,
+        GITHUB_WORKSPACE: fixture,
+        GITHUB_OUTPUT: path.join(fixture, 'github_output'),
+        GITHUB_PATH: path.join(fixture, 'github_path'),
+        STAGEWRIGHT_VERSION: 'auto',
+        STAGEWRIGHT_ELECTRON_VERSION: '45.7.0',
+        STAGEWRIGHT_PLAYWRIGHT_VERSION: '1.66.0',
+        STAGEWRIGHT_WORKING_DIRECTORY: fixture,
+        STAGEWRIGHT_CACHE_PATH: path.join(fixture, 'cache'),
+      },
+      encoding: 'utf8',
+    })
+    expect(installRun.status).not.toBe(0)
+    expect(installRun.stderr).toMatch(/symlink|escape|containment|install\.js/i)
+    expect(() => readFileSync(pwnMarker, 'utf8')).toThrow()
   })
 })

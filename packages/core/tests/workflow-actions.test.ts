@@ -44,7 +44,7 @@ async function findActionManifests(dir: string): Promise<string[]> {
   return manifests
 }
 
-/** Extract the body of every `run:` scalar (inline or block) from a workflow or action YAML. */
+/** Extract the body of every `run:` scalar (inline, plain multi-line, or block) from a workflow or action YAML. */
 function extractRunBlocks(yaml: string): string[] {
   const lines = yaml.replace(/\r\n/g, '\n').split('\n')
   const blocks: string[] = []
@@ -54,23 +54,20 @@ function extractRunBlocks(yaml: string): string[] {
     if (match === null) continue
     const baseIndent = (match[1] ?? '').length + (line.trimStart().startsWith('- ') ? 2 : 0)
     const rest = (match[2] ?? '').trim()
-    if (/^[|>][+-]?\d*$/.test(rest)) {
-      const bodyLines: string[] = []
-      for (let j = i + 1; j < lines.length; j += 1) {
-        const nextLine = lines[j] ?? ''
-        if (nextLine.trim() === '') {
-          bodyLines.push('')
-          continue
-        }
-        const nextIndent = nextLine.length - nextLine.trimStart().length
-        if (nextIndent <= baseIndent) break
-        bodyLines.push(nextLine)
-        i = j
+    const isBlockScalar = /^[|>][+-]?\d*(?:\s+#.*)?$/.test(rest)
+    const bodyLines: string[] = isBlockScalar || rest === '' || rest.startsWith('#') ? [] : [rest]
+    for (let j = i + 1; j < lines.length; j += 1) {
+      const nextLine = lines[j] ?? ''
+      if (nextLine.trim() === '') {
+        bodyLines.push('')
+        continue
       }
-      blocks.push(bodyLines.join('\n'))
-    } else {
-      blocks.push(rest)
+      const nextIndent = nextLine.length - nextLine.trimStart().length
+      if (nextIndent <= baseIndent) break
+      bodyLines.push(nextLine)
+      i = j
     }
+    blocks.push(bodyLines.join('\n'))
   }
   return blocks
 }
@@ -124,6 +121,35 @@ describe('GitHub Actions runtime policy', () => {
         expect(block, `${path.relative(REPOSITORY_ROOT, filePath)} run block`).not.toContain('${{')
       }
     }
+  })
+
+  it('extracts block scalars with trailing comments and plain multi-line run scalars', () => {
+    const commentedBlock = [
+      'steps:',
+      '  - name: Commented block',
+      '    run: | # inline yaml comment',
+      '      echo "${{ inputs.version }}"',
+      '    shell: bash',
+    ].join('\n')
+    expect(extractRunBlocks(commentedBlock).join('\n')).toContain('${{ inputs.version }}')
+
+    const plainMultiline = [
+      'steps:',
+      '  - name: Plain multiline',
+      '    run:',
+      '      echo "${{ inputs.version }}"',
+      '    shell: bash',
+    ].join('\n')
+    expect(extractRunBlocks(plainMultiline).join('\n')).toContain('${{ inputs.version }}')
+
+    const plainContinued = [
+      'steps:',
+      '  - name: Plain continued',
+      '    run: echo ok',
+      '      && echo "${{ inputs.version }}"',
+      '    shell: bash',
+    ].join('\n')
+    expect(extractRunBlocks(plainContinued).join('\n')).toContain('${{ inputs.version }}')
   })
 
   it('audits quoted action declarations instead of silently skipping them', () => {
