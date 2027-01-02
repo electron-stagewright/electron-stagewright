@@ -96,7 +96,7 @@ Cursor:
         "--prefix",
         "~/",
         "--package",
-        "@electron-stagewright/core@0.12.0",
+        "@electron-stagewright/core@0.13.0",
         "--package",
         "@electron-stagewright/demo@0.2.0",
         "--package",

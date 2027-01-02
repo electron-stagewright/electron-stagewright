@@ -14,13 +14,13 @@
  */
 
 import { execFileSync } from 'node:child_process'
-import { existsSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { copyFile, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import hljs from 'highlight.js'
-import { Marked, type RendererObject, type Tokens } from 'marked'
+import { lexer, Marked, type RendererObject, type Token, type Tokens } from 'marked'
 import { markedHighlight } from 'marked-highlight'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
@@ -32,6 +32,7 @@ const SITE_DESCRIPTION =
   'Agentic UX testing for real Electron apps: launch or attach, inspect the accessibility tree, assert behavior, and capture bounded evidence through MCP.'
 /** Social-card image (1200x630) served at the site root; the Open Graph / Twitter card image. */
 const SOCIAL_CARD_URL = `${SITE_BASE_URL}social-card.png`
+const SOCIAL_CARD_ALT = 'Electron Stagewright: Cue the app. Prove the experience.'
 /** GitHub blob base for links to tracked repo files that are not rendered into the site. */
 const GITHUB_BLOB_BASE = 'https://github.com/electron-stagewright/electron-stagewright/blob/main/'
 
@@ -83,6 +84,29 @@ export function extractTitle(markdown: string, sourceRel: string): string {
   return path.basename(sourceRel).replace(/\.[^.]+$/, '')
 }
 
+/** Visible text of inline markdown tokens, without link targets or emphasis markers. */
+function plainText(tokens: readonly Token[]): string {
+  return tokens
+    .map((token) =>
+      'tokens' in token && token.tokens
+        ? plainText(token.tokens)
+        : 'text' in token
+          ? token.text
+          : '',
+    )
+    .join('')
+}
+
+/** The first prose paragraph as a search-snippet-sized `<meta name="description">`. */
+export function extractDescription(markdown: string): string {
+  const lead = lexer(markdown).find(
+    (token) => token.type === 'paragraph' && !token.raw.startsWith('Status:'),
+  )
+  const text = lead ? plainText([lead]).replace(/\s+/g, ' ').trim() : ''
+  if (text.length < 30) return SITE_DESCRIPTION
+  return text.length <= 160 ? text : `${text.slice(0, 159).replace(/\s+\S*$/, '')}…`
+}
+
 function escapeHtml(text: string): string {
   return text
     .replace(/&/g, '&amp;')
@@ -110,12 +134,11 @@ function createMarkdownRenderer(): Marked {
       const count = headingCounts.get(base) ?? 0
       headingCounts.set(base, count + 1)
       const id = count === 0 ? base : `${base}-${count}`
-      const inner = this.parser.parseInline(token.tokens)
       const anchor =
-        token.depth >= 2 && token.depth <= 3
-          ? `<a class="heading-anchor" href="#${escapeHtml(id)}" aria-label="Link to ${escapeHtml(token.text.replace(/`/g, ''))}">#</a>`
+        token.depth === 2 || token.depth === 3
+          ? `<a class="heading-anchor" href="#${escapeHtml(id)}" aria-label="Link to ${escapeHtml(plainText(token.tokens))}">#</a>`
           : ''
-      return `<h${token.depth} id="${escapeHtml(id)}">${inner}${anchor}</h${token.depth}>\n`
+      return `<h${token.depth} id="${escapeHtml(id)}">${this.parser.parseInline(token.tokens)}${anchor}</h${token.depth}>\n`
     },
   }
 
@@ -183,67 +206,6 @@ export function rewriteLinks(
     .join('')
 
   return { html: rewritten, broken }
-}
-
-/** Extract a concise plain-text lead paragraph for per-page `<meta name="description">`. */
-export function extractDescription(markdown: string): string {
-  const withoutFrontmatter = markdown.replace(/^---[\s\S]*?---\n+/, '')
-  const lines = withoutFrontmatter.split(/\r?\n/)
-  const paragraph: string[] = []
-  let inFence = false
-  for (const raw of lines) {
-    const line = raw.trim()
-    if (line.startsWith('```') || line.startsWith('~~~')) {
-      inFence = !inFence
-      continue
-    }
-    if (inFence) continue
-    if (line === '') {
-      if (paragraph.length > 0) break
-      continue
-    }
-    if (
-      line.startsWith('#') ||
-      line.startsWith('>') ||
-      line.startsWith('[![') ||
-      line.startsWith('![') ||
-      line.startsWith('|') ||
-      line.startsWith('- ') ||
-      line.startsWith('* ') ||
-      line.startsWith('<')
-    ) {
-      if (paragraph.length > 0) break
-      continue
-    }
-    paragraph.push(line)
-  }
-  const plain = paragraph
-    .join(' ')
-    .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
-    .replace(/`([^`]+)`/g, '$1')
-    .replace(/\*\*([^*]+)\*\*/g, '$1')
-    .replace(/\*([^*]+)\*/g, '$1')
-    .replace(/\s+/g, ' ')
-    .trim()
-  if (plain.length < 30) return SITE_DESCRIPTION
-  return plain.length <= 180 ? plain : `${plain.slice(0, 177).replace(/\s+\S*$/, '')}…`
-}
-
-/**
- * Load the set of tracked repo-relative file paths once per build so `buildDocsSite` does not
- * spawn `git ls-files` for every unmapped link.
- */
-function listTrackedRepoFiles(repoRoot: string): ReadonlySet<string> | null {
-  try {
-    const out = execFileSync('git', ['ls-files', '-z'], {
-      cwd: repoRoot,
-      encoding: 'utf8',
-      maxBuffer: 16 * 1024 * 1024,
-    })
-    return new Set(out.split('\0').filter((entry) => entry.length > 0))
-  } catch {
-    return null
-  }
 }
 
 /**
@@ -335,12 +297,10 @@ function renderNav(
       return `${head}<ul>${items.map((i) => link(i.target, i.label)).join('')}</ul>`
     })
     .join('\n')
-  const adrItems = adrPages.filter((p) => p.outputRel !== 'adr/index.html')
-  const adrOpen = currentOutputRel.startsWith('adr/') ? ' open' : ''
-  const adrDetails = `<details class="sidebar-group"${adrOpen}><summary>Decision records (${adrItems.length})</summary><ul>${adrItems
-    .map((p) => link(p.outputRel, p.title))
-    .join('')}</ul></details>`
-  return `${sections}\n${adrDetails}`
+  const records = adrPages.filter((p) => p.outputRel !== 'adr/index.html')
+  const open = currentOutputRel.startsWith('adr/') ? ' open' : ''
+  return `${sections}
+<details${open}><summary>Decision records (${records.length})</summary><ul>${records.map((p) => link(p.outputRel, p.title)).join('')}</ul></details>`
 }
 
 /** Self-contained styling: the Cue Frame identity, responsive docs layout, and tuned hljs palette. */
@@ -396,18 +356,13 @@ a{color:var(--accent);text-decoration:none}
 .sidebar{width:280px;flex:0 0 280px;padding:30px 20px 64px;max-height:calc(100vh - 68px);position:sticky;top:68px;overflow:auto;overscroll-behavior:contain;border-right:1px solid var(--line);scrollbar-width:thin;scrollbar-color:var(--line-2) transparent}
 .sidebar::-webkit-scrollbar{width:9px}.sidebar::-webkit-scrollbar-thumb{background:var(--line-2);border-radius:9px;border:3px solid var(--bg)}
 .sidebar h3{font-family:var(--font-mono);font-size:10px;font-weight:600;text-transform:uppercase;letter-spacing:.15em;color:var(--faint);margin:24px 8px 8px}
+.sidebar summary{font-family:var(--font-mono);font-size:10px;font-weight:600;text-transform:uppercase;letter-spacing:.15em;color:var(--faint);margin:16px 0 0;padding:8px;border-radius:7px;cursor:pointer}
+.sidebar summary:hover{background:var(--surface-2);color:var(--fg)}
 .sidebar ul{list-style:none;margin:0;padding:0}.sidebar li{margin:2px 0}
 .sidebar a{display:block;font-size:13.5px;line-height:1.4;color:var(--muted);padding:6px 10px;border-radius:7px;border:1px solid transparent;transition:background .16s,color .16s,border-color .16s}
 .sidebar a:hover{background:var(--surface-2);color:var(--fg)}
 .sidebar a:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .sidebar a.active{background:var(--accent-soft);color:var(--accent-strong);font-weight:620;border-color:color-mix(in srgb,var(--accent) 32%,transparent)}
-.sidebar-group{margin-top:20px}
-.sidebar-group summary{list-style:none;display:flex;align-items:center;justify-content:space-between;cursor:pointer;font-family:var(--font-mono);font-size:10px;font-weight:600;text-transform:uppercase;letter-spacing:.15em;color:var(--faint);padding:8px;border-radius:7px;transition:background .16s,color .16s}
-.sidebar-group summary::-webkit-details-marker{display:none}
-.sidebar-group summary:after{content:"+";font-size:13px;line-height:1;color:var(--muted)}
-.sidebar-group[open] summary:after{content:"−"}
-.sidebar-group summary:hover{background:var(--surface-2);color:var(--fg)}
-.sidebar-group ul{margin-top:4px}
 .content{flex:1 1 auto;min-width:0;max-width:880px;padding:54px 60px 108px;animation:rise .5s cubic-bezier(.2,.7,.2,1) both}
 .content:focus{outline:none}
 @keyframes rise{from{opacity:0;transform:translateY(10px)}to{opacity:1;transform:none}}
@@ -416,14 +371,8 @@ a{color:var(--accent);text-decoration:none}
 .content h2{font-family:var(--font-display);font-size:1.48rem;line-height:1.22;letter-spacing:-.025em;font-weight:640;margin:2.6em 0 .75em;padding-top:1.45em;border-top:1px solid var(--line);text-wrap:balance}
 .content h3{font-family:var(--font-display);font-size:1.17rem;line-height:1.3;letter-spacing:-.012em;font-weight:650;margin:2em 0 .55em}
 .content h1,.content h2,.content h3{scroll-margin-top:80px}
-.heading-anchor{margin-left:.42em;font-family:var(--font-mono);font-size:.82em;font-weight:500;color:var(--faint);text-decoration:none!important;opacity:0;transition:opacity .15s,color .15s}
-.content h2:hover .heading-anchor,.content h3:hover .heading-anchor,.heading-anchor:focus-visible{opacity:1;color:var(--accent)}
-.code-block{position:relative;margin:1.45em 0}
-.code-block pre{margin:0}
-.code-block .code-copy{position:absolute;top:10px;right:10px;min-height:32px;min-width:54px;padding:0 10px;border-radius:7px;border:1px solid var(--line-2);background:color-mix(in srgb,var(--surface) 92%,transparent);color:var(--muted);font-family:var(--font-mono);font-size:11px;font-weight:600;cursor:pointer;transition:border-color .16s,color .16s,background .16s}
-.code-block .code-copy:hover{border-color:var(--accent);color:var(--accent-strong);background:var(--bg-elev)}
-.code-block .code-copy[data-copied="true"]{border-color:var(--signal);color:var(--signal)}
-.code-block pre{padding-right:82px}
+.content .heading-anchor{margin-left:.4em;font-family:var(--font-mono);font-size:.82em;font-weight:500;text-decoration:none;opacity:0;transition:opacity .15s}
+.content :is(h2,h3):hover .heading-anchor,.heading-anchor:focus-visible{opacity:1}
 .content p,.content li{max-width:72ch;text-wrap:pretty}
 .content a{text-decoration:underline;text-decoration-color:color-mix(in srgb,var(--accent) 42%,transparent);text-underline-offset:2px;text-decoration-thickness:1px;transition:text-decoration-color .15s}
 .content a:hover{text-decoration-color:var(--accent)}
@@ -443,7 +392,7 @@ a{color:var(--accent);text-decoration:none}
 .content hr{border:0;border-top:1px solid var(--line);margin:2.4em 0}
 /* Homepage Cue Frame showcase */
 .page-home .layout{max-width:1380px}
-.page-home .content{max-width:1100px;padding:0 52px 96px;overflow-x:clip}
+.page-home .content{max-width:1100px;padding:0 52px 96px}
 .page-home .content a{text-decoration:none}
 .home-hero{position:relative;margin:0 -16px;padding:76px 16px 52px;overflow-x:clip}
 .home-hero:before{content:"";position:absolute;right:-150px;top:-130px;width:520px;height:520px;border:1px solid color-mix(in srgb,var(--accent) 14%,transparent);border-radius:50%;box-shadow:0 0 0 72px color-mix(in srgb,var(--accent) 3.5%,transparent),0 0 0 144px color-mix(in srgb,var(--accent) 2%,transparent);pointer-events:none}
@@ -451,8 +400,6 @@ a{color:var(--accent);text-decoration:none}
 .hero-kicker:before{content:"";width:32px;height:1px;background:var(--accent);flex:0 0 auto}
 .hero-kicker .status-dot{width:7px;height:7px;border-radius:50%;background:var(--signal);box-shadow:0 0 0 4px color-mix(in srgb,var(--signal) 18%,transparent);flex:0 0 auto}
 .hero-grid{position:relative;display:grid;grid-template-columns:minmax(0,1.08fr) minmax(320px,.92fr);gap:clamp(32px,4.5vw,64px);align-items:center}
-.hero-grid>*{min-width:0}
-.hero-copy{min-width:0}
 .hero-copy h1{font-family:var(--font-display);font-size:clamp(3.05rem,4.7vw,4.65rem);font-weight:660;line-height:.98;letter-spacing:-.055em;margin:0;color:var(--fg);text-wrap:balance}
 .hero-copy h1 span{display:block;color:var(--accent);font-style:normal}
 .hero-deck{max-width:560px;margin:22px 0 0;font-size:1.08rem;line-height:1.62;color:var(--muted);text-wrap:pretty}
@@ -469,6 +416,9 @@ a{color:var(--accent);text-decoration:none}
 .copy-btn{display:inline-flex;align-items:center;justify-content:center;min-height:44px;min-width:64px;padding:0 13px;border-radius:8px;border:1px solid var(--line-2);background:var(--surface);color:var(--fg);font-family:var(--font-mono);font-size:11.5px;font-weight:600;cursor:pointer;flex:0 0 auto;transition:border-color .16s,background .16s,color .16s}
 .copy-btn:hover{border-color:var(--accent);color:var(--accent-strong);background:var(--bg-elev)}
 .copy-btn[data-copied="true"]{border-color:var(--signal);color:var(--signal);background:color-mix(in srgb,var(--signal) 12%,var(--bg-elev))}
+.code-block{position:relative;margin:1.45em 0}
+.code-block pre{margin:0;padding-right:82px}
+.code-block .copy-btn{position:absolute;top:10px;right:10px;min-height:32px;min-width:54px;padding:0 10px;font-size:11px}
 .sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
 .session-card{position:relative;border:1px solid var(--line-2);border-radius:18px 4px 18px 4px;background:color-mix(in srgb,var(--bg-elev) 90%,transparent);box-shadow:var(--shadow-lift);overflow:hidden;transform:rotate(.5deg);transition:transform .28s cubic-bezier(.2,.7,.2,1),border-color .22s}
 .session-card:hover{transform:rotate(0deg);border-color:color-mix(in srgb,var(--accent) 45%,var(--line-2))}
@@ -555,14 +505,13 @@ a{color:var(--accent);text-decoration:none}
 .site-footer{border-top:1px solid var(--line);background:color-mix(in srgb,var(--bg) 90%,transparent)}
 .site-footer-inner{display:flex;align-items:center;justify-content:space-between;gap:12px 24px;max-width:1380px;margin:0 auto;padding:16px max(22px,calc((100vw - 1380px)/2));font-family:var(--font-mono);font-size:11px;color:var(--faint)}
 .site-footer nav{display:flex;flex-wrap:wrap;gap:4px 16px}.site-footer a{display:inline-flex;align-items:center;min-height:44px;color:var(--muted)}.site-footer a:hover{color:var(--accent)}
-.cue-frame--flush{margin-top:0}
 :focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:4px}
 @media (max-width:1180px){
 .page-home .content{padding:0 34px 88px}
-.hero-grid{grid-template-columns:minmax(0,1fr);gap:34px}
-.session-card{max-width:600px;width:100%;transform:none}
-.transport-grid,.loop-grid{grid-template-columns:minmax(0,1fr)}
-.split-grid{grid-template-columns:minmax(0,1fr)}
+.hero-grid{grid-template-columns:1fr;gap:34px}
+.session-card{max-width:600px;transform:none}
+.transport-grid,.loop-grid{grid-template-columns:1fr}
+.split-grid{grid-template-columns:1fr}
 }
 @media (max-width:1040px){
 .content{padding-inline:36px}
@@ -587,6 +536,7 @@ a{color:var(--accent);text-decoration:none}
 .sidebar{width:100%;flex-basis:auto;height:auto;position:static;border-right:0;border-bottom:1px solid var(--line)}
 .js .sidebar{position:fixed;top:60px;left:0;bottom:0;max-height:none;width:min(86vw,340px);transform:translateX(-100%);transition:transform .24s ease,visibility 0s linear .24s;z-index:19;background:var(--surface);border:0;border-right:1px solid var(--line);box-shadow:var(--shadow);overflow:auto;padding:20px 14px 44px;visibility:hidden}
 .js .sidebar a{display:flex;align-items:center;min-height:44px}
+.js .sidebar summary{padding-block:14px}
 .nav-open .sidebar{transform:none;visibility:visible;transition:transform .24s ease,visibility 0s linear 0s}
 .js .nav-scrim{display:block;position:fixed;inset:60px 0 0 0;z-index:18;background:rgba(0,0,0,.52);opacity:0;pointer-events:none;transition:opacity .2s}
 .nav-open .nav-scrim{opacity:1;pointer-events:auto}
@@ -639,10 +589,18 @@ function renderBrandMark(className = 'brand-mark'): string {
 </svg>`
 }
 
-const INSTALL_CMD = 'pnpm add -D -E @electron-stagewright/core@0.12.0 playwright@1.66.0'
+/** The workspace version of a first-party package, so the homepage never pins a stale release. */
+function packageVersion(name: string): string {
+  const manifest = path.join(DEFAULT_REPO_ROOT, 'packages', name, 'package.json')
+  return (JSON.parse(readFileSync(manifest, 'utf8')) as { version: string }).version
+}
+
+const CORE_VERSION = packageVersion('core')
+
+const INSTALL_CMD = `pnpm add -D -E @electron-stagewright/core@${CORE_VERSION} playwright@1.66.0`
 
 const QUICKSTART_LINES = [
-  'pnpm add -D -E @electron-stagewright/core@0.12.0 \\',
+  `pnpm add -D -E @electron-stagewright/core@${CORE_VERSION} \\`,
   '  playwright@1.66.0',
   '',
   'pnpm exec electron-stagewright init \\',
@@ -717,7 +675,7 @@ const RESPONSE_PANELS = [
 ] as const
 
 /** Homepage product showcase styled with the Cue Frame identity while preserving the docs sidebar. */
-function renderHomePage(coreVersion: string): string {
+function renderHomePage(): string {
   const tabsHtml = RESPONSE_PANELS.map(
     (panel, i) =>
       `<button class="tab-btn" type="button" role="tab" id="tab-${panel.id}" aria-controls="panel-${panel.id}" aria-selected="${i === 0 ? 'true' : 'false'}" tabindex="${i === 0 ? '0' : '-1'}" data-tab="${panel.id}"><span class="tab-btn__title">${escapeHtml(panel.title)}</span><span class="tab-btn__desc">${escapeHtml(panel.desc)}</span></button>`,
@@ -727,32 +685,32 @@ function renderHomePage(coreVersion: string): string {
     (panel, i) =>
       `<div class="cue-frame tab-panel" role="tabpanel" id="panel-${panel.id}" aria-labelledby="tab-${panel.id}"${i === 0 ? '' : ' hidden'}>
 <div class="cue-head"><strong>${escapeHtml(panel.tool)}</strong><span>${escapeHtml(panel.meta)}</span></div>
-<pre class="cue-code" tabindex="0"><code class="hljs language-json">${highlightCode(panel.lines, 'json')}</code></pre>
+<pre class="cue-code"><code class="hljs language-json">${highlightCode(panel.lines, 'json')}</code></pre>
 <div class="cue-foot"><span>${escapeHtml(panel.leftFoot)}</span><span>${escapeHtml(panel.rightFoot)}</span></div>
 </div>`,
   ).join('\n')
 
   const policySnippet = [
     'npx -y --prefix ~/ \\',
-    `  --package @electron-stagewright/core@${coreVersion} \\`,
-    '  --package @electron-stagewright/plugin-trace@0.6.1 \\',
+    `  --package @electron-stagewright/core@${CORE_VERSION} \\`,
+    `  --package @electron-stagewright/plugin-trace@${packageVersion('plugin-trace')} \\`,
     '  --package playwright@1.66.0 \\',
     '  --package electron@45.7.0 \\',
     '  electron-stagewright --plugin trace \\',
     '  --app-root ./desktop-app',
     '',
-    'pnpm exec electron-stagewright-replay flow.replay.json \\',
+    'electron-stagewright-replay flow.replay.json \\',
     '  --emit-playwright tests/flow.spec.ts',
   ]
 
   return `<section class="home-hero" aria-labelledby="hero-title">
-<div class="hero-kicker"><span>Agentic UX testing for Electron</span><span class="status-dot" aria-hidden="true"></span><span>v${escapeHtml(coreVersion)}</span></div>
+<div class="hero-kicker"><span>Agentic UX testing for Electron</span><span class="status-dot" aria-hidden="true"></span><span>v${CORE_VERSION}</span></div>
 <div class="hero-grid">
 <div class="hero-copy">
 <h1 id="hero-title">Cue the app.<span>Prove the experience.</span></h1>
 <p class="hero-deck">Launch or attach to real Electron apps, inspect what users can reach, assert behavior, and return bounded evidence to the agent that asked.</p>
 <div class="hero-actions">
-<a class="button-primary" href="guides/connect-your-mcp-client.html">Get started</a>
+<a class="button-primary" href="guides/getting-started.html">Get started</a>
 <a class="button-secondary" href="tool-reference.html">Explore tool reference</a>
 </div>
 <div class="install-line" aria-label="Install the pinned package set">
@@ -806,7 +764,7 @@ ${panelsHtml}
 <div class="transport-snippet__bar"><strong>Playwright</strong><span>Electron &gt;= 32.0.0</span></div>
 <pre><code class="hljs language-typescript">${highlightCode(['electron_launch({', '  main: "/abs/app/dist/main.js",', '  cwd: "/workspace/app",', '  readyTimeoutMs: 5000', '})', '', '// transport: "playwright-electron"'], 'typescript')}</code></pre>
 </div>
-<a class="inline-link" href="guides/launch-or-attach.html#launch--stagewright-owns-the-process">Launch guide →</a>
+<a class="inline-link" href="guides/launch-or-attach.html#launch-stagewright-owns-the-process">Launch guide →</a>
 </article>
 <article class="transport-card">
 <span class="transport-tag">Chromium CDP</span>
@@ -814,9 +772,9 @@ ${panelsHtml}
 <p>Discover and connect over a loopback Chromium debugging port without restarting your desktop app.</p>
 <div class="transport-snippet">
 <div class="transport-snippet__bar"><strong>CDP attach</strong><span>port 9222</span></div>
-<pre tabindex="0"><code class="hljs language-typescript">${highlightCode(['electron_discover_running()', 'electron_attach({', '  port: 9222,', '  pid: 48210', '})', '', '// transport: "cdp"', '// --tool-profile debug for discover'], 'typescript')}</code></pre>
+<pre><code class="hljs language-typescript">${highlightCode(['electron_discover_running()', 'electron_attach({', '  port: 9222,', '  pid: 48210', '})', '', '// transport: "cdp"', '// --tool-profile debug for discover'], 'typescript')}</code></pre>
 </div>
-<a class="inline-link" href="guides/launch-or-attach.html#attach--the-app-is-running-with-a-debug-endpoint">Attach guide →</a>
+<a class="inline-link" href="guides/launch-or-attach.html#attach-the-app-is-running-with-a-debug-endpoint">Attach guide →</a>
 </article>
 <article class="transport-card">
 <span class="transport-tag">Node inspect</span>
@@ -824,9 +782,9 @@ ${panelsHtml}
 <p>Attach over Node Inspector by PID to inspect main-process state and windows without launch flags.</p>
 <div class="transport-snippet">
 <div class="transport-snippet__bar"><strong>Injector</strong><span>PID handshake</span></div>
-<pre tabindex="0"><code class="hljs language-typescript">${highlightCode(['electron_inject({', '  pid: 48210', '})', '', '// transport: "injector"', '// --tool-profile debug', '// --allow-eval=main for eval'], 'typescript')}</code></pre>
+<pre><code class="hljs language-typescript">${highlightCode(['electron_inject({', '  pid: 48210', '})', '', '// transport: "injector"', '// --tool-profile debug', '// --allow-eval=main for eval'], 'typescript')}</code></pre>
 </div>
-<a class="inline-link" href="guides/launch-or-attach.html#inject--the-app-is-running-with-no-debug-flag">Inject guide →</a>
+<a class="inline-link" href="guides/launch-or-attach.html#inject-the-app-is-running-with-no-debug-flag">Inject guide →</a>
 </article>
 </div>
 </section>
@@ -854,7 +812,7 @@ ${panelsHtml}
 <span class="loop-step__num">Step 03</span>
 <h3>Capture replayable proof</h3>
 <p>Record traces and console diagnostics, then promote verified runs to Playwright specs.</p>
-<pre tabindex="0"><code class="hljs language-typescript">${highlightCode(['trace_stop({})', '// => artifacts/trace.jsonl', '// => trace_promote({ path: "artifacts/trace.jsonl", outputPath: "flow.replay.json" })'], 'typescript')}</code></pre>
+<pre><code class="hljs language-typescript">${highlightCode(['trace_stop({})', '// => path: "artifacts/trace.jsonl"', 'trace_promote({', '  path,', '  format: "playwright"', '})'], 'typescript')}</code></pre>
 </div>
 </div>
 </div>
@@ -879,13 +837,13 @@ ${panelsHtml}
 <span class="feat-row__tag">Policy →</span>
 </a>
 <a class="feat-row" href="guides/plugins.html">
-<span class="feat-row__copy"><span class="feat-row__title">Load, configure, and diagnose plugins</span><span class="feat-row__desc">Enable trace, a11y, visual, network, storage, native UI, budget, IPC, clock, webmcp, or production.</span></span>
+<span class="feat-row__copy"><span class="feat-row__title">Load, configure, and diagnose plugins</span><span class="feat-row__desc">Enable trace, a11y, visual, network, storage, native UI, budget, IPC, clock, WebMCP, or production.</span></span>
 <span class="feat-row__tag">Plugins →</span>
 </a>
 </div>
-<div class="cue-frame cue-frame--flush">
+<div class="cue-frame" style="margin-top:0">
 <div class="cue-head"><strong>stagewright-policy.sh</strong><span>5 runtime deps</span></div>
-<pre class="cue-code" tabindex="0"><code class="hljs language-bash">${highlightCode(policySnippet, 'bash')}</code></pre>
+<pre class="cue-code"><code class="hljs language-bash">${highlightCode(policySnippet, 'bash')}</code></pre>
 <div class="cue-foot"><span>--allow-eval disabled by default</span><span>11 opt-in plugins</span></div>
 </div>
 </div>
@@ -900,8 +858,8 @@ ${panelsHtml}
 <div>
 <p class="docs-group__label">Start here</p>
 <ul class="docs-links">
-<li><a href="guides/connect-your-mcp-client.html"><span>Connect your MCP client</span><span>→</span></a></li>
 <li><a href="guides/getting-started.html"><span>Getting started</span><span>→</span></a></li>
+<li><a href="guides/connect-your-mcp-client.html"><span>Connect your MCP client</span><span>→</span></a></li>
 <li><a href="guides/demo.html"><span>Packaged demo guide</span><span>→</span></a></li>
 <li><a href="guides/concepts.html"><span>Concepts</span><span>→</span></a></li>
 </ul>
@@ -916,14 +874,14 @@ ${panelsHtml}
 </ul>
 </div>
 </div>
-<div class="cue-frame cue-frame--flush">
+<div class="cue-frame" style="margin-top:0">
 <div class="cue-head"><strong>mcp-client-setup.sh</strong><button class="copy-btn" type="button" data-copy="${escapeHtml(QUICKSTART_LINES.join('\n'))}" aria-label="Copy quickstart commands">Copy</button></div>
-<pre class="cue-code" tabindex="0"><code class="hljs language-bash">${highlightCode(QUICKSTART_LINES, 'bash')}</code></pre>
+<pre class="cue-code"><code class="hljs language-bash">${highlightCode(QUICKSTART_LINES, 'bash')}</code></pre>
 <div class="cue-foot"><span>ESM only · Node 26+</span><span>MIT licensed</span></div>
 </div>
 </div>
 </section>
-<div class="sr-only" id="copy-status" aria-live="polite"></div>`
+`
 }
 
 function renderTemplate(
@@ -932,21 +890,18 @@ function renderTemplate(
   bodyHtml: string,
   navHtml: string,
   outputRel: string,
-  coreVersion: string,
 ): string {
   const prefix = relativePrefix(outputRel)
   const home = `${prefix}index.html`
   const guidesIndex = `${prefix}guides/index.html`
   const toolRef = `${prefix}tool-reference.html`
-  const canonical = `${SITE_BASE_URL}${outputRel === 'index.html' ? '' : outputRel}`
+  const canonical = pageUrl(outputRel)
   const isHome = outputRel === 'index.html'
   const pageTitle = isHome
     ? 'Electron Stagewright — Agentic UX testing for Electron'
     : `${escapeHtml(title)} — Electron Stagewright docs`
   const pageDescription = escapeHtml(isHome ? SITE_DESCRIPTION : description)
-  const renderedBody = isHome
-    ? renderHomePage(coreVersion)
-    : `${bodyHtml}<div class="sr-only" id="copy-status" aria-live="polite"></div>`
+  const renderedBody = isHome ? renderHomePage() : bodyHtml
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -966,12 +921,12 @@ function renderTemplate(
 <meta property="og:image" content="${SOCIAL_CARD_URL}">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
-<meta property="og:image:alt" content="Electron Stagewright — Agentic UX testing for real Electron apps through MCP">
+<meta property="og:image:alt" content="${SOCIAL_CARD_ALT}">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:title" content="${pageTitle}">
 <meta name="twitter:description" content="${pageDescription}">
 <meta name="twitter:image" content="${SOCIAL_CARD_URL}">
-<meta name="twitter:image:alt" content="Electron Stagewright — Agentic UX testing for real Electron apps through MCP">
+<meta name="twitter:image:alt" content="${SOCIAL_CARD_ALT}">
 <title>${pageTitle}</title>
 <style>${CSS}</style>
 <script>document.documentElement.classList.add('js')</script>
@@ -980,7 +935,7 @@ function renderTemplate(
 <a class="skip" href="#content">Skip to content</a>
 <header class="topbar">
 <div class="topbar-left">
-<button class="hamburger" type="button" aria-label="Open navigation" aria-controls="sidebar" aria-expanded="false"><span></span><span></span><span></span></button>
+<button class="hamburger" type="button" aria-label="Toggle navigation" aria-controls="sidebar" aria-expanded="false"><span></span><span></span><span></span></button>
 <a class="brand" href="${home}">${renderBrandMark()}<span>Electron Stagewright</span><span class="tag">docs</span></a>
 </div>
 <nav class="topnav" aria-label="Project links">
@@ -992,7 +947,8 @@ function renderTemplate(
 </header>
 <div class="layout">
 <nav class="sidebar" id="sidebar" aria-label="Documentation">${navHtml}</nav>
-<main class="content" id="content" tabindex="-1">${renderedBody}</main>
+<main class="content" id="content" tabindex="-1">${renderedBody}
+<div class="sr-only" id="copy-status" aria-live="polite"></div></main>
 </div>
 <div class="nav-scrim" aria-hidden="true"></div>
 <footer class="site-footer">
@@ -1018,22 +974,11 @@ function renderTemplate(
     brand = document.querySelector('.topbar .brand'),
     topnav = document.querySelector('.topnav'),
     skip = document.querySelector('.skip'),
-    scrim = document.querySelector('.nav-scrim'),
-    mobileMq = window.matchMedia('(max-width: 860px)')
+    scrim = document.querySelector('.nav-scrim')
   function syncDrawerInert() {
     var open = root.classList.contains('nav-open')
-    var mobile = mobileMq.matches
-    if (sidebar) {
-      sidebar.inert = mobile && !open
-      if (mobile && open) {
-        sidebar.setAttribute('role', 'dialog')
-        sidebar.setAttribute('aria-modal', 'true')
-      } else {
-        sidebar.removeAttribute('role')
-        sidebar.removeAttribute('aria-modal')
-      }
-    }
-    if (h) h.setAttribute('aria-label', open ? 'Close navigation' : 'Open navigation')
+    var mobile = window.innerWidth <= 860
+    if (sidebar) sidebar.inert = mobile && !open
     ;[main, footer, brand, topnav, skip].forEach(function (el) {
       if (el) el.inert = open
     })
@@ -1064,8 +1009,12 @@ function renderTemplate(
         return
       }
       if (e.key === 'Tab' && sidebar) {
-        var links = sidebar.querySelectorAll('a, summary')
-        var last = links.length ? links[links.length - 1] : h
+        // Links inside the collapsed group have no box, so they cannot be the last stop.
+        var stops = Array.prototype.filter.call(
+          sidebar.querySelectorAll('a, summary'),
+          function (el) { return el.checkVisibility() }
+        )
+        var last = stops.length ? stops[stops.length - 1] : h
         if (e.shiftKey && document.activeElement === h) {
           e.preventDefault()
           last.focus()
@@ -1080,8 +1029,8 @@ function renderTemplate(
         a.addEventListener('click', function () { closeNav(false) })
       })
     }
-    mobileMq.addEventListener('change', function () {
-      if (!mobileMq.matches) closeNav(false)
+    window.addEventListener('resize', function () {
+      if (window.innerWidth > 860) closeNav(false)
       syncDrawerInert()
     })
   }
@@ -1114,28 +1063,29 @@ function renderTemplate(
       }
     })
   })
-  if (main) {
-    main.querySelectorAll('table').forEach(function (table) {
-      if (!table.hasAttribute('tabindex')) table.setAttribute('tabindex', '0')
+  document.querySelectorAll('.content > pre, .content :is(li, blockquote) > pre').forEach(function (pre) {
+    var wrap = document.createElement('div')
+    wrap.className = 'code-block'
+    var btn = document.createElement('button')
+    btn.type = 'button'
+    btn.className = 'copy-btn'
+    btn.textContent = 'Copy'
+    btn.setAttribute('aria-label', 'Copy code block')
+    btn.setAttribute('data-copy', pre.textContent.replace(/\\n$/, ''))
+    pre.replaceWith(wrap)
+    wrap.append(pre, btn)
+  })
+  // Not every browser makes a scrolling block focusable, so add a tab stop only while one scrolls.
+  var scrollers = new ResizeObserver(function (entries) {
+    entries.forEach(function (entry) {
+      var el = entry.target
+      if (el.scrollWidth > el.clientWidth) el.setAttribute('tabindex', '0')
+      else el.removeAttribute('tabindex')
     })
-    main.querySelectorAll('pre').forEach(function (pre) {
-      if (!pre.hasAttribute('tabindex')) pre.setAttribute('tabindex', '0')
-      if (pre.closest('.cue-frame') || pre.closest('.transport-snippet') || pre.closest('.loop-step')) return
-      var code = pre.querySelector('code')
-      if (!code || !pre.parentNode) return
-      var wrap = document.createElement('div')
-      wrap.className = 'code-block'
-      var btn = document.createElement('button')
-      btn.type = 'button'
-      btn.className = 'code-copy'
-      btn.textContent = 'Copy'
-      btn.setAttribute('aria-label', 'Copy code block')
-      btn.setAttribute('data-copy', code.textContent || '')
-      pre.parentNode.insertBefore(wrap, pre)
-      wrap.appendChild(pre)
-      wrap.appendChild(btn)
-    })
-  }
+  })
+  document.querySelectorAll('.content pre, .content table').forEach(function (el) {
+    scrollers.observe(el)
+  })
   var status = document.getElementById('copy-status')
   document.querySelectorAll('[data-copy]').forEach(function (btn) {
     var timer = 0
@@ -1229,22 +1179,11 @@ export async function buildDocsSite(
     linkMap.set(sourceRel.replace(/\\/g, '/'), outputRel)
   }
 
-  const corePkg = JSON.parse(
-    await readFile(path.join(repoRoot, 'packages', 'core', 'package.json'), 'utf8'),
-  ) as { readonly version?: string }
-  const coreVersion = corePkg.version ?? '0.12.0'
-
   const adrPages = pages.filter((p) => p.outputRel.startsWith('adr/'))
   const projectPages = pages.filter((p) => p.sourceRel.startsWith('.github/'))
-  const renderedOutputs = new Set(pages.map((p) => p.outputRel))
   // Render every page to memory first. Only touch the output directory once the whole link graph is
   // known to be intact, so a broken build throws WITHOUT leaving a partial or stale-broken site.
-  const trackedFiles = listTrackedRepoFiles(repoRoot)
-  const repoFileCanLink = (rel: string): boolean => {
-    const normalized = rel.replace(/\\/g, '/')
-    if (!existsSync(path.join(repoRoot, normalized))) return false
-    return trackedFiles !== null ? trackedFiles.has(normalized) : canLinkAsGitHubBlob(repoRoot, rel)
-  }
+  const repoFileCanLink = (rel: string): boolean => canLinkAsGitHubBlob(repoRoot, rel)
   const outputs: Array<{ outPath: string; document: string }> = []
   const allBroken: string[] = []
   for (const page of pages) {
@@ -1265,18 +1204,7 @@ export async function buildDocsSite(
       html,
       renderNav(page.outputRel, adrPages, projectPages),
       page.outputRel,
-      coreVersion,
     )
-    if (page.outputRel === 'index.html') {
-      for (const match of document.matchAll(/<main[\s\S]*?<\/main>/g)) {
-        for (const hrefMatch of match[0].matchAll(/href="([^"]+)"/g)) {
-          const href = hrefMatch[1] ?? ''
-          if (href === '' || href.startsWith('#') || /^[a-z][a-z0-9+.-]*:/i.test(href)) continue
-          const target = href.split('#')[0] ?? ''
-          if (!renderedOutputs.has(target)) allBroken.push(`index.html -> ${href}`)
-        }
-      }
-    }
     outputs.push({ outPath: path.join(outDir, page.outputRel), document })
   }
   if (allBroken.length > 0) {
@@ -1291,14 +1219,9 @@ export async function buildDocsSite(
     await mkdir(path.dirname(outPath), { recursive: true })
     await writeFile(outPath, document, 'utf8')
   }
-  // Serve llms.txt verbatim (it is an AI-discovery artifact, not a human page), robots.txt, and sitemap.
+  // Serve llms.txt verbatim (it is an AI-discovery artifact, not a human page) and a sitemap.
   await copyFile(path.join(repoRoot, 'llms.txt'), path.join(outDir, 'llms.txt'))
   await writeFile(path.join(outDir, 'sitemap.xml'), renderSitemap(pages), 'utf8')
-  await writeFile(
-    path.join(outDir, 'robots.txt'),
-    `User-agent: *\nAllow: /\nSitemap: ${SITE_BASE_URL}sitemap.xml\n`,
-    'utf8',
-  )
   // The Open Graph / Twitter card image, served at the root and referenced by every page's meta.
   await copyFile(
     path.join(repoRoot, 'docs/assets/social-card.png'),
@@ -1313,14 +1236,14 @@ export async function buildDocsSite(
   return { pageCount: pages.length, brokenLinks: allBroken }
 }
 
+/** The canonical public URL of a page; the homepage is the bare site root. */
+function pageUrl(outputRel: string): string {
+  return `${SITE_BASE_URL}${outputRel === 'index.html' ? '' : outputRel}`
+}
+
 /** A minimal `sitemap.xml` listing every rendered page against {@link SITE_BASE_URL}. */
 function renderSitemap(pages: readonly DocPage[]): string {
-  const urls = pages
-    .map(
-      (p) =>
-        `  <url><loc>${SITE_BASE_URL}${p.outputRel === 'index.html' ? '' : p.outputRel}</loc></url>`,
-    )
-    .join('\n')
+  const urls = pages.map((p) => `  <url><loc>${pageUrl(p.outputRel)}</loc></url>`).join('\n')
   return `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${urls}\n</urlset>\n`
 }
 
