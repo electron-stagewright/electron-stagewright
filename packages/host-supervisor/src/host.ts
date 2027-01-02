@@ -20,6 +20,7 @@ import {
   type HostStats,
   type SerializedError,
 } from './protocol.js'
+import { MAX_TIMER_MS, checkTimerMs, unref, validTimerMs } from './timers.js'
 
 export const DEFAULT_STOP_GRACE_MS = 10_000
 export const DEFAULT_RETIRE_WAIT_MS = 5_000
@@ -217,11 +218,6 @@ interface Entry {
 /** Rejection that sends a waiting call back to `ensureStarted`. */
 const RETRY = Symbol('retry')
 
-function unref(timer: ReturnType<typeof setTimeout>): ReturnType<typeof setTimeout> {
-  ;(timer as { unref?: () => void }).unref?.()
-  return timer
-}
-
 function raceTimeout(promise: Promise<void>, ms: number): Promise<boolean> {
   let timer: ReturnType<typeof setTimeout> | undefined
   return Promise.race([
@@ -266,21 +262,6 @@ function normalizeDecision(decision: ExitDecision): {
   }
   // Anything else is a policy bug; refusing to restart is the safe reading.
   return { action: 'fatal', delayMs: 0 }
-}
-
-const MAX_TIMER_MS = 2_147_483_647
-
-function validTimerMs(value: number | undefined): number | undefined {
-  return typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= MAX_TIMER_MS
-    ? value
-    : undefined
-}
-
-function checkTimerMs(name: string, value: number | undefined): number | undefined {
-  if (value === undefined || validTimerMs(value) !== undefined) {
-    return value
-  }
-  throw new RangeError(`${name} must be between 0 and ${MAX_TIMER_MS} ms, not ${value}`)
 }
 
 export function createHost<Ops extends Contract<Ops>, Payload = undefined, Info = undefined>(

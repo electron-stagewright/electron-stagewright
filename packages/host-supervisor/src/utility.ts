@@ -9,23 +9,10 @@ import path from 'node:path'
 
 import type { ChannelExit, HostChannel, HostTransport } from './contract.js'
 import { minimalEnvironment } from './env.js'
+import { checkTimerMs, unref } from './timers.js'
 
 /** Default grace period after `child.kill()` (`SIGTERM`) before forcing termination. */
 export const DEFAULT_KILL_GRACE_MS = 2_000
-
-const MAX_TIMER_MS = 2_147_483_647
-
-function unref(timer: ReturnType<typeof setTimeout>): ReturnType<typeof setTimeout> {
-  ;(timer as { unref?: () => void }).unref?.()
-  return timer
-}
-
-function checkKillGraceMs(value: number | undefined): number | undefined {
-  if (value === undefined || (Number.isFinite(value) && value >= 0 && value <= MAX_TIMER_MS)) {
-    return value
-  }
-  throw new RangeError(`killGraceMs must be between 0 and ${MAX_TIMER_MS} ms, not ${value}`)
-}
 
 /** Injectable OS primitives for {@link createForceKill} (used in unit tests). */
 export interface ForceKillDeps {
@@ -161,7 +148,8 @@ function electronFork(
 
 export function utilityProcessTransport(options: UtilityProcessTransportOptions): HostTransport {
   const fork = options.fork ?? electronFork
-  const defaultKillGraceMs = checkKillGraceMs(options.killGraceMs) ?? DEFAULT_KILL_GRACE_MS
+  const defaultKillGraceMs =
+    checkTimerMs('killGraceMs', options.killGraceMs) ?? DEFAULT_KILL_GRACE_MS
   const forceKill = options.forceKill ?? defaultForceKill
   return {
     launch(): HostChannel {
@@ -231,7 +219,7 @@ export function utilityProcessTransport(options: UtilityProcessTransportOptions)
           exitListeners.push(listener)
         },
         kill: (graceMs?: number) => {
-          const effectiveGraceMs = checkKillGraceMs(graceMs) ?? defaultKillGraceMs
+          const effectiveGraceMs = checkTimerMs('killGraceMs', graceMs) ?? defaultKillGraceMs
           if (exited || killRequested) return
           killRequested = true
           // Before 'spawn' Electron's kill() is a no-op that returns false; after 'spawn' a false

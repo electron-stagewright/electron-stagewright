@@ -123,11 +123,12 @@ async function pollRef(
     const remaining = Math.max(0, timeoutMs - (ctx.now() - startedAt))
     ctx.signal?.throwIfAborted()
     const raw = await untilAborted(
-      session.evaluate<WaitRaw>('renderer', call.body, {
-        ...arg,
-        timeoutMs: remaining,
-        walkGeneration,
-      }),
+      session.evaluate<WaitRaw>(
+        'renderer',
+        call.body,
+        { ...arg, timeoutMs: remaining, walkGeneration },
+        { realTimers: true },
+      ),
       ctx.signal,
     )
     if (raw?.generation_changed !== true || remaining === 0) return { value: raw }
@@ -156,7 +157,7 @@ export async function pollAcrossNavigation(
     const bounded = typeof arg['timeoutMs'] === 'number' ? { ...arg, timeoutMs: remaining } : arg
     try {
       return await untilAborted(
-        session.evaluate<WaitRaw>('renderer', call.body, bounded),
+        session.evaluate<WaitRaw>('renderer', call.body, bounded, { realTimers: true }),
         ctx.signal,
       )
     } catch (err) {

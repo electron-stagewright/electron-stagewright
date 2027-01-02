@@ -13,6 +13,8 @@ import { access, readFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { dirname, join } from 'node:path'
 
+import { rethrowNodePermissionDenied } from './node-permission.js'
+
 /** How to fetch the binary for the package set the server runs from. */
 export const INSTALL_ELECTRON_REMEDY =
   'Run Electron\'s install-electron bin with the same npx --package list as the server (replace the trailing electron-stagewright with install-electron), or "pnpm exec install-electron" in a project.'
@@ -53,7 +55,10 @@ function resolveFromPlaywright(): string {
 async function pathExists(path: string): Promise<boolean> {
   return access(path).then(
     () => true,
-    () => false,
+    (err: unknown) => {
+      rethrowNodePermissionDenied(err)
+      return false
+    },
   )
 }
 
@@ -72,6 +77,7 @@ export async function inspectDefaultElectron(
   try {
     packageJsonPath = (deps.resolveElectronPackageJson ?? resolveFromPlaywright)()
   } catch (cause) {
+    rethrowNodePermissionDenied(cause)
     return {
       ok: false,
       reason: 'package_missing',
@@ -88,7 +94,12 @@ export async function inspectDefaultElectron(
     })
     .catch(() => undefined)
   const withVersion = version !== undefined ? { version } : {}
-  const recordedPath = await read(join(packageDirectory, 'path.txt'), 'utf8').catch(() => '')
+  const recordedPath = await read(join(packageDirectory, 'path.txt'), 'utf8').catch(
+    (err: unknown) => {
+      rethrowNodePermissionDenied(err)
+      return ''
+    },
+  )
   const override = env['ELECTRON_OVERRIDE_DIST_PATH']
   if (override !== undefined && override !== '') {
     return {

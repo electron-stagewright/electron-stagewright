@@ -35,6 +35,11 @@ export interface PressOptions {
   readonly timeoutMs?: number
 }
 
+/** Returned by a fill or type whose effect cannot be checked because the page clock is held. */
+export interface TypeOutcome {
+  readonly effectVerified: false
+}
+
 /**
  * Options for {@link TransportSession.click}. Extends the common actionability
  * options with pointer-button selection and multi-click support, so one `click`

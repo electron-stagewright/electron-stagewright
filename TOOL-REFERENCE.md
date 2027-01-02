@@ -22,7 +22,7 @@ For the call sequence that checks a UI change end to end, see [Verify a desktop 
 
 **Attach to running Electron app**
 
-Attach to a running Electron app exposing a loopback CDP endpoint (port + optional host, or cdpUrl; optional pid lets electron_stop escalate to SIGKILL). Returns: { ok, session_id, transport, windows, capabilities }. Errors: TRANSPORT_UNSUPPORTED, CDP_DISCONNECTED (retryable), CDP_TIMEOUT (retryable), BAD_ARGUMENT.
+Attach to a running Electron app exposing a loopback CDP endpoint (port + optional host, or cdpUrl; optional pid lets electron_stop escalate to SIGKILL). Returns: { ok, session_id, transport, windows, capabilities }. Errors: TRANSPORT_UNSUPPORTED, CDP_DISCONNECTED (retryable), CDP_TIMEOUT (retryable), BAD_ARGUMENT, HOST_PERMISSION_DENIED.
 
 - Operation: `command`
 
@@ -103,7 +103,7 @@ Drag the source element (ref or selector) onto the target element (targetRef or 
 
 **Drop files onto an element**
 
-Simulate dropping OS files onto the element identified by ref or selector. Web DataTransfer mode: reads each path on the host running the server, rebuilds the files in the renderer, and dispatches dragenter/dragover/drop with a real DataTransfer — engaging standard web drop handlers. Paths must be ABSOLUTE (max 10 files, 5242880 bytes each). default_prevented reports whether a drop handler engaged (called preventDefault); false usually means the target has no web drop handler. Apps that resolve dropped files to native OS paths need an app-specific IPC convention this tool does not simulate. Options: mimeType, timeoutMs. Returns: { ok, session_id, target, files, default_prevented }. Errors: ABSOLUTE_PATH_REQUIRED, FILE_NOT_FOUND, BAD_ARGUMENT (too many/large files, or ref+selector both), SELECTOR_NO_MATCH / REF_NOT_FOUND (carries similar_refs), NOT_RUNNING.
+Simulate dropping OS files onto the element identified by ref or selector. Web DataTransfer mode: reads each path on the host running the server, rebuilds the files in the renderer, and dispatches dragenter/dragover/drop with a real DataTransfer — engaging standard web drop handlers. Paths must be ABSOLUTE (max 10 files, 5242880 bytes each). default_prevented reports whether a drop handler engaged (called preventDefault); false usually means the target has no web drop handler. Apps that resolve dropped files to native OS paths need an app-specific IPC convention this tool does not simulate. Options: mimeType, timeoutMs. Returns: { ok, session_id, target, files, default_prevented }. Errors: ABSOLUTE_PATH_REQUIRED, FILE_NOT_FOUND, BAD_ARGUMENT (too many/large files, or ref+selector both), SELECTOR_NO_MATCH / REF_NOT_FOUND (carries similar_refs), NOT_RUNNING, HOST_PERMISSION_DENIED.
 
 - Operation: `command`
 
@@ -136,7 +136,7 @@ Hover the element identified by ref or selector (e.g. to reveal a tooltip or men
 
 **Inject into running Electron app**
 
-Attach to a running Electron process that was NOT started with a debug flag, by injecting the Node inspector. Provide pid. Returns: { ok, session_id, transport, windows, capabilities }. Errors: INJECT_FAILED (handshake failed or inspector belongs to another process; retryable — try electron_attach when the app already exposes a debug endpoint), TRANSPORT_UNSUPPORTED, BAD_ARGUMENT.
+Attach to a running Electron process that was NOT started with a debug flag, by injecting the Node inspector. Provide pid. Returns: { ok, session_id, transport, windows, capabilities }. Errors: INJECT_FAILED (handshake failed or inspector belongs to another process; retryable — try electron_attach when the app already exposes a debug endpoint), TRANSPORT_UNSUPPORTED, BAD_ARGUMENT, HOST_PERMISSION_DENIED.
 
 - Operation: `command`
 
@@ -169,7 +169,7 @@ Press one key/chord (`key`, e.g. 'Enter', 'Control+A') or an ordered list (`keys
 
 **Type text as real keystrokes**
 
-Type real per-character keystrokes into ref/selector or the active element. For code editors (Monaco/EditContext), use electron_type_into_editor instead of hidden textareas. Options: force, timeoutMs, waitForFocusMs, requireEditable. Returns: { ok, session_id, typed, focused: { role, name, editable } | null }. Errors: SELECTOR_NO_MATCH / REF_NOT_FOUND (similar_refs), ELEMENT_NOT_VISIBLE (retryable), TYPE_NO_EFFECT, NO_FOCUSED_EDITABLE, NOT_RUNNING, BAD_ARGUMENT.
+Type real per-character keystrokes into ref/selector or the active element. For code editors (Monaco/EditContext), use electron_type_into_editor instead of hidden textareas. Options: force, timeoutMs, waitForFocusMs, requireEditable. Returns: { ok, session_id, typed, focused: { role, name, editable } | null, effect_verified? }. effect_verified: false = the page clock is held, so the text may not show yet; do not retype, advance it and read. Errors: SELECTOR_NO_MATCH / REF_NOT_FOUND (similar_refs), ELEMENT_NOT_VISIBLE (retryable), TYPE_NO_EFFECT, NO_FOCUSED_EDITABLE, NOT_RUNNING, BAD_ARGUMENT.
 
 - Operation: `command`
 
@@ -188,7 +188,7 @@ Type real per-character keystrokes into ref/selector or the active element. For 
 
 **Launch Electron app**
 
-Launch an Electron app and start a session. Provide main (absolute main-process entry) or executablePath (packaged app, loopback CDP; --demo supplies a default entry). With --app-root, omitting main auto-detects the project entry and prefers the project Electron (runtime: "project" | "server"). credentialStore defaults to "testing" (mock keychain); use "system" for real safeStorage. Waits up to readyTimeoutMs (default 5000) for initial render and optional waitForUrl/waitForSelector; single-instance by default (allowMultiple: true overrides). Returns: { ok, session_id, transport, windows, renderer_ready, runtime_source, runtime_fallback?, detected_main?, detected_entry_source?, launch_mode, capabilities }. Errors: ALREADY_RUNNING, ABSOLUTE_PATH_REQUIRED, FILE_NOT_FOUND, BAD_ARGUMENT (missing entry, outside --app-root, denied launch arg/env, invalid selector, or instrumentNative without main), FUSES_BLOCK_LAUNCH, ELECTRON_RUNTIME_MISSING, SINGLE_INSTANCE_LOCK, LAUNCH_FAILED, LAUNCH_TIMEOUT (retryable), WAIT_TIMEOUT (retryable; session remains live), TRANSPORT_UNSUPPORTED.
+Launch an Electron app and start a session. Provide main (absolute main-process entry) or executablePath (packaged app, loopback CDP; --demo supplies a default entry). With --app-root, omitting main auto-detects the project entry and prefers the project Electron (runtime: "project" | "server"). credentialStore defaults to "testing" (mock keychain); use "system" for real safeStorage. Waits up to readyTimeoutMs (default 5000) for initial render and optional waitForUrl/waitForSelector; single-instance by default (allowMultiple: true overrides). Returns: { ok, session_id, transport, windows, renderer_ready, runtime_source, runtime_fallback?, detected_main?, detected_entry_source?, launch_mode, capabilities }. Errors: ALREADY_RUNNING, ABSOLUTE_PATH_REQUIRED, FILE_NOT_FOUND, BAD_ARGUMENT (missing entry, outside --app-root, denied launch arg/env, invalid selector, or instrumentNative without main), FUSES_BLOCK_LAUNCH, ELECTRON_RUNTIME_MISSING, SINGLE_INSTANCE_LOCK, LAUNCH_FAILED, LAUNCH_TIMEOUT (retryable), WAIT_TIMEOUT (retryable; session remains live), TRANSPORT_UNSUPPORTED, HOST_PERMISSION_DENIED.
 
 - Operation: `command`
 
@@ -296,7 +296,7 @@ Select option(s) by value in the <select> identified by ref or selector. Options
 
 **Set files on a file input**
 
-Set the files of the <input type=file> identified by ref or selector. Paths must be ABSOLUTE and exist on the host running the server (max 20 files, 52428800 bytes each). Options: timeoutMs. Returns: { ok, session_id, target, files }. Errors: ABSOLUTE_PATH_REQUIRED (relative path; not retryable), FILE_NOT_FOUND (missing path), BAD_ARGUMENT (too many/large files, or ref+selector both), SELECTOR_NO_MATCH / REF_NOT_FOUND (carries similar_refs), NOT_RUNNING.
+Set the files of the <input type=file> identified by ref or selector. Paths must be ABSOLUTE and exist on the host running the server (max 20 files, 52428800 bytes each). Options: timeoutMs. Returns: { ok, session_id, target, files }. Errors: ABSOLUTE_PATH_REQUIRED (relative path; not retryable), FILE_NOT_FOUND (missing path), BAD_ARGUMENT (too many/large files, or ref+selector both), SELECTOR_NO_MATCH / REF_NOT_FOUND (carries similar_refs), NOT_RUNNING, HOST_PERMISSION_DENIED.
 
 - Operation: `command`
 
@@ -370,7 +370,7 @@ Select the active window by precedence windowId > windowTitle > windowIndex > de
 
 **Type text into an input**
 
-Set the value of an input/textarea (ref or selector; pass text: "" to clear). For code editors (Monaco/CodeMirror), use electron_type_into_editor (--tool-profile testing|full). Options: force, timeoutMs. Returns: { ok, session_id, target }. Errors: REF_NOT_FOUND / SELECTOR_NO_MATCH (similar_refs), ELEMENT_NOT_VISIBLE (retryable), ELEMENT_DISABLED, TYPE_NO_EFFECT, NOT_RUNNING, BAD_ARGUMENT.
+Set the value of an input/textarea (ref or selector; pass text: "" to clear). For code editors (Monaco/CodeMirror), use electron_type_into_editor (--tool-profile testing|full). Options: force, timeoutMs. Returns: { ok, session_id, target, effect_verified? }. effect_verified: false = the page clock is held, so the text may not show yet; do not retype, advance it and read. Errors: REF_NOT_FOUND / SELECTOR_NO_MATCH (similar_refs), ELEMENT_NOT_VISIBLE (retryable), ELEMENT_DISABLED, TYPE_NO_EFFECT, NOT_RUNNING, BAD_ARGUMENT.
 
 - Operation: `command`
 
@@ -387,7 +387,7 @@ Set the value of an input/textarea (ref or selector; pass text: "" to clear). Fo
 
 **Type into a code editor**
 
-Click a code editor content area (ref/selector, e.g. ".monaco-editor .view-lines") and type real keystrokes into the focused editor (Monaco/EditContext, CodeMirror, contenteditable). Pass replace: true to select-all before typing (or clear when text is ""). Caveat: real keystrokes trigger editor auto-pairing of quotes/brackets, so type pairing-safe fragments or pass replace: true with full text. Returns: { ok, session_id, target, typed, replaced }. Errors: REF_NOT_FOUND / SELECTOR_NO_MATCH (similar_refs), ELEMENT_NOT_VISIBLE (retryable), TYPE_NO_EFFECT, NOT_RUNNING, BAD_ARGUMENT.
+Click a code editor content area (ref/selector, e.g. ".monaco-editor .view-lines") and type real keystrokes into the focused editor (Monaco/EditContext, CodeMirror, contenteditable). Pass replace: true to select-all before typing (or clear when text is ""). Caveat: real keystrokes trigger editor auto-pairing of quotes/brackets, so type pairing-safe fragments or pass replace: true with full text. Returns: { ok, session_id, target, typed, replaced, effect_verified? }. effect_verified: false = the page clock is held, so the text may not show yet; do not retype, advance it and read. Errors: REF_NOT_FOUND / SELECTOR_NO_MATCH (similar_refs), ELEMENT_NOT_VISIBLE (retryable), TYPE_NO_EFFECT, NOT_RUNNING, BAD_ARGUMENT.
 
 - Operation: `command`
 
@@ -476,7 +476,7 @@ Read captured renderer console entries (newest last). Filters: type, match (rege
 
 **Discover running Electron apps**
 
-Scan the conventional CDP debug ports (9222-9225 by default) for already-running, debuggable Electron apps on loopback only. No session required. Returns: { ok, targets, count, scanned } where each target is { targetId, port, appName, pid } and scanned reports { host, ports, elapsed_ms } so an empty result is unambiguous. Errors: BAD_ARGUMENT (non-loopback host, invalid port list, or timeout outside bounds). A failed probe is simply "no target on that port".
+Scan the conventional CDP debug ports (9222-9225 by default) for already-running, debuggable Electron apps on loopback only. No session required. Returns: { ok, targets, count, scanned } where each target is { targetId, port, appName, pid } and scanned reports { host, ports, elapsed_ms } so an empty result is unambiguous. Errors: BAD_ARGUMENT (non-loopback host, invalid port list, or timeout outside bounds), HOST_PERMISSION_DENIED. A failed probe is simply "no target on that port".
 
 - Operation: `query`
 
@@ -847,7 +847,7 @@ Wait until ref or selector atomically matches all given state flags (visible, en
 
 **Capture a screenshot**
 
-Capture a window or element (ref/selector) screenshot to disk (bytes are not returned inline). Window targeting: windowId > windowTitle > windowIndex (default active), with optional fullPage or clip. Output: absolute path, absolute dir, server --screenshot-dir, or OS temp dir; supports format (png|jpeg), quality, settleMs, and waitForFrame (default true). May attach portable artifact + MCP resource_link. Returns: { ok, session_id, path, bytes, format, width?, height?, content_sha256, same_as_previous, overwrote, frame_waited }. Errors: ABSOLUTE_PATH_REQUIRED, REF_NOT_FOUND, SELECTOR_NO_MATCH, SURFACE_UNSUPPORTED, NOT_RUNNING, BAD_ARGUMENT, RENDERER_NAVIGATED.
+Capture a window or element (ref/selector) screenshot to disk (bytes are not returned inline). Window targeting: windowId > windowTitle > windowIndex (default active), with optional fullPage or clip. Output: absolute path, absolute dir, server --screenshot-dir, or OS temp dir; supports format (png|jpeg), quality, settleMs, and waitForFrame (default true). May attach portable artifact + MCP resource_link. Returns: { ok, session_id, path, bytes, format, width?, height?, content_sha256, same_as_previous, overwrote, frame_waited }. Errors: ABSOLUTE_PATH_REQUIRED, REF_NOT_FOUND, SELECTOR_NO_MATCH, SURFACE_UNSUPPORTED, NOT_RUNNING, BAD_ARGUMENT, RENDERER_NAVIGATED, HOST_PERMISSION_DENIED.
 
 - Operation: `screenshot`
 

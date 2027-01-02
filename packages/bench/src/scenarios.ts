@@ -9,6 +9,7 @@
 
 import {
   call,
+  expectOk,
   findRef,
   STAGEWRIGHT_STORAGE_TARGET,
   type Envelope,
@@ -29,14 +30,6 @@ const IDB_ASSERTION_KEY = 'bench.assertion.record'
  * where it compounds rather than on a single observation.
  */
 const MULTI_TURN_ROUNDS = 30
-
-/** Assert a tool call that is expected to succeed, preserving the envelope for reads. */
-function expectOk(env: Envelope, step: string): Envelope {
-  if (!env.ok) {
-    throw new Error(`${step} failed: ${env.code ?? 'UNKNOWN'} — ${env.error ?? env.message ?? ''}`)
-  }
-  return env
-}
 
 /** Assert a full JSON snapshot carries an entry for each expected accessible name. */
 function expectSnapshotNames(env: Envelope, expected: readonly string[], step: string): void {

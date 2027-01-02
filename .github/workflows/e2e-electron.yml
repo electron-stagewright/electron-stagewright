@@ -24,6 +24,7 @@ on:
     branches: [main]
   # Also validate stacked PRs whose base is another review branch.
   pull_request:
+  workflow_dispatch:
 
 concurrency:
   group: e2e-electron-${{ github.ref }}
@@ -101,6 +102,7 @@ jobs:
           name: framework-matrix-${{ github.sha }}-${{ github.run_attempt }}
           path: output/framework-matrix/results.json
           if-no-files-found: error
+          retention-days: 14
 
       - name: Preserve real-runtime execution inventory
         if: always() && (steps.real_tests.outcome == 'success' || hashFiles('output/real-electron/results.json') != '')
@@ -109,6 +111,7 @@ jobs:
           name: real-electron-tests-${{ runner.os }}-${{ github.sha }}-${{ github.run_attempt }}
           path: output/real-electron/results.json
           if-no-files-found: error
+          retention-days: 14
 
       - name: Verify the packed CLI from an isolated install
         run: xvfb-run --auto-servernum pnpm package:smoke
@@ -161,6 +164,7 @@ jobs:
           name: real-electron-tests-${{ runner.os }}-${{ github.sha }}-${{ github.run_attempt }}
           path: output/real-electron/results.json
           if-no-files-found: error
+          retention-days: 14
 
       - name: Verify the packed CLI from an isolated install
         run: pnpm package:smoke
@@ -216,6 +220,7 @@ jobs:
           name: real-electron-tests-${{ runner.os }}-${{ github.sha }}-${{ github.run_attempt }}
           path: output/real-electron/results.json
           if-no-files-found: error
+          retention-days: 14
 
       - name: Verify the packed CLI from an isolated install
         run: pnpm package:smoke
@@ -349,11 +354,13 @@ jobs:
           name: real-electron-compat-${{ matrix.electron }}-${{ github.sha }}-${{ github.run_attempt }}
           path: output/real-electron-compat/results.json
           if-no-files-found: error
+          retention-days: 14
 
   # Non-blocking early warning for the next Electron prerelease channel (electron@beta).
-  # Catches upstream changes to utilityProcess, inspector evaluation, or CDP behavior before stable release.
+  # Skipped on pull requests; runs on main pushes and manual dispatch.
   e2e-electron-beta:
     name: Real-Electron beta watch (ubuntu, electron@beta)
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     continue-on-error: true
@@ -413,3 +420,4 @@ jobs:
           name: real-electron-beta-${{ github.sha }}-${{ github.run_attempt }}
           path: output/real-electron-compat/results.json
           if-no-files-found: warn
+          retention-days: 14

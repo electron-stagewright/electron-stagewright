@@ -24,6 +24,7 @@ import { z } from 'zod'
 
 import { TARGET_RESOLVER_FN } from '../../snapshot/resolve-target.js'
 import { StagewrightError } from '../../errors/registry.js'
+import { rethrowNodePermissionDenied } from '../../runtime/node-permission.js'
 import { assertPathsWithinAppRoot } from '../app-root.js'
 import { type AnyToolDefinition, defineTool } from '../types.js'
 import { refField, selectorField, sessionIdField, timeoutField } from './schema.js'
@@ -84,7 +85,8 @@ function validateDropPaths(paths: readonly string[]): void {
     let stat
     try {
       stat = statSync(filePath)
-    } catch {
+    } catch (err) {
+      rethrowNodePermissionDenied(err)
       throw new StagewrightError('FILE_NOT_FOUND', `File not found: ${filePath}`, {
         path: filePath,
       })
@@ -182,7 +184,8 @@ export const dropFileTool: AnyToolDefinition = defineTool({
     'need an app-specific IPC convention this tool does not simulate. Options: mimeType, timeoutMs.',
     'Returns: { ok, session_id, target, files, default_prevented }.',
     'Errors: ABSOLUTE_PATH_REQUIRED, FILE_NOT_FOUND, BAD_ARGUMENT (too many/large files, or',
-    'ref+selector both), SELECTOR_NO_MATCH / REF_NOT_FOUND (carries similar_refs), NOT_RUNNING.',
+    'ref+selector both), SELECTOR_NO_MATCH / REF_NOT_FOUND (carries similar_refs), NOT_RUNNING,',
+    'HOST_PERMISSION_DENIED.',
   ].join(' '),
   inputSchema: z.object({
     ref: refField,
