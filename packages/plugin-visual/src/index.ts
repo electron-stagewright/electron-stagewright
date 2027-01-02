@@ -296,6 +296,7 @@ export function createVisualPlugin(): StagewrightPlugin {
           masks: args.masks,
           settleMs: args.settleMs,
         },
+        { realTimers: true },
       )
     } catch (cause) {
       return makePluginError('visual.CAPTURE_FAILED', {

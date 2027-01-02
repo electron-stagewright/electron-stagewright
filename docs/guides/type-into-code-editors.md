@@ -89,7 +89,10 @@ electron_wait_for_selector { "selector": ".monaco-editor", "state": "attached" }
 
 ## Verify the text landed
 
-`electron_type_into_editor` already fails loud (`TYPE_NO_EFFECT`) when nothing changed. To assert the
+`electron_type_into_editor` already fails loud (`TYPE_NO_EFFECT`) when nothing changed. If the
+[clock plugin](../../packages/plugin-clock/README.md) holds the page clock, an editor that paints on
+timers or frames cannot show the text yet, so the tool returns `ok: true` with `effect_verified: false`.
+Advance the clock and read the text; typing again would enter it twice. To assert the
 final content, read the rendered editor text back — the model text lives in the content DOM, not a form
 `value`, so use the text tools on the content area:
 

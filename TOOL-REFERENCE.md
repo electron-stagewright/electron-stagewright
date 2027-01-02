@@ -169,7 +169,7 @@ Press one key/chord (`key`, e.g. 'Enter', 'Control+A') or an ordered list (`keys
 
 **Type text as real keystrokes**
 
-Type real per-character keystrokes into ref/selector or the active element. For code editors (Monaco/EditContext), use electron_type_into_editor instead of hidden textareas. Options: force, timeoutMs, waitForFocusMs, requireEditable. Returns: { ok, session_id, typed, focused: { role, name, editable } | null }. Errors: SELECTOR_NO_MATCH / REF_NOT_FOUND (similar_refs), ELEMENT_NOT_VISIBLE (retryable), TYPE_NO_EFFECT, NO_FOCUSED_EDITABLE, NOT_RUNNING, BAD_ARGUMENT.
+Type real per-character keystrokes into ref/selector or the active element. For code editors (Monaco/EditContext), use electron_type_into_editor instead of hidden textareas. Options: force, timeoutMs, waitForFocusMs, requireEditable. Returns: { ok, session_id, typed, focused: { role, name, editable } | null, effect_verified? }. effect_verified: false = the page clock is held, so the text may not show yet; do not retype, advance it and read. Errors: SELECTOR_NO_MATCH / REF_NOT_FOUND (similar_refs), ELEMENT_NOT_VISIBLE (retryable), TYPE_NO_EFFECT, NO_FOCUSED_EDITABLE, NOT_RUNNING, BAD_ARGUMENT.
 
 - Operation: `command`
 
@@ -370,7 +370,7 @@ Select the active window by precedence windowId > windowTitle > windowIndex > de
 
 **Type text into an input**
 
-Set the value of an input/textarea (ref or selector; pass text: "" to clear). For code editors (Monaco/CodeMirror), use electron_type_into_editor (--tool-profile testing|full). Options: force, timeoutMs. Returns: { ok, session_id, target }. Errors: REF_NOT_FOUND / SELECTOR_NO_MATCH (similar_refs), ELEMENT_NOT_VISIBLE (retryable), ELEMENT_DISABLED, TYPE_NO_EFFECT, NOT_RUNNING, BAD_ARGUMENT.
+Set the value of an input/textarea (ref or selector; pass text: "" to clear). For code editors (Monaco/CodeMirror), use electron_type_into_editor (--tool-profile testing|full). Options: force, timeoutMs. Returns: { ok, session_id, target, effect_verified? }. effect_verified: false = the page clock is held, so the text may not show yet; do not retype, advance it and read. Errors: REF_NOT_FOUND / SELECTOR_NO_MATCH (similar_refs), ELEMENT_NOT_VISIBLE (retryable), ELEMENT_DISABLED, TYPE_NO_EFFECT, NOT_RUNNING, BAD_ARGUMENT.
 
 - Operation: `command`
 
@@ -387,7 +387,7 @@ Set the value of an input/textarea (ref or selector; pass text: "" to clear). Fo
 
 **Type into a code editor**
 
-Click a code editor content area (ref/selector, e.g. ".monaco-editor .view-lines") and type real keystrokes into the focused editor (Monaco/EditContext, CodeMirror, contenteditable). Pass replace: true to select-all before typing (or clear when text is ""). Caveat: real keystrokes trigger editor auto-pairing of quotes/brackets, so type pairing-safe fragments or pass replace: true with full text. Returns: { ok, session_id, target, typed, replaced }. Errors: REF_NOT_FOUND / SELECTOR_NO_MATCH (similar_refs), ELEMENT_NOT_VISIBLE (retryable), TYPE_NO_EFFECT, NOT_RUNNING, BAD_ARGUMENT.
+Click a code editor content area (ref/selector, e.g. ".monaco-editor .view-lines") and type real keystrokes into the focused editor (Monaco/EditContext, CodeMirror, contenteditable). Pass replace: true to select-all before typing (or clear when text is ""). Caveat: real keystrokes trigger editor auto-pairing of quotes/brackets, so type pairing-safe fragments or pass replace: true with full text. Returns: { ok, session_id, target, typed, replaced, effect_verified? }. effect_verified: false = the page clock is held, so the text may not show yet; do not retype, advance it and read. Errors: REF_NOT_FOUND / SELECTOR_NO_MATCH (similar_refs), ELEMENT_NOT_VISIBLE (retryable), TYPE_NO_EFFECT, NOT_RUNNING, BAD_ARGUMENT.
 
 - Operation: `command`
 

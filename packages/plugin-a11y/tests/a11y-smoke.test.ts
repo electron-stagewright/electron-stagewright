@@ -129,6 +129,15 @@ describe('a11y plugin (real Electron)', () => {
       expect(childAudit).toMatchObject({
         violations: expect.arrayContaining([expect.objectContaining({ id: 'image-alt' })]),
       })
+      // The cached host engine must keep working once the page clock is frozen.
+      const { session } = server.sessions.resolve(sessionId)
+      await session.installClock()
+      await session.setFixedTime(Date.now() + 60_000)
+      await server.dispatcher.dispatch('electron_switch_surface', { sessionId, surfaceId: host.id })
+      await expect(
+        server.dispatcher.dispatch('a11y_audit', { sessionId, scope: '#audit-root' }),
+      ).resolves.toMatchObject({ ok: true, surface_id: host.id, engine: { cache_hit: true } })
+
       await expect(
         server.dispatcher.dispatch('electron_stop', { sessionId }),
       ).resolves.toMatchObject({
