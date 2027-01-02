@@ -42,6 +42,23 @@ returned `session_id`, or declare `"captureSession": "$stagewright.session.1"` o
 address multiple sessions explicitly. By default `exec` stops on the first failed step; pass
 `--continue-on-error` to run every step regardless.
 
+To tear down multiple sessions inside one `exec` script (or one MCP server), pass `"all": true` to
+`electron_stop` or `electron_detach`. Because `call` starts a fresh server per invocation, `all: true`
+applies only to sessions managed by the current `exec` script or MCP server — never to apps owned by
+other processes. Pair `--continue-on-error` with a final cleanup step so multi-session scripts tear
+down cleanly even when an earlier assertion fails:
+
+```bash
+electron-stagewright exec - --app-root "$PWD" --continue-on-error <<'EOF'
+[
+  { "tool": "electron_launch", "args": {} },
+  { "tool": "electron_launch", "args": { "allowMultiple": true } },
+  { "tool": "electron_expect_text", "args": { "sessionId": "$session", "selector": "h1", "contains": "Ready" } },
+  { "tool": "electron_stop", "args": { "all": true } }
+]
+EOF
+```
+
 ## Export a trace or replay spec to `@playwright/test`
 
 Promote a recorded JSONL trace directly to a runnable `@playwright/test` Electron spec via

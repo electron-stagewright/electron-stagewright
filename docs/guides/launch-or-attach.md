@@ -209,11 +209,13 @@ diagnostics stay readable. Release it with `electron_stop` and launch again.
 
 ## Ending a session
 
-| Call                            | What happens                                                                                                                         |
-| ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
-| `electron_stop`                 | Graceful close, bounded by `timeoutMs` (default 10 s); escalates to SIGKILL on timeout and reports `escalated: true`.                |
-| `electron_stop { force: true }` | Straight to SIGKILL without waiting for a graceful close.                                                                            |
-| `electron_detach`               | Releases an attached/injected session **without** touching the app. Launch-owned Playwright and packaged-CDP sessions reject detach. |
+| Call                            | What happens                                                                                                                                                                                                                                |
+| ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `electron_stop`                 | Graceful close, bounded by `timeoutMs` (default 10 s); escalates to SIGKILL on timeout and reports `escalated: true`.                                                                                                                       |
+| `electron_stop { force: true }` | Straight to SIGKILL without waiting for a graceful close.                                                                                                                                                                                   |
+| `electron_stop { all: true }`   | Stops every session managed by the current server (idempotent when none are running; cannot combine with `sessionId`). Partial failures return `ok: false` with `details.stopped`, `details.failed`, and `details.remaining_sessions`.      |
+| `electron_detach`               | Releases an attached/injected session **without** touching the app. Launch-owned Playwright and packaged-CDP sessions reject detach.                                                                                                        |
+| `electron_detach { all: true }` | Detaches every attached/injected session managed by the current server (idempotent when none are running; cannot combine with `sessionId`). Launch-owned sessions remain registered and report `TRANSPORT_UNSUPPORTED` in `details.failed`. |
 
 A stopped session's process is never orphaned: either the close landed, or the escalation reaped
 it. For attached sessions, escalation needs the `pid` you optionally passed at attach time.

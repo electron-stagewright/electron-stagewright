@@ -48,6 +48,7 @@
     "docs:tools": "tsx packages/core/src/manifest/gen-tool-reference.ts TOOL-REFERENCE.md",
     "docs:site": "tsx packages/core/scripts/build-docs-site.ts",
     "docs:freshness": "tsx packages/core/scripts/check-comparison-freshness.ts",
+    "freshness:runtime": "node scripts/check-runtime-freshness.mjs",
     "verify": "pnpm build && pnpm lint && pnpm typecheck && pnpm test && pnpm format:check",
     "prepare": "vp config --no-agent"
   },

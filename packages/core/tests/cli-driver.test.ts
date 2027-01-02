@@ -342,4 +342,51 @@ describe('runExecCommand', () => {
       }),
     ).rejects.toThrow(CliUsageError)
   })
+
+  it('exits 1 on partial electron_stop(all: true) failure and clears lastSessionId under --continue-on-error when stopped', async () => {
+    const received: Array<{ tool: string; args: unknown }> = []
+    let launchCount = 0
+    const script = JSON.stringify([
+      { tool: 'electron_launch', args: {} },
+      { tool: 'electron_launch', args: { allowMultiple: true } },
+      { tool: 'electron_stop', args: { all: true } },
+      { tool: 'electron_status', args: { sessionId: '$session' } },
+    ])
+
+    const res = await runExecCommand(parseExecArgs(['-', '--continue-on-error']), {
+      logger: NOOP_LOGGER,
+      readStdin: async () => script,
+      createServer: async () => ({
+        dispatcher: {
+          dispatch: async (tool, args): Promise<ToolResult> => {
+            received.push({ tool, args })
+            if (tool === 'electron_launch') {
+              launchCount += 1
+              return okResult({ session_id: `s${launchCount}` })
+            }
+            if (tool === 'electron_stop') {
+              return makeError('INTERNAL_ERROR', {
+                message: 'partial stop failure',
+                startedAt: 0,
+                now: () => 1,
+                details: {
+                  all: true,
+                  stopped: [{ session_id: 's2', escalated: false }],
+                  failed: [{ session_id: 's1', code: 'INTERNAL_ERROR', error: 'boom' }],
+                  remaining_sessions: [],
+                },
+              })
+            }
+            return okResult({})
+          },
+        },
+        close: async () => {},
+      }),
+    })
+
+    expect(res.exitCode).toBe(1)
+    expect(res.report.ok).toBe(false)
+    expect(res.report.failed).toBe(1)
+    expect(received[3]).toEqual({ tool: 'electron_status', args: { sessionId: '$session' } })
+  })
 })

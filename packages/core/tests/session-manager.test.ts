@@ -572,4 +572,77 @@ describe('SessionManager.onSessionEnding', () => {
     // Without clamping to 2^31 - 1, Node would clamp setTimeout to 1ms and time out immediately.
     expect(warnings).toHaveLength(0)
   })
+
+  it('exposes in-flight remove(), detach(), and disposeAll() metadata via ending() and resolves outcomes', async () => {
+    const { manager, transport } = setup()
+    let finishStop!: () => void
+    const stopping = new FakeSession({ id: 'stop-1', ownsProcess: true })
+    transport.stop = async () => {
+      await new Promise<void>((resolve) => {
+        finishStop = resolve
+      })
+      return { escalated: true }
+    }
+    manager.register(transport, stopping)
+
+    const removePromise = manager.remove('stop-1')
+    const activeEnding = manager.ending()
+    expect(activeEnding).toHaveLength(1)
+    expect(activeEnding[0]?.id).toBe('stop-1')
+    expect(activeEnding[0]?.reason).toBe('stop')
+
+    await vi.waitFor(() => {
+      expect(finishStop).toBeTypeOf('function')
+    })
+    finishStop()
+    await expect(removePromise).resolves.toEqual({ escalated: true })
+    await expect(activeEnding[0]?.outcome).resolves.toEqual({ ok: true, escalated: true })
+    expect(manager.ending()).toEqual([])
+
+    let failDetach!: (err: Error) => void
+    const detaching = new FakeSession({ id: 'detach-1', ownsProcess: false })
+    detaching.detach = () =>
+      new Promise<void>((_resolve, reject) => {
+        failDetach = reject
+      })
+    manager.register(transport, detaching)
+
+    const detachPromise = manager.detach('detach-1')
+    const detachEnding = manager.ending()
+    expect(detachEnding).toHaveLength(1)
+    expect(detachEnding[0]).toMatchObject({ id: 'detach-1', reason: 'detach' })
+
+    await vi.waitFor(() => {
+      expect(failDetach).toBeTypeOf('function')
+    })
+    const boom = new Error('socket gone')
+    failDetach(boom)
+    await expect(detachPromise).rejects.toThrow('socket gone')
+    await expect(detachEnding[0]?.outcome).resolves.toEqual({ ok: false, error: boom })
+    expect(manager.ending()).toEqual([])
+    expect(manager.has('detach-1')).toBe(true)
+
+    let failDisposeStop!: (err: Error) => void
+    const closing = new FakeSession({ id: 'close-1', ownsProcess: true })
+    transport.stop = async () =>
+      new Promise((_resolve, reject) => {
+        failDisposeStop = reject
+      })
+    manager.register(transport, closing)
+    detaching.detach = async () => {}
+
+    const disposePromise = manager.disposeAll()
+    const disposeEnding = manager.ending()
+    const closingMeta = disposeEnding.find((entry) => entry.id === 'close-1')
+    expect(closingMeta?.reason).toBe('server_close')
+
+    await vi.waitFor(() => {
+      expect(failDisposeStop).toBeTypeOf('function')
+    })
+    const closeErr = new Error('stop crashed on shutdown')
+    failDisposeStop(closeErr)
+    await disposePromise
+    await expect(closingMeta?.outcome).resolves.toEqual({ ok: false, error: closeErr })
+    expect(manager.ending()).toEqual([])
+  })
 })

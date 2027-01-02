@@ -967,6 +967,19 @@ function translateTool(
       return translateLaunchStep(step, args, ctx)
 
     case 'electron_stop': {
+      if (args['all'] === true && args['sessionId'] === undefined) {
+        const targets = ctx.allSessions.filter((session) => session.launched)
+        if (targets.length === 0) return skipped('has no active launched session')
+        const lines: string[] = []
+        for (const session of targets) {
+          session.launched = false
+          lines.push(closeAppLine(session, 'closingApp', ctx))
+        }
+        ctx.lastLaunchedSession = undefined
+        const handled = new Set<string>(['all', 'sessionId'])
+        if (args['force'] === false) handled.add('force')
+        return finalizeTranslatedStep(step.tool, args, handled, lines)
+      }
       const session = resolveLaunchedSession(args, ctx)
       if (session === undefined) return skipped('has no active launched session')
       session.launched = false
@@ -975,6 +988,7 @@ function translateTool(
       }
       const handled = new Set<string>(['sessionId'])
       if (args['force'] === false) handled.add('force')
+      if (args['all'] === false) handled.add('all')
       return finalizeTranslatedStep(step.tool, args, handled, [
         closeAppLine(session, 'closingApp', ctx),
       ])

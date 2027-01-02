@@ -1647,7 +1647,7 @@ describe('Playwright codegen argument accounting, env safety, and window/visibil
           instrumentNative: true,
         },
       ],
-      electron_stop: [{ force: true, timeoutMs: 5000 }],
+      electron_stop: [{ force: true, timeoutMs: 5000, all: true }],
       electron_click: [
         { selector: '#a', button: 'right', clickCount: 2, force: true, timeoutMs: 1000 },
         { ref: 3 },
@@ -2002,5 +2002,70 @@ describe('Playwright codegen argument accounting, env safety, and window/visibil
       'app2 = await electron.launch({ args: [...testingStore], executablePath: "/Applications/MyApp.app/Contents/MacOS/MyApp" })',
     )
     expect(prioritized.code).not.toContain('dist/detected.js')
+  })
+
+  it('exports electron_stop with all: true, all: false, and preserves TODO on force: true', () => {
+    const multiAll = renderPlaywrightSpec(
+      makeSpec([
+        {
+          tool: 'electron_launch',
+          args: { main: '/app/one.js' },
+          captureSession: '$stagewright.session.1',
+          expect: { ok: true },
+        },
+        {
+          tool: 'electron_launch',
+          args: { main: '/app/two.js', allowMultiple: true },
+          captureSession: '$stagewright.session.2',
+          expect: { ok: true },
+        },
+        {
+          tool: 'electron_stop',
+          args: { all: true },
+          expect: { ok: true },
+        },
+      ]),
+    )
+    expect(multiAll.translatedSteps).toBe(3)
+    expect(multiAll.partialSteps).toBe(0)
+    expect(multiAll.code).toContain('const closingApp1 = app')
+    expect(multiAll.code).toContain('const closingApp2 = app2')
+
+    const allWithForce = renderPlaywrightSpec(
+      makeSpec([
+        {
+          tool: 'electron_launch',
+          args: { main: '/app/one.js' },
+          captureSession: '$stagewright.session.1',
+          expect: { ok: true },
+        },
+        {
+          tool: 'electron_stop',
+          args: { all: true, force: true },
+          expect: { ok: true },
+        },
+      ]),
+    )
+    expect(allWithForce.partialSteps).toBe(1)
+    expect(allWithForce.code).toContain('option "force" was not translated')
+
+    const allFalse = renderPlaywrightSpec(
+      makeSpec([
+        {
+          tool: 'electron_launch',
+          args: { main: '/app/one.js' },
+          captureSession: '$stagewright.session.1',
+          expect: { ok: true },
+        },
+        {
+          tool: 'electron_stop',
+          args: { sessionId: '$stagewright.session.1', all: false },
+          expect: { ok: true },
+        },
+      ]),
+    )
+    expect(allFalse.translatedSteps).toBe(2)
+    expect(allFalse.partialSteps).toBe(0)
+    expect(allFalse.code).toContain('const closingApp1 = app')
   })
 })

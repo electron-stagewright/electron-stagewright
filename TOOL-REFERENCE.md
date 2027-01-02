@@ -73,13 +73,14 @@ Click the element identified by ref (from a snapshot) or selector. Options: butt
 
 **Detach from Electron app**
 
-Disconnect from an attached or injected app without stopping it. Launch-owned sessions cannot detach — use electron_stop instead. Returns: { ok, session_id, detached: true }. Errors: TRANSPORT_UNSUPPORTED (launch-owned session; not retryable), NOT_RUNNING, BAD_ARGUMENT.
+Disconnect from an attached or injected app (or all managed sessions with all: true) without stopping it. Launch-owned sessions cannot detach — use electron_stop instead. Returns: { ok, session_id, detached: true } or { ok, all: true, detached: true, sessions }. Errors: TRANSPORT_UNSUPPORTED (launch-owned; not retryable), NOT_RUNNING (single mode), BAD_ARGUMENT.
 
 - Operation: `command`
 
 | Parameter | Type | Required | Description |
 | --- | --- | --- | --- |
 | `sessionId` | string | no | Target session id. Omit when a single session is running. |
+| `all` | boolean | no | Detach all sessions managed by this server. Invalid with sessionId. |
 
 ### `electron_drag`
 
@@ -328,13 +329,14 @@ Resize the active window (or windowId) to width x height, of the whole window or
 
 **Stop Electron app**
 
-Stop a session and release it. Defaults to graceful close, escalating to SIGKILL after timeoutMs (default 10s, reported as escalated: true). Pass force: true for immediate SIGKILL. Returns: { ok, session_id, stopped: true, escalated, forced }. Errors: NOT_RUNNING (no such session; not retryable), BAD_ARGUMENT (multiple sessions or force+timeoutMs).
+Stop a session (or all managed sessions with all: true) and release it. Defaults to graceful close, escalating to SIGKILL after timeoutMs (default 10s, escalated: true). Pass force: true for immediate SIGKILL. Returns: { ok, session_id, stopped: true, escalated, forced } or { ok, all: true, stopped: true, escalated, forced, sessions }. Errors: NOT_RUNNING (single mode), BAD_ARGUMENT (multiple sessions without all, all+sessionId, or force+timeoutMs).
 
 - Operation: `command`
 
 | Parameter | Type | Required | Description |
 | --- | --- | --- | --- |
 | `sessionId` | string | no | Target session id. Omit when a single session is running. |
+| `all` | boolean | no | Stop all sessions managed by this server. Invalid with sessionId. |
 | `force` | boolean | no | Immediate SIGKILL without graceful close. Default false. |
 | `timeoutMs` | integer | no | Graceful-close budget in ms before SIGKILL escalation (default 10000). Invalid with force: true. |
 
