@@ -33,7 +33,10 @@ import {
   EDITABLE_SIGNATURE_BODY,
   TYPE_EFFECT_SETTLE_MS,
   buildScrollIntoViewBody,
+  hasRealTimers,
+  runWithRealTimers,
 } from './playwright-electron-bodies.js'
+import { isPageClockHeld } from './page-clock.js'
 import { killProcessTree, type KillProcessTree } from './process-tree.js'
 import {
   POST_KILL_SETTLE_MS,
@@ -117,6 +120,7 @@ import type {
   TransportSession,
   TrayEventName,
   TrayInvokeResult,
+  TypeOutcome,
   WebStorageRequest,
   WebStorageResponse,
   WindowDescriptor,
@@ -605,8 +609,21 @@ export class PlaywrightSession implements TransportSession {
 
   async installClock(options: ClockInstallOptions = {}): Promise<void> {
     this.requireRunning()
-    const clock = (await this.activePage()).clock
-    await clock.install(options.time !== undefined ? { time: options.time } : {})
+    const page = await this.activePage()
+    await page.clock.install(options.time !== undefined ? { time: options.time } : {})
+    // The originals live in a Playwright internal: refuse clock control rather than hang later.
+    // A check that cannot run (the page is navigating) proves nothing.
+    if ((await page.evaluate<boolean>(hasRealTimers).catch(() => undefined)) === false) {
+      // Playwright cannot uninstall its clock, so leave it at the current time and running.
+      await page.clock.setSystemTime(Date.now()).catch(() => undefined)
+      await page.clock.resume().catch(() => undefined)
+      throw new StagewrightError(
+        'TRANSPORT_UNSUPPORTED',
+        'This Playwright build cannot keep real timers available while the page clock is controlled. ' +
+          'Relaunch the app to restore its native clock.',
+        { transport: TRANSPORT_ID, capability: 'canControlClock' },
+      )
+    }
   }
 
   async setFixedTime(time: ClockTime): Promise<void> {
@@ -900,6 +917,7 @@ export class PlaywrightSession implements TransportSession {
     // awaits, so re-read the live selection too.
     assertExpectedSurface(TRANSPORT_ID, opts.expectedSurfaceId, surfaceId)
     this.assertPinned(opts.expectedSurfaceId)
+    if (opts.realTimers === true) return renderer.evaluate<T>(runWithRealTimers, payload)
     return renderer.evaluate<T>(
       (input) =>
         // oxlint-disable-next-line typescript/no-implied-eval
@@ -1319,12 +1337,16 @@ export class PlaywrightSession implements TransportSession {
     await (await this.activeRenderer('interaction')).target.click(selector, toClickOptions(opts))
   }
 
-  async fill(selector: string, value: string, opts: InteractionOptions = {}): Promise<void> {
+  async fill(
+    selector: string,
+    value: string,
+    opts: InteractionOptions = {},
+  ): Promise<void | TypeOutcome> {
     const before = await this.readEditableSignature(selector, 0)
     await (
       await this.activeRenderer('interaction')
     ).target.fill(selector, value, toActionOptions(opts))
-    await this.assertTyped(selector, value, before)
+    return this.assertTyped(selector, value, before)
   }
 
   async hover(selector: string, opts: InteractionOptions = {}): Promise<void> {
@@ -1349,7 +1371,7 @@ export class PlaywrightSession implements TransportSession {
     await target.press(opts.selector, key, toTimeoutOptions(opts))
   }
 
-  async typeText(text: string, opts: PressOptions = {}): Promise<void> {
+  async typeText(text: string, opts: PressOptions = {}): Promise<void | TypeOutcome> {
     const { target, rootPage } = await this.activeRenderer('interaction')
     if (opts.selector === undefined) {
       if (target !== rootPage) await target.evaluate(() => window.focus())
@@ -1364,18 +1386,22 @@ export class PlaywrightSession implements TransportSession {
       const before = await this.readEditableSignature(opts.selector, 0)
       await target.focus(opts.selector, toTimeoutOptions(opts))
       await rootPage.keyboard.type(text)
-      await this.assertTyped(opts.selector, text, before)
-      return
+      return this.assertTyped(opts.selector, text, before)
     }
     // page.type focuses the selector and emits a real keystroke per character.
     const before = await this.readEditableSignature(opts.selector, 0)
     await target.type(opts.selector, text, toTimeoutOptions(opts))
-    await this.assertTyped(opts.selector, text, before)
+    return this.assertTyped(opts.selector, text, before)
   }
 
   /** Read an element's editable content (value or textContent), or null when absent. */
   private async readEditableSignature(selector: string, settleMs: number): Promise<string | null> {
-    return this.evaluate<string | null>('renderer', EDITABLE_SIGNATURE_BODY, { selector, settleMs })
+    return this.evaluate<string | null>(
+      'renderer',
+      EDITABLE_SIGNATURE_BODY,
+      { selector, settleMs },
+      { realTimers: true },
+    )
   }
 
   /**
@@ -1392,14 +1418,20 @@ export class PlaywrightSession implements TransportSession {
    *   risk a spurious failure;
    * - an editor whose model updates asynchronously gets {@link TYPE_EFFECT_SETTLE_MS} to settle
    *   before the re-read. A model slower than that settle is the residual false-negative this
-   *   check accepts to keep the common (synchronous) case honest.
+   *   check accepts to keep the common (synchronous) case honest;
+   * - a held page clock stops an editor that paints on it, so the outcome is reported as unverified.
    */
-  private async assertTyped(selector: string, text: string, before: string | null): Promise<void> {
+  private async assertTyped(
+    selector: string,
+    text: string,
+    before: string | null,
+  ): Promise<void | TypeOutcome> {
     if (text.length === 0) return
     const after = await this.readEditableSignature(selector, TYPE_EFFECT_SETTLE_MS)
     if (after === null) return
     const landed = after !== before || after === text
     if (!landed) {
+      if (await isPageClockHeld(this)) return { effectVerified: false }
       throw new StagewrightError(
         'TYPE_NO_EFFECT',
         `Text did not land in "${selector}": its editable content did not change. The target ` +
@@ -1460,15 +1492,10 @@ export class PlaywrightSession implements TransportSession {
       // instead of resolving silently — every other interaction method rejects on
       // a missing target, and scroll must not diverge or the tool layer would
       // report a phantom success it cannot diagnose.
-      const found = await target.evaluate<boolean>(
-        (input) =>
-          // oxlint-disable-next-line typescript/no-implied-eval
-          Function('arg', `"use strict"; return (async () => { ${input.body} })()`)(input.arg),
-        {
-          body: buildScrollIntoViewBody(),
-          arg: { selector: opts.selector, timeoutMs: opts.timeoutMs },
-        },
-      )
+      const found = await target.evaluate<boolean>(runWithRealTimers, {
+        body: buildScrollIntoViewBody(),
+        arg: { selector: opts.selector, timeoutMs: opts.timeoutMs },
+      })
       if (!found) {
         throw new StagewrightError(
           'SELECTOR_NO_MATCH',

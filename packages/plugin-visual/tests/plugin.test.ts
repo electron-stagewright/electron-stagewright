@@ -13,7 +13,7 @@ import {
   type FakeSessionOptions,
 } from '@electron-stagewright/testkit'
 import { PNG } from 'pngjs'
-import { afterEach, describe, expect, it } from 'vite-plus/test'
+import { afterEach, describe, expect, it, vi } from 'vite-plus/test'
 
 import packageJson from '../package.json' with { type: 'json' }
 import { currentVisualComparator, MAX_PIXELS } from '../src/image.js'
@@ -186,12 +186,15 @@ describe('visual plugin (in-process)', () => {
     const current = session(png(10), { masksTruncated: true })
     const server = await open(configured, current, { fontFingerprint: 'fonts-v1' })
     const sessionId = await launch(server)
+    const evaluate = vi.spyOn(current, 'evaluate')
 
     const capture = await server.dispatcher.dispatch('visual_capture', {
       sessionId,
       name: 'checkout',
       masks: ['.clock'],
     })
+    // The preparation waits for frames, which a frozen page clock would never deliver.
+    expect(evaluate.mock.calls[0]?.[3]).toEqual({ realTimers: true })
     expect(capture).toMatchObject({
       ok: true,
       surface_id: '__default__',

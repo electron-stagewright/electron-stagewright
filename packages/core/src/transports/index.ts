@@ -31,6 +31,7 @@ export type {
   InteractionOptions,
   ClickOptions,
   PressOptions,
+  TypeOutcome,
   ScrollOptions,
   IpcChannel,
   ConsoleStream,

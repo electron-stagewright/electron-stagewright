@@ -533,9 +533,11 @@ describe('electron_screenshot freshness', () => {
 
   it('waits for the active window to paint a frame before capturing', async () => {
     const order: string[] = []
+    const options: unknown[] = []
     const { dispatcher, session } = freshSetup({
-      evaluate: async (_target, body) => {
+      evaluate: async (_target, body, _arg, opts) => {
         order.push(`evaluate:${body.includes('requestAnimationFrame') ? 'frame' : body}`)
+        options.push(opts)
         return true
       },
     })
@@ -547,6 +549,7 @@ describe('electron_screenshot freshness', () => {
     const res = await dispatcher.dispatch('electron_screenshot', { dir: await tempDir() })
     expect(res).toMatchObject({ ok: true, frame_waited: true })
     expect(order).toEqual(['evaluate:frame', 'capture'])
+    expect(options).toEqual([{ realTimers: true }])
   })
 
   it('skips the frame wait when asked, or when the capture targets another window', async () => {

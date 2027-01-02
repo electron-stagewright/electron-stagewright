@@ -62,9 +62,12 @@ describe('electron_type_into_editor replace', () => {
   })
 
   it('reports TYPE_NO_EFFECT when empty replacement does not change a non-empty editor', async () => {
-    const signatures = ['before text', 'before text']
+    const options: unknown[] = []
     const { dispatcher, session } = setup({
-      evaluate: async () => signatures.shift() ?? 'before text',
+      evaluate: async (_target, _body, _arg, opts) => {
+        options.push(opts)
+        return 'before text'
+      },
     })
     const res = (await dispatcher.dispatch('electron_type_into_editor', {
       selector: '.view-lines',
@@ -74,8 +77,26 @@ describe('electron_type_into_editor replace', () => {
 
     expect(res.ok).toBe(false)
     expect(res.code).toBe('TYPE_NO_EFFECT')
+    // Two reads, then the clock probe that rules out a page that could not paint.
+    expect(options).toEqual(Array.from({ length: 3 }, () => ({ realTimers: true })))
     expect(session.interactions.map((i) => i.method)).toEqual(['click', 'press', 'press'])
   })
+
+  it.each(['', 'new text'])(
+    'reports replacing with %j as unverified while the page clock is held',
+    async (text) => {
+      const { dispatcher } = setup({
+        evaluate: async (_target, body) => body.includes('performance.now') || 'before text',
+      })
+      await expect(
+        dispatcher.dispatch('electron_type_into_editor', {
+          selector: '.view',
+          text,
+          replace: true,
+        }),
+      ).resolves.toMatchObject({ ok: true, typed: text.length, effect_verified: false })
+    },
+  )
 
   it('keeps the append behaviour (no select-all) without replace', async () => {
     const { dispatcher, session } = setup()

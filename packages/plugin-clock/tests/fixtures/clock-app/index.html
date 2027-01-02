@@ -10,6 +10,7 @@
     <pre id="now"></pre>
     <button id="start">Start timer</button>
     <pre id="fired"></pre>
+    <div id="editor" role="textbox" tabindex="0">start</div>
     <script>
       // Read the current epoch ms on demand — so the smoke can freeze the clock, then re-read and
       // assert the frozen instant (the read happens AFTER the clock is installed).
@@ -21,6 +22,15 @@
         setTimeout(() => {
           document.getElementById('fired').textContent = 'FIRED'
         }, 60000)
+      })
+      // Paint typed text on the next frame, as code editors do.
+      const editor = document.getElementById('editor')
+      let model = editor.textContent
+      editor.addEventListener('keydown', (event) => {
+        if (event.key.length === 1) model += event.key
+        requestAnimationFrame(() => {
+          editor.textContent = model
+        })
       })
     </script>
   </body>

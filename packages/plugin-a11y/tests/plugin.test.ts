@@ -161,8 +161,10 @@ describe('a11y plugin (in-process)', () => {
 
   it('recovers once when the selected renderer reloads and loses the engine cache', async () => {
     let auditCalls = 0
+    const options: unknown[] = []
     const session = new FakeSession({
-      evaluate: async (_target, body) => {
+      evaluate: async (_target, body, _arg, opts) => {
+        options.push(opts)
         if (isInstallBody(body)) return { kind: 'installed' }
         auditCalls += 1
         return auditCalls === 2 ? { kind: 'engine_missing' } : RESULT
@@ -171,6 +173,7 @@ describe('a11y plugin (in-process)', () => {
     const server = await open(session)
     const sessionId = await launch(server)
     auditCalls = 0
+    options.length = 0
 
     await expect(server.dispatcher.dispatch('a11y_audit', { sessionId })).resolves.toMatchObject({
       ok: true,
@@ -180,6 +183,8 @@ describe('a11y plugin (in-process)', () => {
       ok: true,
       engine: { cache_hit: false, transferred_bytes: expect.any(Number) },
     })
+    // Install and audit, then the lost engine, its reinstall and the retry.
+    expect(options).toEqual(Array.from({ length: 5 }, () => ({ realTimers: true })))
   })
 
   it.each([
