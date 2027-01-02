@@ -359,6 +359,26 @@ describe('electron_doctor', () => {
     )
   })
 
+  it('returns a DoctorReport when the Playwright version probe hits a permission denial', async () => {
+    const report = await runDoctorChecks(
+      { allowEvalMain: false, allowEvalRenderer: false },
+      {
+        nodeVersion: 'v26.15.0',
+        platform: 'darwin',
+        env: {},
+        readPlaywrightVersion: async () => Promise.reject(readDenial),
+        resolvePackage: async (name) => {
+          if (name === 'playwright') throw readDenial
+        },
+      },
+    )
+    expect(report.ok).toBe(false)
+    expect(report.runtime.server.playwright).toBeUndefined()
+    const check = report.checks.find((entry) => entry.id === 'playwright')
+    expect(check).toMatchObject({ status: 'fail', message: expect.stringContaining(DENIED) })
+    expect(check?.hint).not.toMatch(/install/i)
+  })
+
   it('asks for a grant, not an install, when a package may not be read', async () => {
     const report = await run({ resolvePackage: async () => Promise.reject(readDenial) })
     const check = report.checks.find(({ id }) => id === 'electron')

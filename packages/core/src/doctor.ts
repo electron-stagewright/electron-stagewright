@@ -123,6 +123,7 @@ export interface DoctorDeps {
   readonly findProjectCopy?: (name: 'playwright' | 'electron') => string | undefined
   readonly inspectDirectory?: (path: string, requireWritable: boolean) => Promise<DirectoryStatus>
   readonly serverRuntime?: () => Promise<ServerRuntimeDetails>
+  readonly readPlaywrightVersion?: () => Promise<string | undefined>
   readonly resolveProjectElectron?: (appRoot: string) => Promise<ProjectElectronResolution>
   readonly readDeclaredElectronVersion?: (appRoot: string) => Promise<string | undefined>
   readonly probeElectronRuntime?: (executablePath: string) => Promise<ElectronRuntimeVersions>
@@ -189,9 +190,11 @@ async function resolveServerElectron(): Promise<ResolvedProjectElectron | undefi
   }
 }
 
-async function serverRuntimeDetails(): Promise<ServerRuntimeDetails> {
+async function serverRuntimeDetails(
+  readPlaywrightVersion: () => Promise<string | undefined> = readResolvedPlaywrightVersion,
+): Promise<ServerRuntimeDetails> {
   const [playwright, installedElectron] = await Promise.all([
-    readResolvedPlaywrightVersion(),
+    readPlaywrightVersion().catch(() => undefined),
     resolveServerElectron(),
   ])
   let electronRuntime: ElectronRuntimeVersions | undefined
@@ -790,7 +793,9 @@ export async function runDoctorChecks(
   const inspect = deps.inspectDirectory ?? inspectDirectory
   const platform = deps.platform ?? process.platform
   const env = deps.env ?? process.env
-  const serverRuntime = await (deps.serverRuntime ?? serverRuntimeDetails)()
+  const serverRuntime = await (
+    deps.serverRuntime ?? (() => serverRuntimeDetails(deps.readPlaywrightVersion))
+  )()
   const projectRuntime = await inspectProjectRuntime(opts.appRoot, serverRuntime, deps)
   const appRootCheck = await directoryCheck('app_root', opts.appRoot, inspect)
   const projectRuntimeResult: DoctorCheck =
