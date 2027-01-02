@@ -150,10 +150,11 @@ alongside the table — this mode writes no JSON report to stdout) for you to pa
 the built Stagewright server and the pinned `electron-driver@0.3.1` adapter. To keep the competitor's
 legacy MCP SDK v1 and duplicate Playwright tree out of the workspace lockfile, `--compare` materializes
 `electron-driver@0.3.1` on demand into the gitignored `.cache/bench-competitors/electron-driver-0.3.1`
-directory with `--ignore-workspace --ignore-scripts --save-exact` and verifies its package version and
-SHA-512 integrity before execution (subsequent runs reuse the verified cache). Each target launches
-the same fixture entry point with the workspace Electron binary directly through Playwright/Electron;
-neither receives a CDP port, a privileged sidecar, or setup unavailable to the other.
+directory with `--ignore-workspace --ignore-scripts --ignore-pnpmfile --save-exact` from the pinned
+npm registry and verifies its lockfile pin, SHA-512 integrity, and entry SHA-256 before execution
+(subsequent runs reuse the verified cache). Each target launches the same fixture entry point with
+the workspace Electron binary directly through Playwright/Electron; neither receives a CDP port, a
+privileged sidecar, or setup unavailable to the other.
 
 The shared tasks use primitive type/click/wait/read interactions and one exact-text success oracle per
 task. A row passes only when the expected visible text matches exactly, so both targets are held to the

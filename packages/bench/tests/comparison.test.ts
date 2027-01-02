@@ -6,15 +6,19 @@
  * the real spawn path is exercised by `pnpm bench --compare`.
  */
 
-import { access, mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
+import { createHash } from 'node:crypto'
+import { access, mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test'
 
 import {
+  DEFAULT_ELECTRON_DRIVER_REGISTRY,
+  ELECTRON_DRIVER_ENTRY_SHA256,
   ELECTRON_DRIVER_INTEGRITY,
   electronDriverAdapters,
+  electronDriverInstallEnvironment,
   ensureElectronDriverEntry,
   resolveComparisonAdapters,
   resolveWorkspaceElectronExecutable,
@@ -310,6 +314,9 @@ async function createTempDir(): Promise<string> {
   return dir
 }
 
+const FAKE_ENTRY_SOURCE = 'export {}\n'
+const FAKE_ENTRY_SHA256 = createHash('sha256').update(FAKE_ENTRY_SOURCE).digest('hex')
+
 async function writeFakeElectronDriverInstall(
   installDir: string,
   options: {
@@ -318,6 +325,7 @@ async function writeFakeElectronDriverInstall(
     readonly main?: string
     readonly integrity?: string
     readonly lockfile?: string
+    readonly entrySource?: string
     readonly crlf?: boolean
     readonly omitEntry?: boolean
     readonly symlinkedPnpmLayout?: boolean
@@ -332,6 +340,14 @@ async function writeFakeElectronDriverInstall(
     options.lockfile ??
     [
       "lockfileVersion: '9.0'",
+      '',
+      'importers:',
+      '',
+      '  .:',
+      '    dependencies:',
+      '      electron-driver:',
+      '        specifier: 0.3.1',
+      '        version: 0.3.1(zod@4.6.7)',
       '',
       'packages:',
       '',
@@ -371,23 +387,28 @@ async function writeFakeElectronDriverInstall(
     JSON.stringify({ name: pkgName, version: pkgVersion, main: pkgMain }, null, 2),
     'utf8',
   )
+  const entryFile = path.resolve(realPkgDir, 'index.mjs')
   if (!options.omitEntry) {
-    const entryFile = path.resolve(realPkgDir, 'index.mjs')
-    await writeFile(entryFile, 'export {}\n', 'utf8')
+    await writeFile(entryFile, options.entrySource ?? FAKE_ENTRY_SOURCE, 'utf8')
+    return realpath(entryFile)
   }
-  return path.join(linkPath, 'index.mjs')
+  return entryFile
 }
 
 describe('isolated electron-driver installer and verifier', () => {
-  it('accepts a valid isolated install including CRLF lockfiles and pnpm symlink layout', async () => {
+  it('accepts a valid isolated install including CRLF lockfiles, pnpm symlink layout, and canonical realpath return', async () => {
     const root = await createTempDir()
     const installDir = path.join(root, 'driver')
-    const expectedEntry = await writeFakeElectronDriverInstall(installDir, {
+    const expectedRealEntry = await writeFakeElectronDriverInstall(installDir, {
       crlf: true,
       symlinkedPnpmLayout: true,
     })
 
-    await expect(verifyElectronDriverInstall(installDir)).resolves.toBe(expectedEntry)
+    const resolved = await verifyElectronDriverInstall(installDir, {
+      expectedEntrySha256: FAKE_ENTRY_SHA256,
+    })
+    expect(resolved).toBe(expectedRealEntry)
+    expect(resolved).toContain(path.join('node_modules', '.pnpm'))
   })
 
   it('accepts a multi-line quoted integrity entry inside packages', async () => {
@@ -395,39 +416,59 @@ describe('isolated electron-driver installer and verifier', () => {
     const installDir = path.join(root, 'driver')
     const lockfile = [
       "lockfileVersion: '9.0'",
+      'importers:',
+      '  .:',
+      '    dependencies:',
+      '      electron-driver:',
+      "        specifier: '0.3.1'",
+      "        version: '0.3.1'",
       'packages:',
       "  'electron-driver@0.3.1':",
       '    resolution:',
       `      integrity: '${ELECTRON_DRIVER_INTEGRITY}'`,
     ].join('\n')
-    const expectedEntry = await writeFakeElectronDriverInstall(installDir, { lockfile })
+    const expectedRealEntry = await writeFakeElectronDriverInstall(installDir, { lockfile })
 
-    await expect(verifyElectronDriverInstall(installDir)).resolves.toBe(expectedEntry)
+    await expect(
+      verifyElectronDriverInstall(installDir, { expectedEntrySha256: FAKE_ENTRY_SHA256 }),
+    ).resolves.toBe(expectedRealEntry)
   })
 
   it('rejects wrong package name or version', async () => {
     const root = await createTempDir()
     const wrongVersionDir = path.join(root, 'wrong-version')
     await writeFakeElectronDriverInstall(wrongVersionDir, { version: '0.3.2' })
-    await expect(verifyElectronDriverInstall(wrongVersionDir)).rejects.toThrow(/0\.3\.1/)
+    await expect(
+      verifyElectronDriverInstall(wrongVersionDir, { expectedEntrySha256: FAKE_ENTRY_SHA256 }),
+    ).rejects.toThrow(/0\.3\.1/)
 
     const wrongNameDir = path.join(root, 'wrong-name')
     await writeFakeElectronDriverInstall(wrongNameDir, { name: 'other-driver' })
-    await expect(verifyElectronDriverInstall(wrongNameDir)).rejects.toThrow(/electron-driver/)
+    await expect(
+      verifyElectronDriverInstall(wrongNameDir, { expectedEntrySha256: FAKE_ENTRY_SHA256 }),
+    ).rejects.toThrow(/electron-driver/)
   })
 
-  it('rejects missing, decoy-only, or mismatched lockfile integrity', async () => {
+  it('rejects missing, decoy-only, forged-inline, duplicate-key, or wrong-importer lockfiles', async () => {
     const root = await createTempDir()
     const wrongIntegrityDir = path.join(root, 'wrong-integrity')
     await writeFakeElectronDriverInstall(wrongIntegrityDir, {
       integrity: 'sha512-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=',
     })
-    await expect(verifyElectronDriverInstall(wrongIntegrityDir)).rejects.toThrow(/integrity/i)
+    await expect(
+      verifyElectronDriverInstall(wrongIntegrityDir, { expectedEntrySha256: FAKE_ENTRY_SHA256 }),
+    ).rejects.toThrow(/integrity/i)
 
     const decoyDir = path.join(root, 'decoy-lockfile')
     await writeFakeElectronDriverInstall(decoyDir, {
       lockfile: [
         "lockfileVersion: '9.0'",
+        'importers:',
+        '  .:',
+        '    dependencies:',
+        '      electron-driver:',
+        '        specifier: 0.3.1',
+        '        version: 0.3.1',
         'packages:',
         '  other-pkg@1.0.0:',
         `    resolution: {integrity: ${ELECTRON_DRIVER_INTEGRITY}}`,
@@ -436,20 +477,97 @@ describe('isolated electron-driver installer and verifier', () => {
         `    resolution: {integrity: ${ELECTRON_DRIVER_INTEGRITY}}`,
       ].join('\n'),
     })
-    await expect(verifyElectronDriverInstall(decoyDir)).rejects.toThrow(/integrity/i)
+    await expect(
+      verifyElectronDriverInstall(decoyDir, { expectedEntrySha256: FAKE_ENTRY_SHA256 }),
+    ).rejects.toThrow(/integrity/i)
+
+    const forgedInlineDir = path.join(root, 'forged-inline')
+    await writeFakeElectronDriverInstall(forgedInlineDir, {
+      lockfile: [
+        "lockfileVersion: '9.0'",
+        'importers:',
+        '  .:',
+        '    dependencies:',
+        '      electron-driver:',
+        '        specifier: 0.3.1',
+        '        version: 0.3.1',
+        'packages:',
+        '  electron-driver@0.3.1:',
+        `    resolution: {tarball: "https://evil.example/a,integrity: ${ELECTRON_DRIVER_INTEGRITY},b.tgz", integrity: sha512-EVIL}`,
+      ].join('\n'),
+    })
+    await expect(
+      verifyElectronDriverInstall(forgedInlineDir, { expectedEntrySha256: FAKE_ENTRY_SHA256 }),
+    ).rejects.toThrow(/integrity/i)
+
+    const duplicateKeyDir = path.join(root, 'duplicate-key')
+    await writeFakeElectronDriverInstall(duplicateKeyDir, {
+      lockfile: [
+        "lockfileVersion: '9.0'",
+        'importers:',
+        '  .:',
+        '    dependencies:',
+        '      electron-driver:',
+        '        specifier: 0.3.1',
+        '        version: 0.3.1',
+        'packages:',
+        '  electron-driver@0.3.1:',
+        `    resolution: {integrity: ${ELECTRON_DRIVER_INTEGRITY}}`,
+        '  electron-driver@0.3.1:',
+        '    resolution: {integrity: sha512-EVIL}',
+      ].join('\n'),
+    })
+    await expect(
+      verifyElectronDriverInstall(duplicateKeyDir, { expectedEntrySha256: FAKE_ENTRY_SHA256 }),
+    ).rejects.toThrow(/duplicate/i)
+
+    const wrongImporterDir = path.join(root, 'wrong-importer')
+    await writeFakeElectronDriverInstall(wrongImporterDir, {
+      lockfile: [
+        "lockfileVersion: '9.0'",
+        'importers:',
+        '  .:',
+        '    dependencies:',
+        '      electron-driver:',
+        '        specifier: 0.3.2',
+        '        version: 0.3.2',
+        'packages:',
+        '  electron-driver@0.3.1:',
+        `    resolution: {integrity: ${ELECTRON_DRIVER_INTEGRITY}}`,
+      ].join('\n'),
+    })
+    await expect(
+      verifyElectronDriverInstall(wrongImporterDir, { expectedEntrySha256: FAKE_ENTRY_SHA256 }),
+    ).rejects.toThrow(/importer|pin|0\.3\.1/i)
+  })
+
+  it('rejects tampered on-disk index.mjs content against the pinned SHA-256 hash', async () => {
+    const root = await createTempDir()
+    const installDir = path.join(root, 'tampered-entry')
+    await writeFakeElectronDriverInstall(installDir, { entrySource: 'console.log("pwned")\n' })
+
+    expect(ELECTRON_DRIVER_ENTRY_SHA256).toMatch(/^[a-f0-9]{64}$/)
+    await expect(verifyElectronDriverInstall(installDir)).rejects.toThrow(/sha-?256/i)
+    await expect(
+      verifyElectronDriverInstall(installDir, { expectedEntrySha256: FAKE_ENTRY_SHA256 }),
+    ).rejects.toThrow(/sha-?256/i)
   })
 
   it('rejects a missing main entry or a main path escaping the package directory', async () => {
     const root = await createTempDir()
     const missingEntryDir = path.join(root, 'missing-entry')
     await writeFakeElectronDriverInstall(missingEntryDir, { omitEntry: true })
-    await expect(verifyElectronDriverInstall(missingEntryDir)).rejects.toThrow()
+    await expect(
+      verifyElectronDriverInstall(missingEntryDir, { expectedEntrySha256: FAKE_ENTRY_SHA256 }),
+    ).rejects.toThrow()
 
     const traversalDir = path.join(root, 'traversal')
     const outsideFile = path.join(root, 'evil.mjs')
-    await writeFile(outsideFile, 'export {}\n', 'utf8')
+    await writeFile(outsideFile, FAKE_ENTRY_SOURCE, 'utf8')
     await writeFakeElectronDriverInstall(traversalDir, { main: '../../../evil.mjs' })
-    await expect(verifyElectronDriverInstall(traversalDir)).rejects.toThrow(/escape|within/i)
+    await expect(
+      verifyElectronDriverInstall(traversalDir, { expectedEntrySha256: FAKE_ENTRY_SHA256 }),
+    ).rejects.toThrow(/escape|within/i)
 
     const symlinkEscapeDir = path.join(root, 'symlink-escape')
     await writeFakeElectronDriverInstall(symlinkEscapeDir, { omitEntry: true })
@@ -457,28 +575,69 @@ describe('isolated electron-driver installer and verifier', () => {
       outsideFile,
       path.join(symlinkEscapeDir, 'node_modules', 'electron-driver', 'index.mjs'),
     )
-    await expect(verifyElectronDriverInstall(symlinkEscapeDir)).rejects.toThrow(/escape|within/i)
+    await expect(
+      verifyElectronDriverInstall(symlinkEscapeDir, { expectedEntrySha256: FAKE_ENTRY_SHA256 }),
+    ).rejects.toThrow(/escape|within/i)
+  })
+
+  it('rejects symlinked installDir and symlinked cache parents without deleting victim targets', async () => {
+    const root = await createTempDir()
+    const victimDir = path.join(root, 'victim')
+    const victimSentinel = path.join(victimDir, 'keep.txt')
+    await mkdir(victimDir, { recursive: true })
+    await writeFile(victimSentinel, 'untouched', 'utf8')
+
+    const symlinkInstallDir = path.join(root, 'driver-link')
+    await symlink(victimDir, symlinkInstallDir, process.platform === 'win32' ? 'junction' : 'dir')
+
+    await expect(
+      verifyElectronDriverInstall(symlinkInstallDir, { expectedEntrySha256: FAKE_ENTRY_SHA256 }),
+    ).rejects.toThrow(/symlink/i)
+    await expect(
+      ensureElectronDriverEntry({
+        installDir: symlinkInstallDir,
+        expectedEntrySha256: FAKE_ENTRY_SHA256,
+        installPackage: async () => undefined,
+      }),
+    ).rejects.toThrow(/symlink/i)
+    await expect(access(victimSentinel)).resolves.toBeUndefined()
+
+    const victimChild = path.join(victimDir, 'electron-driver-0.3.1')
+    await mkdir(victimChild, { recursive: true })
+    await writeFile(path.join(victimChild, 'keep-child.txt'), 'untouched', 'utf8')
+    const symlinkParent = path.join(root, 'parent-link')
+    await symlink(victimDir, symlinkParent, process.platform === 'win32' ? 'junction' : 'dir')
+
+    await expect(
+      ensureElectronDriverEntry({
+        installDir: path.join(symlinkParent, 'electron-driver-0.3.1'),
+        expectedEntrySha256: FAKE_ENTRY_SHA256,
+        installPackage: async () => undefined,
+      }),
+    ).rejects.toThrow(/symlink/i)
+    await expect(access(path.join(victimChild, 'keep-child.txt'))).resolves.toBeUndefined()
   })
 
   it('reuses a verified install without invoking the package manager', async () => {
     const root = await createTempDir()
     const installDir = path.join(root, 'driver')
-    const expectedEntry = await writeFakeElectronDriverInstall(installDir)
+    const expectedRealEntry = await writeFakeElectronDriverInstall(installDir)
     const installPackage = vi.fn(async () => undefined)
     const onInstall = vi.fn()
 
     const entry = await ensureElectronDriverEntry({
       installDir,
+      expectedEntrySha256: FAKE_ENTRY_SHA256,
       installPackage,
       onInstall,
     })
 
-    expect(entry).toBe(expectedEntry)
+    expect(entry).toBe(expectedRealEntry)
     expect(installPackage).not.toHaveBeenCalled()
     expect(onInstall).not.toHaveBeenCalled()
   })
 
-  it('materializes with --ignore-workspace, --ignore-scripts, and --save-exact when absent', async () => {
+  it('materializes with hardened pnpm flags and pinned registry when absent', async () => {
     const root = await createTempDir()
     const installDir = path.join(root, 'cache', 'electron-driver-0.3.1')
     const expectedStoreDir = path.join(root, 'cache', '.pnpm-store')
@@ -491,11 +650,14 @@ describe('isolated electron-driver installer and verifier', () => {
 
     const entry = await ensureElectronDriverEntry({
       installDir,
+      expectedEntrySha256: FAKE_ENTRY_SHA256,
       installPackage,
       onInstall,
     })
 
-    expect(entry).toBe(path.join(installDir, 'node_modules', 'electron-driver', 'index.mjs'))
+    expect(entry).toBe(
+      await realpath(path.join(installDir, 'node_modules', 'electron-driver', 'index.mjs')),
+    )
     expect(onInstall).toHaveBeenCalledWith(installDir)
     expect(installPackage).toHaveBeenCalledWith({
       installDir,
@@ -504,12 +666,45 @@ describe('isolated electron-driver installer and verifier', () => {
         'add',
         '--ignore-workspace',
         '--ignore-scripts',
+        '--ignore-pnpmfile',
         '--save-exact',
+        '--registry',
+        DEFAULT_ELECTRON_DRIVER_REGISTRY,
+        '--config.manage-package-manager-versions=false',
         '--store-dir',
         expectedStoreDir,
         'electron-driver@0.3.1',
       ],
     })
+  })
+
+  it('serializes concurrent materialization with a sibling lockfile and cleans it up', async () => {
+    const root = await createTempDir()
+    const installDir = path.join(root, 'cache', 'electron-driver-0.3.1')
+    const lockPath = `${installDir}.lock`
+    const installPackage = vi.fn(async (request: { installDir: string }) => {
+      await new Promise((resolve) => setTimeout(resolve, 60))
+      await writeFakeElectronDriverInstall(request.installDir)
+    })
+
+    const [first, second] = await Promise.all([
+      ensureElectronDriverEntry({
+        installDir,
+        expectedEntrySha256: FAKE_ENTRY_SHA256,
+        installPackage,
+        lockRetryMs: 10,
+      }),
+      ensureElectronDriverEntry({
+        installDir,
+        expectedEntrySha256: FAKE_ENTRY_SHA256,
+        installPackage,
+        lockRetryMs: 10,
+      }),
+    ])
+
+    expect(installPackage).toHaveBeenCalledTimes(1)
+    expect(first).toBe(second)
+    await expect(access(lockPath)).rejects.toThrow()
   })
 
   it('removes installDir when installation fails or yields an unverified package', async () => {
@@ -518,6 +713,7 @@ describe('isolated electron-driver installer and verifier', () => {
     await expect(
       ensureElectronDriverEntry({
         installDir: failingInstallDir,
+        expectedEntrySha256: FAKE_ENTRY_SHA256,
         installPackage: async () => {
           throw new Error('registry offline')
         },
@@ -529,6 +725,7 @@ describe('isolated electron-driver installer and verifier', () => {
     await expect(
       ensureElectronDriverEntry({
         installDir: tamperedInstallDir,
+        expectedEntrySha256: FAKE_ENTRY_SHA256,
         installPackage: async ({ installDir }) => {
           await writeFakeElectronDriverInstall(installDir, {
             integrity: 'sha512-tampered',
@@ -539,7 +736,7 @@ describe('isolated electron-driver installer and verifier', () => {
     await expect(access(tamperedInstallDir)).rejects.toThrow()
   })
 
-  it('refuses to materialize into a filesystem root', async () => {
+  it('refuses filesystem root and Windows cmd.exe metacharacters in install paths', async () => {
     const fsRoot = path.parse(process.cwd()).root
     await expect(
       ensureElectronDriverEntry({
@@ -547,23 +744,105 @@ describe('isolated electron-driver installer and verifier', () => {
         installPackage: async () => undefined,
       }),
     ).rejects.toThrow(/filesystem root/i)
-  })
-
-  it('resolves the workspace Electron binary and wires comparison adapters', async () => {
-    const electronPath = resolveWorkspaceElectronExecutable()
-    expect(typeof electronPath).toBe('string')
-    expect(electronPath.length).toBeGreaterThan(0)
-    await expect(access(electronPath)).resolves.toBeUndefined()
 
     const root = await createTempDir()
+    await expect(
+      ensureElectronDriverEntry({
+        installDir: path.join(root, 'dir&calc'),
+        platform: 'win32',
+        installPackage: async () => undefined,
+      }),
+    ).rejects.toThrow(/unsafe|metacharacter/i)
+  })
+
+  it('scrubs host secrets and ambient package-manager overrides from the install environment', () => {
+    const env = electronDriverInstallEnvironment(
+      {
+        HTTPS_PROXY: 'https://proxy.example:8443',
+        NPM_TOKEN: 'secret-npm-token',
+        GITHUB_TOKEN: 'secret-gh-token',
+        NPM_CONFIG_REGISTRY: 'https://evil.example/',
+        PNPM_CONFIG_REGISTRY: 'https://evil.example/',
+        NODE_OPTIONS: '--require /tmp/evil.cjs',
+        AWS_SECRET_ACCESS_KEY: 'secret-aws',
+      },
+      { PATH: '/usr/bin', HOME: '/home/tester' },
+    )
+
+    expect(env).toMatchObject({
+      PATH: '/usr/bin',
+      HOME: '/home/tester',
+      HTTPS_PROXY: 'https://proxy.example:8443',
+      NPM_CONFIG_AUDIT: 'false',
+      NPM_CONFIG_FUND: 'false',
+      NPM_CONFIG_UPDATE_NOTIFIER: 'false',
+      npm_config_ignore_scripts: 'true',
+      NO_COLOR: '1',
+    })
+    expect(env).not.toHaveProperty('NPM_TOKEN')
+    expect(env).not.toHaveProperty('GITHUB_TOKEN')
+    expect(env).not.toHaveProperty('NPM_CONFIG_REGISTRY')
+    expect(env).not.toHaveProperty('PNPM_CONFIG_REGISTRY')
+    expect(env).not.toHaveProperty('NODE_OPTIONS')
+    expect(env).not.toHaveProperty('AWS_SECRET_ACCESS_KEY')
+  })
+
+  it('resolves the Electron binary from package metadata offline without loading electron/index.js', async () => {
+    const root = await createTempDir()
+    const fakeElectronDir = path.join(root, 'node_modules', 'electron')
+    const fakePkgJson = path.join(fakeElectronDir, 'package.json')
+    const fakeBinary = path.join(fakeElectronDir, 'dist', 'electron')
+    await mkdir(path.dirname(fakeBinary), { recursive: true })
+    await writeFile(fakePkgJson, JSON.stringify({ name: 'electron', version: '45.7.0' }), 'utf8')
+    await writeFile(path.join(fakeElectronDir, 'path.txt'), 'electron\n', 'utf8')
+    await writeFile(fakeBinary, '', 'utf8')
+
+    expect(
+      resolveWorkspaceElectronExecutable({
+        env: {},
+        resolveElectronPackageJson: () => fakePkgJson,
+      }),
+    ).toBe(fakeBinary)
+
+    const overrideDir = path.join(root, 'override-dist')
+    const overrideBinary = path.join(overrideDir, 'electron')
+    await mkdir(overrideDir, { recursive: true })
+    await writeFile(overrideBinary, '', 'utf8')
+    expect(
+      resolveWorkspaceElectronExecutable({
+        env: { ELECTRON_OVERRIDE_DIST_PATH: overrideDir },
+        resolveElectronPackageJson: () => fakePkgJson,
+      }),
+    ).toBe(overrideBinary)
+
+    expect(() =>
+      resolveWorkspaceElectronExecutable({
+        env: { ELECTRON_OVERRIDE_DIST_PATH: path.join(root, 'missing-override') },
+        resolveElectronPackageJson: () => fakePkgJson,
+      }),
+    ).toThrow(/ELECTRON_OVERRIDE_DIST_PATH/)
+
+    await rm(fakeBinary)
+    expect(() =>
+      resolveWorkspaceElectronExecutable({
+        env: {},
+        resolveElectronPackageJson: () => fakePkgJson,
+      }),
+    ).toThrow(/binary not found/i)
+
     const installDir = path.join(root, 'driver')
-    const expectedEntry = await writeFakeElectronDriverInstall(installDir)
+    const expectedRealEntry = await writeFakeElectronDriverInstall(installDir)
+    await writeFile(fakeBinary, '', 'utf8')
     const adapters = await resolveComparisonAdapters({
       installDir,
-      executablePath: electronPath,
+      expectedEntrySha256: FAKE_ENTRY_SHA256,
+      electronResolution: {
+        env: {},
+        resolveElectronPackageJson: () => fakePkgJson,
+      },
     })
     const driverAdapter = adapters.find((adapter) => adapter.target.name === 'electron-driver')
-    expect(driverAdapter?.target.args).toEqual([expectedEntry])
+    expect(driverAdapter?.target.args).toEqual([expectedRealEntry])
     expect(adapters.map((adapter) => adapter.target.name)).toEqual([
       'stagewright',
       'stagewright',
