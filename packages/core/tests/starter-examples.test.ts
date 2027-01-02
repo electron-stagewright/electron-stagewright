@@ -11,7 +11,9 @@ import { afterEach, describe, expect, it, vi } from 'vite-plus/test'
 import {
   buildDevServerElectronArgs,
   buildElectronChildEnv,
+  killProcessTree,
   registerSignalCleanup,
+  SignalAbortError,
   stopChild,
 } from '../../../examples/electron-vite/scenario.js'
 import { parseExecScript } from '../src/cli-driver.js'
@@ -394,8 +396,8 @@ describe('build-tool starter fixtures (Electron Forge Vite & electron-vite)', ()
     30_000,
   )
 
-  it('electron-vite scenario strips ELECTRON_RUN_AS_NODE, pins CDP to 127.0.0.1, bounds stopChild, and cleans up signal handlers', async () => {
-    // Finding 1: strip ELECTRON_RUN_AS_NODE (case-insensitively on Windows).
+  it('electron-vite scenario strips ELECTRON_RUN_AS_NODE, pins CDP to 127.0.0.1, terminates Windows trees, bounds stopChild, and cancels cleanly on signals', async () => {
+    // Strip ELECTRON_RUN_AS_NODE from direct Electron spawns (case-insensitively on Windows).
     const posixEnv = buildElectronChildEnv(
       { PATH: '/usr/bin', ELECTRON_RUN_AS_NODE: '1' },
       'http://127.0.0.1:5173',
@@ -414,7 +416,7 @@ describe('build-tool starter fixtures (Electron Forge Vite & electron-vite)', ()
     expect(winEnv['Electron_Run_As_Node']).toBeUndefined()
     expect(winEnv['ELECTRON_RENDERER_URL']).toBe('http://127.0.0.1:5173')
 
-    // Finding 4: pin CDP bind address to loopback.
+    // Pin CDP bind address to loopback.
     const args = buildDevServerElectronArgs('/app/out/main/index.js')
     expect(args).toEqual([
       '/app/out/main/index.js',
@@ -422,7 +424,24 @@ describe('build-tool starter fixtures (Electron Forge Vite & electron-vite)', ()
       '--remote-debugging-port=0',
     ])
 
-    // Finding 4: stopChild resolves boundedly when kill() returns false AND when exit is missed after SIGKILL.
+    // On Windows, SIGTERM must invoke System32 taskkill.exe /PID <pid> /T /F so child Chromium processes are not orphaned.
+    const winChild = Object.assign(new EventEmitter(), {
+      pid: 4242,
+      exitCode: null,
+      signalCode: null,
+      kill: vi.fn(() => true),
+    }) as unknown as ChildProcess
+    const runTaskkill = vi.fn(() => 0)
+    expect(killProcessTree(winChild, 'SIGTERM', 'win32', { runTaskkill })).toBe(true)
+    expect(runTaskkill).toHaveBeenCalledWith(expect.stringMatching(/\\System32\\taskkill\.exe$/i), [
+      '/PID',
+      '4242',
+      '/T',
+      '/F',
+    ])
+    expect(winChild.kill).not.toHaveBeenCalled()
+
+    // stopChild resolves boundedly when kill() returns false AND when exit is missed after SIGKILL.
     const fakeChildDead = Object.assign(new EventEmitter(), {
       pid: 999_999,
       exitCode: null,
@@ -449,15 +468,29 @@ describe('build-tool starter fixtures (Electron Forge Vite & electron-vite)', ()
     expect(killTreeTrue).toHaveBeenCalledWith(fakeChildHung, 'SIGTERM', expect.any(String))
     expect(killTreeTrue).toHaveBeenCalledWith(fakeChildHung, 'SIGKILL', expect.any(String))
 
-    // Finding 4: signal cleanup registers and removes SIGINT/SIGTERM listeners cleanly.
-    const beforeSigint = process.listenerCount('SIGINT')
-    const beforeSigterm = process.listenerCount('SIGTERM')
+    // Signal cleanup removes SIGINT/SIGTERM listeners immediately on trigger and aborts subsequent steps.
+    const fakeProcess = new EventEmitter()
     const cleanupSpy = vi.fn()
-    const unregister = registerSignalCleanup(cleanupSpy)
-    expect(process.listenerCount('SIGINT')).toBe(beforeSigint + 1)
-    expect(process.listenerCount('SIGTERM')).toBe(beforeSigterm + 1)
-    unregister()
-    expect(process.listenerCount('SIGINT')).toBe(beforeSigint)
-    expect(process.listenerCount('SIGTERM')).toBe(beforeSigterm)
+    const handle = registerSignalCleanup(cleanupSpy, fakeProcess)
+    expect(fakeProcess.listenerCount('SIGINT')).toBe(1)
+    expect(fakeProcess.listenerCount('SIGTERM')).toBe(1)
+    expect(handle.signal.aborted).toBe(false)
+
+    fakeProcess.emit('SIGINT')
+    expect(fakeProcess.listenerCount('SIGINT')).toBe(0)
+    expect(fakeProcess.listenerCount('SIGTERM')).toBe(0)
+    expect(cleanupSpy).toHaveBeenCalledTimes(1)
+    expect(cleanupSpy).toHaveBeenCalledWith('SIGINT')
+    expect(handle.signal.aborted).toBe(true)
+    expect(handle.signal.reason).toBeInstanceOf(SignalAbortError)
+    expect((handle.signal.reason as SignalAbortError).exitCode).toBe(130)
+
+    // Unregistering without a signal also removes both listeners cleanly.
+    const handle2 = registerSignalCleanup(vi.fn(), fakeProcess)
+    expect(fakeProcess.listenerCount('SIGINT')).toBe(1)
+    expect(fakeProcess.listenerCount('SIGTERM')).toBe(1)
+    handle2.unregister()
+    expect(fakeProcess.listenerCount('SIGINT')).toBe(0)
+    expect(fakeProcess.listenerCount('SIGTERM')).toBe(0)
   })
 })

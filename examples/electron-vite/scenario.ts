@@ -57,19 +57,39 @@ export function buildDevServerElectronArgs(mainPath: string): readonly string[] 
   return [mainPath, '--remote-debugging-address=127.0.0.1', '--remote-debugging-port=0']
 }
 
+export interface KillProcessTreeOptions {
+  readonly runTaskkill?: (exe: string, args: readonly string[]) => number | null
+}
+
+const TASKKILL_TIMEOUT_MS = 5_000
+
+function defaultRunTaskkill(exe: string, args: readonly string[]): number | null {
+  const res = spawnSync(exe, [...args], {
+    shell: false,
+    stdio: 'ignore',
+    windowsHide: true,
+    timeout: TASKKILL_TIMEOUT_MS,
+  })
+  return res.status
+}
+
 /** Terminate an Electron child process tree cleanly on POSIX (process group) and Windows. */
 export function killProcessTree(
   child: ChildProcess,
   signal: NodeJS.Signals,
   platform: NodeJS.Platform = process.platform,
+  opts: KillProcessTreeOptions = {},
 ): boolean {
   if (child.exitCode !== null || child.signalCode !== null) return false
   if (platform === 'win32') {
-    if (signal === 'SIGKILL' && child.pid !== undefined) {
-      const res = spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], {
-        stdio: 'ignore',
-      })
-      if (res.status === 0) return true
+    if (child.pid !== undefined) {
+      const exe = path.win32.join(
+        process.env['SystemRoot'] ?? 'C:\\Windows',
+        'System32',
+        'taskkill.exe',
+      )
+      const runTaskkill = opts.runTaskkill ?? defaultRunTaskkill
+      if (runTaskkill(exe, ['/PID', String(child.pid), '/T', '/F']) === 0) return true
     }
     try {
       return child.kill(signal)
@@ -148,22 +168,52 @@ export async function stopChild(child: ChildProcess, opts: StopChildOptions = {}
   })
 }
 
-/** Register SIGINT/SIGTERM cleanup handlers and return an unregister callback. */
-export function registerSignalCleanup(onCleanup: (signal: NodeJS.Signals) => void): () => void {
+/** Error raised when a termination signal aborts the dev-server attach workflow. */
+export class SignalAbortError extends Error {
+  readonly signal: NodeJS.Signals
+  readonly exitCode: number
+
+  constructor(signal: NodeJS.Signals) {
+    super(`Aborted by ${signal}`)
+    this.name = 'SignalAbortError'
+    this.signal = signal
+    this.exitCode = signal === 'SIGINT' ? 130 : 143
+  }
+}
+
+export interface SignalTarget {
+  on(event: 'SIGINT' | 'SIGTERM', listener: () => void): unknown
+  off(event: 'SIGINT' | 'SIGTERM', listener: () => void): unknown
+}
+
+export interface SignalCleanupHandle {
+  readonly signal: AbortSignal
+  readonly unregister: () => void
+}
+
+/** Register SIGINT/SIGTERM cleanup handlers that detach on first trigger and expose an AbortSignal. */
+export function registerSignalCleanup(
+  onCleanup: (signal: NodeJS.Signals) => void,
+  target: SignalTarget = process,
+): SignalCleanupHandle {
+  const controller = new AbortController()
   let triggered = false
+  const unregister = (): void => {
+    target.off('SIGINT', onSigint)
+    target.off('SIGTERM', onSigterm)
+  }
   const handle = (signal: NodeJS.Signals): void => {
     if (triggered) return
     triggered = true
+    unregister()
+    controller.abort(new SignalAbortError(signal))
     onCleanup(signal)
   }
   const onSigint = (): void => handle('SIGINT')
   const onSigterm = (): void => handle('SIGTERM')
-  process.on('SIGINT', onSigint)
-  process.on('SIGTERM', onSigterm)
-  return () => {
-    process.off('SIGINT', onSigint)
-    process.off('SIGTERM', onSigterm)
-  }
+  target.on('SIGINT', onSigint)
+  target.on('SIGTERM', onSigterm)
+  return { signal: controller.signal, unregister }
 }
 
 async function call(
@@ -193,13 +243,34 @@ function resolveElectronBinary(): string {
   return binary
 }
 
-function waitForCdpUrl(child: ChildProcess, timeoutMs = 15_000): Promise<string> {
+function waitForCdpUrl(
+  child: ChildProcess,
+  timeoutMs = 15_000,
+  abortSignal?: AbortSignal,
+): Promise<string> {
   return new Promise((resolveUrl, rejectUrl) => {
+    if (abortSignal?.aborted === true) {
+      rejectUrl(
+        abortSignal.reason instanceof Error
+          ? abortSignal.reason
+          : new Error('Aborted while waiting for Electron CDP endpoint'),
+      )
+      return
+    }
     let buffer = ''
     const timer = setTimeout(() => {
       cleanup()
       rejectUrl(new Error(`Timed out after ${timeoutMs}ms waiting for Electron CDP endpoint`))
     }, timeoutMs)
+
+    const onAbort = (): void => {
+      cleanup()
+      rejectUrl(
+        abortSignal?.reason instanceof Error
+          ? abortSignal.reason
+          : new Error('Aborted while waiting for Electron CDP endpoint'),
+      )
+    }
 
     const onData = (chunk: Buffer): void => {
       buffer += chunk.toString('utf8')
@@ -222,6 +293,7 @@ function waitForCdpUrl(child: ChildProcess, timeoutMs = 15_000): Promise<string>
 
     const cleanup = (): void => {
       clearTimeout(timer)
+      abortSignal?.removeEventListener('abort', onAbort)
       child.stderr?.off('data', onData)
       child.off('exit', onExit)
       child.off('error', onError)
@@ -232,6 +304,7 @@ function waitForCdpUrl(child: ChildProcess, timeoutMs = 15_000): Promise<string>
       rejectUrl(err)
     }
 
+    abortSignal?.addEventListener('abort', onAbort, { once: true })
     child.stderr?.on('data', onData)
     child.on('exit', onExit)
     child.on('error', onError)
@@ -296,7 +369,7 @@ async function runAttachToDevServer(client: Client): Promise<void> {
   let child: ChildProcess | undefined
   let sessionId: string | undefined
 
-  const unregisterSignals = registerSignalCleanup((signal) => {
+  const { signal: abortSignal, unregister: unregisterSignals } = registerSignalCleanup((signal) => {
     process.exitCode = signal === 'SIGINT' ? 130 : 143
     if (child !== undefined) {
       killProcessTree(child, 'SIGKILL')
@@ -313,7 +386,9 @@ async function runAttachToDevServer(client: Client): Promise<void> {
       logLevel: 'silent',
       server: { host: '127.0.0.1', port: 0, strictPort: false },
     })
+    if (abortSignal.aborted) throw abortSignal.reason
     await viteServer.listen()
+    if (abortSignal.aborted) throw abortSignal.reason
     const addr = viteServer.httpServer?.address() as AddressInfo | null | undefined
     if (addr == null || typeof addr === 'string') {
       throw new Error('Failed to determine Vite dev server port')
@@ -329,7 +404,8 @@ async function runAttachToDevServer(client: Client): Promise<void> {
       stdio: ['ignore', 'ignore', 'pipe'],
     })
 
-    const cdpUrl = await waitForCdpUrl(child)
+    const cdpUrl = await waitForCdpUrl(child, 15_000, abortSignal)
+    if (abortSignal.aborted) throw abortSignal.reason
     log(`[dev-server-attach] Attaching to ${cdpUrl}.`)
 
     const attached = await call(client, 'electron_attach', {
@@ -438,6 +514,11 @@ function isDirectExecution(): boolean {
 
 if (isDirectExecution()) {
   main().catch((err: unknown) => {
+    if (err instanceof SignalAbortError) {
+      log(`Scenario aborted (${err.signal}).`)
+      process.exitCode = err.exitCode
+      return
+    }
     log(`Scenario FAILED: ${err instanceof Error ? err.message : String(err)}`)
     process.exitCode = 1
   })
