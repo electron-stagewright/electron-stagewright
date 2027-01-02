@@ -177,10 +177,10 @@ describe.each<Mode>(['open', 'nested', 'closed-registration', 'closed-hook'])(
         expect(f.input.value).toBe('Grace')
         expect(onInput).toHaveBeenCalledOnce()
         await expect(f.run(EDITABLE_SIGNATURE_BODY, arg)).resolves.toBe('Grace')
-        await expect(f.run(CHECKED_STATE_BODY, arg)).resolves.toEqual({
-          status: 'ok',
-          checked: false,
-          disabled: false,
+        await expect(
+          f.run(CHECKED_STATE_BODY, { ...arg, token: 't1', requested: true }),
+        ).resolves.toEqual({
+          status: 'not-checkable',
         })
         await expect(f.run(RESOLVE_POINT_BODY, arg)).resolves.toMatchObject({
           status: 'ok',
@@ -191,6 +191,15 @@ describe.each<Mode>(['open', 'nested', 'closed-registration', 'closed-hook'])(
         f.input.scrollIntoView = scroll
         await expect(f.run(buildScrollIntoViewBody(), arg)).resolves.toBe(true)
         expect(scroll).toHaveBeenCalledOnce()
+        f.root.innerHTML = '<input type="checkbox" data-sw-ref="1">'
+        await expect(
+          f.run(CHECKED_STATE_BODY, { ...arg, token: 't2', requested: false }),
+        ).resolves.toEqual({
+          status: 'ok',
+          checked: false,
+          disabled: false,
+          isRadio: false,
+        })
         f.root.innerHTML =
           '<select data-sw-ref="1"><option value="a">A</option><option value="b">B</option></select>'
         await expect(f.run(SELECT_OPTION_BODY, { ...arg, values: ['b'] })).resolves.toEqual({

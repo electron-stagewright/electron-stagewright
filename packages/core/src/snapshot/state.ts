@@ -19,7 +19,7 @@ import { composedParentElement } from './dom-utils.js'
 import type { SnapshotRole, SnapshotState } from './schema.js'
 
 /** Roles that carry a `checked` state. */
-const CHECKED_ROLES = new Set<SnapshotRole>([
+export const CHECKED_ROLES = new Set<SnapshotRole>([
   'checkbox',
   'radio',
   'menuitemcheckbox',

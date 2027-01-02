@@ -10,17 +10,47 @@
 import { JSDOM } from 'jsdom'
 import { describe, expect, it } from 'vite-plus/test'
 
+import { CHECKED_ROLES } from '../src/snapshot/state.js'
 import { CDPTransport, type FetchJson } from '../src/transports/cdp.js'
-import { parseKeyChord, SELECT_OPTION_BODY } from '../src/transports/cdp-interaction.js'
+import {
+  CHECKED_STATE_BODY,
+  parseKeyChord,
+  SELECT_OPTION_BODY,
+} from '../src/transports/cdp-interaction.js'
 import { FakeCdpServer, type Json } from './helpers/fake-cdp.js'
 
 const BROWSER_WS = 'ws://127.0.0.1:9222/devtools/browser/b1'
 const PAGE_T1_WS = 'ws://127.0.0.1:9222/devtools/page/T1'
 
+interface CheckOverrides {
+  readonly status?: string
+  readonly checked?: boolean | 'mixed'
+  readonly disabled?: boolean
+  readonly isRadio?: boolean
+  /** What the state becomes after mouseReleased; undefined toggles booleans, 'ignore' leaves it unchanged. */
+  readonly afterClick?: boolean | 'mixed' | 'ignore' | 'replaced' | 'slot-missing'
+  /** Delay flipping state until the Nth confirm poll (1-based). */
+  readonly flipOnPoll?: number
+  /** Throw this error on confirm eval. */
+  readonly confirmError?: Error
+}
+
 interface PointOverrides {
   readonly status?: string
   readonly visible?: boolean
   readonly disabled?: boolean
+  readonly check?: CheckOverrides
+}
+
+function parseEvalArg(expr: string): Record<string, unknown> {
+  const marker = '\n})('
+  const idx = expr.lastIndexOf(marker)
+  if (idx === -1 || !expr.endsWith(')')) return {}
+  try {
+    return JSON.parse(expr.slice(idx + marker.length, -1)) as Record<string, unknown>
+  } catch {
+    return {}
+  }
 }
 
 function setup(point: PointOverrides = {}, platform: NodeJS.Platform = 'linux') {
@@ -34,6 +64,28 @@ function setup(point: PointOverrides = {}, platform: NodeJS.Platform = 'linux') 
     }
     throw new Error(`unexpected url ${url}`)
   }
+  const checkCfg = point.check
+  let currentChecked: boolean | 'mixed' = checkCfg?.checked ?? false
+  let clickedCount = 0
+  let confirmPolls = 0
+  const cleanupTokens: string[] = []
+  server.respond('Input.dispatchMouseEvent', (params) => {
+    if (params?.['type'] === 'mouseReleased') {
+      clickedCount += 1
+      if (checkCfg?.flipOnPoll === undefined) {
+        if (checkCfg?.afterClick === 'ignore') {
+          // Leave unchanged
+        } else if (checkCfg?.afterClick === 'replaced' || checkCfg?.afterClick === 'slot-missing') {
+          // Handled in confirm eval
+        } else if (checkCfg?.afterClick !== undefined) {
+          currentChecked = checkCfg.afterClick
+        } else if (typeof currentChecked === 'boolean') {
+          currentChecked = !currentChecked
+        }
+      }
+    }
+    return {}
+  })
   // Route Runtime.evaluate by body content: point resolution, focus, fill,
   // select, checked-state, and viewport-centre each return their fixture.
   server.respond('Runtime.evaluate', (params) => {
@@ -61,10 +113,50 @@ function setup(point: PointOverrides = {}, platform: NodeJS.Platform = 'linux') 
       }
       return { result: { value: { status: point.status ?? 'ok' } } }
     }
-    if (expr.includes('checked: el.checked === true')) {
+    if (
+      expr.includes('stagewright.checkTargets') ||
+      expr.includes('checked: el.checked === true')
+    ) {
+      const arg = parseEvalArg(expr)
+      if (arg['cleanup'] === true) {
+        if (typeof arg['token'] === 'string') cleanupTokens.push(arg['token'])
+        return { result: { value: { status: 'ok' } } }
+      }
+      if (arg['confirm'] === true) {
+        confirmPolls += 1
+        if (checkCfg?.confirmError !== undefined) throw checkCfg.confirmError
+        if (checkCfg?.afterClick === 'slot-missing') {
+          return { result: { value: { status: 'slot-missing' } } }
+        }
+        if (checkCfg?.afterClick === 'replaced') {
+          return { result: { value: { status: 'replaced' } } }
+        }
+        if (checkCfg?.flipOnPoll !== undefined && confirmPolls >= checkCfg.flipOnPoll) {
+          if (checkCfg.afterClick !== undefined && checkCfg.afterClick !== 'ignore') {
+            currentChecked = checkCfg.afterClick
+          } else {
+            currentChecked = Boolean(arg['requested'])
+          }
+        }
+        return {
+          result: {
+            value: {
+              status: 'ok',
+              checked: currentChecked,
+              disabled: checkCfg?.disabled ?? point.disabled ?? false,
+              isRadio: checkCfg?.isRadio ?? false,
+            },
+          },
+        }
+      }
       return {
         result: {
-          value: { status: 'ok', checked: false, disabled: point.disabled ?? false },
+          value: {
+            status: checkCfg?.status ?? 'ok',
+            checked: currentChecked,
+            disabled: checkCfg?.disabled ?? point.disabled ?? false,
+            isRadio: checkCfg?.isRadio ?? false,
+          },
         },
       }
     }
@@ -84,7 +176,15 @@ function setup(point: PointOverrides = {}, platform: NodeJS.Platform = 'linux') 
     server.sentTo('page/T1', 'Input.dispatchMouseEvent').map((f) => f.params as Json)
   const keyEvents = () =>
     server.sentTo('page/T1', 'Input.dispatchKeyEvent').map((f) => f.params as Json)
-  return { server, transport, inputEvents, keyEvents }
+  return {
+    server,
+    transport,
+    inputEvents,
+    keyEvents,
+    getClickedCount: () => clickedCount,
+    getConfirmPolls: () => confirmPolls,
+    cleanupTokens,
+  }
 }
 
 describe('parseKeyChord', () => {
@@ -382,6 +482,412 @@ describe('CDP value-setting interaction', () => {
     const freshSession = await fresh.transport.attach({ port: 9222 })
     await freshSession.setChecked('#agree', false)
     expect(fresh.inputEvents()).toEqual([])
+  })
+
+  it('setChecked handles ARIA states, radios, disabled controls, and confirmation polling', async () => {
+    // Already-checked ARIA control: 0 clicks.
+    const on = setup({ check: { checked: true } })
+    const onSession = await on.transport.attach({ port: 9222 })
+    await onSession.setChecked('#sw', true)
+    expect(on.getClickedCount()).toBe(0)
+
+    // Radio false -> false is a no-op; true -> false rejects with BAD_ARGUMENT and 0 clicks.
+    const radioOff = setup({ check: { checked: false, isRadio: true } })
+    const radioOffSession = await radioOff.transport.attach({ port: 9222 })
+    await expect(radioOffSession.setChecked('#rad', false)).resolves.toBeUndefined()
+    expect(radioOff.getClickedCount()).toBe(0)
+
+    const radioOn = setup({ check: { checked: true, isRadio: true } })
+    const radioOnSession = await radioOn.transport.attach({ port: 9222 })
+    await expect(radioOnSession.setChecked('#rad', false)).rejects.toMatchObject({
+      code: 'BAD_ARGUMENT',
+    })
+    expect(radioOn.getClickedCount()).toBe(0)
+
+    // Disabled control already in requested state is a no-op (matches Playwright).
+    const disSame = setup({ check: { checked: true, disabled: true } })
+    const disSameSession = await disSame.transport.attach({ port: 9222 })
+    await expect(disSameSession.setChecked('#dis', true)).resolves.toBeUndefined()
+    expect(disSame.getClickedCount()).toBe(0)
+
+    // Disabled control needing toggle rejects with ELEMENT_DISABLED (0 clicks).
+    const disDiff = setup({ check: { checked: false, disabled: true } })
+    const disDiffSession = await disDiff.transport.attach({ port: 9222 })
+    await expect(disDiffSession.setChecked('#dis', true)).rejects.toMatchObject({
+      code: 'ELEMENT_DISABLED',
+    })
+    expect(disDiff.getClickedCount()).toBe(0)
+
+    // force: true on a disabled control clicks once, then fails CHECK_NOT_CONFIRMED when unchanged.
+    const disForce = setup({ check: { checked: false, disabled: true, afterClick: 'ignore' } })
+    const disForceSession = await disForce.transport.attach({ port: 9222 })
+    await expect(
+      disForceSession.setChecked('#dis', true, { force: true, timeoutMs: 80 }),
+    ).rejects.toMatchObject({
+      code: 'CHECK_NOT_CONFIRMED',
+      details: { selector: '#dis', requested: true, actual: false },
+    })
+    expect(disForce.getClickedCount()).toBe(1)
+
+    // aria-checked="mixed" clicks once and fails with real actual if not confirmed.
+    const mixed = setup({ check: { checked: 'mixed', afterClick: 'ignore' } })
+    const mixedSession = await mixed.transport.attach({ port: 9222 })
+    await expect(mixedSession.setChecked('#mix', false, { timeoutMs: 80 })).rejects.toMatchObject({
+      code: 'CHECK_NOT_CONFIRMED',
+      details: { selector: '#mix', requested: false, actual: 'mixed' },
+    })
+    expect(mixed.getClickedCount()).toBe(1)
+
+    // Late update succeeds within the settle budget.
+    const late = setup({ check: { checked: false, flipOnPoll: 2 } })
+    const lateSession = await late.transport.attach({ port: 9222 })
+    await expect(lateSession.setChecked('#late', true, { timeoutMs: 500 })).resolves.toBeUndefined()
+    expect(late.getClickedCount()).toBe(1)
+    expect(late.getConfirmPolls()).toBe(2)
+
+    // slot-missing (navigation) fails immediately with actual: null.
+    const nav = setup({ check: { checked: false, afterClick: 'slot-missing' } })
+    const navSession = await nav.transport.attach({ port: 9222 })
+    await expect(navSession.setChecked('#nav', true, { timeoutMs: 500 })).rejects.toMatchObject({
+      code: 'CHECK_NOT_CONFIRMED',
+      details: { selector: '#nav', requested: true, actual: null },
+    })
+    expect(nav.getConfirmPolls()).toBe(1)
+
+    // Detached/removed control returns CHECK_NOT_CONFIRMED with actual: null.
+    const removed = setup({ check: { checked: false, afterClick: 'replaced' } })
+    const removedSession = await removed.transport.attach({ port: 9222 })
+    await expect(removedSession.setChecked('#menu', true, { timeoutMs: 80 })).rejects.toMatchObject(
+      {
+        code: 'CHECK_NOT_CONFIRMED',
+        details: { selector: '#menu', requested: true, actual: null },
+      },
+    )
+
+    // timeoutMs: 0 still executes one confirmation read before failing.
+    const zero = setup({ check: { checked: false, afterClick: 'ignore' } })
+    const zeroSession = await zero.transport.attach({ port: 9222 })
+    await expect(zeroSession.setChecked('#z', true, { timeoutMs: 0 })).rejects.toMatchObject({
+      code: 'CHECK_NOT_CONFIRMED',
+      details: { selector: '#z', requested: true, actual: false },
+    })
+    expect(zero.getConfirmPolls()).toBe(1)
+
+    // Confirmation eval failure carries details.cause and actual: null.
+    const broken = setup({ check: { checked: false, confirmError: new Error('Target crashed') } })
+    const brokenSession = await broken.transport.attach({ port: 9222 })
+    await expect(brokenSession.setChecked('#crash', true)).rejects.toMatchObject({
+      code: 'CHECK_NOT_CONFIRMED',
+      details: { selector: '#crash', requested: true, actual: null, cause: expect.any(String) },
+    })
+
+    // Click failure cleans up the prepared slot token.
+    const invisible = setup({ visible: false, check: { checked: false } })
+    const invisibleSession = await invisible.transport.attach({ port: 9222 })
+    await expect(invisibleSession.setChecked('#hid', true)).rejects.toMatchObject({
+      code: 'ELEMENT_NOT_VISIBLE',
+    })
+    expect(invisible.cleanupTokens).toHaveLength(1)
+  })
+
+  it('setChecked pins click and confirmation to the initial surface', async () => {
+    const server = new FakeCdpServer()
+    const PAGE_T2_WS = 'ws://127.0.0.1:9222/devtools/page/T2'
+    const fetchJson: FetchJson = async (url) => {
+      if (url.endsWith('/json/version')) return { webSocketDebuggerUrl: BROWSER_WS }
+      if (url.endsWith('/json/list')) {
+        return [
+          {
+            id: 'T1',
+            type: 'page',
+            title: 'Main',
+            url: 'app://x',
+            webSocketDebuggerUrl: PAGE_T1_WS,
+          },
+          {
+            id: 'T2',
+            type: 'page',
+            title: 'Other',
+            url: 'app://y',
+            webSocketDebuggerUrl: PAGE_T2_WS,
+          },
+        ]
+      }
+      throw new Error(`unexpected url ${url}`)
+    }
+    let flipped = false
+    server.respond('Input.dispatchMouseEvent', (params) => {
+      if (params?.['type'] === 'mouseReleased') flipped = true
+      return {}
+    })
+    server.respond('Runtime.evaluate', (params) => {
+      const expr = typeof params?.['expression'] === 'string' ? params['expression'] : ''
+      if (expr.includes('scrollIntoView({ block')) {
+        return { result: { value: { status: 'ok', x: 10, y: 10, visible: true, disabled: false } } }
+      }
+      if (expr.includes('stagewright.checkTargets')) {
+        const arg = parseEvalArg(expr)
+        if (arg['confirm'] === true) {
+          return {
+            result: { value: { status: 'ok', checked: flipped, disabled: false, isRadio: false } },
+          }
+        }
+        return {
+          result: { value: { status: 'ok', checked: false, disabled: false, isRadio: false } },
+        }
+      }
+      return { result: { value: true } }
+    })
+    const transport = new CDPTransport({
+      wsFactory: server.factory,
+      fetchJson,
+      killProcess: () => {},
+      defaultMethodTimeoutMs: 500,
+    })
+    const session = await transport.attach({ port: 9222 })
+    const surfaces = await session.surfacesList()
+    const t2 = surfaces.find((s) => s.title === 'Other')
+    if (!t2) throw new Error('Expected T2 surface')
+
+    // Intercept the prepare call: switch active surface to T2 right before click would run.
+    let switched = false
+    const origRespond = server.respond.bind(server)
+    origRespond('Runtime.evaluate', (params) => {
+      const expr = typeof params?.['expression'] === 'string' ? params['expression'] : ''
+      if (expr.includes('scrollIntoView({ block')) {
+        return { result: { value: { status: 'ok', x: 10, y: 10, visible: true, disabled: false } } }
+      }
+      if (expr.includes('stagewright.checkTargets')) {
+        const arg = parseEvalArg(expr)
+        if (arg['confirm'] === true) {
+          return {
+            result: { value: { status: 'ok', checked: flipped, disabled: false, isRadio: false } },
+          }
+        }
+        if (!switched) {
+          switched = true
+          void session.activateSurface(t2.id)
+        }
+        return {
+          result: { value: { status: 'ok', checked: false, disabled: false, isRadio: false } },
+        }
+      }
+      return { result: { value: true } }
+    })
+
+    // Click lands on T1 (pinned), then confirmation checks T1 and sees SURFACE_NOT_ACTIVE -> CHECK_NOT_CONFIRMED.
+    await expect(session.setChecked('#cb', true)).rejects.toMatchObject({
+      code: 'CHECK_NOT_CONFIRMED',
+      details: { selector: '#cb', requested: true, actual: null, cause: 'SURFACE_NOT_ACTIVE' },
+    })
+    expect(server.sentTo('page/T1', 'Input.dispatchMouseEvent').length).toBeGreaterThan(0)
+    expect(server.sentTo('page/T2', 'Input.dispatchMouseEvent')).toHaveLength(0)
+  })
+
+  it('CHECKED_STATE_BODY resolves ARIA roles, labels, disabled chains, mixed, and confirmation slots in jsdom', async () => {
+    const dom = new JSDOM('<!doctype html><body></body>', { runScripts: 'outside-only' })
+    try {
+      const doc = dom.window.document
+      const run = dom.window.eval(`(async (arg) => { ${CHECKED_STATE_BODY} })`) as (arg: {
+        selector: string
+        token: string
+        confirm?: boolean
+        requested?: boolean
+        force?: boolean
+        final?: boolean
+        cleanup?: boolean
+      }) => Promise<Record<string, unknown>>
+
+      // 1. All accepted ARIA roles (single source of truth from CHECKED_ROLES + option/treeitem)
+      // across true, false, mixed, and omitted.
+      const roles = [...CHECKED_ROLES, 'option', 'treeitem'] as const
+      for (const role of roles) {
+        const isRadio = role === 'radio' || role === 'menuitemradio'
+        for (const [attr, expected] of [
+          ['true', true],
+          ['false', false],
+          ['mixed', 'mixed'],
+          [null, false],
+        ] as const) {
+          doc.body.innerHTML = `<div id="el" role="${role}"${attr !== null ? ` aria-checked="${attr}"` : ''}>Item</div>`
+          await expect(
+            run({ selector: '#el', token: `t-${role}-${String(attr)}`, requested: false }),
+          ).resolves.toEqual({
+            status: 'ok',
+            checked: expected,
+            disabled: false,
+            isRadio,
+          })
+        }
+      }
+
+      // 2. Native inputs, labels, nested labels inside treeitem/option, and interactive children.
+      doc.body.innerHTML = `
+        <input id="cb" type="checkbox" checked>
+        <input id="rad" type="radio">
+        <label id="lbl-cb"><input type="checkbox" checked><span>Agree</span></label>
+        <label id="lbl-sw"><button role="switch" aria-checked="true">Dark</button></label>
+        <div id="tree" role="treeitem" aria-checked="false">
+          <label id="tree-lbl"><input id="tree-cb" type="checkbox" checked><span id="tree-span">Row</span></label>
+          <a id="tree-link" href="/x">Link</a>
+          <button id="tree-btn" type="button">Delete</button>
+        </div>
+        <div id="opt" role="option" aria-checked="true">
+          <label id="opt-lbl"><input id="opt-cb" type="checkbox"><span id="opt-span">Opt</span></label>
+        </div>
+        <label id="lbl-link"><a id="inner-link" href="/terms"><span>Terms</span></a><input type="checkbox"></label>
+        <div id="sw-wrap" role="switch" aria-checked="true"><span id="sw-child">On</span></div>
+        <button id="plain-btn" type="button">Go</button>
+        <button id="pressed-btn" type="button" aria-pressed="true">Bold</button>
+        <input id="txt" type="text">
+      `
+      await expect(run({ selector: '#cb', token: 'n1', requested: true })).resolves.toEqual({
+        status: 'ok',
+        checked: true,
+        disabled: false,
+        isRadio: false,
+      })
+      await expect(run({ selector: '#rad', token: 'n2', requested: false })).resolves.toEqual({
+        status: 'ok',
+        checked: false,
+        disabled: false,
+        isRadio: true,
+      })
+      await expect(run({ selector: '#lbl-cb', token: 'n3', requested: true })).resolves.toEqual({
+        status: 'ok',
+        checked: true,
+        disabled: false,
+        isRadio: false,
+      })
+      await expect(run({ selector: '#lbl-sw', token: 'n4', requested: true })).resolves.toEqual({
+        status: 'ok',
+        checked: true,
+        disabled: false,
+        isRadio: false,
+      })
+      await expect(run({ selector: '#tree-lbl', token: 'n5', requested: true })).resolves.toEqual({
+        status: 'ok',
+        checked: true,
+        disabled: false,
+        isRadio: false,
+      })
+      await expect(run({ selector: '#tree-span', token: 'n6', requested: true })).resolves.toEqual({
+        status: 'ok',
+        checked: true,
+        disabled: false,
+        isRadio: false,
+      })
+      await expect(run({ selector: '#opt-span', token: 'n7', requested: false })).resolves.toEqual({
+        status: 'ok',
+        checked: false,
+        disabled: false,
+        isRadio: false,
+      })
+      await expect(run({ selector: '#sw-child', token: 'n8', requested: true })).resolves.toEqual({
+        status: 'ok',
+        checked: true,
+        disabled: false,
+        isRadio: false,
+      })
+      for (const bad of [
+        '#tree-link',
+        '#tree-btn',
+        '#inner-link',
+        '#inner-link span',
+        '#plain-btn',
+        '#pressed-btn',
+        '#txt',
+      ]) {
+        await expect(run({ selector: bad, token: 'bad', requested: true }), bad).resolves.toEqual({
+          status: 'not-checkable',
+        })
+      }
+
+      // 3. Disabled states: <fieldset disabled>, aria-disabled on self, composed shadow ancestor, and <label>.
+      doc.body.innerHTML = `
+        <fieldset disabled><input id="fs-cb" type="checkbox"></fieldset>
+        <div id="ad-self" role="switch" aria-checked="false" aria-disabled="true"></div>
+        <div aria-disabled="true"><div id="sh-host"></div></div>
+        <label id="ad-lbl" for="ad-for" aria-disabled="true">Off</label><input id="ad-for" type="checkbox">
+      `
+      const host = doc.querySelector('#sh-host')
+      if (!host) throw new Error('missing shadow host')
+      const shadow = host.attachShadow({ mode: 'open' })
+      shadow.innerHTML = '<div data-sw-ref="77" role="checkbox" aria-checked="false"></div>'
+      await expect(
+        run({ selector: '#fs-cb', token: 'd1', requested: true }),
+      ).resolves.toMatchObject({ status: 'ok', disabled: true })
+      await expect(
+        run({ selector: '#ad-self', token: 'd2', requested: true }),
+      ).resolves.toMatchObject({ status: 'ok', disabled: true })
+      await expect(
+        run({ selector: '[data-sw-ref="77"]', token: 'd3', requested: true }),
+      ).resolves.toMatchObject({ status: 'ok', disabled: true })
+      await expect(
+        run({ selector: '#ad-lbl', token: 'd4', requested: true }),
+      ).resolves.toMatchObject({ status: 'ok', disabled: true })
+
+      // 4. Slot lifecycle: no-op/rejected prepare stores no entry; interleaved UUIDs; re-render; slot-missing; cap eviction.
+      const targetsKey = Symbol.for('stagewright.checkTargets')
+      const getMap = () =>
+        (dom.window as unknown as Record<symbol, Map<string, unknown>>)[targetsKey]
+      delete (dom.window as unknown as Record<symbol, unknown>)[targetsKey]
+
+      doc.body.innerHTML = `
+        <div id="s1" role="switch" aria-checked="false"></div>
+        <div id="s2" role="switch" aria-checked="true"></div>
+      `
+      // Already in requested state -> no slot stored.
+      await run({ selector: '#s1', token: 'noop', requested: false })
+      expect(getMap()?.has('noop') ?? false).toBe(false)
+
+      // Interleaved tokens do not collide.
+      await run({ selector: '#s1', token: 'tok-a', requested: true })
+      await run({ selector: '#s2', token: 'tok-b', requested: false })
+      expect(getMap()?.has('tok-a')).toBe(true)
+      expect(getMap()?.has('tok-b')).toBe(true)
+      doc.querySelector('#s1')?.setAttribute('aria-checked', 'true')
+      await expect(
+        run({ selector: '#s1', token: 'tok-a', confirm: true, requested: true }),
+      ).resolves.toMatchObject({ status: 'ok', checked: true })
+      expect(getMap()?.has('tok-a')).toBe(false)
+      expect(getMap()?.has('tok-b')).toBe(true)
+      // Final mismatch deletes slot.
+      await expect(
+        run({ selector: '#s2', token: 'tok-b', confirm: true, requested: false, final: true }),
+      ).resolves.toMatchObject({ status: 'ok', checked: true })
+      expect(getMap()?.has('tok-b')).toBe(false)
+
+      // Detached + re-rendered to requested state confirms; detached + wrong state returns replaced.
+      await run({ selector: '#s1', token: 'tok-rr', requested: false })
+      doc.body.innerHTML = '<div id="s1" role="switch" aria-checked="false"></div>'
+      await expect(
+        run({ selector: '#s1', token: 'tok-rr', confirm: true, requested: false }),
+      ).resolves.toMatchObject({ status: 'ok', checked: false })
+      expect(getMap()?.has('tok-rr')).toBe(false)
+
+      await run({ selector: '#s1', token: 'tok-rep', requested: true })
+      doc.body.innerHTML = '<div id="s1" role="switch" aria-checked="false"></div>'
+      await expect(
+        run({ selector: '#s1', token: 'tok-rep', confirm: true, requested: true, final: true }),
+      ).resolves.toEqual({ status: 'replaced' })
+      expect(getMap()?.has('tok-rep')).toBe(false)
+
+      // Missing slot (navigation) returns slot-missing without re-querying.
+      await expect(
+        run({ selector: '#s1', token: 'never-stored', confirm: true, requested: false }),
+      ).resolves.toEqual({ status: 'slot-missing' })
+
+      // Cap eviction keeps map bounded at 32 entries.
+      for (let i = 0; i < 40; i++) {
+        await run({ selector: '#s1', token: `cap-${i}`, requested: true })
+      }
+      expect(getMap()?.size).toBeLessThanOrEqual(32)
+      expect(getMap()?.has('cap-0')).toBe(false)
+      expect(getMap()?.has('cap-39')).toBe(true)
+    } finally {
+      dom.window.close()
+    }
   })
 
   it('sets file inputs through DOM.setFileInputFiles by nodeId', async () => {

@@ -38,7 +38,7 @@ Attach to a running Electron app exposing a loopback CDP endpoint (port + option
 
 **Check or uncheck a checkbox**
 
-Check a checkbox/radio (checked: true, default) or uncheck a checkbox (checked: false); no-op if already in that state (radios cannot be unchecked). Options: force, timeoutMs. Returns: { ok, session_id, target, checked }. Errors: REF_NOT_FOUND / SELECTOR_NO_MATCH (similar_refs), ELEMENT_NOT_VISIBLE (retryable), ELEMENT_DISABLED, NOT_RUNNING, BAD_ARGUMENT.
+Check or uncheck a checkbox, radio, or ARIA switch/checkbox/radio (checked: true default, false to uncheck); no-op if already in state (radios cannot be unchecked). Options: force, timeoutMs. Returns: { ok, session_id, target, checked }. Errors: REF_NOT_FOUND / SELECTOR_NO_MATCH (similar_refs), ELEMENT_NOT_VISIBLE (retryable), ELEMENT_DISABLED, CHECK_NOT_CONFIRMED, NOT_RUNNING, BAD_ARGUMENT.
 
 - Operation: `command`
 

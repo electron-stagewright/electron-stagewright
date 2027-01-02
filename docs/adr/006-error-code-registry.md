@@ -454,3 +454,24 @@ and a different surface is active, so nothing was evaluated. `details` carries `
 expected one) and `activeSurfaceId`. The hint tells the agent to list surfaces and reselect the
 intended one with `electron_switch_surface` before retrying. See the ADR-003 status update of the
 same date.
+
+## Status Update (2027-01-02) — added `CHECK_NOT_CONFIRMED`
+
+`CHECK_NOT_CONFIRMED` (http 422, `retryable: false`, default next action
+`electron_snapshot({ format: "text" })`) is returned by `electron_check` when clicking a checkable
+control does not leave it in the requested `checked` state within the bounded confirmation wait
+(`min(timeoutMs, 1000 ms)` on CDP).
+
+- **`details` shape**: CDP returns `{ selector, requested, actual, cause? }`, where `actual` is the
+  observed `boolean | 'mixed'` state or `null` when the control was detached, navigated away, or
+  could not be re-read (`cause` carries the error code or message on read failure). Playwright
+  returns `{ selector, requested }` without `actual`, because Playwright's error text does not
+  report the observed post-click state.
+- **Deliberate transport differences**:
+  - `aria-checked="mixed"`: CDP treats `'mixed'` as matching neither `true` nor `false` and clicks
+    at most once (reporting `actual` in `details` if the control does not reach `requested`);
+    Playwright treats `'mixed'` as unchecked.
+  - ARIA `role="radio"` / `role="menuitemradio"` with `checked: false` when currently `true`: CDP
+    rejects immediately with `BAD_ARGUMENT` without clicking; Playwright 1.66.0 only guards native
+    `<input type="radio">`, so it clicks the ARIA radio and maps an unchanged state to
+    `CHECK_NOT_CONFIRMED`.

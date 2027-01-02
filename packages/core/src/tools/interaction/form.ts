@@ -96,16 +96,40 @@ export const selectOptionTool: AnyToolDefinition = defineTool({
     }),
 })
 
-/** `electron_check` — check a checkbox/radio or uncheck a checkbox. */
+function checkFailure(err: unknown, selector: string, checked: boolean): never {
+  if (err instanceof StagewrightError) throw err
+  const msg = err instanceof Error ? err.message : String(err)
+  if (!checked && /cannot uncheck radio/i.test(msg)) {
+    throw new StagewrightError(
+      'BAD_ARGUMENT',
+      'Radio buttons cannot be unchecked; use checked: true on another radio in the group.',
+    )
+  }
+  if (/not a checkbox or radio button/i.test(msg)) {
+    throw new StagewrightError('BAD_ARGUMENT', `"${selector}" is not a checkable control.`, {
+      selector,
+    })
+  }
+  if (/clicking the checkbox did not change its state/i.test(msg)) {
+    throw new StagewrightError(
+      'CHECK_NOT_CONFIRMED',
+      `Clicking "${selector}" did not leave it in checked=${String(checked)} state.`,
+      { selector, requested: checked },
+    )
+  }
+  throw err
+}
+
+/** `electron_check` — check a checkbox/radio/switch or uncheck a checkbox/switch. */
 export const checkTool: AnyToolDefinition = defineTool({
   name: 'electron_check',
   title: 'Check or uncheck a checkbox',
   description: [
-    'Check a checkbox/radio (checked: true, default) or uncheck a checkbox (checked: false);',
-    'no-op if already in that state (radios cannot be unchecked). Options: force, timeoutMs.',
+    'Check or uncheck a checkbox, radio, or ARIA switch/checkbox/radio (checked: true default,',
+    'false to uncheck); no-op if already in state (radios cannot be unchecked). Options: force, timeoutMs.',
     'Returns: { ok, session_id, target, checked }.',
     'Errors: REF_NOT_FOUND / SELECTOR_NO_MATCH (similar_refs), ELEMENT_NOT_VISIBLE (retryable),',
-    'ELEMENT_DISABLED, NOT_RUNNING, BAD_ARGUMENT.',
+    'ELEMENT_DISABLED, CHECK_NOT_CONFIRMED, NOT_RUNNING, BAD_ARGUMENT.',
   ].join(' '),
   inputSchema: z.object({
     ref: refField,
@@ -125,13 +149,7 @@ export const checkTool: AnyToolDefinition = defineTool({
       try {
         await session.setChecked(selector, checked, opts)
       } catch (err) {
-        if (!checked && err instanceof Error && /cannot uncheck radio/i.test(err.message)) {
-          throw new StagewrightError(
-            'BAD_ARGUMENT',
-            'Radio buttons cannot be unchecked; use checked: true on another radio in the group.',
-          )
-        }
-        throw err
+        checkFailure(err, selector, checked)
       }
       return { target: selector, checked }
     })
